@@ -194,6 +194,37 @@ pub struct AdvancedSettings {
     pub expose_all_priority_values: bool,
     #[serde(default)]
     pub show_advanced_controls: bool,
+    #[serde(default)]
+    pub process_guard: ProcessGuardSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessGuardSettings {
+    disabled_executables: std::collections::BTreeSet<String>,
+}
+
+impl ProcessGuardSettings {
+    pub(crate) fn excludes(&self, process: &str) -> bool {
+        crate::foreground::builtin_process_name(process)
+            .is_some_and(|name| !self.disabled_executables.contains(name))
+    }
+
+    pub(crate) fn is_enabled(&self, process: &str) -> bool {
+        crate::foreground::builtin_process_name(process)
+            .is_none_or(|name| !self.disabled_executables.contains(name))
+    }
+
+    pub(crate) fn set_enabled(&mut self, process: &str, enabled: bool) {
+        let Some(name) = crate::foreground::builtin_process_name(process) else {
+            return;
+        };
+        if enabled {
+            self.disabled_executables.remove(name);
+        } else {
+            self.disabled_executables.insert(name.to_owned());
+        }
+    }
 }
 
 impl AdvancedSettings {
@@ -2278,6 +2309,7 @@ impl Default for AdvancedSettings {
                 default_execution_failure_suppression_threshold(),
             expose_all_priority_values: false,
             show_advanced_controls: false,
+            process_guard: ProcessGuardSettings::default(),
         }
     }
 }

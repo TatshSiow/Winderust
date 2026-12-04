@@ -62,54 +62,72 @@ const PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN: usize = 512;
 const PROCESS_IMAGE_PATH_MAX_BUFFER_LEN: usize = 32_768;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
 
-pub const CORE_BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
+pub const BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
+    "appactions.exe",
+    "applicationframehost.exe",
     "audiodg.exe",
+    "backgroundtaskhost.exe",
     "conhost.exe",
+    "crossdeviceresume.exe",
     "csrss.exe",
     "ctfmon.exe",
+    "dllhost.exe",
     "dwm.exe",
     "explorer.exe",
     "fontdrvhost.exe",
+    "lockapp.exe",
     "lsaiso.exe",
     "lsass.exe",
     "registry",
-    "services.exe",
-    "sihost.exe",
-    "smss.exe",
-    "system",
-    "taskmgr.exe",
-    "wininit.exe",
-    "winlogon.exe",
-];
-
-pub const EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
-    "audiodg.exe",
-    "conhost.exe",
-    "csrss.exe",
-    "ctfmon.exe",
-    "dwm.exe",
-    "explorer.exe",
-    "fontdrvhost.exe",
-    "lsaiso.exe",
-    "lsass.exe",
-    "registry",
+    "rtkauduservice64.exe",
+    "runtimebroker.exe",
     "searchapp.exe",
     "searchhost.exe",
     "securityhealthservice.exe",
     "securityhealthsystray.exe",
     "services.exe",
     "shellexperiencehost.exe",
+    "shellhost.exe",
     "sihost.exe",
     "smss.exe",
     "startmenuexperiencehost.exe",
+    "svchost.exe",
     "system",
     "systemsettings.exe",
+    "systemsettingsbroker.exe",
+    "taskhostw.exe",
     "taskmgr.exe",
     "textinputhost.exe",
+    "unsecapp.exe",
+    "useroobebroker.exe",
     "wininit.exe",
     "winlogon.exe",
+    "wmiprvse.exe",
     "wudfhost.exe",
 ];
+
+pub fn is_builtin_process_excluded(process: &str) -> bool {
+    builtin_process_name(process).is_some()
+}
+
+pub(crate) fn builtin_process_name(process: &str) -> Option<&'static str> {
+    let name = Path::new(process)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(process);
+    BUILT_IN_PROCESS_EXCLUSIONS
+        .iter()
+        .copied()
+        .find(|builtin| same_process_name(builtin, name))
+}
+
+pub(crate) fn is_process_guard_override_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .to_str()
+            .and_then(builtin_process_name)
+            .is_some_and(|name| name.ends_with(".exe"))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -268,6 +286,7 @@ pub struct ProcessActionTarget {
 pub(crate) enum ProcessActionAccess {
     SafetyOnly,
     SetInformation,
+    ProcessGuardCpuRule,
     TrimWorkingSet,
     Terminate,
     AssignToJob,
@@ -277,7 +296,7 @@ impl ProcessActionAccess {
     fn desired_access(self) -> u32 {
         match self {
             Self::SafetyOnly => 0,
-            Self::SetInformation => PROCESS_SET_INFORMATION,
+            Self::SetInformation | Self::ProcessGuardCpuRule => PROCESS_SET_INFORMATION,
             Self::TrimWorkingSet => PROCESS_SET_QUOTA,
             Self::Terminate => PROCESS_TERMINATE,
             Self::AssignToJob => PROCESS_SET_QUOTA | PROCESS_TERMINATE,
@@ -509,7 +528,7 @@ pub(crate) fn ensure_process_action_target_access(
 ) -> Result<(), String> {
     let process = open_process_for_query(target.id)
         .ok_or_else(|| "The process is no longer accessible.".to_owned())?;
-    ensure_process_action_target_safety_on_handle(target, &process)?;
+    ensure_process_action_target_safety_on_handle(target, &process, false)?;
     let desired_access = access.desired_access();
     if desired_access != 0 && !process_has_access(target.id, desired_access) {
         return Err("Windows denied process control access.".to_owned());
@@ -522,7 +541,11 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
     access: ProcessActionAccess,
     process: &WinHandle,
 ) -> Result<(), String> {
-    ensure_process_action_target_safety_on_handle(target, process)?;
+    let process_guard_cpu_rule = access == ProcessActionAccess::ProcessGuardCpuRule;
+    if process_guard_cpu_rule && !is_process_guard_override_path(&target.executable_path) {
+        return Err("Process Guard requires an exact path to a listed executable.".to_owned());
+    }
+    ensure_process_action_target_safety_on_handle(target, process, process_guard_cpu_rule)?;
     let desired_access = access.desired_access();
     if desired_access != 0 && process_handle_has_access(process, desired_access) != Some(true) {
         return Err("Windows denied process control access.".to_owned());
@@ -533,8 +556,9 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
 fn ensure_process_action_target_safety_on_handle(
     target: &ProcessActionTarget,
     process: &WinHandle,
+    process_guard_cpu_rule: bool,
 ) -> Result<(), String> {
-    if contains_process_name(CORE_BUILT_IN_PROCESS_EXCLUSIONS, &target.name) {
+    if is_builtin_process_excluded(&target.name) && !process_guard_cpu_rule {
         return Err("Built-in Windows processes cannot be modified.".to_owned());
     }
     if process_critical_from_handle(process) != Some(false) {
@@ -600,6 +624,12 @@ pub fn open_process_location(executable_path: &Path) -> Result<(), String> {
 }
 
 fn windows_explorer_path() -> Result<PathBuf, String> {
+    system_windows_directory()
+        .map(|directory| directory.join("explorer.exe"))
+        .map_err(|error| format!("Could not locate Windows Explorer (Win32 error {error})."))
+}
+
+fn system_windows_directory() -> Result<PathBuf, u32> {
     let mut buffer = vec![0u16; WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN];
     loop {
         // SAFETY: buffer is writable for its declared length and GetSystemWindowsDirectoryW
@@ -608,16 +638,11 @@ fn windows_explorer_path() -> Result<PathBuf, String> {
             unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
         if length == 0 {
             // SAFETY: GetLastError reads thread-local state immediately after the failed call.
-            let error = unsafe { GetLastError() };
-            return Err(format!(
-                "Could not locate Windows Explorer (Win32 error {error})."
-            ));
+            return Err(unsafe { GetLastError() });
         }
         let length = length as usize;
         if length < buffer.len() {
-            let mut path = PathBuf::from(OsString::from_wide(&buffer[..length]));
-            path.push("explorer.exe");
-            return Ok(path);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer[..length])));
         }
         buffer.resize(length.saturating_add(1), 0);
     }
@@ -627,46 +652,96 @@ fn windows_explorer_path() -> Result<PathBuf, String> {
 pub struct ProcessCandidateInfo {
     pub name: String,
     pub image_path: PathBuf,
+    pub has_control_access: bool,
     pub has_suspendable_instance: bool,
 }
 
-pub fn list_process_candidates() -> Result<Vec<ProcessCandidateInfo>, String> {
+pub fn list_process_candidates(
+    allow_guard_path: impl Fn(&str) -> bool,
+) -> Result<Vec<ProcessCandidateInfo>, String> {
     let processes = list_processes_with(|process, handle| {
-        if has_candidate_access(process) {
+        let has_control_access = has_candidate_access(process);
+        if has_control_access || allow_guard_path(&process.name) {
             process.image_path = process_image_path_from_handle(handle);
-            process.is_service_account = process_runs_as_service_account_from_handle(handle);
+            if has_control_access {
+                process.is_service_account = process_runs_as_service_account_from_handle(handle);
+            }
         }
     })?;
-    Ok(process_candidates_from_processes(&processes))
+    let mut candidates = process_candidates_from_processes(&processes, &allow_guard_path);
+    let guard_names = BUILT_IN_PROCESS_EXCLUSIONS
+        .iter()
+        .copied()
+        .filter(|name| name.ends_with(".exe") && allow_guard_path(name))
+        .collect::<Vec<_>>();
+    if !guard_names.is_empty() {
+        if let Ok(windows) = system_windows_directory() {
+            let mut directories = vec![windows.join("System32"), windows.clone()];
+            if let Ok(system_apps) = std::fs::read_dir(windows.join("SystemApps")) {
+                directories.extend(system_apps.flatten().map(|entry| entry.path()));
+            }
+            for directory in directories {
+                for name in &guard_names {
+                    let image_path = directory.join(name);
+                    if image_path.is_file() {
+                        candidates
+                            .entry(executable_grouping_key(&image_path))
+                            .or_insert_with(|| ProcessCandidateInfo {
+                                name: (*name).to_owned(),
+                                image_path,
+                                has_control_access: false,
+                                has_suspendable_instance: false,
+                            });
+                    }
+                }
+            }
+        }
+    }
+    Ok(candidates.into_values().collect())
 }
 
 fn has_candidate_access(process: &ProcessInfo) -> bool {
     process.is_critical == Some(false) && process.can_set_information
 }
 
-pub fn process_candidates_from_processes(processes: &[ProcessInfo]) -> Vec<ProcessCandidateInfo> {
+fn process_candidates_from_processes(
+    processes: &[ProcessInfo],
+    allow_guard_path: impl Fn(&str) -> bool,
+) -> BTreeMap<OsString, ProcessCandidateInfo> {
     let mut candidates: BTreeMap<OsString, ProcessCandidateInfo> = BTreeMap::new();
     for process in processes {
-        if !has_candidate_access(process) {
-            continue;
-        }
         let Some(image_path) = process.image_path.as_ref() else {
             continue;
         };
-        let has_suspendable_instance = process.session_id.is_some_and(|session_id| session_id != 0)
+        let has_control_access = has_candidate_access(process);
+        if !has_control_access
+            && !(process.creation_time.is_some()
+                && allow_guard_path(&process.name)
+                && is_process_guard_override_path(image_path)
+                && image_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| same_process_name(name, &process.name)))
+        {
+            continue;
+        }
+        let has_suspendable_instance = has_control_access
+            && process.session_id.is_some_and(|session_id| session_id != 0)
             && process.is_service_account == Some(false);
         candidates
             .entry(executable_grouping_key(image_path))
             .and_modify(|candidate| {
+                candidate.has_control_access |= has_control_access;
                 candidate.has_suspendable_instance |= has_suspendable_instance;
             })
             .or_insert_with(|| ProcessCandidateInfo {
                 name: process.name.clone(),
                 image_path: image_path.clone(),
+                has_control_access,
                 has_suspendable_instance,
             });
     }
-    candidates.into_values().collect()
+    candidates
 }
 
 fn list_processes_with(
@@ -1029,11 +1104,6 @@ pub fn process_matches_executable_path(process: &ProcessInfo, executable_path: &
 
 pub fn process_executable_path(process: &ProcessInfo) -> Option<PathBuf> {
     verified_process_executable_path(process).map(Cow::into_owned)
-}
-
-pub fn contains_process_name<T: AsRef<str>>(list: &[T], process_name: &str) -> bool {
-    list.iter()
-        .any(|name| same_process_name(name.as_ref(), process_name))
 }
 
 pub fn process_failure_key(process_identity: &str) -> String {
@@ -1441,6 +1511,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn shared_process_exclusions_preserve_the_previous_lists() {
+        for process in [
+            "lsass.exe",
+            r"C:\Windows\System32\SearchHost.exe",
+            r"C:/WINDOWS/System32/RtkAudUService64.exe",
+            r"\\server\share\RuntimeBroker.exe",
+        ] {
+            assert!(is_builtin_process_excluded(process), "{process}");
+        }
+        assert!(!is_builtin_process_excluded("RuntimeBroker.exe.backup"));
+        assert!(!is_builtin_process_excluded("worker.exe"));
+    }
+
+    #[test]
+    fn process_guard_requires_an_absolute_listed_executable_path() {
+        assert!(is_process_guard_override_path(Path::new(
+            r"C:\Windows\System32\AUDIODG.EXE"
+        )));
+        assert!(is_process_guard_override_path(Path::new(
+            r"C:\Windows\SystemApps\SearchHost.exe"
+        )));
+        assert!(!is_process_guard_override_path(Path::new(
+            r"C:\Apps\editor.exe"
+        )));
+        assert!(!is_process_guard_override_path(Path::new(
+            r"C:\Windows\Registry"
+        )));
+        assert!(!is_process_guard_override_path(Path::new("audiodg.exe")));
+    }
 
     #[test]
     fn process_name_from_entry_ignores_system_process() {
@@ -1916,24 +2017,82 @@ mod tests {
         service_account.id = 47;
         service_account.is_service_account = Some(true);
 
-        let candidates = process_candidates_from_processes(&[
-            session_zero.clone(),
-            process,
-            critical,
-            unverifiable,
-            inaccessible,
-        ]);
+        let candidates = process_candidates_from_processes(
+            &[
+                session_zero.clone(),
+                process,
+                critical,
+                unverifiable,
+                inaccessible,
+            ],
+            |_| false,
+        );
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].name, "editor.exe");
-        assert!(candidates[0].has_suspendable_instance);
+        assert_eq!(candidates.values().next().unwrap().name, "editor.exe");
+        assert!(candidates.values().next().unwrap().has_suspendable_instance);
 
-        let candidates = process_candidates_from_processes(&[session_zero]);
+        let candidates = process_candidates_from_processes(&[session_zero], |_| false);
         assert_eq!(candidates.len(), 1);
-        assert!(!candidates[0].has_suspendable_instance);
+        assert!(!candidates.values().next().unwrap().has_suspendable_instance);
 
-        let candidates = process_candidates_from_processes(&[service_account]);
+        let candidates = process_candidates_from_processes(&[service_account], |_| false);
         assert_eq!(candidates.len(), 1);
-        assert!(!candidates[0].has_suspendable_instance);
+        assert!(!candidates.values().next().unwrap().has_suspendable_instance);
+    }
+
+    #[test]
+    fn process_guard_paths_can_be_listed_without_control_access() {
+        let protected = ProcessInfo {
+            id: 42,
+            creation_time: Some(1),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(true),
+            can_set_information: false,
+            name: "SearchHost.exe".to_owned(),
+            image_path: Some(r"C:\Windows\SystemApps\SearchHost.exe".into()),
+        };
+        let wrong_path = ProcessInfo {
+            image_path: Some(r"C:\Windows\System32\audiodg.exe".into()),
+            ..protected.clone()
+        };
+        let unidentified = ProcessInfo {
+            creation_time: None,
+            image_path: Some(r"C:\Apps\SearchHost.exe".into()),
+            ..protected.clone()
+        };
+        let processes = [protected, wrong_path, unidentified];
+        assert!(process_candidates_from_processes(&processes, |_| false).is_empty());
+
+        let candidates = process_candidates_from_processes(&processes, |name| {
+            name.eq_ignore_ascii_case("searchhost.exe")
+        });
+        assert_eq!(candidates.len(), 1);
+        let candidate = candidates.values().next().unwrap();
+        assert_eq!(
+            candidate.image_path,
+            Path::new(r"C:\Windows\SystemApps\SearchHost.exe")
+        );
+        assert!(!candidate.has_control_access);
+        assert!(!candidate.has_suspendable_instance);
+    }
+
+    #[test]
+    fn unchecked_guard_lists_the_installed_csrss_executable() {
+        let path = system_windows_directory()
+            .unwrap()
+            .join("System32")
+            .join("csrss.exe");
+        assert!(path.is_file());
+        let candidates =
+            list_process_candidates(|name| name.eq_ignore_ascii_case("csrss.exe")).unwrap();
+        assert!(candidates.iter().any(|candidate| {
+            same_executable_path(&candidate.image_path, &path)
+                && !candidate.has_control_access
+                && !candidate.has_suspendable_instance
+        }));
     }
 
     #[test]
@@ -1962,9 +2121,9 @@ mod tests {
             ..valid.clone()
         };
 
-        let candidates = process_candidates_from_processes(&[raw, valid]);
+        let candidates = process_candidates_from_processes(&[raw, valid], |_| false);
         assert_eq!(candidates.len(), 2);
-        assert!(candidates.iter().any(|candidate| {
+        assert!(candidates.values().any(|candidate| {
             candidate.image_path == Path::new(path) && !candidate.has_suspendable_instance
         }));
     }

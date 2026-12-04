@@ -20,21 +20,20 @@ use crate::{
     },
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
     foreground::{
-        contains_process_name, executable_grouping_key, is_foreground_process,
-        process_executable_path, process_list::catalog_process_executable_path,
-        same_executable_path, ProtectedProcesses, EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
+        executable_grouping_key, is_foreground_process, process_executable_path,
+        process_list::catalog_process_executable_path, same_executable_path, ProtectedProcesses,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
     win_util::last_error,
 };
 
+use crate::foreground::is_builtin_process_excluded;
+
 const MB: u64 = 1_000_000;
 const CPU_IDLE_THRESHOLD_PERCENT: f32 = 1.0;
 const AUTOMATIC_TRIM_ATTEMPT_LIMIT: usize = 4;
 const AUTOMATIC_TRIM_ATTEMPT_COOLDOWN: Duration = Duration::from_secs(60);
-
-const BUILT_IN_EXCLUSIONS: &[&str] = EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemoryTrimSnapshot {
@@ -327,7 +326,7 @@ impl MemoryTrimManager {
             if process.id == 0
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
-                || is_builtin_excluded(&process.name)
+                || is_builtin_process_excluded(&process.name)
             {
                 continue;
             }
@@ -752,10 +751,6 @@ fn system_memory_load_percent() -> Result<u8, String> {
     } else {
         Ok(status.dwMemoryLoad.min(100) as u8)
     }
-}
-
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    contains_process_name(BUILT_IN_EXCLUSIONS, process_name)
 }
 
 pub(crate) fn size_label(bytes: u64) -> String {

@@ -1347,6 +1347,143 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+#[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
+fn native_guarded_efficiency_mode_applies_and_restores_an_owned_process() {
+    use std::{fs, os::windows::process::CommandExt, process::Stdio};
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    use crate::{
+        action_log::ActionLog,
+        config::{
+            EfficiencyModeRule, EfficiencyModeSettings, ProcessGuardSettings, ProcessRuleMode,
+        },
+        features::priority_control::efficiency_mode::EfficiencyModeManager,
+        foreground::{process_list::observe_policy_process_metadata, ProcessInfo},
+        platform::windows::process::{self, ProcessAccess},
+        runtime::observations::CycleObservations,
+    };
+
+    struct DisposableImage(PathBuf);
+
+    impl Drop for DisposableImage {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+            if let Some(directory) = self.0.parent() {
+                let _ = fs::remove_dir(directory);
+            }
+        }
+    }
+
+    struct DisposableProcess(Child);
+
+    impl Drop for DisposableProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let name = "audiodg.exe";
+    let directory = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("process-guard-efficiency-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let image = DisposableImage(directory.join(name));
+    let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe");
+    fs::copy(ping, &image.0).unwrap();
+    let child = DisposableProcess(
+        Command::new(&image.0)
+            .args(["-n", "30", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut observed = ProcessInfo {
+        id: child.0.id(),
+        creation_time: None,
+        parent_id: Some(std::process::id()),
+        session_id: None,
+        user_name: None,
+        is_service_account: None,
+        is_critical: None,
+        can_set_information: false,
+        name: name.to_owned(),
+        image_path: None,
+    };
+    observe_policy_process_metadata(&mut observed, true);
+    let observed_path = observed.image_path.as_ref().unwrap();
+    assert!(crate::foreground::same_executable_path(
+        &image.0,
+        observed_path
+    ));
+    let path = image.0.to_str().unwrap();
+    let readback = process::open(observed.id, ProcessAccess::SafetyOnly).unwrap();
+    let read_state = || {
+        (
+            windows_priority_efficiency::query_priority(&readback).unwrap(),
+            windows_priority_efficiency::query_power(&readback).unwrap(),
+        )
+    };
+    let baseline = read_state();
+
+    let mut settings = EfficiencyModeSettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_efficiency_mode: true,
+        custom_rules: vec![EfficiencyModeRule {
+            enabled: true,
+            executable_path: path.to_owned(),
+            focus_efficiency_mode: ProcessRuleMode::Default,
+            visible_window_efficiency_mode: ProcessRuleMode::Default,
+            background_efficiency_mode: ProcessRuleMode::Enabled,
+        }],
+        ..Default::default()
+    };
+    let mut guard = ProcessGuardSettings::default();
+    let mut manager = EfficiencyModeManager::default();
+    let mut controller = PriorityEfficiencyController::default();
+    let mut action_log = ActionLog::default();
+    let mut update = |settings: &EfficiencyModeSettings, guard: &ProcessGuardSettings| {
+        manager.update(
+            &mut controller,
+            settings,
+            guard,
+            true,
+            false,
+            None,
+            &mut CycleObservations::with_processes(vec![observed.clone()]),
+            &mut action_log,
+        )
+    };
+
+    assert_eq!(update(&settings, &guard).throttled_processes, 0);
+    assert_eq!(read_state(), baseline);
+
+    guard.set_enabled(name, false);
+    settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
+    assert_eq!(update(&settings, &guard).throttled_processes, 0);
+    assert_eq!(read_state(), baseline);
+
+    settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Enabled;
+    let active = update(&settings, &guard);
+    assert_eq!(active.throttled_processes, 1, "{active:?}");
+    let (priority, power) = read_state();
+    assert_eq!(priority, IDLE_PRIORITY_CLASS);
+    assert!(power.execution_speed_enabled());
+
+    guard.set_enabled(name, true);
+    let restored = update(&settings, &guard);
+    assert_eq!(restored.throttled_processes, 0, "{restored:?}");
+    assert_eq!(read_state(), baseline);
+}
+
 fn verify_live_adaptive_restraint_power(
     controller: &mut PriorityEfficiencyController,
     target: &ProcessActionTarget,

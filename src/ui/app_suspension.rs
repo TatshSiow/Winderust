@@ -3,7 +3,9 @@ use super::feature_tabs::{self, FeatureTab};
 use super::widgets::{self, action_button, checkbox, pick_list, text_input};
 use crate::app_suspension::{self, AppSuspensionSnapshot};
 use crate::application::SettingsEditor;
-use crate::config::{AppSuspensionRule, AppSuspensionSettings, NetworkThresholdUnit};
+use crate::config::{
+    AppSuspensionRule, AppSuspensionSettings, NetworkThresholdUnit, ProcessGuardSettings,
+};
 use crate::ui::process_rules::{
     can_add_app_suspension_process, exact_path_input, new_app_suspension_rule, picked_path_input,
 };
@@ -123,25 +125,42 @@ impl Editor {
                 let path = rule.executable_path.trim_start();
                 let frozen = app_suspension::contains_process(&status.suspended_apps, path);
                 let blocked = app_suspension::contains_process(unavailable, path);
+                let guarded = crate::foreground::is_builtin_process_excluded(path);
                 return (frozen
-                    || can_suspend(rule, status, blocked, live_suspension_settings(settings)))
+                    || can_suspend(
+                        rule,
+                        status,
+                        blocked || guarded,
+                        live_suspension_settings(settings),
+                    ))
                 .then(|| (path.to_owned(), !frozen));
             }
             Message::Browse => {}
             edit => settings.edit_global(|settings| {
-                self.edit(&mut settings.app_suspension, unavailable, edit);
+                self.edit(
+                    &mut settings.app_suspension,
+                    &settings.advanced.process_guard,
+                    unavailable,
+                    edit,
+                );
             }),
         }
         None
     }
 
-    fn edit(&mut self, s: &mut AppSuspensionSettings, unavailable: &[String], message: Message) {
+    fn edit(
+        &mut self,
+        s: &mut AppSuspensionSettings,
+        guard: &ProcessGuardSettings,
+        unavailable: &[String],
+        message: Message,
+    ) {
         match message {
             Message::Enabled(value) => s.enabled = value,
             Message::AutoResumeWhenFocused(value) => s.auto_resume_when_focused = value,
             Message::Add => {
                 let path = exact_path_input(&self.path);
-                if Self::can_add(s, path, unavailable) {
+                if Self::can_add(s, guard, path, unavailable) {
                     s.suspendable_apps.push(new_app_suspension_rule(path));
                     self.path.clear();
                 }
@@ -245,9 +264,14 @@ impl Editor {
             }
         }
     }
-    fn can_add(s: &AppSuspensionSettings, path: &str, unavailable: &[String]) -> bool {
-        can_add_app_suspension_process(s, path)
-            && !app_suspension::contains_process(unavailable, path)
+    fn can_add(
+        s: &AppSuspensionSettings,
+        guard: &ProcessGuardSettings,
+        path: &str,
+        unavailable: &[String],
+    ) -> bool {
+        can_add_app_suspension_process(s, guard, path)
+            && (!guard.is_enabled(path) || !app_suspension::contains_process(unavailable, path))
     }
     pub(super) fn view<'a>(
         &'a self,
@@ -261,13 +285,7 @@ impl Editor {
         let s = &settings.global().app_suspension;
         let mut body = match tab {
             FeatureTab::Setup => self.setup(s),
-            FeatureTab::CustomRules => self.custom_rules(
-                s,
-                status,
-                unavailable,
-                candidates,
-                live_suspension_settings(settings),
-            ),
+            FeatureTab::CustomRules => self.custom_rules(settings, status, unavailable, candidates),
             FeatureTab::Advanced | FeatureTab::Exclusions | FeatureTab::Automation => {
                 unreachable!("App Suspension only supports Setup and Custom Rules")
             }
@@ -334,20 +352,27 @@ impl Editor {
 
     fn custom_rules<'a>(
         &'a self,
-        s: &'a AppSuspensionSettings,
+        settings: &'a SettingsEditor,
         status: &AppSuspensionSnapshot,
         unavailable: &[String],
         candidates: &'a [super::app_picker::Candidate],
-        live: Option<&AppSuspensionSettings>,
     ) -> iced::widget::Column<'a, Message> {
-        let picker = super::app_picker::view_with_path_selection(
+        let s = &settings.global().app_suspension;
+        let guard = &settings.global().advanced.process_guard;
+        let live = live_suspension_settings(settings);
+        let picker = super::app_picker::view_with_guard_path_selection(
             &self.path,
             candidates,
             true,
             (Message::Path, |path| Message::Path(picked_path_input(path))),
             Message::Browse,
-            Self::can_add(s, exact_path_input(&self.path), unavailable).then_some(Message::Add),
-            |path| Some(!app_suspension::contains_process(unavailable, path)),
+            Self::can_add(s, guard, exact_path_input(&self.path), unavailable)
+                .then_some(Message::Add),
+            |path| {
+                (!guard.excludes(path)).then(|| {
+                    !guard.is_enabled(path) || !app_suspension::contains_process(unavailable, path)
+                })
+            },
         );
         let picker_card = widgets::settings_card(
             column![
@@ -362,8 +387,9 @@ impl Editor {
             let path = r.executable_path.trim_start();
             let frozen = app_suspension::contains_process(&status.suspended_apps, path);
             let blocked = app_suspension::contains_process(unavailable, path);
+            let guarded = crate::foreground::is_builtin_process_excluded(path);
             let state = column![
-                text(indicator(status, r, blocked, live)),
+                text(indicator(status, r, blocked, guarded, live)),
                 action_button(
                     t!(if frozen {
                         "app_suspension.resume_temporarily"
@@ -373,7 +399,8 @@ impl Editor {
                     .to_string()
                 )
                 .on_press_maybe(
-                    (frozen || can_suspend(r, status, blocked, live)).then_some(Message::Toggle(i))
+                    (frozen || can_suspend(r, status, blocked || guarded, live))
+                        .then_some(Message::Toggle(i))
                 ),
             ]
             .spacing(design::space::SMALL);
@@ -510,10 +537,11 @@ fn indicator(
     s: &AppSuspensionSnapshot,
     rule: &AppSuspensionRule,
     unavailable: bool,
+    guarded: bool,
     live: Option<&AppSuspensionSettings>,
 ) -> String {
     let p = rule.executable_path.trim_start();
-    let key = if app_suspension::is_builtin_excluded(p) {
+    let key = if guarded {
         "protected"
     } else if unavailable {
         "unavailable"
@@ -566,6 +594,35 @@ mod tests {
     use crate::config::{PowerSourceProfile, Settings};
 
     #[test]
+    fn guard_disabled_path_can_be_authored_without_a_suspendable_instance() {
+        let settings = AppSuspensionSettings::default();
+        let mut guard = ProcessGuardSettings::default();
+        let guarded_path = r"C:\Windows\System32\audiodg.exe";
+        let ordinary_path = r"C:\Apps\app.exe";
+        let unavailable = [guarded_path.to_owned(), ordinary_path.to_owned()];
+
+        assert!(!Editor::can_add(
+            &settings,
+            &guard,
+            guarded_path,
+            &unavailable
+        ));
+        guard.set_enabled("audiodg.exe", false);
+        assert!(Editor::can_add(
+            &settings,
+            &guard,
+            guarded_path,
+            &unavailable
+        ));
+        assert!(!Editor::can_add(
+            &settings,
+            &guard,
+            ordinary_path,
+            &unavailable
+        ));
+    }
+
+    #[test]
     fn wake_detection_failure_is_visible_on_the_affected_rule() {
         let path = r"C:\Apps\test.exe";
         let rule = new_app_suspension_rule(path);
@@ -576,7 +633,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            indicator(&status, &rule, false, None),
+            indicator(&status, &rule, false, false, None),
             t!("app_suspension.indicator.wake_detection_unavailable")
         );
     }
@@ -596,21 +653,21 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            indicator(&status, &rule, false, Some(&live)),
+            indicator(&status, &rule, false, false, Some(&live)),
             t!("app_suspension.indicator.not_running")
         );
         assert_eq!(
-            indicator(&status, &rule, false, None),
+            indicator(&status, &rule, false, false, None),
             t!("app_suspension.indicator.unknown")
         );
         rule.enabled = false;
         assert_eq!(
-            indicator(&status, &rule, false, Some(&live)),
+            indicator(&status, &rule, false, false, Some(&live)),
             t!("app_suspension.indicator.off")
         );
         status.suspended_apps.push(path.into());
         assert_eq!(
-            indicator(&status, &rule, false, Some(&live)),
+            indicator(&status, &rule, false, false, Some(&live)),
             t!("app_suspension.indicator.suspended")
         );
     }

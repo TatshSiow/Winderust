@@ -15,14 +15,15 @@ use crate::{
     },
     foreground::{
         is_foreground_process, process_failure_key, process_list::catalog_process_executable_path,
-        process_session_id, same_process_name, ProtectedProcesses,
-        CORE_BUILT_IN_PROCESS_EXCLUSIONS,
+        process_session_id, ProtectedProcesses,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
 
 use super::PriorityProcessTier;
+
+use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadPrioritySnapshot {
@@ -151,7 +152,7 @@ impl ThreadPriorityManager {
                 || process.id == current_process_id
                 || process.is_critical != Some(false)
                 || current_session_id.is_some_and(|session| process.session_id != Some(session))
-                || is_builtin_excluded(&process.name)
+                || is_builtin_process_excluded(&process.name)
             {
                 continue;
             }
@@ -515,12 +516,6 @@ fn preservation_for_tier(
 
 fn process_was_only_preserved(outcome: ThreadPriorityApplyOutcome) -> bool {
     outcome.applied_threads == 0 && outcome.unchanged_threads == 0 && outcome.preserved_threads > 0
-}
-
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    CORE_BUILT_IN_PROCESS_EXCLUSIONS
-        .iter()
-        .any(|excluded| same_process_name(excluded, process_name))
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use std::ops::{Deref, DerefMut};
 use crate::application::SettingsEditor;
 use crate::config::{
     CpuAllocationPreset, CpuLimiterAffinityLimit, CpuLimiterRule, CpuLimiterSettings,
-    ProcessRuleMode,
+    ProcessRuleMode, Settings,
 };
 use crate::control::cpu_limiter::CpuLimiterActivation;
 use crate::cpu_topology::CpuSelection;
@@ -197,6 +197,20 @@ impl CpuLimiter {
     }
 
     pub(super) fn update_profile(&mut self, settings: &mut SettingsEditor, message: Message) {
+        if matches!(message, Message::Add) {
+            let path = exact_path_input(&self.path);
+            if self.draft.is_none()
+                && can_add_cpu_limiter_process(
+                    &settings.cpu_limiter,
+                    &settings.global().advanced.process_guard,
+                    path,
+                )
+            {
+                settings.cpu_limiter.rules.push(new_cpu_limiter_rule(path));
+                self.path.clear();
+            }
+            return;
+        }
         self.update(SelectedLimiter(settings), message);
     }
 
@@ -383,11 +397,7 @@ impl CpuLimiter {
                 self.numbers.insert((path, tier), raw);
             }
             Message::Add => {
-                let path = exact_path_input(&self.path);
-                if can_add_cpu_limiter_process(&settings, path) {
-                    settings.rules.push(new_cpu_limiter_rule(path));
-                    self.path.clear();
-                }
+                unreachable!("adding a CPU Limiter rule requires Process Guard settings")
             }
             Message::Default(tier, value) => {
                 self.numbers.remove(&(String::new(), tier));
@@ -493,7 +503,7 @@ impl CpuLimiter {
     }
     pub(super) fn view<'a>(
         &'a self,
-        settings: &'a CpuLimiterSettings,
+        settings: &'a Settings,
         candidates: &'a [super::app_picker::Candidate],
         master_enabled: bool,
         status: Option<&CpuLimiterSnapshot>,
@@ -506,10 +516,10 @@ impl CpuLimiter {
             body = body
                 .push(widgets::toggle_card(
                     "cpu_limiter.enable",
-                    settings.enabled,
+                    settings.cpu_limiter.enabled,
                     Some(Message::Enabled),
                 ))
-                .push(self.defaults_view(settings));
+                .push(self.defaults_view(&settings.cpu_limiter));
         }
         if self.has_invalid_inputs() {
             body = body.push(
@@ -538,22 +548,28 @@ impl CpuLimiter {
     }
     fn rules_view<'a>(
         &'a self,
-        settings: &'a CpuLimiterSettings,
+        settings: &'a Settings,
         candidates: &'a [super::app_picker::Candidate],
         master_enabled: bool,
         status: Option<&CpuLimiterSnapshot>,
     ) -> Column<'a, Message> {
+        let process_guard = &settings.advanced.process_guard;
+        let settings = &settings.cpu_limiter;
         let picker = column![
             widgets::help_text("cpu_limiter.rules_help"),
-            super::app_picker::view_with_path_selection(
+            super::app_picker::view_with_guard_path_selection(
                 &self.path,
                 candidates,
                 true,
                 (Message::Path, |path| Message::Path(picked_path_input(path))),
                 Message::Browse,
-                (can_add_cpu_limiter_process(settings, exact_path_input(&self.path)))
-                    .then_some(Message::Add),
-                |path| can_add_cpu_limiter_process(settings, path).then_some(true),
+                (can_add_cpu_limiter_process(
+                    settings,
+                    process_guard,
+                    exact_path_input(&self.path)
+                ))
+                .then_some(Message::Add),
+                |path| can_add_cpu_limiter_process(settings, process_guard, path).then_some(true),
             ),
         ]
         .spacing(design::space::SMALL);

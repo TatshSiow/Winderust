@@ -161,10 +161,28 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Restoration and process safety
 
-- Never target Winderust itself or protected/system processes. Cross-session targeting
-  still requires Windows access, built-in exclusions, and exact identity validation.
-  Executable-path comparisons preserve whitespace in native filenames. Treat
-  access denied as skipped unless it exposes an implementation bug.
+- Winderust itself, the recovery helper, and Windows-protected or critical processes
+  are ineligible for new control. Cross-session targeting still requires Windows access,
+  the shared built-in process exclusions, and exact identity validation.
+  Rule editors, runtime filters, and **Process Guard** use the same built-in
+  executable names. Executable-path comparisons preserve whitespace in native
+  filenames.
+- **Process Guard** in **Experimental** lists the shared built-in entries.
+  Each guard starts on, and **Reset to defaults** restores them all. Switching
+  a guard off makes its executable path eligible in the rule editors that use
+  Process Guard. The picker uses observed process images and installed Windows
+  executables. Use **Browse** for executables installed elsewhere. Entries without
+  an executable file, such as System and Registry, have no path to select.
+- Explicit Process Priority and Processor Affinity (Hard) rules can target a
+  listed executable when its guard is off. The rule path must match the live
+  process image. Process Priority applies the rule's explicit tier. Restoring
+  the guard releases existing claims through the owning controller, which can
+  still restore its captured baseline. The switches are shared across power
+  profiles and take effect in automation on **Save**. Efficiency Mode uses
+  the switch for an explicitly enabled rule in the active tier. By Running
+  App and Sleep Prevention use it for verified exact-path matches. Each
+  operation still enforces Windows access, process identity, and its own
+  safety checks.
 - App Suspension, CPU Limiter, and Memory Trim compare ordinary slash separators
   as interchangeable across saved power profiles. Verbatim Windows paths retain
   their exact saved spelling for this comparison.
@@ -1021,7 +1039,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection
   layers as Priority Control. Foreground Detection defaults on, Visible Window Detection defaults
   off, and each layer owns an Enabled/Disabled Efficiency Mode default. Automatic targeting
-  always excludes the same 24 built-in process names. Custom rules match exact executable paths.
+  always uses the shared process exclusions. Custom rules match exact executable paths.
   Home and Status distinguish missing observations from a confirmed zero.
   Inventory and pending restoration failures surface as errors, with the
   restoration failure taking precedence until retry succeeds.

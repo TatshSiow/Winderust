@@ -1584,7 +1584,7 @@ mod picker_tests {
                 );
                 let messages = preview(
                     super::super::modal::picker(
-                        editor.view(Page::LanguageAndAppearance, &settings, false, None),
+                        editor.view(Page::LanguageAndAppearance, &settings, false, None, 0.0),
                         true,
                         settings_pages::Message::CancelColorPicker,
                     ),

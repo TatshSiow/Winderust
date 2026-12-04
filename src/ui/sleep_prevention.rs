@@ -4,7 +4,7 @@ use super::{
     widgets,
 };
 use crate::application::SettingsEditor;
-use crate::config::{SleepPreventionRule, SleepPreventionSettings};
+use crate::config::{Settings, SleepPreventionRule};
 use crate::control::instance_limits::validate_path;
 use crate::foreground::process_list::normalize_path_slashes;
 use crate::sleep_prevention::{
@@ -48,12 +48,12 @@ impl Editor {
         self.path.clear();
     }
 
-    fn can_add(settings: &SleepPreventionSettings, path: &str) -> bool {
+    fn can_add(settings: &Settings, path: &str) -> bool {
         validate_path(path).is_ok()
             && can_add_exact_process_candidate(
                 path,
-                |path| settings.contains_rule_for(path),
-                crate::features::power_plan_control::by_running_app::is_builtin_excluded,
+                |path| settings.sleep_prevention.contains_rule_for(path),
+                |name| settings.advanced.process_guard.excludes(name),
             )
     }
 
@@ -69,7 +69,7 @@ impl Editor {
             }
             Message::Add => {
                 let path = exact_path_input(&self.path);
-                if Self::can_add(current, path) {
+                if Self::can_add(settings.global(), path) {
                     settings.edit_global(|settings| {
                         settings.sleep_prevention.rules.push(SleepPreventionRule {
                             executable_path: normalize_path_slashes(path).into_owned(),
@@ -113,7 +113,7 @@ impl Editor {
 
     pub(super) fn view<'a>(
         &'a self,
-        settings: &'a SleepPreventionSettings,
+        settings: &'a Settings,
         candidates: &'a [app_picker::Candidate],
         temporary: TemporarySleepPreventionTimers,
         tab: FeatureTab,
@@ -122,7 +122,7 @@ impl Editor {
             column![
                 widgets::toggle_card(
                     "sleep_prevention.enable",
-                    settings.enabled,
+                    settings.sleep_prevention.enabled,
                     Some(Message::Enabled)
                 ),
                 widgets::settings_section(
@@ -144,10 +144,11 @@ impl Editor {
 
     fn custom_rules<'a>(
         &'a self,
-        settings: &'a SleepPreventionSettings,
+        settings: &'a Settings,
         candidates: &'a [app_picker::Candidate],
     ) -> iced::widget::Column<'a, Message> {
         let rules = settings
+            .sleep_prevention
             .rules
             .iter()
             .enumerate()
@@ -178,7 +179,7 @@ impl Editor {
         let can_add = Self::can_add(settings, path);
         let mut picker = column![widgets::help_text("sleep_prevention.rules_help")]
             .spacing(design::space::SMALL);
-        picker = picker.push(app_picker::view_with_path_selection(
+        picker = picker.push(app_picker::view_with_guard_path_selection(
             &self.path,
             candidates,
             true,

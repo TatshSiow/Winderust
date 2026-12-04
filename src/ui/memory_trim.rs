@@ -2,7 +2,7 @@ use super::design;
 use super::feature_tabs::{self, FeatureTab};
 use super::widgets::{checkbox, heading, numeric_setting, slider_setting, slider_stepper, stepper};
 use crate::application::SettingsEditor;
-use crate::config::MemoryTrimSettings;
+use crate::config::{MemoryTrimSettings, ProcessGuardSettings, Settings};
 use crate::memory_trim::{size_label, MemoryTrimReadback, MemoryTrimSnapshot, MemoryTrimStatus};
 use crate::ui::process_rules::{
     can_add_memory_trim_exclusion, exact_path_input, new_process_exclusion_rule, picked_path_input,
@@ -179,16 +179,27 @@ impl Editor {
     }
 
     pub(super) fn update(&mut self, settings: &mut SettingsEditor, message: Message) {
-        settings.edit_global(|settings| self.update_settings(&mut settings.memory_trim, message));
+        settings.edit_global(|settings| {
+            self.update_settings(
+                &mut settings.memory_trim,
+                &settings.advanced.process_guard,
+                message,
+            );
+        });
     }
 
-    fn update_settings(&mut self, settings: &mut MemoryTrimSettings, message: Message) {
+    fn update_settings(
+        &mut self,
+        settings: &mut MemoryTrimSettings,
+        process_guard: &ProcessGuardSettings,
+        message: Message,
+    ) {
         match message {
             Message::Enabled(v) => settings.enabled = v,
             Message::Path(v) => self.path = v,
             Message::Add => {
                 let path = exact_path_input(&self.path);
-                if can_add_memory_trim_exclusion(settings, path) {
+                if can_add_memory_trim_exclusion(settings, process_guard, path) {
                     settings.exclusions.push(new_process_exclusion_rule(path));
                     self.path.clear();
                 }
@@ -220,7 +231,7 @@ impl Editor {
     }
     pub(super) fn view<'a>(
         &'a self,
-        settings: &'a MemoryTrimSettings,
+        settings: &'a Settings,
         candidates: &'a [super::app_picker::Candidate],
         trim_available: bool,
         trim_pending: bool,
@@ -228,7 +239,7 @@ impl Editor {
         scroll_clearance: f32,
     ) -> Element<'a, Message> {
         let body = if tab == FeatureTab::Setup {
-            self.setup(settings, trim_available, trim_pending)
+            self.setup(&settings.memory_trim, trim_available, trim_pending)
         } else {
             self.exclusions(settings, candidates)
         };
@@ -317,18 +328,20 @@ impl Editor {
 
     fn exclusions<'a>(
         &'a self,
-        settings: &'a MemoryTrimSettings,
+        settings: &'a Settings,
         candidates: &'a [super::app_picker::Candidate],
     ) -> iced::widget::Column<'a, Message> {
-        let picker = super::app_picker::view_with_path_selection(
+        let process_guard = &settings.advanced.process_guard;
+        let settings = &settings.memory_trim;
+        let picker = super::app_picker::view_with_guard_path_selection(
             &self.path,
             candidates,
             true,
             (Message::Path, |path| Message::Path(picked_path_input(path))),
             Message::Browse,
-            can_add_memory_trim_exclusion(settings, exact_path_input(&self.path))
+            can_add_memory_trim_exclusion(settings, process_guard, exact_path_input(&self.path))
                 .then_some(Message::Add),
-            |path| can_add_memory_trim_exclusion(settings, path).then_some(true),
+            |path| can_add_memory_trim_exclusion(settings, process_guard, path).then_some(true),
         );
         let cards = settings
             .exclusions

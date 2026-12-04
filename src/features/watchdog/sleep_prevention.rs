@@ -6,13 +6,14 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{Settings, SleepPreventionSettings},
+    config::{ProcessGuardSettings, Settings, SleepPreventionSettings},
     control::sleep_prevention::{
         SleepPreventionController, SleepPreventionMode, SleepPreventionRequests,
     },
     foreground::{
-        contains_process_name, process_list::executable_basename_may_match, process_session_id,
-        same_executable_path, ProcessInfo, EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
+        is_builtin_process_excluded, is_process_guard_override_path,
+        process_list::executable_basename_may_match, process_session_id, same_executable_path,
+        ProcessInfo,
     },
     runtime::observations::CycleObservations,
 };
@@ -83,7 +84,7 @@ pub struct SleepPreventionManager {
     suppressed: BTreeMap<AppIdentity, String>,
     suppress_next_observation: bool,
     rearmed_paths: Vec<String>,
-    configuration: Option<(bool, SleepPreventionSettings)>,
+    configuration: Option<(bool, SleepPreventionSettings, ProcessGuardSettings)>,
     snapshot: SleepPreventionSnapshot,
     temporary: TemporarySleepPreventionTimers,
     rule_requests: SleepPreventionRequests,
@@ -150,13 +151,13 @@ impl SleepPreventionManager {
             suspended_instances,
         } = environment;
         let settings = &configured_settings.sleep_prevention;
+        let process_guard = &configured_settings.advanced.process_guard;
         let enabled = configured_settings.general.enabled && settings.enabled;
         self.note_configuration(configured_settings);
         if !enabled
-            || !settings
-                .rules
-                .iter()
-                .any(|rule| rule.enabled && matchable_target(&rule.executable_path).is_some())
+            || !settings.rules.iter().any(|rule| {
+                rule.enabled && matchable_target(&rule.executable_path, process_guard).is_some()
+            })
         {
             self.matches = Matches::default();
             return self.apply(
@@ -183,14 +184,15 @@ impl SleepPreventionManager {
         let allow_cross_session_process_control = configured_settings
             .general
             .allow_cross_session_process_control;
-        let error = match observations
-            .processes_for_path_matching(|process| self.needs_path_observation(process, settings))
-        {
+        let error = match observations.processes_for_path_matching(|process| {
+            self.needs_path_observation(process, settings, process_guard)
+        }) {
             Ok(processes) => {
                 let own_pid = std::process::id();
                 let current_session = processes.first().and_then(|_| process_session_id(own_pid));
                 self.observe(
                     settings,
+                    process_guard,
                     &processes,
                     own_pid,
                     current_session,
@@ -199,7 +201,11 @@ impl SleepPreventionManager {
                 None
             }
             Err(error) => {
-                self.retain_enabled_claims(settings, allow_cross_session_process_control);
+                self.retain_enabled_claims(
+                    settings,
+                    process_guard,
+                    allow_cross_session_process_control,
+                );
                 self.matches.known = false;
                 Some(error)
             }
@@ -220,14 +226,17 @@ impl SleepPreventionManager {
     pub(crate) fn note_configuration(&mut self, settings: &Settings) {
         let enabled = settings.general.enabled;
         let rules = &settings.sleep_prevention;
+        let process_guard = &settings.advanced.process_guard;
         if self
             .configuration
             .as_ref()
-            .is_some_and(|(old_enabled, old_rules)| *old_enabled == enabled && old_rules == rules)
+            .is_some_and(|(old_enabled, old_rules, old_guard)| {
+                *old_enabled == enabled && old_rules == rules && old_guard == process_guard
+            })
         {
             return;
         }
-        let current = (enabled, rules.clone());
+        let current = (enabled, rules.clone(), process_guard.clone());
         if let Some(previous) = self.configuration.take() {
             self.rearm_withdrawn(&previous, &current);
             self.rearm_withdrawn(&current, &previous);
@@ -237,19 +246,24 @@ impl SleepPreventionManager {
 
     fn rearm_withdrawn(
         &mut self,
-        previous: &(bool, SleepPreventionSettings),
-        current: &(bool, SleepPreventionSettings),
+        previous: &(bool, SleepPreventionSettings, ProcessGuardSettings),
+        current: &(bool, SleepPreventionSettings, ProcessGuardSettings),
     ) {
         if !previous.0 || !previous.1.enabled {
             return;
         }
         for rule in previous.1.rules.iter().filter(|rule| rule.enabled) {
-            let path = Path::new(rule.executable_path.trim_start());
+            let Some((path, _)) = matchable_target(&rule.executable_path, &previous.2) else {
+                continue;
+            };
+            let path = Path::new(path);
             if current.0
                 && current.1.enabled
                 && current.1.rules.iter().any(|rule| {
                     rule.enabled
-                        && same_executable_path(Path::new(rule.executable_path.trim_start()), path)
+                        && matchable_target(&rule.executable_path, &current.2).is_some_and(
+                            |(executable, _)| same_executable_path(Path::new(executable), path),
+                        )
                 })
             {
                 continue;
@@ -278,6 +292,7 @@ impl SleepPreventionManager {
         self.configuration = Some((
             configured_settings.general.enabled,
             configured_settings.sleep_prevention.clone(),
+            configured_settings.advanced.process_guard.clone(),
         ));
         self.suppress_current();
         let mut snapshot = self.snapshot.clone();
@@ -325,6 +340,7 @@ impl SleepPreventionManager {
         &self,
         process: &ProcessInfo,
         settings: &SleepPreventionSettings,
+        process_guard: &ProcessGuardSettings,
     ) -> bool {
         // Unknown creation time can still belong to an accepted or suppressed app.
         let first = (process.id, process.creation_time.unwrap_or(0));
@@ -335,13 +351,14 @@ impl SleepPreventionManager {
                 .rules
                 .iter()
                 .filter(|rule| rule.enabled)
-                .filter_map(|rule| matchable_target(&rule.executable_path))
+                .filter_map(|rule| matchable_target(&rule.executable_path, process_guard))
                 .any(|(_, name)| executable_basename_may_match(&process.name, name))
     }
 
     fn observe(
         &mut self,
         settings: &SleepPreventionSettings,
+        process_guard: &ProcessGuardSettings,
         processes: &[ProcessInfo],
         own_pid: u32,
         current_session: Option<u32>,
@@ -350,6 +367,7 @@ impl SleepPreventionManager {
         let previous = std::mem::take(&mut self.matches.apps);
         self.matches = match_rules(
             settings,
+            process_guard,
             processes,
             own_pid,
             current_session,
@@ -378,7 +396,7 @@ impl SleepPreventionManager {
                     self.matches.apps.entry(identity).or_insert(app);
                 }
             }
-            self.retain_enabled_claims(settings, allow_cross_session);
+            self.retain_enabled_claims(settings, process_guard, allow_cross_session);
         }
         self.suppressed.retain(|(pid, creation), _| {
             processes.iter().any(|process| {
@@ -410,6 +428,7 @@ impl SleepPreventionManager {
     fn retain_enabled_claims(
         &mut self,
         settings: &SleepPreventionSettings,
+        process_guard: &ProcessGuardSettings,
         allow_cross_session: bool,
     ) {
         self.matches.apps.retain(|_, app| {
@@ -418,9 +437,8 @@ impl SleepPreventionManager {
             }
             let mut rules = settings.rules.iter().filter(|rule| {
                 rule.enabled
-                    && same_executable_path(
-                        Path::new(rule.executable_path.trim_start()),
-                        Path::new(&app.path),
+                    && matchable_target(&rule.executable_path, process_guard).is_some_and(
+                        |(path, _)| same_executable_path(Path::new(path), Path::new(&app.path)),
                     )
             });
             let Some(first) = rules.next() else {
@@ -434,12 +452,13 @@ impl SleepPreventionManager {
             .iter()
             .filter(|rule| {
                 rule.enabled
-                    && self.matches.apps.values().any(|app| {
-                        same_executable_path(
-                            Path::new(rule.executable_path.trim_start()),
-                            Path::new(&app.path),
-                        )
-                    })
+                    && matchable_target(&rule.executable_path, process_guard).is_some_and(
+                        |(path, _)| {
+                            self.matches.apps.values().any(|app| {
+                                same_executable_path(Path::new(path), Path::new(&app.path))
+                            })
+                        },
+                    )
             })
             .count();
     }
@@ -579,17 +598,27 @@ fn retain_accepted_requests(
     }
 }
 
-fn matchable_target(executable: &str) -> Option<(&str, &str)> {
+fn matchable_target<'a>(
+    executable: &'a str,
+    process_guard: &ProcessGuardSettings,
+) -> Option<(&'a str, &'a str)> {
     let executable = executable.trim_start();
     let path = Path::new(executable);
     if !path.is_absolute() {
         return None;
     }
-    Some((executable, path.file_name()?.to_str()?))
+    let name = path.file_name()?.to_str()?;
+    if is_builtin_process_excluded(name)
+        && (process_guard.is_enabled(name) || !is_process_guard_override_path(path))
+    {
+        return None;
+    }
+    Some((executable, name))
 }
 
 fn match_rules(
     settings: &SleepPreventionSettings,
+    process_guard: &ProcessGuardSettings,
     processes: &[ProcessInfo],
     own_pid: u32,
     current_session: Option<u32>,
@@ -603,7 +632,8 @@ fn match_rules(
         return matches;
     }
     for rule in settings.rules.iter().filter(|rule| rule.enabled) {
-        let Some((executable, name)) = matchable_target(&rule.executable_path) else {
+        let Some((executable, name)) = matchable_target(&rule.executable_path, process_guard)
+        else {
             continue;
         };
         let path = Path::new(executable);
@@ -613,7 +643,8 @@ fn match_rules(
                 || process.id == own_pid
                 || !executable_basename_may_match(&process.name, name)
                 || crate::backend::is_helper_process(process.id)
-                || contains_process_name(EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS, &process.name)
+                || (is_builtin_process_excluded(&process.name)
+                    && process_guard.is_enabled(&process.name))
                 || process.is_critical == Some(true)
                 || process.is_service_account == Some(true)
                 || process.session_id == Some(0)

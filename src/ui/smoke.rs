@@ -67,7 +67,9 @@ const COLOR_PICKER_WIDE: usize = NAVIGATION_PROCESSOR_POWER_COMPACT + 1;
 const COLOR_PICKER_COMPACT: usize = COLOR_PICKER_WIDE + 1;
 const TUNING_PRESET_WIDE: usize = COLOR_PICKER_COMPACT + 1;
 const TUNING_PRESET_COMPACT: usize = TUNING_PRESET_WIDE + 1;
-const EXTRA_STATES: usize = TUNING_PRESET_COMPACT + 1;
+const PROCESS_GUARD_WIDE: usize = TUNING_PRESET_COMPACT + 1;
+const PROCESS_GUARD_COMPACT: usize = PROCESS_GUARD_WIDE + 1;
+const EXTRA_STATES: usize = PROCESS_GUARD_COMPACT + 1;
 pub(super) struct Run {
     pages: Vec<Page>,
     remaining: VecDeque<usize>,
@@ -262,6 +264,10 @@ impl Run {
             std::iter::once(0)
                 .chain((COLOR_PICKER_WIDE..=TUNING_PRESET_COMPACT).map(|extra| extra_start + extra))
                 .collect()
+        } else if std::env::args().any(|arg| arg == "--process-guard-only") {
+            [PROCESS_GUARD_WIDE, PROCESS_GUARD_COMPACT]
+                .map(|extra| extra_start + extra)
+                .into()
         } else if std::env::args().any(|arg| arg == "--watchdog-only") {
             [11, 21, 51, 52, 53]
                 .into_iter()
@@ -366,6 +372,7 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
                         | CPU_LIMITER_PROCESSORS_COMPACT
                         | COLOR_PICKER_COMPACT
                         | TUNING_PRESET_COMPACT
+                        | PROCESS_GUARD_COMPACT
                 )
         });
         let page = match extra {
@@ -424,6 +431,7 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
             Some(22 | 40 | CONTRAST_DARK_APPEARANCE | COLOR_PICKER_WIDE | COLOR_PICKER_COMPACT) => {
                 Page::LanguageAndAppearance
             }
+            Some(PROCESS_GUARD_WIDE | PROCESS_GUARD_COMPACT) => Page::ExperimentalFeatures,
             Some(23) => Page::About,
             Some(25 | 87..=88) => Page::ProcessPriority,
             Some(NAVIGATION_CPU_COMPACT | NAVIGATION_CPU_COMPACT_ZH_TW) => Page::AdaptiveEngine,
@@ -1869,7 +1877,8 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
                 | 9
                 | ADAPTIVE_NAME_PATTERN,
             ) => iced::Size::new(900.0, 620.0),
-            Some(RESOURCE_PREVIEW_COMPACT) => iced::Size::new(900.0, 620.0),
+            Some(RESOURCE_PREVIEW_COMPACT | PROCESS_GUARD_COMPACT) => iced::Size::new(900.0, 620.0),
+            Some(PROCESS_GUARD_WIDE) => iced::Size::new(1120.0, 760.0),
             Some(
                 RESOURCE_PREVIEW_WIDE | SHOW_SHORTCUT_INVALID | DOCK_FOCUS_WIDE | KEEP_AWAKE_READY,
             ) => iced::Size::new(1120.0, 760.0),
@@ -1975,6 +1984,28 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
     }
     if run.ticks == 3 {
         match extra {
+            Some(PROCESS_GUARD_WIDE | PROCESS_GUARD_COMPACT) => {
+                use settings_pages::Message as Preference;
+
+                assert_eq!(app.page, Page::ExperimentalFeatures);
+                let open = app.update(Message::Preferences(Preference::ToggleProcessGuard));
+                if extra == Some(PROCESS_GUARD_WIDE) {
+                    return Some(open);
+                }
+
+                let names = ["audiodg.exe", "wudfhost.exe"];
+                let changes = names.map(|name| {
+                    app.update(Message::Preferences(Preference::SetProcessGuardEnabled(
+                        name, false,
+                    )))
+                });
+                let draft = &app.settings.global().advanced.process_guard;
+                let saved = &app.settings.persisted().advanced.process_guard;
+                assert!(names.iter().all(|name| !draft.is_enabled(name)));
+                assert!(names.iter().all(|name| saved.is_enabled(name)));
+                assert!(draft.is_enabled("explorer.exe"));
+                return Some(Task::batch(std::iter::once(open).chain(changes)));
+            }
             Some(COLOR_PICKER_WIDE | COLOR_PICKER_COMPACT) => {
                 return Some(app.update(Message::Preferences(
                     settings_pages::Message::AccentSource(crate::config::AccentColorSource::Custom),
@@ -2119,6 +2150,12 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
         return Some(iced::widget::operation::snap_to(
             adaptive_engine::CONTENT_ID,
             iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+        ));
+    }
+    if extra == Some(PROCESS_GUARD_COMPACT) && run.ticks == 11 {
+        return Some(iced::widget::operation::snap_to(
+            "settings-content",
+            iced::widget::scrollable::RelativeOffset::END,
         ));
     }
     if extra == Some(DASHBOARD_PREVIEW) && run.ticks == 11 {
@@ -2676,6 +2713,7 @@ pub(super) fn captured(app: &mut WinderustApp, shot: iced::window::Screenshot) -
         image::ColorType::Rgba8,
     )
     .expect("save rendered smoke evidence");
+    let extra = run.index.checked_sub(run.pages.len() * 2);
     run.index = run
         .remaining
         .pop_front()
@@ -2683,6 +2721,17 @@ pub(super) fn captured(app: &mut WinderustApp, shot: iced::window::Screenshot) -
     run.ticks = 0;
     if let Some(settings) = run.navigation_settings.take() {
         app.settings = settings;
+    }
+    if matches!(extra, Some(PROCESS_GUARD_WIDE | PROCESS_GUARD_COMPACT)) {
+        use settings_pages::Message as Preference;
+
+        let reset = app.update(Message::Preferences(Preference::ResetProcessGuard));
+        assert_eq!(
+            app.settings.global().advanced.process_guard,
+            Default::default()
+        );
+        let close = app.update(Message::Preferences(Preference::ToggleProcessGuard));
+        return Task::batch([reset, close]);
     }
     if app.navigation_search_open {
         return app.update(Message::CloseNavigationSearch);

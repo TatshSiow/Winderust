@@ -818,9 +818,9 @@ fn successful_trim_clears_failures_after_deferred_sibling_is_attempted() {
 
 #[test]
 fn builtin_exclusions_cover_sensitive_windows_processes() {
-    assert!(is_builtin_excluded("csrss.exe"));
-    assert!(is_builtin_excluded("winlogon.exe"));
-    assert!(!is_builtin_excluded("worker.exe"));
+    assert!(is_builtin_process_excluded("csrss.exe"));
+    assert!(is_builtin_process_excluded("winlogon.exe"));
+    assert!(!is_builtin_process_excluded("worker.exe"));
 }
 
 #[test]

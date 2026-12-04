@@ -4,20 +4,18 @@ use std::{
 };
 
 use crate::{
-    config::{ByRunningAppRule, ByRunningAppSettings, ExecutableSelector},
+    config::{ByRunningAppRule, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings},
     foreground::{
-        contains_process_name,
         process_list::{
             executable_basename_may_match, observed_process_executable_path,
             path_has_executable_name, same_executable_name,
         },
         process_session_id, same_executable_path, same_process_name, ProcessInfo,
-        EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
     },
     runtime::observations::CycleObservations,
 };
 
-const BUILT_IN_EXCLUSIONS: &[&str] = EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS;
+use crate::foreground::{is_builtin_process_excluded, is_process_guard_override_path};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ByRunningAppSnapshot {
@@ -78,6 +76,7 @@ impl ByRunningAppManager {
     pub fn update(
         &mut self,
         settings: &ByRunningAppSettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         observations: &mut CycleObservations,
     ) -> Option<ByRunningAppSnapshot> {
@@ -101,6 +100,7 @@ impl ByRunningAppManager {
         };
         let (matched, known) = matching_rule_process(
             settings,
+            process_guard,
             &processes,
             current_process_id,
             current_session_id,
@@ -185,12 +185,9 @@ impl ByRunningAppManager {
     }
 }
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    contains_process_name(BUILT_IN_EXCLUSIONS, process_name)
-}
-
 pub(crate) fn preview_matches(
     settings: &ByRunningAppSettings,
+    process_guard: &ProcessGuardSettings,
 ) -> Result<ByRunningAppPreview, String> {
     let current_process_id = std::process::id();
     let current_session_id = process_session_id(current_process_id)
@@ -198,6 +195,7 @@ pub(crate) fn preview_matches(
     let processes = CycleObservations::default().processes()?;
     Ok(preview_rule_processes(
         settings,
+        process_guard,
         &processes,
         current_process_id,
         current_session_id,
@@ -208,6 +206,7 @@ pub(crate) fn preview_matches(
 
 fn preview_rule_processes(
     settings: &ByRunningAppSettings,
+    process_guard: &ProcessGuardSettings,
     processes: &[ProcessInfo],
     current_process_id: u32,
     current_session_id: u32,
@@ -215,6 +214,7 @@ fn preview_rule_processes(
     executable_path: impl FnMut(&ProcessInfo) -> Option<PathBuf>,
 ) -> ByRunningAppPreview {
     let mut matcher = ProcessMatcher::new(
+        process_guard,
         current_process_id,
         current_session_id,
         session_id,
@@ -257,6 +257,7 @@ fn preview_rule_processes(
 
 fn matching_rule_process<'a>(
     settings: &'a ByRunningAppSettings,
+    process_guard: &ProcessGuardSettings,
     processes: &'a [ProcessInfo],
     current_process_id: u32,
     current_session_id: u32,
@@ -264,6 +265,7 @@ fn matching_rule_process<'a>(
     executable_path: impl FnMut(&ProcessInfo) -> Option<PathBuf>,
 ) -> (Option<ActiveByRunningApp<&'a str>>, bool) {
     let mut matcher = ProcessMatcher::new(
+        process_guard,
         current_process_id,
         current_session_id,
         session_id,
@@ -342,7 +344,8 @@ fn exclusion_selectors(
     })
 }
 
-struct ProcessMatcher<SessionId, ExecutablePath> {
+struct ProcessMatcher<'a, SessionId, ExecutablePath> {
+    process_guard: &'a ProcessGuardSettings,
     current_process_id: u32,
     current_session_id: u32,
     session_id: SessionId,
@@ -358,18 +361,20 @@ enum CandidateObservation {
     },
 }
 
-impl<SessionId, ExecutablePath> ProcessMatcher<SessionId, ExecutablePath>
+impl<'a, SessionId, ExecutablePath> ProcessMatcher<'a, SessionId, ExecutablePath>
 where
     SessionId: FnMut(u32) -> Option<u32>,
     ExecutablePath: FnMut(&ProcessInfo) -> Option<PathBuf>,
 {
     fn new(
+        process_guard: &'a ProcessGuardSettings,
         current_process_id: u32,
         current_session_id: u32,
         session_id: SessionId,
         executable_path: ExecutablePath,
     ) -> Self {
         Self {
+            process_guard,
             current_process_id,
             current_session_id,
             session_id,
@@ -395,7 +400,11 @@ where
         } else {
             same_executable_name(&process.name, file_name)
         };
-        if !name_matches || is_builtin_excluded(&process.name) {
+        if !name_matches
+            || (is_builtin_process_excluded(&process.name)
+                && (self.process_guard.is_enabled(&process.name)
+                    || !configured_path.is_some_and(is_process_guard_override_path)))
+        {
             return None;
         }
         let observation = self
@@ -477,6 +486,7 @@ mod tests {
     ) -> (Option<ActiveByRunningApp<&'a str>>, bool) {
         matching_rule_process(
             settings,
+            &ProcessGuardSettings::default(),
             processes,
             u32::MAX,
             1,
@@ -687,6 +697,7 @@ mod tests {
             };
             let (selected, observation_known) = matching_rule_process(
                 &settings,
+                &ProcessGuardSettings::default(),
                 std::slice::from_ref(&process),
                 99,
                 1,
@@ -747,9 +758,15 @@ mod tests {
             6 => None,
             _ => Some(1),
         };
-        let preview = preview_rule_processes(&settings, &processes, 1, 1, session_id, |process| {
-            process.image_path.clone()
-        });
+        let preview = preview_rule_processes(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &processes,
+            1,
+            1,
+            session_id,
+            |process| process.image_path.clone(),
+        );
         assert_eq!(preview.rules.len(), settings.rules.len());
         assert_eq!(preview.winner, Some(3));
         assert!(preview.rules[2].is_empty());
@@ -774,11 +791,18 @@ mod tests {
         assert_eq!(preview.rules[4][0].kind, Match);
 
         let mut queried_paths = Vec::new();
-        let (selected, observation_known) =
-            matching_rule_process(&settings, &processes, 1, 1, session_id, |process| {
+        let (selected, observation_known) = matching_rule_process(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &processes,
+            1,
+            1,
+            session_id,
+            |process| {
                 queried_paths.push(process.id);
                 process.image_path.clone()
-            });
+            },
+        );
         let selected = selected.unwrap();
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.process_id, 8);
@@ -848,14 +872,22 @@ mod tests {
         };
         let preview = preview_rule_processes(
             &settings,
+            &ProcessGuardSettings::default(),
             &processes,
             1,
             1,
             &mut session_id,
             &mut executable_path,
         );
-        let (selected, known) =
-            matching_rule_process(&settings, &processes, 1, 1, session_id, executable_path);
+        let (selected, known) = matching_rule_process(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &processes,
+            1,
+            1,
+            session_id,
+            executable_path,
+        );
         let selected = selected.unwrap();
 
         let expected_sessions = [2, 3, 4, 5, 6, 7, 9, 8];
@@ -895,7 +927,9 @@ mod tests {
 
         let game_path = r"C:\Games\game.exe";
         let mut process = observed_process(42, "game.exe", Some(game_path), Some(false));
+        let process_guard = ProcessGuardSettings::default();
         let mut matcher = ProcessMatcher::new(
+            &process_guard,
             1,
             1,
             |_| Some(1),
@@ -943,6 +977,7 @@ mod tests {
         ];
         let preview = preview_rule_processes(
             &settings,
+            &ProcessGuardSettings::default(),
             &processes,
             1,
             1,
@@ -980,7 +1015,15 @@ mod tests {
                 enabled,
                 ..ByRunningAppSettings::default()
             };
-            assert_eq!(manager.update(&settings, true, &mut observations), expected);
+            assert_eq!(
+                manager.update(
+                    &settings,
+                    &ProcessGuardSettings::default(),
+                    true,
+                    &mut observations
+                ),
+                expected
+            );
             assert!(manager.observation_known());
         }
     }
@@ -1005,9 +1048,39 @@ mod tests {
     }
 
     #[test]
+    fn guard_disabled_allows_only_matching_exact_paths() {
+        let path = Path::new(r"C:\Windows\System32\audiodg.exe");
+        let mut process = observed_process(42, "audiodg.exe", path.to_str(), Some(false));
+        let mut process_guard = ProcessGuardSettings::default();
+        process_guard.set_enabled("audiodg.exe", false);
+        let mut matcher = ProcessMatcher::new(
+            &process_guard,
+            1,
+            1,
+            |_| Some(1),
+            |process: &ProcessInfo| process.image_path.clone(),
+        );
+        assert_eq!(matcher.classify(&process, None, "audiodg.exe"), None);
+        assert_eq!(
+            matcher.classify(
+                &process,
+                Some(Path::new(r"C:\Other\audiodg.exe")),
+                "audiodg.exe"
+            ),
+            Some((ByRunningAppPreviewMatch::SameNameDifferentPath, Some(path))),
+        );
+        assert_eq!(
+            matcher.classify(&process, Some(path), "audiodg.exe"),
+            Some((ByRunningAppPreviewMatch::Match, Some(path))),
+        );
+        process.is_critical = Some(true);
+        assert_eq!(matcher.classify(&process, Some(path), "audiodg.exe"), None);
+    }
+
+    #[test]
     fn builtin_exclusions_cover_sensitive_windows_processes() {
-        assert!(is_builtin_excluded("csrss.exe"));
-        assert!(is_builtin_excluded("winlogon.exe"));
-        assert!(!is_builtin_excluded("game.exe"));
+        assert!(is_builtin_process_excluded("csrss.exe"));
+        assert!(is_builtin_process_excluded("winlogon.exe"));
+        assert!(!is_builtin_process_excluded("game.exe"));
     }
 }

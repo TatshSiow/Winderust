@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
+    open_process_for_cpu_rule, transition_failure_error, ControlOwner, ProcessControlError,
     ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 use windows_cpu_allocation::CpuSetRecord;
@@ -281,7 +281,11 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        open_process_for_set_information(target, allow_cross_session_process_control)
+        open_process_for_cpu_rule(
+            target,
+            allow_cross_session_process_control,
+            super::process::ProcessGuardOperation::ProcessorAffinityHard,
+        )
     }
 
     fn query_affinity(

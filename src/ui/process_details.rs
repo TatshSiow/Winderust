@@ -10,7 +10,6 @@ use super::super::widgets::{self, action_button, pick_list, setting_row, setting
 use super::PlanCatalog;
 use crate::application::SettingsEditor;
 use crate::config::*;
-use crate::features::power_plan_control::by_running_app;
 use crate::foreground::process_list::normalize_path_slashes;
 use crate::ui::process_rules::{
     can_add_exact_process_candidate, new_by_focus_rule, new_by_running_app_rule,
@@ -161,7 +160,7 @@ pub(super) fn update(
             }
         }
         Message::Power(focus, guid) => {
-            if !focus && guid.is_some() && !can_set_running_app_plan(image_path) {
+            if !focus && guid.is_some() && !can_set_running_app_plan(s, image_path) {
                 return None;
             }
             macro_rules! update_path_plan {
@@ -207,7 +206,7 @@ pub(super) fn update(
             } else if enabled
                 && !has_rule
                 && !cpu_allocation::settings(s, other).contains_rule_for(image_path)
-                && !crate::cpu_allocation::is_builtin_excluded(image_path)
+                && !s.advanced.process_guard.excludes(image_path)
             {
                 let selection =
                     match cpu_allocation::SelectionCatalog::capture(kind).all_selection() {
@@ -263,7 +262,7 @@ pub(super) fn update(
                     .rules
                     .retain(|r| !same_rule_executable_path(&r.executable_path, image_path));
                 *limiter = Default::default();
-            } else if enabled && !has_rule && !crate::cpu_limiter::is_builtin_excluded(image_path) {
+            } else if enabled && !has_rule && !s.advanced.process_guard.excludes(image_path) {
                 s.cpu_limiter.rules.push(new_cpu_limiter_rule(image_path));
             }
         }
@@ -299,8 +298,12 @@ fn update_limiter_rule(
     }
 }
 
-fn can_set_running_app_plan(path: &str) -> bool {
-    can_add_exact_process_candidate(path, |_| false, by_running_app::is_builtin_excluded)
+fn can_set_running_app_plan(settings: &Settings, path: &str) -> bool {
+    can_add_exact_process_candidate(
+        path,
+        |_| false,
+        |name| settings.advanced.process_guard.excludes(name),
+    )
 }
 
 fn limiter_tier(tier: Tier) -> cpu_limiter::Tier {
@@ -376,7 +379,7 @@ pub(super) fn view<'a>(
     if let PlanCatalog::Loaded(plans) = plans {
         let mut power = Vec::new();
         for focus in [true, false] {
-            let can_set = focus || can_set_running_app_plan(path);
+            let can_set = focus || can_set_running_app_plan(s, path);
             let selected = if focus {
                 s.by_focus
                     .rules
@@ -529,7 +532,7 @@ pub(super) fn view<'a>(
         body = body.push(text(t!("cpu_sets_soft.warning").to_string()));
     }
     body = body.push(text(t!("processor_affinity_hard.warning").to_string()));
-    let excluded = crate::cpu_allocation::is_builtin_excluded(path);
+    let excluded = s.advanced.process_guard.excludes(path);
     for soft in [true, false] {
         let (settings, other) = if soft {
             (&s.cpu_sets_soft, &s.processor_affinity_hard)

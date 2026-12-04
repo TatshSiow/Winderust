@@ -16,15 +16,16 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     foreground::{
-        contains_process_name, is_foreground_process, process_count_label, process_executable_path,
-        process_failure_key, process_list::catalog_process_executable_path, process_session_id,
-        ProtectedProcesses, CORE_BUILT_IN_PROCESS_EXCLUSIONS,
+        is_foreground_process, process_count_label, process_executable_path, process_failure_key,
+        process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
 
 use super::PriorityProcessTier;
+
+use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IoPrioritySnapshot {
@@ -147,7 +148,7 @@ impl IoPriorityManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_excluded(&process.name)
+                || is_builtin_process_excluded(&process.name)
             {
                 continue;
             }
@@ -540,10 +541,6 @@ impl IoPriorityFailures {
             );
         }
     }
-}
-
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    contains_process_name(CORE_BUILT_IN_PROCESS_EXCLUSIONS, process_name)
 }
 
 #[cfg(test)]

@@ -8,7 +8,9 @@ use iced::{Element, Fill, Task};
 use rust_i18n::t;
 
 use crate::{
-    config::{ByFocusSettings, ByRunningAppRule, ByRunningAppSettings, Settings},
+    config::{
+        ByFocusSettings, ByRunningAppRule, ByRunningAppSettings, ProcessGuardSettings, Settings,
+    },
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
         ByRunningAppPreviewRow,
@@ -40,6 +42,7 @@ pub(super) struct Preview {
 enum OpenPreview {
     RunningApp {
         settings: Arc<ByRunningAppSettings>,
+        guard: ProcessGuardSettings,
         request: Option<Arc<()>>,
         result: Option<Result<Arc<ByRunningAppPreview>, String>>,
     },
@@ -85,6 +88,7 @@ impl Preview {
                 }
                 self.open = Some(OpenPreview::RunningApp {
                     settings: Arc::new(settings.by_running_app.clone()),
+                    guard: settings.advanced.process_guard.clone(),
                     request: None,
                     result: None,
                 });
@@ -135,7 +139,10 @@ impl Preview {
 
     fn poll_running_app(&mut self) -> Task<PreviewMessage> {
         let Some(OpenPreview::RunningApp {
-            settings, request, ..
+            settings,
+            guard,
+            request,
+            ..
         }) = &mut self.open
         else {
             return Task::none();
@@ -146,7 +153,8 @@ impl Preview {
         let id = Arc::new(());
         *request = Some(Arc::clone(&id));
         let snapshot = Arc::clone(settings);
-        tasks::run(move || preview_matches(&snapshot)).map(move |result| {
+        let guard = guard.clone();
+        tasks::run(move || preview_matches(&snapshot, &guard)).map(move |result| {
             PreviewMessage::Loaded(
                 Arc::clone(&id),
                 result.and_then(|result| result).map(Arc::new),
@@ -486,6 +494,7 @@ fn running_app_preview_keeps_rows_during_polling_and_rejects_a_closed_requests_r
     let mut preview = Preview {
         open: Some(OpenPreview::RunningApp {
             settings: Arc::clone(&snapshot),
+            guard: ProcessGuardSettings::default(),
             request: Some(Arc::clone(&closed_request)),
             result: None,
         }),
@@ -493,6 +502,7 @@ fn running_app_preview_keeps_rows_during_polling_and_rejects_a_closed_requests_r
     preview.close();
     preview.open = Some(OpenPreview::RunningApp {
         settings: snapshot,
+        guard: ProcessGuardSettings::default(),
         request: Some(Arc::clone(&active_request)),
         result: Some(Ok(Arc::clone(&last_result))),
     });

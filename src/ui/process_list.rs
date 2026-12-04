@@ -122,10 +122,9 @@ impl Selection {
     }
 
     fn memory_trim_candidates(&self) -> impl Iterator<Item = &ProcessInfo> {
-        self.processes.iter().filter(|process| {
-            live_action_available(process)
-                && !crate::memory_trim::is_builtin_excluded(&process.name)
-        })
+        self.processes
+            .iter()
+            .filter(|process| live_action_available(process))
     }
 
     fn has_departed_process(&self, processes: &[ProcessInfo]) -> bool {
@@ -2135,7 +2134,6 @@ impl ProcessList {
                 live_action_available(p)
                     && p.session_id.is_some_and(|s| s != 0)
                     && p.is_service_account == Some(false)
-                    && !crate::app_suspension::is_builtin_excluded(&p.name)
             });
             let suspended = selection.processes.iter().any(|p| self.is_suspended(p));
             let suspension_label = if suspended {
@@ -2738,8 +2736,7 @@ fn status_cell(key: &'static str) -> Element<'static, Message> {
 }
 
 fn protected(p: &ProcessInfo) -> bool {
-    p.is_critical == Some(true)
-        || foreground::contains_process_name(foreground::CORE_BUILT_IN_PROCESS_EXCLUSIONS, &p.name)
+    p.is_critical == Some(true) || foreground::is_builtin_process_excluded(&p.name)
 }
 fn compare_process_names(left: &str, right: &str) -> std::cmp::Ordering {
     if left.is_ascii() && right.is_ascii() {

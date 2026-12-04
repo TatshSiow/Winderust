@@ -8,32 +8,32 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuAllocationRule, CpuAllocationSettings},
+    config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
     control::{
         cpu_allocation::{
             CpuAllocationApplyError, CpuAllocationApplyOutcome, CpuAllocationClaim,
             CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationReconciliationSummary,
             CpuAllocationReleaseSummary, CpuAllocationRequest, CpuSetInventory,
         },
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{
+            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
+            ProcessTargetKey,
+        },
     },
     cpu::active_processor_group_count,
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
     foreground::{
-        contains_process_name, is_foreground_process, process_executable_path, process_failure_key,
+        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
+        process_executable_path, process_failure_key,
         process_list::{catalog_process_executable_path, unicode_case_match},
         process_session_id, same_executable_path, ProtectedProcesses,
-        EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
     },
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },
     runtime::observations::CycleObservations,
 };
-
-const BUILT_IN_EXCLUSIONS: &[&str] = EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS;
-const EXTRA_BUILT_IN_EXCLUSIONS: &[&str] = &["rtkauduservice64.exe"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuAllocationSnapshot {
@@ -90,6 +90,7 @@ pub(crate) struct CpuAllocationGeneration {
 
 pub struct CpuAllocationManager {
     failure_suppression: ExecutionFailureTracker,
+    guarded_access_denials: BTreeMap<ProcessTargetKey, String>,
     action_log_feature: ActionLogFeature,
     zone_generation: Vec<(ProcessTargetKey, CpuSelection)>,
     zone_retry_after: Option<Instant>,
@@ -119,6 +120,7 @@ impl CpuAllocationManager {
     pub fn with_action_log_feature(action_log_feature: ActionLogFeature) -> Self {
         Self {
             failure_suppression: ExecutionFailureTracker::default(),
+            guarded_access_denials: BTreeMap::new(),
             action_log_feature,
             zone_generation: Vec::new(),
             zone_retry_after: None,
@@ -137,6 +139,7 @@ impl CpuAllocationManager {
         coordinator: &mut CpuAllocationCoordinator,
         owner: ControlOwner,
         settings: &CpuAllocationSettings,
+        process_guard: &ProcessGuardSettings,
         allocation: (CpuAllocationMode, ActionLogFeature),
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
@@ -144,6 +147,9 @@ impl CpuAllocationManager {
         action_log: &mut ActionLog,
     ) -> CpuAllocationSnapshot {
         let (mode, action_log_feature) = allocation;
+        let process_guard = (owner == ControlOwner::ProcessorAffinityHard
+            && mode == CpuAllocationMode::HardAffinity)
+            .then_some(process_guard);
         self.action_log_feature = action_log_feature;
         self.status_after_release = None;
         if !automation_enabled {
@@ -252,11 +258,13 @@ impl CpuAllocationManager {
         );
         let mut targets = Vec::new();
         for process in processes.iter() {
+            let allow_guard_exception =
+                process_guard.is_some_and(|guard| !guard.is_enabled(&process.name));
             if process.id == 0
                 || process.is_critical != Some(false)
-                || !process.can_set_information
                 || process.id == current_process_id
-                || is_builtin_excluded(&process.name)
+                || (!allow_guard_exception
+                    && (!process.can_set_information || is_builtin_process_excluded(&process.name)))
                 || !process_name_may_match(
                     &enabled_process_names,
                     &unicode_process_names,
@@ -275,6 +283,12 @@ impl CpuAllocationManager {
             let Some(executable_path) = process_executable_path(process) else {
                 continue;
             };
+            if allow_guard_exception
+                && !process_guard
+                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path))
+            {
+                continue;
+            }
             let Some(creation_time) = process.creation_time else {
                 continue;
             };
@@ -314,6 +328,7 @@ impl CpuAllocationManager {
             coordinator,
             topology.as_deref().map_err(String::as_str),
             owner,
+            process_guard,
             targets,
             None,
             None,
@@ -368,6 +383,7 @@ impl CpuAllocationManager {
         coordinator: &mut CpuAllocationCoordinator<P>,
         topology: Result<&CpuTopology, &str>,
         owner: ControlOwner,
+        process_guard: Option<&ProcessGuardSettings>,
         targets: Vec<CpuAllocationTarget>,
         episode_limit: Option<usize>,
         zones: Option<(Vec<CpuAllocationTarget>, Vec<CpuAllocationTarget>)>,
@@ -423,6 +439,8 @@ impl CpuAllocationManager {
             .chain(&foreground)
             .map(cpu_allocation_target_key)
             .collect::<BTreeSet<_>>();
+        self.guarded_access_denials
+            .retain(|key, _| desired_keys.contains(key));
         let mut failures = CpuAllocationFailures {
             last_error: topology_error,
             ..Default::default()
@@ -471,6 +489,20 @@ impl CpuAllocationManager {
             let role = zone_role.unwrap_or(&fallback_label);
             let episode = episode_limit.is_some() && zone_role.is_none();
             let episode_key = episode.then(|| cpu_allocation_target_key(&target));
+            let executable_path = PathBuf::from(&target.executable_path);
+            let allow_guard_exception = owner == ControlOwner::ProcessorAffinityHard
+                && target.mode == CpuAllocationMode::HardAffinity
+                && process_guard
+                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path));
+            let guarded_key = allow_guard_exception.then(|| cpu_allocation_target_key(&target));
+            if let Some(message) = guarded_key
+                .as_ref()
+                .and_then(|key| self.guarded_access_denials.get(key))
+            {
+                skipped_processes += 1;
+                failures.last_error.get_or_insert_with(|| message.clone());
+                return (false, false);
+            }
             let mut effective = false;
             let selection_valid = topology.is_ok_and(|topology| match target.mode {
                 CpuAllocationMode::SoftCpuSets if owner != ControlOwner::AdaptiveEngine => {
@@ -490,7 +522,7 @@ impl CpuAllocationManager {
             };
             if suppression.suppressed {
                 skipped_processes += 1;
-                if suppression.newly_suppressed {
+                if suppression.newly_suppressed && !allow_guard_exception {
                     auto_excluded_processes.insert(target.executable_path);
                 }
                 if zone_role.is_some() {
@@ -528,13 +560,18 @@ impl CpuAllocationManager {
                     preserve_custom_affinity,
                 },
             };
+            let mut control_target = ProcessControlTarget::automatic(
+                target.process_id,
+                target.process_name.clone(),
+                executable_path,
+                target.creation_time,
+            );
+            if allow_guard_exception {
+                control_target = control_target
+                    .with_process_guard_exception(ProcessGuardOperation::ProcessorAffinityHard);
+            }
             let claim = CpuAllocationClaim {
-                target: ProcessControlTarget::automatic(
-                    target.process_id,
-                    target.process_name.clone(),
-                    PathBuf::from(&target.executable_path),
-                    target.creation_time,
-                ),
+                target: control_target,
                 owner,
                 request,
                 balancing_generation: None,
@@ -609,8 +646,13 @@ impl CpuAllocationManager {
                         failures.last_error = Some(message.clone());
                     }
                     skipped_processes += 1;
-                    self.failure_suppression
-                        .suppress_process_failure(&target.executable_path);
+                    if let Some(key) = guarded_key {
+                        failures.last_error.get_or_insert_with(|| message.clone());
+                        self.guarded_access_denials.insert(key, message.clone());
+                    } else {
+                        self.failure_suppression
+                            .suppress_process_failure(&target.executable_path);
+                    }
                     action_log.record(
                         self.action_log_feature,
                         Some(target.process_id),
@@ -861,6 +903,7 @@ impl CpuAllocationManager {
             &mut failures,
         );
         self.failure_suppression.clear();
+        self.guarded_access_denials.clear();
         if let Some(error) = failures.last_error {
             if matches!(
                 owner,
@@ -1113,15 +1156,6 @@ fn cpu_allocation_request_label(
     }
 }
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    let process_name = std::path::Path::new(process_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(process_name);
-    contains_process_name(BUILT_IN_EXCLUSIONS, process_name)
-        || contains_process_name(EXTRA_BUILT_IN_EXCLUSIONS, process_name)
-}
-
 pub fn contains_process(list: &[String], executable_path: &str) -> bool {
     list.iter().any(|path| {
         crate::foreground::same_executable_path(
@@ -1301,6 +1335,11 @@ fn process_name_may_match(
             .iter()
             .any(|name| unicode_case_match(name, process_name))
     }
+}
+
+fn allows_process_guard_exception(guard: &ProcessGuardSettings, path: &Path) -> bool {
+    is_process_guard_override_path(path)
+        && path.to_str().is_some_and(|path| !guard.is_enabled(path))
 }
 
 fn matching_rule<'a>(
@@ -1549,6 +1588,7 @@ mod tests {
                     &mut coordinator,
                     owner,
                     settings,
+                    &ProcessGuardSettings::default(),
                     (mode, feature),
                     true,
                     true,
@@ -1576,10 +1616,10 @@ mod tests {
             "SystemSettings.exe",
             "TextInputHost.exe",
         ] {
-            assert!(is_builtin_excluded(process_name), "{process_name}");
+            assert!(is_builtin_process_excluded(process_name), "{process_name}");
         }
 
-        assert!(!is_builtin_excluded("chat.exe"));
+        assert!(!is_builtin_process_excluded("chat.exe"));
     }
 
     #[test]
@@ -1751,9 +1791,9 @@ mod tests {
 
     #[test]
     fn built_in_exclusions_include_system_processes() {
-        assert!(is_builtin_excluded("csrss.exe"));
-        assert!(is_builtin_excluded("winlogon.exe"));
-        assert!(!is_builtin_excluded("browser.exe"));
+        assert!(is_builtin_process_excluded("csrss.exe"));
+        assert!(is_builtin_process_excluded("winlogon.exe"));
+        assert!(!is_builtin_process_excluded("browser.exe"));
     }
 
     #[test]

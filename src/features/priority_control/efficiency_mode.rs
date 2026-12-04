@@ -8,16 +8,20 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     audio_activity::active_audio_process_ids,
-    config::EfficiencyModeSettings,
+    config::{EfficiencyModeSettings, ProcessGuardSettings},
     control::{
         priority_efficiency::{
             EfficiencyModeClaim, PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{
+            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
+            ProcessTargetKey,
+        },
     },
     foreground::{
-        contains_process_name, is_foreground_process, process_executable_path, process_failure_key,
+        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
+        process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
     },
     rules::{
@@ -25,33 +29,6 @@ use crate::{
     },
     runtime::observations::CycleObservations,
 };
-
-const BUILT_IN_EXCLUSIONS: &[&str] = &[
-    "audiodg.exe",
-    "conhost.exe",
-    "csrss.exe",
-    "ctfmon.exe",
-    "dwm.exe",
-    "explorer.exe",
-    "fontdrvhost.exe",
-    "lsaiso.exe",
-    "lsass.exe",
-    "registry",
-    "searchhost.exe",
-    "securityhealthservice.exe",
-    "securityhealthsystray.exe",
-    "services.exe",
-    "shellexperiencehost.exe",
-    "sihost.exe",
-    "smss.exe",
-    "startmenuexperiencehost.exe",
-    "system",
-    "taskmgr.exe",
-    "textinputhost.exe",
-    "wininit.exe",
-    "winlogon.exe",
-    "wudfhost.exe",
-];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EfficiencyModeSnapshot {
@@ -80,6 +57,7 @@ struct EfficiencyModeTarget {
     executable_path: String,
     creation_time: u64,
     ignore_timer_resolution: bool,
+    guarded: bool,
 }
 
 impl EfficiencyModeManager {
@@ -91,6 +69,7 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController,
         settings: &EfficiencyModeSettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -190,14 +169,23 @@ impl EfficiencyModeManager {
                     || process.id == current_process_id
                     || process.is_critical != Some(false)
                     || !process.can_set_information
-                    || is_builtin_excluded(&process.name)
                     || (!allow_cross_session_process_control
                         && process_session_id(process.id) != Some(current_session_id))
                 {
                     return None;
                 }
+                let guarded = is_builtin_process_excluded(&process.name);
+                if guarded && process_guard.is_enabled(&process.name) {
+                    return None;
+                }
                 let executable_path = process_executable_path(process)?;
                 let path = executable_path.to_str()?;
+                if guarded
+                    && (process_guard.is_enabled(path)
+                        || !is_process_guard_override_path(&executable_path))
+                {
+                    return None;
+                }
                 let creation_time = process.creation_time?;
                 let focus = is_foreground_process(
                     process.id,
@@ -209,7 +197,9 @@ impl EfficiencyModeManager {
                     && needs_visible_windows
                     && visible_processes.contains(process.id, &executable_path);
                 if (!focus && !visible_window && child_protection.contains(process.id))
-                    || !efficiency_mode_enabled_for(settings, path, focus, || visible_window)
+                    || !efficiency_mode_enabled_for(settings, path, focus, guarded, || {
+                        visible_window
+                    })
                 {
                     return None;
                 }
@@ -222,6 +212,7 @@ impl EfficiencyModeManager {
                         process.id,
                         active_audio_process_ids.as_ref(),
                     ),
+                    guarded,
                 })
             })
             .collect::<Vec<_>>();
@@ -259,13 +250,19 @@ impl EfficiencyModeManager {
                 skipped_processes += 1;
                 continue;
             }
+            let control_target = ProcessControlTarget::automatic(
+                target.process_id,
+                target.process_name.clone(),
+                PathBuf::from(&target.executable_path),
+                target.creation_time,
+            );
             let claim = EfficiencyModeClaim {
-                target: ProcessControlTarget::automatic(
-                    target.process_id,
-                    target.process_name.clone(),
-                    PathBuf::from(&target.executable_path),
-                    target.creation_time,
-                ),
+                target: if target.guarded {
+                    control_target
+                        .with_process_guard_exception(ProcessGuardOperation::EfficiencyMode)
+                } else {
+                    control_target
+                },
                 owner: ControlOwner::EfficiencyMode,
                 ignore_timer_resolution: target.ignore_timer_resolution,
             };
@@ -574,10 +571,6 @@ fn process_failure_message(
     format!("{action} {process_name} ({process_id}): {message}")
 }
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    contains_process_name(BUILT_IN_EXCLUSIONS, process_name)
-}
-
 fn ignore_timer_resolution_allowed(
     process_id: u32,
     active_audio_process_ids: Option<&BTreeSet<u32>>,
@@ -587,21 +580,24 @@ fn ignore_timer_resolution_allowed(
 
 fn efficiency_mode_enabled_for(
     settings: &EfficiencyModeSettings,
-    process_name: &str,
+    executable_path: &str,
     focus: bool,
+    guarded: bool,
     visible_window: impl FnOnce() -> bool,
 ) -> bool {
     let focus = settings.foreground_detection_enabled && focus;
     let visible_window = !focus && settings.visible_window_detection_enabled && visible_window();
-    let default_enabled = if focus {
-        settings.foreground_efficiency_mode
-    } else if visible_window {
-        settings.visible_window_efficiency_mode
-    } else {
-        settings.background_efficiency_mode
-    };
+    // A Process Guard exception can only apply an explicitly enabled exact-path rule.
+    let default_enabled = !guarded
+        && if focus {
+            settings.foreground_efficiency_mode
+        } else if visible_window {
+            settings.visible_window_efficiency_mode
+        } else {
+            settings.background_efficiency_mode
+        };
     settings
-        .custom_rule_for(process_name)
+        .custom_rule_for(executable_path)
         .map(|rule| rule.efficiency_mode_for(focus, visible_window, default_enabled))
         .unwrap_or(default_enabled)
 }
@@ -626,6 +622,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(std::process::id()),
@@ -641,10 +638,17 @@ mod tests {
 
     #[test]
     fn built_in_exclusions_protect_windows_shell_and_system_processes() {
-        for name in ["EXPLORER.EXE", "SearchHost.exe", "dwm.exe", "winlogon.exe"] {
-            assert!(is_builtin_excluded(name), "{name}");
+        for name in [
+            "EXPLORER.EXE",
+            "SearchApp.exe",
+            "SearchHost.exe",
+            "SystemSettings.exe",
+            "dwm.exe",
+            "winlogon.exe",
+        ] {
+            assert!(is_builtin_process_excluded(name), "{name}");
         }
-        assert!(!is_builtin_excluded("browser.exe"));
+        assert!(!is_builtin_process_excluded("browser.exe"));
     }
 
     #[test]
@@ -665,12 +669,14 @@ mod tests {
             &settings,
             "mouse.exe",
             false,
+            false,
             || false
         ));
         settings.custom_rules[0].enabled = true;
         assert!(!efficiency_mode_enabled_for(
             &settings,
             "MOUSE.EXE",
+            false,
             false,
             || false
         ));
@@ -695,6 +701,7 @@ mod tests {
             &settings,
             "APP.EXE",
             true,
+            false,
             || { panic!("Focus already decides which efficiency mode to use") }
         ));
         settings.foreground_detection_enabled = false;
@@ -702,12 +709,14 @@ mod tests {
             &settings,
             "app.exe",
             true,
+            false,
             || true
         ));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "app.exe",
             true,
+            false,
             || false
         ));
     }
@@ -733,13 +742,59 @@ mod tests {
             &settings,
             "app.exe",
             true,
+            false,
             || false
         ));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "app.exe",
             false,
+            false,
             || true
+        ));
+    }
+
+    #[test]
+    fn guarded_efficiency_mode_requires_an_explicit_exact_path_rule_for_the_current_tier() {
+        let path = r"C:\Windows\System32\audiodg.exe";
+        let mut settings = EfficiencyModeSettings {
+            foreground_detection_enabled: true,
+            background_efficiency_mode: true,
+            ..Default::default()
+        };
+        let background_efficiency = |settings: &EfficiencyModeSettings| {
+            efficiency_mode_enabled_for(settings, path, false, true, || false)
+        };
+
+        assert!(!background_efficiency(&settings));
+        settings
+            .custom_rules
+            .push(crate::config::EfficiencyModeRule {
+                enabled: true,
+                executable_path: "audiodg.exe".to_owned(),
+                focus_efficiency_mode: ProcessRuleMode::Enabled,
+                visible_window_efficiency_mode: ProcessRuleMode::Disabled,
+                background_efficiency_mode: ProcessRuleMode::Enabled,
+            });
+        assert!(!background_efficiency(&settings));
+        settings.custom_rules[0].executable_path = path.to_owned();
+        assert!(background_efficiency(&settings));
+        settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
+        assert!(!background_efficiency(&settings));
+        assert!(efficiency_mode_enabled_for(
+            &settings,
+            path,
+            true,
+            true,
+            || false
+        ));
+        settings.custom_rules[0].enabled = false;
+        assert!(!efficiency_mode_enabled_for(
+            &settings,
+            path,
+            true,
+            true,
+            || false
         ));
     }
 

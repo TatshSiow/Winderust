@@ -16,7 +16,7 @@ use crate::{
             CpuLimiterTargetObservation,
         },
         process::ProcessTargetKey,
-        suspension::{self as suspension_control, SuspensionTarget},
+        suspension::SuspensionTarget,
     },
     foreground::{
         is_foreground_process, process_failure_key,
@@ -30,6 +30,8 @@ use crate::{
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
+
+use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuLimiterSnapshot {
@@ -486,10 +488,6 @@ impl CpuLimiterManager {
     }
 }
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    suspension_control::is_builtin_excluded(process_name)
-}
-
 fn limiter_activation_detail(activation: CpuLimiterActivation) -> String {
     let (allowed_cpu_time_percent, detail) = match activation {
         CpuLimiterActivation::Job(percent) => (percent, ""),
@@ -511,7 +509,7 @@ fn eligible_process(process: &ProcessInfo, self_id: u32, session: Option<u32>) -
         && process.can_set_information
         && process.is_service_account == Some(false)
         && process.session_id.is_some_and(|session| session != 0)
-        && !suspension_control::is_builtin_excluded(&process.name)
+        && !is_builtin_process_excluded(&process.name)
         && session.is_none_or(|session| process.session_id == Some(session))
 }
 

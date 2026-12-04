@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -7,19 +7,22 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::ProcessPrioritySettings,
+    config::{ProcessGuardSettings, ProcessPrioritySettings},
     control::{
         priority_efficiency::{
             PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
             PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{
+            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
+            ProcessTargetKey,
+        },
     },
     foreground::{
-        is_foreground_process, process_executable_path, process_failure_key,
+        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
+        process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
-        CORE_BUILT_IN_PROCESS_EXCLUSIONS,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
@@ -44,6 +47,7 @@ pub struct ProcessPrioritySnapshot {
 #[derive(Default)]
 pub struct ProcessPriorityManager {
     failure_suppression: ExecutionFailureTracker,
+    guarded_access_denials: BTreeMap<ProcessTargetKey, String>,
     non_release_failures: ProcessPriorityFailures,
     release_error_reported: bool,
 }
@@ -55,6 +59,7 @@ struct ProcessPriorityTarget {
     creation_time: u64,
     priority: PriorityClassValue,
     preservation: PriorityClassPreservation,
+    guarded: bool,
 }
 
 impl ProcessPriorityManager {
@@ -66,6 +71,7 @@ impl ProcessPriorityManager {
         &mut self,
         controller: &mut PriorityEfficiencyController,
         settings: &ProcessPrioritySettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -146,13 +152,14 @@ impl ProcessPriorityManager {
         );
         let mut targets = Vec::new();
         for process in processes.iter() {
+            let guarded = is_builtin_process_excluded(&process.name);
             if process.id == 0
                 || process.id == current_process_id
                 || process.is_critical != Some(false)
-                || !process.can_set_information
+                || (!process.can_set_information && !guarded)
+                || (guarded && process_guard.is_enabled(&process.name))
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_excluded(&process.name)
             {
                 continue;
             }
@@ -161,6 +168,14 @@ impl ProcessPriorityManager {
             else {
                 continue;
             };
+            if guarded
+                && (!is_process_guard_override_path(&executable_path)
+                    || executable_path
+                        .to_str()
+                        .is_none_or(|path| process_guard.is_enabled(path)))
+            {
+                continue;
+            }
             let foreground = is_foreground_process(
                 process.id,
                 &executable_path,
@@ -177,10 +192,15 @@ impl ProcessPriorityManager {
             let Some(executable_path) = executable_path.to_str() else {
                 continue;
             };
-            let policy = priority_policy(settings, executable_path, tier);
+            let policy = priority_policy(settings, executable_path, tier, guarded);
             if focus_unknown
                 && policy
-                    != priority_policy(settings, executable_path, PriorityProcessTier::Foreground)
+                    != priority_policy(
+                        settings,
+                        executable_path,
+                        PriorityProcessTier::Foreground,
+                        guarded,
+                    )
             {
                 return self.pause_for_unknown_focus(controller, action_log);
             }
@@ -194,6 +214,7 @@ impl ProcessPriorityManager {
                 creation_time,
                 priority,
                 preservation,
+                guarded,
             });
         }
 
@@ -206,6 +227,8 @@ impl ProcessPriorityManager {
             .map(|target| process_failure_key(&target.executable_path))
             .collect::<BTreeSet<_>>();
         self.failure_suppression.retain_keys(&active_target_names);
+        self.guarded_access_denials
+            .retain(|key, _| active_targets.contains(key));
 
         self.record_policy_release(
             controller
@@ -219,6 +242,13 @@ impl ProcessPriorityManager {
         let mut auto_excluded_processes = BTreeSet::new();
 
         for target in targets {
+            let guard_key = target.guarded.then(|| process_priority_target_key(&target));
+            if guard_key
+                .as_ref()
+                .is_some_and(|key| self.guarded_access_denials.contains_key(key))
+            {
+                continue;
+            }
             if self.is_process_suppressed(
                 target.process_id,
                 &target.process_name,
@@ -229,13 +259,19 @@ impl ProcessPriorityManager {
                 skipped_processes += 1;
                 continue;
             }
+            let control_target = ProcessControlTarget::automatic(
+                target.process_id,
+                target.process_name.clone(),
+                PathBuf::from(&target.executable_path),
+                target.creation_time,
+            );
             let claim = PriorityClassClaim {
-                target: ProcessControlTarget::automatic(
-                    target.process_id,
-                    target.process_name.clone(),
-                    PathBuf::from(&target.executable_path),
-                    target.creation_time,
-                ),
+                target: if target.guarded {
+                    control_target
+                        .with_process_guard_exception(ProcessGuardOperation::ProcessPriority)
+                } else {
+                    control_target
+                },
                 owner: ControlOwner::ProcessPriority,
                 priority: target.priority,
                 preservation: target.preservation,
@@ -266,14 +302,26 @@ impl ProcessPriorityManager {
                     skipped_processes += 1;
                 }
                 Err(ProcessControlError::AccessDenied(message)) => {
-                    skipped_processes += 1;
-                    self.failure_suppression
-                        .suppress_process_failure(&target.executable_path);
+                    let result = if let Some(key) = guard_key {
+                        self.guarded_access_denials.insert(
+                            key,
+                            format!(
+                                "Apply {} ({}): {message}",
+                                target.process_name, target.process_id
+                            ),
+                        );
+                        ActionLogResult::Failed
+                    } else {
+                        skipped_processes += 1;
+                        self.failure_suppression
+                            .suppress_process_failure(&target.executable_path);
+                        ActionLogResult::Skipped
+                    };
                     action_log.record(
                         ActionLogFeature::ProcessPriority,
                         Some(target.process_id),
                         target.process_name,
-                        ActionLogResult::Skipped,
+                        result,
                         message,
                     );
                 }
@@ -350,6 +398,7 @@ impl ProcessPriorityManager {
         let first = failures.next();
         self.release_error_reported = first.is_some();
         status.failed_processes = self.non_release_failures.count
+            + self.guarded_access_denials.len()
             + usize::from(self.release_error_reported)
             + failures.count();
         status.last_error = first
@@ -359,7 +408,8 @@ impl ProcessPriorityManager {
                     failure.property, failure.process_name, failure.process_id, failure.error,
                 )
             })
-            .or_else(|| self.non_release_failures.last_error.clone());
+            .or_else(|| self.non_release_failures.last_error.clone())
+            .or_else(|| self.guarded_access_denials.values().next().cloned());
         status
     }
 
@@ -375,6 +425,7 @@ impl ProcessPriorityManager {
             reason,
         );
         self.failure_suppression.clear();
+        self.guarded_access_denials.clear();
         self.with_release_status(controller, ProcessPrioritySnapshot::default())
     }
 
@@ -411,6 +462,7 @@ impl ProcessPriorityManager {
             reason,
         );
         self.non_release_failures.last_error = observation_error;
+        self.guarded_access_denials.clear();
         self.with_release_status(
             controller,
             ProcessPrioritySnapshot {
@@ -429,8 +481,12 @@ impl ProcessPriorityManager {
     ) {
         Self::record_restoration(action_log, summary.restored_processes, reason);
         for failure in summary.failures {
-            self.failure_suppression
-                .record_process_failure(&failure.executable_path);
+            if !matches!(failure.error, ProcessControlError::AccessDenied(_))
+                || !is_process_guard_override_path(Path::new(&failure.executable_path))
+            {
+                self.failure_suppression
+                    .record_process_failure(&failure.executable_path);
+            }
             action_log.record(
                 ActionLogFeature::ProcessPriority,
                 Some(failure.process_id),
@@ -525,27 +581,33 @@ fn priority_policy(
     settings: &ProcessPrioritySettings,
     executable_path: &str,
     tier: PriorityProcessTier,
+    guarded: bool,
 ) -> Option<(PriorityClassValue, PriorityClassPreservation)> {
-    let priority = settings
-        .override_for(
-            executable_path,
-            tier == PriorityProcessTier::Foreground,
-            tier == PriorityProcessTier::VisibleWindow,
-        )
-        .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
-        })?;
-    let priority = PriorityClassValue::from_setting(priority)?;
-    let preservation = priority_preservation(
-        tier,
-        settings.preserve_foreground_priority,
-        settings.preserve_visible_window_priority,
-        settings.preserve_background_priority,
+    let custom_priority = settings.override_for(
+        executable_path,
+        tier == PriorityProcessTier::Foreground,
+        tier == PriorityProcessTier::VisibleWindow,
     );
+    let priority = match custom_priority {
+        Some(priority) => priority?,
+        None if guarded => return None,
+        None => tier.select(
+            settings.foreground_priority,
+            settings.visible_window_priority,
+            settings.background_priority,
+        ),
+    };
+    let priority = PriorityClassValue::from_setting(priority)?;
+    let preservation = if guarded {
+        PriorityClassPreservation::Exact
+    } else {
+        priority_preservation(
+            tier,
+            settings.preserve_foreground_priority,
+            settings.preserve_visible_window_priority,
+            settings.preserve_background_priority,
+        )
+    };
     Some((priority, preservation))
 }
 
@@ -569,10 +631,6 @@ fn priority_preservation(
     }
 }
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    crate::foreground::contains_process_name(CORE_BUILT_IN_PROCESS_EXCLUSIONS, process_name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +638,102 @@ mod tests {
         config::{PriorityChildProtectionSettings, ProcessExclusionRule, ProcessPrioritySetting},
         foreground::ProcessInfo,
     };
+
+    #[test]
+    fn guarded_priority_requires_an_explicit_exact_path_override() {
+        let audiodg = r"C:\Windows\System32\audiodg.exe";
+        let mut settings = ProcessPrioritySettings {
+            background_priority: ProcessPrioritySetting::AboveNormal,
+            ..Default::default()
+        };
+        let tier = PriorityProcessTier::Background;
+        assert!(priority_policy(&settings, audiodg, tier, false).is_some());
+        assert_eq!(priority_policy(&settings, audiodg, tier, true), None);
+
+        settings.exclusions.push(ProcessExclusionRule {
+            executable_path: audiodg.to_owned(),
+            process_background_priority: Some(ProcessPrioritySetting::High),
+            ..Default::default()
+        });
+        assert_eq!(
+            priority_policy(&settings, audiodg, tier, true)
+                .map(|(priority, preservation)| (priority.setting(), preservation)),
+            Some((
+                ProcessPrioritySetting::High,
+                PriorityClassPreservation::Exact,
+            )),
+        );
+        assert_eq!(
+            priority_policy(&settings, r"C:\Apps\audiodg.exe", tier, true),
+            None,
+        );
+        settings.exclusions[0].enabled = false;
+        assert_eq!(priority_policy(&settings, audiodg, tier, true), None);
+    }
+
+    #[test]
+    fn guarded_access_denial_stays_visible_until_the_process_instance_changes() {
+        let windows = std::env::var_os("SystemRoot").expect("Windows system directory");
+        let path = PathBuf::from(windows).join("System32").join("audiodg.exe");
+        let settings = ProcessPrioritySettings {
+            enabled: true,
+            foreground_detection_enabled: false,
+            visible_window_detection_enabled: false,
+            exclusions: vec![ProcessExclusionRule {
+                executable_path: path.to_string_lossy().into_owned(),
+                process_background_priority: Some(ProcessPrioritySetting::High),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut process_guard = ProcessGuardSettings::default();
+        process_guard.set_enabled("audiodg.exe", false);
+        let mut process = ProcessInfo {
+            id: u32::MAX,
+            name: "audiodg.exe".to_owned(),
+            creation_time: Some(1),
+            image_path: Some(path.clone()),
+            is_critical: Some(false),
+            can_set_information: false,
+            parent_id: None,
+            session_id: None,
+            user_name: None,
+            is_service_account: None,
+        };
+        let mut manager = ProcessPriorityManager::default();
+        let mut controller = PriorityEfficiencyController::default();
+        let mut log = ActionLog::new(8);
+        let original = ProcessTargetKey::new(process.id, 1, &path);
+        manager
+            .guarded_access_denials
+            .insert(original.clone(), "Cached access denial".to_owned());
+        let mut update = |process| {
+            manager.update(
+                &mut controller,
+                &settings,
+                &process_guard,
+                true,
+                true,
+                None,
+                &mut CycleObservations::with_processes(vec![process]),
+                &mut log,
+            )
+        };
+        let denied = update(process.clone());
+        assert_eq!(denied.failed_processes, 1);
+        assert_eq!(denied.last_error.as_deref(), Some("Cached access denial"));
+        process.creation_time = Some(2);
+        let replacement = update(process);
+        assert_eq!(
+            replacement.failed_processes + replacement.skipped_processes,
+            1
+        );
+        assert_ne!(
+            replacement.last_error.as_deref(),
+            Some("Cached access denial")
+        );
+        assert!(!manager.guarded_access_denials.contains_key(&original));
+    }
 
     #[test]
     fn unverified_focus_pauses_only_focus_dependent_priority_policy() {
@@ -591,6 +745,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(std::process::id()),
@@ -703,6 +858,7 @@ mod tests {
             let status = ProcessPriorityManager::default().update(
                 &mut PriorityEfficiencyController::default(),
                 &settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 focus.then_some(app_id),

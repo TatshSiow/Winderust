@@ -3,7 +3,7 @@ use super::feature_tabs::{FeatureTab, CONTENT_ID};
 use super::priority_control::{ChildProtection, Tier};
 use super::widgets::{self, checkbox, pick_list};
 use crate::application::SettingsEditor;
-use crate::config::{EfficiencyModeRule, EfficiencyModeSettings, ProcessRuleMode, Settings};
+use crate::config::{EfficiencyModeRule, ProcessRuleMode, Settings};
 use crate::foreground::process_list::normalize_path_slashes;
 use crate::ui::process_rules::{
     can_add_exact_process_candidate, exact_path_input, picked_path_input,
@@ -69,7 +69,7 @@ impl Editor {
             Message::Browse => {} // The application owns the native executable picker.
             Message::Add => {
                 let path = exact_path_input(&self.path);
-                if can_add(current, path) {
+                if can_add(settings, path) {
                     settings
                         .efficiency_mode
                         .custom_rules
@@ -127,10 +127,10 @@ impl Editor {
         candidates: &'a [super::app_picker::Candidate],
         tab: FeatureTab,
     ) -> Element<'a, Message> {
-        let settings = &settings.efficiency_mode;
         if tab == FeatureTab::CustomRules {
             return self.rules_view(settings, candidates);
         }
+        let settings = &settings.efficiency_mode;
         let mut body = column![widgets::toggle_card(
             "efficiency_mode.enable",
             settings.enabled,
@@ -193,12 +193,12 @@ impl Editor {
 
     fn rules_view<'a>(
         &'a self,
-        settings: &'a EfficiencyModeSettings,
+        settings: &'a Settings,
         candidates: &'a [super::app_picker::Candidate],
     ) -> Element<'a, Message> {
         let picker = column![
             widgets::help_text("efficiency_mode.custom_rules_help"),
-            super::app_picker::view_with_path_selection(
+            super::app_picker::view_with_guard_path_selection(
                 &self.path,
                 candidates,
                 true,
@@ -210,7 +210,7 @@ impl Editor {
         ]
         .spacing(design::space::SMALL);
         let mut rule_cards = Vec::new();
-        for (index, rule) in settings.custom_rules.iter().enumerate() {
+        for (index, rule) in settings.efficiency_mode.custom_rules.iter().enumerate() {
             let mut controls = Vec::new();
             for tier in Tier::ALL {
                 let control: Element<'_, Message> = {
@@ -260,11 +260,11 @@ fn rule_mode(rule: &EfficiencyModeRule, tier: Tier) -> ProcessRuleMode {
         Tier::Background => rule.background_efficiency_mode,
     }
 }
-fn can_add(settings: &EfficiencyModeSettings, path: &str) -> bool {
+fn can_add(settings: &Settings, path: &str) -> bool {
     can_add_exact_process_candidate(
         path,
-        |path| settings.contains_custom_rule(path),
-        crate::efficiency_mode::is_builtin_excluded,
+        |path| settings.efficiency_mode.contains_custom_rule(path),
+        |name| settings.advanced.process_guard.excludes(name),
     )
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

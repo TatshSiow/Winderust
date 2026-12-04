@@ -517,6 +517,16 @@ Important behavior from Microsoft: enabling `PROCESS_POWER_THROTTLING_EXECUTION_
 
 ### Process Access APIs
 
+The Process Path picker uses query handles for observed images and
+[`GetSystemWindowsDirectoryW`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemwindowsdirectoryw)
+in `src/foreground/process_list.rs` to look for installed executables whose
+Process Guard switch is off. A path can be available for selection before a
+process runs or when only query access is available. For supported explicit
+rules, `src/control/process.rs` verifies the live executable path and creation
+time before granting the operation-specific exception. The retained handle
+still needs the Windows access for the operation and verified noncritical,
+unprotected status. The controller retains the exact identity for restoration.
+
 | API | Used for | Reference |
 | --- | --- | --- |
 | `CreateToolhelp32Snapshot` / `PROCESSENTRY32W` | `src/runtime/observations.rs` keeps raw process rows from `src/foreground/process_list.rs` for the current catalog. Scoped path matching uses executable filenames and prior PIDs to select rows before opening query handles. A full consumer can finish reading the same rows without recapturing the snapshot or repeating earlier metadata attempts. A raw filename or PID only selects a candidate. Exact identity, path, and protection checks use the existing query paths. | [Toolhelp snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [Process row](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w) |
@@ -1024,7 +1034,7 @@ constant, structure, freeze/thaw call sites, and layout test aligned between
 `platform/windows/suspension.rs` and `backend/crash_recovery.rs`; revalidate
 this boundary against supported Windows versions when it changes.
 
-Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. Built-in exclusions also block Windows shell/input/UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if they are added to Suspendable Apps.
+Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. The shared built-in process list also blocks Windows shell, input, and UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if they are added to Suspendable Apps.
 
 ### Safety And Filtering APIs
 

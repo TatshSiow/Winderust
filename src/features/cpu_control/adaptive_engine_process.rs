@@ -35,12 +35,11 @@ use crate::{
     },
     cpu_topology::{CpuSelection, CpuTopology},
     foreground::{
-        contains_process_name, process_count_label, process_failure_key,
+        process_count_label, process_failure_key,
         process_list::{
             observed_process_executable_path_and_cpu, verified_process_executable_path,
         },
         process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
-        EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::{
@@ -51,7 +50,8 @@ use crate::{
 mod policy;
 mod process_control;
 
-pub use policy::is_builtin_excluded;
+use crate::foreground::is_builtin_process_excluded;
+
 pub(crate) use policy::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 
 use policy::*;
@@ -60,7 +60,6 @@ use process_control::*;
 #[cfg(feature = "runtime-benchmark")]
 use crate::runtime::pressure_trace::{self, PressureEvent};
 
-const BUILT_IN_EXCLUSIONS: &[&str] = EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS;
 const ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT: u8 = 5;
 const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_INTERVAL_SECS: u64 = 3;
 const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_IMPROVEMENT_PERCENT: f32 = 15.0;
@@ -1519,6 +1518,7 @@ impl AdaptiveEngineProcessManager {
                 cpu_allocation_coordinator,
                 topology,
                 ControlOwner::AdaptiveEngine,
+                None,
                 cpu_allocation_targets,
                 placement_only.then_some(target_limit),
                 attempted_zones.then_some((zone_background_targets, zone_foreground_targets)),
