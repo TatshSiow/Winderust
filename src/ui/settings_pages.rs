@@ -7,7 +7,7 @@ use crate::rules::execution_failure::{
 use crate::ui::scrolling::scrollable;
 use crate::{config::*, ui::Page};
 use iced::widget::{column, row, text};
-use iced::{Color, Element, Fill, Theme};
+use iced::{Color, Element, Fill, Padding, Theme};
 use rust_i18n::t;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ pub(super) struct Editor {
     color: Option<String>,
     failure_threshold: Option<String>,
     accent_expanded: bool,
+    process_guard_expanded: bool,
     picker: Option<super::pickers::ColorDraft>,
     editing_color: Option<u32>,
     active_check: Option<Arc<UpdateCheck>>,
@@ -79,6 +80,9 @@ pub(super) enum Message {
     CancelShortcut,
     SetSearchHotkey(SearchHotkeySlot, Option<KeyboardShortcut>),
     ResetSearchHotkeys,
+    ToggleProcessGuard,
+    SetProcessGuardEnabled(&'static str, bool),
+    ResetProcessGuard,
     SetShowWinderustShortcut(Option<ShowWinderustShortcut>),
     Language(AppLanguage),
     Animation(AnimationMode),
@@ -221,6 +225,9 @@ impl Editor {
             }
             Message::CancelShortcut => self.cancel_shortcut_capture(),
             Message::ToggleAccent => self.accent_expanded = !self.accent_expanded,
+            Message::ToggleProcessGuard => {
+                self.process_guard_expanded = !self.process_guard_expanded
+            }
             Message::DismissUpdate => self.show_update = false,
             Message::Checked(check, result) => {
                 let Some(check) = self
@@ -275,6 +282,10 @@ impl Editor {
                 s.general.search_hotkeys = SearchHotkeys::default();
                 self.cancel_shortcut_capture();
             }
+            Message::SetProcessGuardEnabled(name, enabled) => {
+                s.advanced.process_guard.set_enabled(name, enabled);
+            }
+            Message::ResetProcessGuard => s.advanced.process_guard = Default::default(),
             Message::SetShowWinderustShortcut(shortcut) => {
                 s.general.show_winderust_shortcut = shortcut;
                 self.cancel_shortcut_capture();
@@ -379,9 +390,10 @@ impl Editor {
                 }
             }
             Message::Check | Message::CheckStartup => {}
-            Message::Checked(..) | Message::DismissUpdate | Message::ToggleAccent => {
-                self.update_ui(s.general.update_channel, m);
-            }
+            Message::Checked(..)
+            | Message::DismissUpdate
+            | Message::ToggleAccent
+            | Message::ToggleProcessGuard => self.update_ui(s.general.update_channel, m),
             Message::Open(_)
             | Message::OpenUpdate(_)
             | Message::Export
@@ -460,12 +472,42 @@ impl Editor {
         .into()
     }
 
+    fn process_guard(&self, settings: &ProcessGuardSettings) -> Element<'static, Message> {
+        let rows = iced::widget::Column::with_children(
+            crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+                .iter()
+                .map(|&name| {
+                    widgets::setting_row_with_title(
+                        column![text(name).wrapping(text::Wrapping::WordOrGlyph)].width(Fill),
+                        widgets::switch(
+                            settings.is_enabled(name),
+                            Some(move |enabled| Message::SetProcessGuardEnabled(name, enabled)),
+                        ),
+                    )
+                    .into()
+                }),
+        );
+        widgets::setting_group(
+            "settings.process_guard".to_owned(),
+            self.process_guard_expanded,
+            Message::ToggleProcessGuard,
+            action_button(t!("settings.process_guard_reset").into_owned())
+                .style(widgets::tertiary_button)
+                .on_press_maybe(
+                    (*settings != ProcessGuardSettings::default())
+                        .then_some(Message::ResetProcessGuard),
+                ),
+            rows,
+        )
+    }
+
     pub(super) fn view<'a>(
         &'a self,
         page: Page,
         s: &'a Settings,
         can_replace_settings: bool,
         show_shortcut_error: Option<crate::backend::tray::ShortcutError>,
+        scroll_clearance: f32,
     ) -> Element<'a, Message> {
         let flag_row = |key: &str, value, flag| {
             widgets::setting_row(
@@ -824,7 +866,8 @@ impl Editor {
                         Flag::AdvancedControls
                     )
                     .into(),
-                ]))
+                ])),
+                self.process_guard(&s.advanced.process_guard),
             ]
             .spacing(widgets::CARD_GAP),
             Page::About => {
@@ -947,7 +990,10 @@ impl Editor {
             }
             _ => column![],
         };
-        let body = scrollable(body).id("settings-content").height(Fill).into();
+        let body = scrollable(body.padding(Padding::ZERO.bottom(scroll_clearance)))
+            .id("settings-content")
+            .height(Fill)
+            .into();
         if page != Page::LanguageAndAppearance {
             return body;
         }
@@ -1301,7 +1347,7 @@ mod tests {
         let settings = Settings::default();
         let renderer = iced::Renderer::new(design::typography::FONT, iced::Pixels(14.0));
         for width in [780.0, 1200.0] {
-            let mut view = editor.view(Page::About, &settings, false, None);
+            let mut view = editor.view(Page::About, &settings, false, None, 0.0);
             let mut tree = Tree::new(&view);
             let bounds = Rectangle::with_size(Size::new(width, 540.0));
             let node = view.as_widget_mut().layout(
@@ -1344,6 +1390,42 @@ mod tests {
                 assert!(matches!(messages.as_slice(), [Message::Open(actual)] if actual == url));
             }
         }
+    }
+
+    #[test]
+    fn process_guard_preferences_stage_each_entry_and_reset() {
+        let mut editor = Editor::default();
+        let mut settings = Settings::default();
+        let audiodg = "audiodg.exe";
+        let wudfhost = "wudfhost.exe";
+
+        let guard = |settings: &Settings, name| settings.advanced.process_guard.is_enabled(name);
+        assert!(guard(&settings, audiodg));
+        assert!(guard(&settings, wudfhost));
+
+        editor.update(
+            &mut settings,
+            Message::SetProcessGuardEnabled(audiodg, false),
+        );
+        assert!(!guard(&settings, audiodg));
+        assert!(guard(&settings, wudfhost));
+        editor.update(
+            &mut settings,
+            Message::SetProcessGuardEnabled(wudfhost, false),
+        );
+        assert!(!guard(&settings, audiodg));
+        assert!(!guard(&settings, wudfhost));
+        editor.update(
+            &mut settings,
+            Message::SetProcessGuardEnabled(audiodg, true),
+        );
+        assert!(guard(&settings, audiodg));
+        assert!(!guard(&settings, wudfhost));
+
+        editor.update(&mut settings, Message::ResetProcessGuard);
+        assert!(crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+            .iter()
+            .all(|name| guard(&settings, name)));
     }
 
     #[test]

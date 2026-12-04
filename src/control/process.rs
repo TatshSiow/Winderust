@@ -40,12 +40,20 @@ impl ControlOwner {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessGuardOperation {
+    EfficiencyMode,
+    ProcessPriority,
+    ProcessorAffinityHard,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessControlTarget {
     pub(crate) id: u32,
     pub(crate) name: String,
     pub(crate) executable_path: PathBuf,
     pub(crate) creation_time: u64,
+    process_guard_operation: Option<ProcessGuardOperation>,
 }
 
 impl ProcessControlTarget {
@@ -60,6 +68,7 @@ impl ProcessControlTarget {
             name,
             executable_path,
             creation_time,
+            process_guard_operation: None,
         }
     }
 
@@ -69,7 +78,17 @@ impl ProcessControlTarget {
             name: target.name.clone(),
             executable_path: target.executable_path.clone(),
             creation_time: target.creation_time,
+            process_guard_operation: None,
         }
+    }
+
+    pub(crate) fn with_process_guard_exception(mut self, operation: ProcessGuardOperation) -> Self {
+        self.process_guard_operation = Some(operation);
+        self
+    }
+
+    pub(super) fn process_guard_operation(&self) -> Option<ProcessGuardOperation> {
+        self.process_guard_operation
     }
 
     pub(crate) fn key(&self) -> ProcessTargetKey {
@@ -102,6 +121,7 @@ pub(crate) struct ProcessIdentity {
     pub(crate) creation_time: u64,
     pub(crate) session_id: Option<u32>,
     executable_path_key: String,
+    process_guard_operation: Option<ProcessGuardOperation>,
 }
 
 impl PartialEq for ProcessIdentity {
@@ -151,6 +171,7 @@ impl ProcessIdentity {
             creation_time,
             session_id,
             executable_path_key,
+            process_guard_operation: None,
         }
     }
 
@@ -160,6 +181,7 @@ impl ProcessIdentity {
             name: self.name.clone(),
             executable_path: self.executable_path.clone(),
             creation_time: self.creation_time,
+            process_guard_operation: self.process_guard_operation,
         }
     }
 
@@ -248,6 +270,25 @@ pub(crate) fn open_process_for_set_information(
         ProcessAccess::SetInformation,
         ProcessActionAccess::SetInformation,
     )
+}
+
+pub(crate) fn open_process_for_cpu_rule(
+    target: &ProcessControlTarget,
+    allow_cross_session_process_control: bool,
+    operation: ProcessGuardOperation,
+) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
+    if target.process_guard_operation != Some(operation) {
+        return open_process_for_set_information(target, allow_cross_session_process_control);
+    }
+    let (mut identity, handle) = open_process_with_access(
+        target,
+        allow_cross_session_process_control,
+        ProcessAccess::SetInformation,
+        ProcessActionAccess::ProcessGuardCpuRule,
+    )?;
+    // Retain the permission on this exact identity so revoking the rule can restore its baseline.
+    identity.process_guard_operation = Some(operation);
+    Ok((identity, handle))
 }
 
 pub(crate) fn open_process_for_thread_control(

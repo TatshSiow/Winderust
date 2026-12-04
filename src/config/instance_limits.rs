@@ -48,7 +48,7 @@ impl InstanceLimitsRule {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        use crate::{control::instance_limits, foreground};
+        use crate::control::instance_limits;
         instance_limits::validate_path(&self.executable_path)?;
         if self.max_instances == 0 {
             return Err("Instance Limits requires a maximum of at least one instance.".into());
@@ -58,12 +58,8 @@ impl InstanceLimitsRule {
             .rsplit(['\\', '/'])
             .next()
             .unwrap_or_default();
-        if name.eq_ignore_ascii_case("winderust.exe")
-            || foreground::contains_process_name(foreground::CORE_BUILT_IN_PROCESS_EXCLUSIONS, name)
-        {
-            return Err(
-                "Instance Limits cannot monitor Winderust or built-in protected processes.".into(),
-            );
+        if name.eq_ignore_ascii_case("winderust.exe") {
+            return Err("Instance Limits cannot monitor Winderust itself.".into());
         }
         let own_path = std::env::current_exe()
             .map_err(|error| format!("Cannot verify Winderust's executable path: {error}"))?;
@@ -122,13 +118,15 @@ mod tests {
             "relative.exe",
             r"C:\Apps\..\app.exe",
             r"C:\Apps\winderust.exe",
-            r"C:\Windows\csrss.exe",
         ] {
             assert!(
                 InstanceLimitsRule::new(path.into()).validate().is_err(),
                 "{path}"
             );
         }
+        assert!(InstanceLimitsRule::new(r"C:\Windows\csrss.exe".into())
+            .validate()
+            .is_ok());
         let duplicate = InstanceLimitsRule::new("c:/apps/APP.exe".into());
         assert!(InstanceLimitsSettings {
             rules: vec![rule, duplicate],

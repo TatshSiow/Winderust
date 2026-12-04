@@ -75,7 +75,11 @@ impl TuningGroup {
     const COUNT: usize = Self::CpuPressureRestraint as usize + 1;
 }
 
-fn can_add_path_exclusion(settings: &AdaptiveEngineProcessSettings, path: &str) -> bool {
+fn can_add_path_exclusion(
+    settings: &AdaptiveEngineProcessSettings,
+    guard: &ProcessGuardSettings,
+    path: &str,
+) -> bool {
     can_add_exact_process_candidate(
         path,
         |path| {
@@ -85,12 +89,12 @@ fn can_add_path_exclusion(settings: &AdaptiveEngineProcessSettings, path: &str) 
                     .is_some_and(|target| same_rule_executable_path(target, path))
             })
         },
-        crate::adaptive_engine_process::is_builtin_excluded,
+        |name| guard.excludes(name),
     )
 }
 
 fn can_add_name_exclusion(settings: &AdaptiveEngineProcessSettings, name: &str) -> bool {
-    !crate::adaptive_engine_process::is_builtin_excluded(name)
+    !crate::foreground::is_builtin_process_excluded(name)
         && can_add_executable_name(
             settings
                 .custom_rules
@@ -428,7 +432,11 @@ impl Editor {
                 let rule = match self.match_by {
                     ExclusionMatchBy::Path => {
                         let path = exact_path_input(&self.path);
-                        if !can_add_path_exclusion(&s.adaptive_engine_process, path) {
+                        if !can_add_path_exclusion(
+                            &s.adaptive_engine_process,
+                            &s.global().advanced.process_guard,
+                            path,
+                        ) {
                             return;
                         }
                         let rule =
@@ -1470,16 +1478,17 @@ impl Editor {
             }
             Some((TuningTab::Exclusions, _)) => {
                 let cpu = &s.adaptive_engine_process;
+                let guard = &live.advanced.process_guard;
                 let target_input = match self.match_by {
-                    ExclusionMatchBy::Path => super::app_picker::view_with_path_selection(
+                    ExclusionMatchBy::Path => super::app_picker::view_with_guard_path_selection(
                         &self.path,
                         candidates,
                         true,
                         (Message::Path, |path| Message::Path(picked_path_input(path))),
                         Message::Browse,
-                        can_add_path_exclusion(cpu, exact_path_input(&self.path))
+                        can_add_path_exclusion(cpu, guard, exact_path_input(&self.path))
                             .then_some(Message::AddExclusion),
-                        |path| can_add_path_exclusion(cpu, path).then_some(true),
+                        |path| can_add_path_exclusion(cpu, guard, path).then_some(true),
                     ),
                     ExclusionMatchBy::Name => {
                         let add = can_add_name_exclusion(cpu, &self.executable_name)

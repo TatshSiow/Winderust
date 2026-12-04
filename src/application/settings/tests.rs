@@ -475,12 +475,28 @@ fn global_edits_save_from_battery_without_overwriting_feature_policies() {
     editor.edit_global(|settings| {
         settings.general.enabled = false;
         settings.advanced.action_log_mode = config::ActionLogMode::Off;
+        settings
+            .advanced
+            .process_guard
+            .set_enabled("audiodg.exe", false);
     });
+    assert!(editor
+        .runtime_settings_snapshot()
+        .value
+        .advanced
+        .process_guard
+        .is_enabled("audiodg.exe"));
     editor.save().unwrap();
     let saved = &storage.saved_payloads()[0];
     assert!(!saved.general.enabled);
     assert!(!saved.battery_profile().general.enabled);
     assert_eq!(saved.advanced, saved.battery_profile().advanced);
+    assert!(!editor
+        .runtime_settings_snapshot()
+        .value
+        .advanced
+        .process_guard
+        .is_enabled("audiodg.exe"));
     assert!(!saved.cpu_limiter.enabled);
     assert!(saved.battery_profile().cpu_limiter.enabled);
     assert_eq!(

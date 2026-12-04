@@ -956,6 +956,7 @@ impl RuntimeCore {
         self.efficiency_mode_manager.update(
             &mut self.priority_efficiency_controller,
             &settings.efficiency_mode,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             foreground_process_id,
@@ -1113,6 +1114,7 @@ impl RuntimeCore {
             &mut self.cpu_allocation_coordinator,
             ControlOwner::CpuSetsSoft,
             &settings.cpu_sets_soft,
+            &settings.advanced.process_guard,
             (
                 cpu_allocation::CpuAllocationMode::SoftCpuSets,
                 ActionLogFeature::CpuSetsSoft,
@@ -1134,6 +1136,7 @@ impl RuntimeCore {
             &mut self.cpu_allocation_coordinator,
             ControlOwner::ProcessorAffinityHard,
             &processor_affinity_hard,
+            &settings.advanced.process_guard,
             (
                 cpu_allocation::CpuAllocationMode::HardAffinity,
                 ActionLogFeature::ProcessorAffinityHard,
@@ -1294,6 +1297,7 @@ impl RuntimeCore {
     ) -> Option<ByRunningAppSnapshot> {
         self.by_running_app_manager.update(
             &settings.by_running_app,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             observations,
         )
@@ -1882,6 +1886,7 @@ impl RuntimeCore {
         self.process_priority_manager.update(
             &mut self.priority_efficiency_controller,
             &settings.process_priority,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),

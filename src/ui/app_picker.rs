@@ -19,8 +19,11 @@ pub(super) struct Candidate {
     icon: Option<Arc<image::Handle>>,
 }
 
-pub(super) fn load(cached: &[Candidate]) -> Result<Arc<Vec<Candidate>>, String> {
-    crate::foreground::list_process_candidates().map(|items| {
+pub(super) fn load(
+    cached: &[Candidate],
+    guard: &crate::config::ProcessGuardSettings,
+) -> Result<Arc<Vec<Candidate>>, String> {
+    crate::foreground::list_process_candidates(|name| !guard.is_enabled(name)).map(|items| {
         let cached = cached
             .iter()
             .map(|candidate| (candidate.info.image_path.as_path(), candidate))
@@ -84,15 +87,58 @@ pub(super) fn view_with_path_selection<'a, M: Clone + 'static>(
     query: &str,
     candidates: &'a [Candidate],
     enabled: bool,
-    (edit, select): (PathCallback<M>, PathCallback<M>),
+    callbacks: (PathCallback<M>, PathCallback<M>),
     browse: M,
     add: Option<M>,
     allowed: impl Fn(&str) -> Option<bool>,
+) -> Element<'a, M> {
+    view_paths(
+        query,
+        candidates,
+        enabled,
+        callbacks,
+        browse,
+        add,
+        (false, allowed),
+    )
+}
+
+pub(super) fn view_with_guard_path_selection<'a, M: Clone + 'static>(
+    query: &str,
+    candidates: &'a [Candidate],
+    enabled: bool,
+    callbacks: (PathCallback<M>, PathCallback<M>),
+    browse: M,
+    add: Option<M>,
+    allowed: impl Fn(&str) -> Option<bool>,
+) -> Element<'a, M> {
+    view_paths(
+        query,
+        candidates,
+        enabled,
+        callbacks,
+        browse,
+        add,
+        (true, allowed),
+    )
+}
+
+fn view_paths<'a, M: Clone + 'static>(
+    query: &str,
+    candidates: &'a [Candidate],
+    enabled: bool,
+    (edit, select): (PathCallback<M>, PathCallback<M>),
+    browse: M,
+    add: Option<M>,
+    (include_guard_paths, allowed): (bool, impl Fn(&str) -> Option<bool>),
 ) -> Element<'a, M> {
     let filter = query.trim().to_lowercase();
     let mut choices: Vec<_> = candidates
         .iter()
         .filter_map(|candidate| {
+            if !include_guard_paths && !candidate.info.has_control_access {
+                return None;
+            }
             let path = candidate.info.image_path.to_str()?;
             if !filter.is_empty()
                 && !path.to_lowercase().contains(&filter)
@@ -787,6 +833,7 @@ mod tests {
             info: crate::foreground::ProcessCandidateInfo {
                 name: "app.exe".into(),
                 image_path: path.into(),
+                has_control_access: true,
                 has_suspendable_instance: true,
             },
             icon: Some(Arc::clone(&icon)),
@@ -811,6 +858,7 @@ mod tests {
                             names[index % names.len()]
                         )
                         .into(),
+                        has_control_access: true,
                         has_suspendable_instance: true,
                     },
                     icon: None,
@@ -851,6 +899,44 @@ mod tests {
                 assert_eq!(checked.into_inner(), expected, "query {query:?}");
             }
         }
+    }
+
+    #[test]
+    fn only_guard_pickers_receive_query_only_paths() {
+        let path = r"C:\Windows\System32\audiodg.exe";
+        let candidates = [Candidate {
+            info: crate::foreground::ProcessCandidateInfo {
+                name: "audiodg.exe".into(),
+                image_path: path.into(),
+                has_control_access: false,
+                has_suspendable_instance: false,
+            },
+            icon: None,
+        }];
+        let _picker = view_with_path_selection(
+            "audiodg",
+            &candidates,
+            true,
+            (Message::Select, Message::Select),
+            Message::Browse,
+            None,
+            |_| panic!("unguarded picker received a query-only path"),
+        );
+        let checked = std::cell::Cell::new(false);
+        let _picker = view_with_guard_path_selection(
+            "audiodg",
+            &candidates,
+            true,
+            (Message::Select, Message::Select),
+            Message::Browse,
+            None,
+            |candidate| {
+                assert_eq!(candidate, path);
+                checked.set(true);
+                Some(true)
+            },
+        );
+        assert!(checked.get());
     }
 
     #[test]
@@ -914,6 +1000,7 @@ mod tests {
             info: crate::foreground::ProcessCandidateInfo {
                 name: name.into(),
                 image_path: format!(r"C:\Apps\{name}").into(),
+                has_control_access: true,
                 has_suspendable_instance: true,
             },
             icon: None,
@@ -1076,6 +1163,7 @@ mod tests {
             info: crate::foreground::ProcessCandidateInfo {
                 name: "app.exe".into(),
                 image_path: path.into(),
+                has_control_access: true,
                 has_suspendable_instance: true,
             },
             icon: None,

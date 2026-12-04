@@ -1,21 +1,17 @@
-use crate::config::{
-    is_valid_executable_name, ByFocusRule, ByFocusSettings, ByRunningAppRule, ByRunningAppSettings,
-    ExecutableSelector,
-};
+use crate::config::{is_valid_executable_name, ByFocusRule, ByRunningAppRule, ExecutableSelector};
 use crate::config::{
     same_rule_executable_path, CpuLimiterRule, CpuLimiterSettings, ProcessRuleMode,
 };
 use crate::config::{
     AppSuspensionRule, AppSuspensionSettings, MemoryTrimSettings, NetworkThresholdUnit,
-    ProcessExclusionRule, TimerResolutionRule, TimerResolutionSettings,
+    ProcessExclusionRule, ProcessGuardSettings, Settings, TimerResolutionRule,
+    TimerResolutionSettings,
 };
 use crate::control::instance_limits::validate_path;
-use crate::cpu_limiter;
 use crate::foreground::{
     process_list::{normalize_path_slashes, same_executable_name},
     same_executable_path,
 };
-use crate::{app_suspension, memory_trim};
 use rust_i18n::t;
 use std::path::Path;
 
@@ -48,7 +44,11 @@ pub(super) fn can_add_exact_process_candidate(
     process_path.is_absolute() && !contains_process(process) && !is_builtin_excluded(process_name)
 }
 
-pub(crate) fn can_add_cpu_limiter_process(settings: &CpuLimiterSettings, process: &str) -> bool {
+pub(crate) fn can_add_cpu_limiter_process(
+    settings: &CpuLimiterSettings,
+    process_guard: &ProcessGuardSettings,
+    process: &str,
+) -> bool {
     can_add_exact_process_candidate(
         process,
         |process| {
@@ -57,7 +57,7 @@ pub(crate) fn can_add_cpu_limiter_process(settings: &CpuLimiterSettings, process
                 .iter()
                 .any(|rule| same_rule_executable_path(&rule.executable_path, process))
         },
-        cpu_limiter::is_builtin_excluded,
+        |name| process_guard.excludes(name),
     )
 }
 
@@ -104,20 +104,21 @@ pub(super) fn power_rule_path(input: &str) -> Option<&str> {
     validate_path(path).is_ok().then_some(path)
 }
 
-pub(super) fn addable_by_focus_path<'a>(
-    settings: &ByFocusSettings,
-    path: &'a str,
-) -> Option<&'a str> {
+pub(super) fn addable_by_focus_path<'a>(settings: &Settings, path: &'a str) -> Option<&'a str> {
     validate_path(path).ok()?;
     (!settings
+        .by_focus
         .rules
         .iter()
         .any(|rule| selector_path_matches(&rule.selector, path)))
     .then_some(path)
 }
 
-pub(super) fn can_add_by_focus_name(settings: &ByFocusSettings, name: &str) -> bool {
-    can_add_executable_name(settings.rules.iter().map(|rule| &rule.selector), name)
+pub(super) fn can_add_by_focus_name(settings: &Settings, name: &str) -> bool {
+    can_add_executable_name(
+        settings.by_focus.rules.iter().map(|rule| &rule.selector),
+        name,
+    )
 }
 
 pub(crate) fn new_by_focus_rule(process: &str, power_plan_guid: Option<String>) -> ByFocusRule {
@@ -135,7 +136,7 @@ pub(crate) fn new_by_focus_rule(process: &str, power_plan_guid: Option<String>) 
 }
 
 pub(super) fn addable_by_running_app_path<'a>(
-    settings: &ByRunningAppSettings,
+    settings: &Settings,
     path: &'a str,
 ) -> Option<&'a str> {
     validate_path(path).ok()?;
@@ -143,11 +144,12 @@ pub(super) fn addable_by_running_app_path<'a>(
         path,
         |path| {
             settings
+                .by_running_app
                 .rules
                 .iter()
                 .any(|rule| selector_path_matches(&rule.selector, path))
         },
-        crate::features::power_plan_control::by_running_app::is_builtin_excluded,
+        |name| settings.advanced.process_guard.excludes(name),
     )
     .then_some(path)
 }
@@ -158,9 +160,16 @@ pub(super) fn selector_path_matches(selector: &ExecutableSelector, path: &str) -
         .is_some_and(|target| same_executable_path(Path::new(target.trim_start()), Path::new(path)))
 }
 
-pub(super) fn can_add_by_running_app_name(settings: &ByRunningAppSettings, name: &str) -> bool {
-    !crate::features::power_plan_control::by_running_app::is_builtin_excluded(name)
-        && can_add_executable_name(settings.rules.iter().map(|rule| &rule.selector), name)
+pub(super) fn can_add_by_running_app_name(settings: &Settings, name: &str) -> bool {
+    !crate::foreground::is_builtin_process_excluded(name)
+        && can_add_executable_name(
+            settings
+                .by_running_app
+                .rules
+                .iter()
+                .map(|rule| &rule.selector),
+            name,
+        )
 }
 
 pub(super) fn can_add_executable_name<'a>(
@@ -191,7 +200,11 @@ pub(crate) fn new_by_running_app_rule(
     }
 }
 
-pub(crate) fn can_add_memory_trim_exclusion(settings: &MemoryTrimSettings, process: &str) -> bool {
+pub(crate) fn can_add_memory_trim_exclusion(
+    settings: &MemoryTrimSettings,
+    process_guard: &ProcessGuardSettings,
+    process: &str,
+) -> bool {
     can_add_exact_process_candidate(
         process,
         |process| {
@@ -200,7 +213,7 @@ pub(crate) fn can_add_memory_trim_exclusion(settings: &MemoryTrimSettings, proce
                 .iter()
                 .any(|rule| same_rule_executable_path(&rule.executable_path, process))
         },
-        memory_trim::is_builtin_excluded,
+        |name| process_guard.excludes(name),
     )
 }
 
@@ -213,12 +226,13 @@ pub(crate) fn new_process_exclusion_rule(process: &str) -> ProcessExclusionRule 
 
 pub(crate) fn can_add_app_suspension_process(
     settings: &AppSuspensionSettings,
+    process_guard: &ProcessGuardSettings,
     process: &str,
 ) -> bool {
     can_add_exact_process_candidate(
         process,
         |process| settings.contains_suspendable_app(process),
-        app_suspension::is_builtin_excluded,
+        |name| process_guard.excludes(name),
     )
 }
 
@@ -257,8 +271,10 @@ pub(crate) fn new_timer_resolution_rule(process: &str, desired_100ns: u32) -> Ti
 #[test]
 fn memory_trim_add_rejects_enabled_and_disabled_equivalent_exclusions() {
     let mut settings = MemoryTrimSettings::default();
+    let process_guard = ProcessGuardSettings::default();
     assert!(can_add_memory_trim_exclusion(
         &settings,
+        &process_guard,
         "C:/Apps/example.exe"
     ));
     settings
@@ -268,7 +284,36 @@ fn memory_trim_add_rejects_enabled_and_disabled_equivalent_exclusions() {
         settings.exclusions[0].enabled = enabled;
         assert!(!can_add_memory_trim_exclusion(
             &settings,
+            &process_guard,
             "c:/apps/EXAMPLE.exe"
         ));
+    }
+}
+
+#[test]
+fn custom_rule_eligibility_tracks_the_shared_process_guard() {
+    let mut settings = Settings::default();
+    let name = "SystemSettings.EXE";
+    let path = r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe";
+    for allowed in [false, true] {
+        settings.advanced.process_guard.set_enabled(name, !allowed);
+        let guard = &settings.advanced.process_guard;
+        assert_eq!(
+            can_add_cpu_limiter_process(&settings.cpu_limiter, guard, path),
+            allowed
+        );
+        assert_eq!(
+            can_add_memory_trim_exclusion(&settings.memory_trim, guard, path),
+            allowed
+        );
+        assert_eq!(
+            can_add_app_suspension_process(&settings.app_suspension, guard, path),
+            allowed
+        );
+        assert_eq!(
+            addable_by_running_app_path(&settings, path),
+            allowed.then_some(path)
+        );
+        assert!(!can_add_by_running_app_name(&settings, name));
     }
 }

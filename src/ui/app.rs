@@ -1423,6 +1423,7 @@ impl WinderustApp {
                 | settings_pages::Message::RecordShortcut(_)
                 | settings_pages::Message::CancelShortcut
                 | settings_pages::Message::ToggleAccent
+                | settings_pages::Message::ToggleProcessGuard
                 | settings_pages::Message::DismissUpdate
                 | settings_pages::Message::Checked(..)),
             ) => {
@@ -1622,10 +1623,8 @@ impl WinderustApp {
                 return self.browse(Page::InstanceLimits);
             }
             Message::InstanceLimits(message) => {
-                self.settings.edit_global(|settings| {
-                    self.instance_limits
-                        .update(&mut settings.instance_limits, message)
-                });
+                self.settings
+                    .edit_global(|settings| self.instance_limits.update(settings, message));
             }
             Message::KeepRunning(keep_running::Message::Browse) => {
                 return self.browse(Page::KeepRunning);
@@ -2902,7 +2901,8 @@ impl WinderustApp {
     fn load_catalog(&mut self) -> Task<Message> {
         self.catalog_loading = true;
         let cached = Arc::clone(&self.candidates);
-        tasks::run(move || super::app_picker::load(&cached))
+        let guard = self.settings.global().advanced.process_guard.clone();
+        tasks::run(move || super::app_picker::load(&cached, &guard))
             .map(|result| Message::Catalog(result.and_then(|result| result)))
     }
 
@@ -3693,7 +3693,7 @@ impl WinderustApp {
             Page::SleepPrevention => self
                 .sleep_prevention
                 .view(
-                    &self.settings.global().sleep_prevention,
+                    self.settings.global(),
                     &self.candidates,
                     self.status.feature_status.sleep_prevention.temporary,
                     tab,
@@ -3721,7 +3721,7 @@ impl WinderustApp {
             Page::InstanceLimits => self
                 .instance_limits
                 .view(
-                    &self.settings.global().instance_limits,
+                    self.settings.global(),
                     &self.candidates,
                     tab,
                     scroll_clearance,
@@ -3750,7 +3750,7 @@ impl WinderustApp {
                 let trim_available = live.general.enabled && live.memory_trim.enabled;
                 self.trim
                     .view(
-                        &self.settings.global().memory_trim,
+                        self.settings.global(),
                         &self.candidates,
                         trim_available,
                         self.manual_trim_pending,
@@ -3918,7 +3918,7 @@ impl WinderustApp {
             Page::CpuLimiter => self
                 .cpu_limiter
                 .view(
-                    &self.settings.cpu_limiter,
+                    &self.settings,
                     &self.candidates,
                     self.settings.global().general.enabled,
                     self.cpu_limiter_rule_status(read_power_source),
@@ -3948,6 +3948,7 @@ impl WinderustApp {
                     self.settings.global(),
                     self.can_replace_settings(),
                     self.show_shortcut_error(),
+                    scroll_clearance,
                 )
                 .map(Message::Preferences),
             Page::PowerPlanControl => scrollable(

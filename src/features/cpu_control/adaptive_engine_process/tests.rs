@@ -40,9 +40,9 @@ fn focus_and_launch_profile_window_includes_new_processes_only() {
 
 #[test]
 fn builtin_exclusions_cover_system_shell_processes() {
-    assert!(is_builtin_excluded("explorer.exe"));
-    assert!(is_builtin_excluded("winlogon.exe"));
-    assert!(!is_builtin_excluded("browser.exe"));
+    assert!(is_builtin_process_excluded("explorer.exe"));
+    assert!(is_builtin_process_excluded("winlogon.exe"));
+    assert!(!is_builtin_process_excluded("browser.exe"));
 }
 
 #[test]

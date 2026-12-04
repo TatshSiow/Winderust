@@ -99,15 +99,13 @@ impl Editor {
                     Message::Browse => {}
                     Message::Preview(_) => unreachable!("preview messages do not edit rules"),
                     Message::Add => {
-                        if let Some(path) =
-                            $addable_path(&settings.$field, exact_path_input(&self.path))
-                        {
+                        if let Some(path) = $addable_path(settings, exact_path_input(&self.path)) {
                             settings.$field.rules.push($new_rule(path, active_plan()));
                             self.path.clear();
                         }
                     }
                     Message::AddName => {
-                        if $can_add_name(&settings.$field, &self.name) {
+                        if $can_add_name(settings, &self.name) {
                             settings.$field.rules.push($rule {
                                 enabled: true,
                                 name: self.name.clone(),
@@ -179,7 +177,7 @@ impl Editor {
             Kind::RunningApp => crate::rules::DecisionState::ByRunningApp,
         };
         macro_rules! render_rules {
-            ($field:ident, $addable_path:ident, $can_add_name:ident, $enable:literal) => {{
+            ($field:ident, $addable_path:ident, $can_add_name:ident, $picker:ident, $enable:literal) => {{
                 let feature = &settings.$field;
                 let selected_index = super::power_rules::runtime_rule_index_in_draft(
                     runtime_settings.map(|settings| settings.$field.rules.as_slice()),
@@ -191,18 +189,18 @@ impl Editor {
                         "app.exe",
                         &self.name,
                         Message::Name,
-                        $can_add_name(feature, &self.name).then_some(Message::AddName),
+                        $can_add_name(settings, &self.name).then_some(Message::AddName),
                     )
                 } else {
-                    let can_add = $addable_path(feature, exact_path_input(&self.path)).is_some();
-                    let mut picker = column![app_picker::view_with_path_selection(
+                    let can_add = $addable_path(settings, exact_path_input(&self.path)).is_some();
+                    let mut picker = column![app_picker::$picker(
                         &self.path,
                         candidates,
                         true,
                         (Message::Path, |path| Message::Path(picked_path_input(path))),
                         Message::Browse,
                         can_add.then_some(Message::Add),
-                        |path| $addable_path(feature, path).map(|_| true),
+                        |path| $addable_path(settings, path).map(|_| true),
                     )]
                     .spacing(design::space::SMALL);
                     if !can_add
@@ -311,12 +309,14 @@ impl Editor {
                 by_focus,
                 addable_by_focus_path,
                 can_add_by_focus_name,
+                view_with_path_selection,
                 "by_focus.enable"
             ),
             Kind::RunningApp => render_rules!(
                 by_running_app,
                 addable_by_running_app_path,
                 can_add_by_running_app_name,
+                view_with_guard_path_selection,
                 "by_running_app.enable"
             ),
         }

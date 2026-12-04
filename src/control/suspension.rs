@@ -7,8 +7,8 @@ use std::{
 use crate::{
     crash_recovery::{self, RecoveryIntent},
     foreground::{
-        contains_process_name, process_runs_as_service_account_from_handle, ProcessActionTarget,
-        EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS,
+        is_builtin_process_excluded, process_runs_as_service_account_from_handle,
+        ProcessActionTarget,
     },
     platform::windows::{
         job::{self as windows_job, JobHandle, JobObjectError},
@@ -21,23 +21,6 @@ use super::process::{
     open_process_for_job_assignment, open_process_for_observation, ProcessControlError,
     ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
-
-const APP_SUSPENSION_ONLY_BUILT_IN_EXCLUSIONS: &[&str] = &[
-    "appactions.exe",
-    "applicationframehost.exe",
-    "backgroundtaskhost.exe",
-    "crossdeviceresume.exe",
-    "dllhost.exe",
-    "lockapp.exe",
-    "runtimebroker.exe",
-    "shellhost.exe",
-    "svchost.exe",
-    "systemsettingsbroker.exe",
-    "taskhostw.exe",
-    "unsecapp.exe",
-    "useroobebroker.exe",
-    "wmiprvse.exe",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum SuspensionError {
@@ -97,18 +80,9 @@ impl SuspensionTarget {
     }
 }
 
-pub(crate) fn is_builtin_excluded(process_name: &str) -> bool {
-    let process_name = Path::new(process_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(process_name);
-    contains_process_name(EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS, process_name)
-        || contains_process_name(APP_SUSPENSION_ONLY_BUILT_IN_EXCLUSIONS, process_name)
-}
-
 #[cfg(test)]
 pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
-    !is_builtin_excluded(&target.name)
+    !is_builtin_process_excluded(&target.name)
         && target.session_id.is_some_and(|session_id| session_id != 0)
         && target.is_service_account == Some(false)
 }
@@ -117,7 +91,8 @@ pub(crate) fn verify_unmanaged_resume_target(
     target: &SuspensionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(), SuspensionError> {
-    if is_builtin_excluded(&target.process.name) || target.is_service_account != Some(false) {
+    if is_builtin_process_excluded(&target.process.name) || target.is_service_account != Some(false)
+    {
         return Err(SuspensionError::AccessDenied);
     }
     let (identity, process) =
@@ -986,7 +961,9 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Handle), SuspensionError> {
-        if is_builtin_excluded(&target.process.name) || target.is_service_account != Some(false) {
+        if is_builtin_process_excluded(&target.process.name)
+            || target.is_service_account != Some(false)
+        {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =
@@ -1039,7 +1016,9 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<bool, SuspensionError> {
-        if is_builtin_excluded(&target.process.name) || target.is_service_account != Some(false) {
+        if is_builtin_process_excluded(&target.process.name)
+            || target.is_service_account != Some(false)
+        {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =

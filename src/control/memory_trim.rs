@@ -1,9 +1,7 @@
 use std::time::Instant;
 
 use crate::{
-    cpu::ProcessCpuSample,
-    foreground::{contains_process_name, EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS},
-    platform::windows::memory_trim,
+    cpu::ProcessCpuSample, foreground::is_builtin_process_excluded, platform::windows::memory_trim,
     win_util::WinHandle,
 };
 
@@ -52,7 +50,7 @@ impl MemoryTrimPlatform for WindowsMemoryTrimPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<Self::Process, ProcessControlError> {
-        if contains_process_name(EXTENDED_BUILT_IN_PROCESS_EXCLUSIONS, &target.name) {
+        if is_builtin_process_excluded(&target.name) {
             return Err(ProcessControlError::AccessDenied(
                 "Built-in Windows processes cannot be modified.".to_owned(),
             ));

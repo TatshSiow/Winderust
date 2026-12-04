@@ -263,6 +263,7 @@ and read-only queries:
 
 ```powershell
 cargo run --locked --features render-smoke -- --render-smoke
+cargo run --locked --features render-smoke -- --render-smoke --process-guard-only
 ```
 
 Append `--adaptive-restraint-only` to run the Adaptive Engine child-affinity

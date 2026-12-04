@@ -380,7 +380,7 @@ impl Editor {
         candidates: &'a [super::app_picker::Candidate],
     ) -> Element<'a, Message> {
         let feature = settings(s, k);
-        let picker = super::app_picker::view_with_path_selection(
+        let picker = super::app_picker::view_with_guard_path_selection(
             &self.path,
             candidates,
             true,
@@ -714,7 +714,7 @@ fn can_add(s: &Settings, path: &str) -> bool {
     can_add_exact_process_candidate(
         path,
         |p| s.cpu_sets_soft.contains_rule_for(p) || s.processor_affinity_hard.contains_rule_for(p),
-        cpu_allocation::is_builtin_excluded,
+        |name| s.advanced.process_guard.excludes(name),
     )
 }
 pub(super) struct SelectionCatalog {
@@ -1084,6 +1084,20 @@ pub(super) fn mask_selector<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_guard_settings_apply_to_cpu_allocation_rules() {
+        let path = r"C:\Windows\System32\audiodg.exe";
+        let mut settings = Settings::default();
+
+        assert!(!can_add(&settings, path));
+        settings
+            .advanced
+            .process_guard
+            .set_enabled("audiodg.exe", false);
+        assert!(can_add(&settings, path));
+        assert!(!can_add(&settings, r"C:\Windows\System32\csrss.exe"));
+    }
 
     fn multi_group_topology() -> CpuTopology {
         use crate::cpu_topology::{CacheDomain, LogicalProcessor, ProcessorGroup};

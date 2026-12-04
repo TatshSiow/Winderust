@@ -207,7 +207,14 @@ fn observe(
     settings: &SleepPreventionSettings,
     apps: &[ProcessInfo],
 ) {
-    manager.observe(settings, apps, u32::MAX, Some(1), false);
+    manager.observe(
+        settings,
+        &ProcessGuardSettings::default(),
+        apps,
+        u32::MAX,
+        Some(1),
+        false,
+    );
 }
 
 fn environment(windows_event_watcher_active: bool) -> SleepPreventionEnvironment<'static> {
@@ -272,6 +279,35 @@ fn app_suspension_withdraws_only_exact_frozen_instances() {
 }
 
 #[test]
+fn guard_disabled_allows_an_exact_path_and_reenabling_withdraws_the_claim() {
+    let path = r"C:\Windows\SystemApps\Package\searchhost.exe";
+    let mut settings = settings();
+    settings.rules[0].executable_path = path.into();
+    let mut process_guard = ProcessGuardSettings::default();
+    let worker = process(7, path);
+    let mut manager = SleepPreventionManager::default();
+    let mut observe = |guard: &ProcessGuardSettings, worker| {
+        manager.observe(&settings, guard, &[worker], u32::MAX, Some(1), false);
+        manager.desired_mode()
+    };
+    assert_eq!(
+        observe(&process_guard, worker.clone()),
+        SleepPreventionMode::Off
+    );
+    process_guard.set_enabled("searchhost.exe", false);
+    let denied = ProcessInfo {
+        can_set_information: false,
+        ..worker.clone()
+    };
+    assert_eq!(observe(&process_guard, denied), SleepPreventionMode::Off);
+    assert_eq!(observe(&process_guard, worker), SleepPreventionMode::System);
+    process_guard.set_enabled("searchhost.exe", true);
+    manager.matches.known = false;
+    manager.retain_enabled_claims(&settings, &process_guard, false);
+    assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
+}
+
+#[test]
 fn matching_accepts_a_unicode_basename_candidate_with_the_exact_image_path() {
     let mut settings = settings();
     let path = r"C:\Apps\Éditeur.exe";
@@ -279,7 +315,14 @@ fn matching_accepts_a_unicode_basename_candidate_with_the_exact_image_path() {
     let mut worker = process(7, path);
     worker.name = "éditeur.exe".into();
 
-    let matches = match_rules(&settings, &[worker], u32::MAX, Some(1), false);
+    let matches = match_rules(
+        &settings,
+        &ProcessGuardSettings::default(),
+        &[worker],
+        u32::MAX,
+        Some(1),
+        false,
+    );
     assert!(matches.known);
     assert!(matches.apps.contains_key(&(7, 7)));
 }
@@ -316,7 +359,17 @@ fn matching_rejects_wrong_paths_protected_apps_and_disallowed_sessions() {
     let settings = settings();
     let mut worker = process(7, r"C:\Apps\worker.exe");
     let baseline = worker.clone();
-    assert!(match_rules(&settings, &[], u32::MAX, None, false).known);
+    assert!(
+        match_rules(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &[],
+            u32::MAX,
+            None,
+            false
+        )
+        .known
+    );
     for modified in 0..7 {
         worker = baseline.clone();
         match modified {
@@ -328,16 +381,30 @@ fn matching_rejects_wrong_paths_protected_apps_and_disallowed_sessions() {
             5 => worker.can_set_information = false,
             _ => worker.id = u32::MAX,
         }
-        assert!(match_rules(&settings, &[worker], u32::MAX, Some(1), false)
-            .apps
-            .is_empty());
+        assert!(match_rules(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &[worker],
+            u32::MAX,
+            Some(1),
+            false
+        )
+        .apps
+        .is_empty());
     }
     let mut other_session = baseline.clone();
     other_session.session_id = Some(2);
     assert_eq!(
-        match_rules(&settings, &[other_session], u32::MAX, Some(1), true)
-            .apps
-            .len(),
+        match_rules(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &[other_session],
+            u32::MAX,
+            Some(1),
+            true
+        )
+        .apps
+        .len(),
         1
     );
     for modified in 0..4 {
@@ -348,7 +415,14 @@ fn matching_rejects_wrong_paths_protected_apps_and_disallowed_sessions() {
             2 => worker.is_service_account = None,
             _ => worker.session_id = None,
         }
-        let matches = match_rules(&settings, &[worker], u32::MAX, Some(1), false);
+        let matches = match_rules(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &[worker],
+            u32::MAX,
+            Some(1),
+            false,
+        );
         assert!(matches.apps.is_empty());
         assert!(!matches.known);
     }
@@ -363,15 +437,15 @@ fn path_observation_keeps_prior_apps_and_suppression_when_creation_is_unknown() 
 
     worker.name = "unrelated.exe".into();
     worker.image_path = None;
-    assert!(manager.needs_path_observation(&worker, &settings));
+    assert!(manager.needs_path_observation(&worker, &settings, &ProcessGuardSettings::default()));
     worker.creation_time = None;
-    assert!(manager.needs_path_observation(&worker, &settings));
+    assert!(manager.needs_path_observation(&worker, &settings, &ProcessGuardSettings::default()));
 
     manager.suppress_current();
     manager.matches = Matches::default();
-    assert!(manager.needs_path_observation(&worker, &settings));
+    assert!(manager.needs_path_observation(&worker, &settings, &ProcessGuardSettings::default()));
     worker.creation_time = Some(99);
-    assert!(!manager.needs_path_observation(&worker, &settings));
+    assert!(!manager.needs_path_observation(&worker, &settings, &ProcessGuardSettings::default()));
 }
 
 #[test]
@@ -408,6 +482,7 @@ fn unknown_observations_retain_counts_without_adding_requests_and_rule_withdrawa
     };
     manager.observe(
         &settings,
+        &ProcessGuardSettings::default(),
         std::slice::from_ref(&video),
         u32::MAX,
         None,
@@ -438,10 +513,10 @@ fn unknown_observations_retain_counts_without_adding_requests_and_rule_withdrawa
     );
 
     settings.rules[1].keep_display_on = false;
-    manager.retain_enabled_claims(&settings, false);
+    manager.retain_enabled_claims(&settings, &ProcessGuardSettings::default(), false);
     assert_eq!(manager.permitted_mode(both), SleepPreventionMode::System);
     settings.rules[1].enabled = false;
-    manager.retain_enabled_claims(&settings, false);
+    manager.retain_enabled_claims(&settings, &ProcessGuardSettings::default(), false);
     assert_eq!(manager.permitted_mode(both), SleepPreventionMode::Off);
     assert!(manager.matches.apps.is_empty());
 }
@@ -452,10 +527,17 @@ fn cross_session_opt_out_releases_old_claims_even_when_observations_are_unavaila
     let mut manager = SleepPreventionManager::default();
     let mut worker = process(7, r"C:\Apps\worker.exe");
     worker.session_id = Some(2);
-    manager.observe(&settings, &[worker], u32::MAX, Some(1), true);
+    manager.observe(
+        &settings,
+        &ProcessGuardSettings::default(),
+        &[worker],
+        u32::MAX,
+        Some(1),
+        true,
+    );
     assert_eq!(manager.desired_mode(), SleepPreventionMode::System);
     manager.matches.known = false;
-    manager.retain_enabled_claims(&settings, false);
+    manager.retain_enabled_claims(&settings, &ProcessGuardSettings::default(), false);
     assert_eq!(
         manager.permitted_mode(SleepPreventionRequests {
             system: true,
@@ -496,7 +578,11 @@ fn suspend_before_first_observation_suppresses_running_apps_and_disabling_rearms
     assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
     let previous = settings.clone();
     settings.enabled = false;
-    manager.rearm_withdrawn(&(true, previous), &(true, settings.clone()));
+    let process_guard = ProcessGuardSettings::default();
+    manager.rearm_withdrawn(
+        &(true, previous, process_guard.clone()),
+        &(true, settings.clone(), process_guard),
+    );
     let snapshot = manager.update(
         &mut controller,
         &Settings {

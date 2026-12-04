@@ -4,7 +4,7 @@ use super::{
     widgets,
 };
 use crate::{
-    config::{InstanceLimitsRule, InstanceLimitsSettings},
+    config::{InstanceLimitsRule, InstanceLimitsSettings, Settings},
     control::instance_limits::{paths_equal, validate_path},
 };
 use iced::{
@@ -36,9 +36,11 @@ pub(super) enum Message {
 }
 
 impl Editor {
-    fn can_add(settings: &InstanceLimitsSettings, path: &str) -> bool {
-        InstanceLimitsRule::new(path.to_owned()).validate().is_ok()
+    fn can_add(settings: &Settings, path: &str) -> bool {
+        !settings.advanced.process_guard.excludes(path)
+            && InstanceLimitsRule::new(path.to_owned()).validate().is_ok()
             && settings
+                .instance_limits
                 .rules
                 .iter()
                 .all(|rule| matches!(paths_equal(&rule.executable_path, path), Ok(false)))
@@ -56,31 +58,36 @@ impl Editor {
         Some(rule)
     }
 
-    pub(super) fn update(&mut self, settings: &mut InstanceLimitsSettings, message: Message) {
+    pub(super) fn update(&mut self, settings: &mut Settings, message: Message) {
         match message {
-            Message::Enabled(value) => settings.enabled = value,
-            Message::Notify(value) => settings.notify = value,
+            Message::Enabled(value) => settings.instance_limits.enabled = value,
+            Message::Notify(value) => settings.instance_limits.notify = value,
             Message::Path(path) => self.path = path,
             Message::Add if Self::can_add(settings, &self.path) => {
                 self.draft = Some((None, InstanceLimitsRule::new(self.path.clone()), "1".into()));
             }
             Message::Edit(index) => {
-                self.draft = settings.rules.get(index).cloned().map(|rule| {
-                    let maximum = rule.max_instances.to_string();
-                    (Some(index), rule, maximum)
-                });
+                self.draft = settings
+                    .instance_limits
+                    .rules
+                    .get(index)
+                    .cloned()
+                    .map(|rule| {
+                        let maximum = rule.max_instances.to_string();
+                        (Some(index), rule, maximum)
+                    });
             }
-            Message::Remove(index) if index < settings.rules.len() => {
-                settings.rules.remove(index);
+            Message::Remove(index) if index < settings.instance_limits.rules.len() => {
+                settings.instance_limits.rules.remove(index);
                 self.draft = None;
             }
             Message::RuleEnabled(index, enabled) => {
-                if let Some(rule) = settings.rules.get_mut(index) {
+                if let Some(rule) = settings.instance_limits.rules.get_mut(index) {
                     rule.enabled = enabled;
                 }
             }
             Message::RuleNotify(index, notify) => {
-                if let Some(rule) = settings.rules.get_mut(index) {
+                if let Some(rule) = settings.instance_limits.rules.get_mut(index) {
                     rule.notify = notify;
                 }
             }
@@ -92,11 +99,11 @@ impl Editor {
             Message::SaveRule => {
                 if let Some(rule) = self.validated_draft() {
                     if let Some((Some(index), _, _)) = &self.draft {
-                        if let Some(target) = settings.rules.get_mut(*index) {
+                        if let Some(target) = settings.instance_limits.rules.get_mut(*index) {
                             *target = rule;
                         }
                     } else if Self::can_add(settings, &rule.executable_path) {
-                        settings.rules.push(rule);
+                        settings.instance_limits.rules.push(rule);
                         self.path.clear();
                     }
                     self.draft = None;
@@ -109,13 +116,13 @@ impl Editor {
 
     pub(super) fn view<'a>(
         &'a self,
-        settings: &'a InstanceLimitsSettings,
+        settings: &'a Settings,
         candidates: &'a [app_picker::Candidate],
         tab: FeatureTab,
         scroll_clearance: f32,
     ) -> Element<'a, Message> {
         let body = if tab == FeatureTab::Setup {
-            Self::setup(settings)
+            Self::setup(&settings.instance_limits)
         } else {
             self.custom_rules(settings, candidates)
         };
@@ -142,10 +149,11 @@ impl Editor {
 
     fn custom_rules<'a>(
         &'a self,
-        settings: &'a InstanceLimitsSettings,
+        settings: &'a Settings,
         candidates: &'a [app_picker::Candidate],
     ) -> Column<'a, Message> {
         let rules = settings
+            .instance_limits
             .rules
             .iter()
             .enumerate()
@@ -178,11 +186,11 @@ impl Editor {
         let can_add = Self::can_add(settings, &self.path);
         let mut picker = column![
             widgets::help_text("instance_limits.rules_help"),
-            app_picker::view(
+            app_picker::view_with_guard_path_selection(
                 &self.path,
                 candidates,
                 true,
-                Message::Path,
+                (Message::Path, Message::Path),
                 Message::Browse,
                 can_add.then_some(Message::Add),
                 |path| Self::can_add(settings, path).then_some(true)
@@ -259,24 +267,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guarded_path_can_be_added_only_when_off_but_existing_rule_stays_editable() {
+        let mut editor = Editor::default();
+        let mut settings = Settings::default();
+        let path = r"C:\Windows\System32\audiodg.exe";
+        editor.update(&mut settings, Message::Path(path.into()));
+        editor.update(&mut settings, Message::Add);
+        assert!(!editor.has_pending_editor());
+
+        settings
+            .advanced
+            .process_guard
+            .set_enabled("audiodg.exe", false);
+        editor.update(&mut settings, Message::Add);
+        editor.update(&mut settings, Message::SaveRule);
+        settings
+            .advanced
+            .process_guard
+            .set_enabled("audiodg.exe", true);
+        editor.update(&mut settings, Message::Edit(0));
+        editor.update(&mut settings, Message::Maximum("3".into()));
+        editor.update(&mut settings, Message::SaveRule);
+        assert_eq!(settings.instance_limits.rules[0].max_instances, 3);
+    }
+
+    #[test]
     fn invalid_maximum_stays_in_draft_and_cancel_preserves_saved_rule() {
         let mut editor = Editor::default();
-        let mut settings = InstanceLimitsSettings::default();
+        let mut settings = Settings::default();
         editor.update(&mut settings, Message::Path(r"C:\Apps\app.exe".into()));
         editor.update(&mut settings, Message::Add);
         for value in ["0", "4294967296", "", "-1"] {
             editor.update(&mut settings, Message::Maximum(value.into()));
             editor.update(&mut settings, Message::SaveRule);
-            assert!(settings.rules.is_empty());
+            assert!(settings.instance_limits.rules.is_empty());
             assert!(editor.has_pending_editor());
         }
         editor.update(&mut settings, Message::Maximum("2".into()));
         editor.update(&mut settings, Message::SaveRule);
-        assert_eq!(settings.rules[0].max_instances, 2);
+        assert_eq!(settings.instance_limits.rules[0].max_instances, 2);
         assert!(!Editor::can_add(&settings, "c:/apps/APP.exe"));
         editor.update(&mut settings, Message::Edit(0));
         editor.update(&mut settings, Message::Maximum("3".into()));
         editor.update(&mut settings, Message::CancelRule);
-        assert_eq!(settings.rules[0].max_instances, 2);
+        assert_eq!(settings.instance_limits.rules[0].max_instances, 2);
     }
 }

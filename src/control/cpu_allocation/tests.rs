@@ -591,6 +591,62 @@ fn allocation_target(id: u32, mask: u64, hard: bool) -> crate::cpu_allocation::C
 }
 
 #[test]
+fn guarded_hard_affinity_retries_a_new_instance_after_access_denial() {
+    use crate::{config::ProcessGuardSettings, cpu_allocation::CpuAllocationManager};
+
+    let mut coordinator = coordinator();
+    let name = "searchhost.exe";
+    let path = Path::new(r"C:\Windows\SystemApps\SearchPackage").join(name);
+    let set_instance =
+        |coordinator: &mut CpuAllocationCoordinator<FakePlatform>, creation, deny| {
+            let mut state = coordinator.platform.state.borrow_mut();
+            state.deny_open = deny;
+            state.processes.get_mut(&42).unwrap().identity =
+                ProcessIdentity::new(42, name.into(), path.clone(), creation, Some(1));
+        };
+    let topology = test_topology();
+    let owner = ControlOwner::ProcessorAffinityHard;
+    let mut manager =
+        CpuAllocationManager::with_action_log_feature(ActionLogFeature::ProcessorAffinityHard);
+    let mut log = ActionLog::default();
+    let mut process_guard = ProcessGuardSettings::default();
+    process_guard.set_enabled(name, false);
+    let mut update = |coordinator: &mut CpuAllocationCoordinator<FakePlatform>, creation_time| {
+        let mut target = allocation_target(42, 3, true);
+        target.process_name = name.into();
+        target.executable_path = path.to_str().unwrap().into();
+        target.creation_time = creation_time;
+        manager
+            .reconcile_targets(
+                coordinator,
+                Ok(&topology),
+                owner,
+                Some(&process_guard),
+                vec![target],
+                None,
+                None,
+                1,
+                true,
+                &mut log,
+            )
+            .snapshot
+    };
+
+    set_instance(&mut coordinator, 7, true);
+    for _ in 0..2 {
+        let snapshot = update(&mut coordinator, 7);
+        assert_eq!(snapshot.last_error.as_deref(), Some("open denied"));
+        assert!(snapshot.auto_excluded_processes.is_empty());
+    }
+    set_instance(&mut coordinator, 8, false);
+    assert_eq!(update(&mut coordinator, 8).last_error, None);
+    assert_eq!(process_state(&coordinator).affinity, 3);
+
+    manager.reconcile_empty_generation(&mut coordinator, owner, 1, &mut log);
+    assert_eq!(process_state(&coordinator).affinity, 15);
+}
+
+#[test]
 fn episode_placement_admits_a_real_restriction_past_an_external_matching_mask() {
     use crate::cpu_allocation::CpuAllocationManager;
 
@@ -610,6 +666,7 @@ fn episode_placement_admits_a_real_restriction_past_an_external_matching_mask() 
         &mut coordinator,
         Ok(&topology),
         ControlOwner::AdaptiveEngine,
+        None,
         vec![
             allocation_target(42, 3, true),
             allocation_target(43, 3, true),
@@ -749,6 +806,7 @@ fn stale_selection_restores_its_allocation_without_suppressing_apps_or_releasing
             &mut coordinator,
             Ok(&changed),
             ControlOwner::CpuSetsSoft,
+            None,
             vec![allocation_target(42, 1, false)],
             None,
             None,
@@ -1367,6 +1425,7 @@ fn mapping_failure_is_shared_without_suppressing_apps_or_losing_assignments() {
             coordinator,
             Ok(&test_topology()),
             ControlOwner::CpuSetsSoft,
+            None,
             targets(),
             None,
             None,
@@ -1463,6 +1522,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         fallback(),
         None,
         None,
@@ -1481,6 +1541,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         fallback(),
         None,
         zones(),
@@ -1506,6 +1567,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         fallback(),
         None,
         zones(),
@@ -1529,6 +1591,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         fallback(),
         None,
         None,
@@ -1544,6 +1607,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         Vec::new(),
         None,
         None,
@@ -1611,6 +1675,7 @@ fn failed_or_shadowed_background_never_narrows_foreground() {
             &mut coordinator,
             Ok(&test_topology()),
             ControlOwner::AdaptiveEngine,
+            None,
             Vec::new(),
             None,
             Some((
@@ -1664,6 +1729,7 @@ fn partial_foreground_failure_withdraws_successful_zone_roles() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
+        None,
         vec![allocation_target(42, 3, true)],
         None,
         Some((

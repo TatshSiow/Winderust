@@ -18,14 +18,15 @@ use crate::{
     },
     foreground::{
         is_foreground_process, process_count_label, process_executable_path, process_failure_key,
-        process_list::catalog_process_executable_path, process_session_id, same_process_name,
-        ProtectedProcesses, CORE_BUILT_IN_PROCESS_EXCLUSIONS,
+        process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
 
 use super::PriorityProcessTier;
+
+use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicPriorityBoostSnapshot {
@@ -152,7 +153,7 @@ impl DynamicPriorityBoostManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_excluded(&process.name)
+                || is_builtin_process_excluded(&process.name)
             {
                 continue;
             }
@@ -516,12 +517,6 @@ impl DynamicPriorityBoostFailures {
             );
         }
     }
-}
-
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    CORE_BUILT_IN_PROCESS_EXCLUSIONS
-        .iter()
-        .any(|excluded| same_process_name(excluded, process_name))
 }
 
 #[cfg(test)]

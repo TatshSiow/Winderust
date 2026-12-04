@@ -44,6 +44,8 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
+use crate::foreground::is_builtin_process_excluded;
+
 const NETWORK_DETECTION_FAILURE_KEY: &str = "network-detection";
 const AUDIO_DETECTION_FAILURE_KEY: &str = "audio-detection";
 mod wake_activity;
@@ -593,7 +595,7 @@ impl AppSuspensionManager {
         for process in processes.iter() {
             if process.id == 0
                 || process.id == current_process_id
-                || is_builtin_excluded(&process.name)
+                || is_builtin_process_excluded(&process.name)
                 || process.is_critical == Some(true)
                 || process.session_id == Some(0)
                 || process.is_service_account == Some(true)
@@ -2151,7 +2153,7 @@ fn enabled_rules(
         (rule.enabled
             && executable.is_absolute()
             && executable.file_name().is_some()
-            && !is_builtin_excluded(path))
+            && !is_builtin_process_excluded(path))
         .then_some((rule, path))
     })
 }
@@ -2170,10 +2172,6 @@ fn scheduled_thaw(settings: &AppSuspensionSettings) -> Option<(Duration, Duratio
                 bounded_suspension_duration(settings.temporary_thaw_duration_seconds),
             )
         })
-}
-
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    suspension_control::is_builtin_excluded(process_name)
 }
 
 #[cfg(test)]
@@ -2587,10 +2585,10 @@ mod tests {
             "unsecapp.exe",
             "WmiPrvSE.exe",
         ] {
-            assert!(is_builtin_excluded(process_name), "{process_name}");
+            assert!(is_builtin_process_excluded(process_name), "{process_name}");
         }
 
-        assert!(!is_builtin_excluded("chat.exe"));
+        assert!(!is_builtin_process_excluded("chat.exe"));
 
         let mut target = ProcessActionTarget {
             id: 42,
@@ -3851,9 +3849,9 @@ mod tests {
 
     #[test]
     fn built_in_exclusions_include_system_processes() {
-        assert!(is_builtin_excluded("csrss.exe"));
-        assert!(is_builtin_excluded("winlogon.exe"));
-        assert!(!is_builtin_excluded("browser.exe"));
-        assert!(!is_builtin_excluded("ms-teams.exe"));
+        assert!(is_builtin_process_excluded("csrss.exe"));
+        assert!(is_builtin_process_excluded("winlogon.exe"));
+        assert!(!is_builtin_process_excluded("browser.exe"));
+        assert!(!is_builtin_process_excluded("ms-teams.exe"));
     }
 }

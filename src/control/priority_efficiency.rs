@@ -20,8 +20,9 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_cpu_rule, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
+    ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,7 +299,13 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        open_process_for_set_information(target, allow_cross_session_process_control)
+        match target.process_guard_operation() {
+            Some(
+                operation @ (ProcessGuardOperation::EfficiencyMode
+                | ProcessGuardOperation::ProcessPriority),
+            ) => open_process_for_cpu_rule(target, allow_cross_session_process_control, operation),
+            _ => open_process_for_set_information(target, allow_cross_session_process_control),
+        }
     }
 
     fn query_priority(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
@@ -593,6 +600,18 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
         validate_priority_owner(claim.owner)?;
         let owner = claim.owner;
+        if claim
+            .target
+            .process_guard_operation()
+            .is_some_and(|operation| {
+                owner != ControlOwner::ProcessPriority
+                    || operation != ProcessGuardOperation::ProcessPriority
+            })
+        {
+            return Err(ProcessControlError::Failed(
+                "Process Guard requires an exact Process Priority rule.".to_owned(),
+            ));
+        }
         let key = claim.target.key();
         let previous = self
             .priority_claims
@@ -622,6 +641,15 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if claim.owner != ControlOwner::EfficiencyMode {
             return Err(ProcessControlError::Failed(
                 "Only Efficiency Mode can submit an automatic Efficiency Mode claim.".to_owned(),
+            ));
+        }
+        if claim
+            .target
+            .process_guard_operation()
+            .is_some_and(|operation| operation != ProcessGuardOperation::EfficiencyMode)
+        {
+            return Err(ProcessControlError::Failed(
+                "Process Guard requires an exact Efficiency Mode rule.".to_owned(),
             ));
         }
         let key = claim.target.key();

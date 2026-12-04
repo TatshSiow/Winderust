@@ -385,14 +385,7 @@ impl Kind {
                     .iter()
                     .any(|rule| same_rule_executable_path(&rule.executable_path, path))
             },
-            |name| match self {
-                Self::Process => crate::process_priority::is_builtin_excluded(name),
-                Self::Thread => crate::thread_priority::is_builtin_excluded(name),
-                Self::Io => crate::io_priority::is_builtin_excluded(name),
-                Self::Gpu => crate::gpu_priority::is_builtin_excluded(name),
-                Self::Memory => crate::memory_priority::is_builtin_excluded(name),
-                Self::DynamicBoost => crate::dynamic_priority_boost::is_builtin_excluded(name),
-            },
+            |name| settings.advanced.process_guard.excludes(name),
         )
     }
 }
@@ -704,7 +697,7 @@ impl Editor {
     ) -> Column<'a, Message> {
         let picker = column![
             widgets::help_text("priority_control.custom_rules_help"),
-            super::app_picker::view_with_path_selection(
+            super::app_picker::view_with_guard_path_selection(
                 &self.path,
                 candidates,
                 true,
@@ -1027,6 +1020,12 @@ mod tests {
             assert_eq!(kind.rules(&settings)[1].executable_path, literal);
             assert!(!kind.can_add(&settings, &literal));
             assert!(!kind.can_add(&settings, r"C:\Apps\csrss.exe"));
+            assert!(!kind.can_add(&settings, r"C:\Apps\SystemSettings.EXE"));
+            settings
+                .advanced
+                .process_guard
+                .set_enabled("systemsettings.exe", false);
+            assert!(kind.can_add(&settings, r"C:\Apps\SystemSettings.EXE"));
             let selected = kind.choices(false)[1];
             let background = kind.value(&settings, Tier::Background);
             editor.update(

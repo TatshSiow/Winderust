@@ -1412,6 +1412,12 @@ fn toml_round_trip_preserves_settings() {
             execution_failure_suppression_threshold: 5,
             expose_all_priority_values: true,
             show_advanced_controls: true,
+            process_guard: {
+                let mut guard = crate::config::ProcessGuardSettings::default();
+                guard.set_enabled("audiodg.exe", false);
+                guard.set_enabled("RuntimeBroker.exe", false);
+                guard
+            },
         },
         adaptive_engine,
         adaptive_engine_presets: vec![AdaptiveEnginePreset {

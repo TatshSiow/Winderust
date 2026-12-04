@@ -1,9 +1,5 @@
 use super::*;
 
-pub fn is_builtin_excluded(process_name: &str) -> bool {
-    contains_process_name(BUILT_IN_EXCLUSIONS, process_name)
-}
-
 pub(super) fn percent_tenths(usage: f32) -> u16 {
     (usage.clamp(0.0, 100.0) * 10.0).round() as u16
 }
@@ -27,7 +23,7 @@ pub(crate) fn focus_process_priority_eligible(
     !process_name.is_empty()
         && process_id != 0
         && process_id != current_process_id
-        && !is_builtin_excluded(process_name)
+        && !is_builtin_process_excluded(process_name)
         && process_session_id(process_id) == Some(current_session_id)
 }
 
@@ -41,7 +37,7 @@ pub(super) fn should_skip_process(
     process_id == 0
         || process_id == current_process_id
         || excluded_process_id == Some(process_id)
-        || is_builtin_excluded(process_name)
+        || is_builtin_process_excluded(process_name)
         || focus_protected
 }
 
