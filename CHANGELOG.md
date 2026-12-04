@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## Unreleased
 
+## 0.12.1-alpha - 2026-12-04
+
+### Added
+
+- Process Guard under **Experimental** in **Settings** gives each built-in exclusion its own switch. All entries start enabled.
+- Turning off a guard makes verified executable paths available in rule editors that use Process Guard.
+
+### Changed
+
+- Process features share one built-in exclusion list across both power profiles.
+- Explicit Process Priority, Processor Affinity (Hard), and Efficiency Mode rules can target opted-in executable paths where Windows permits. By Running App and Sleep Prevention can match those paths.
+
 ## 0.12.0-alpha - 2026-11-27
 
 ### Added
