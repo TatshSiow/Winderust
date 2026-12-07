@@ -28,8 +28,8 @@ use windows_sys::{
                 LWA_ALPHA, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, STYLESTRUCT, SWP_FRAMECHANGED,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
                 SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_KEYUP,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
-                WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+                WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
                 WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
                 WM_WINDOWPOSCHANGING, WM_XBUTTONUP, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
@@ -495,6 +495,13 @@ unsafe extern "system" fn window_proc(
     _data: usize,
 ) -> LRESULT {
     match message {
+        WM_NCACTIVATE if WINDOW_INPUT.with_borrow(|input| input.custom_title_bar) => {
+            // SAFETY: this only queries the live window's minimize state.
+            let minimized = unsafe { IsIconic(hwnd) } != 0;
+            let lparam = if minimized { lparam } else { -1 };
+            // SAFETY: preserve activation through Winit. WM_NCACTIVATE accepts -1 to skip frame painting.
+            return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        }
         WM_WINDOWPOSCHANGING
             if lparam != 0 && WINDOW_INPUT.with_borrow(|input| input.custom_title_bar) =>
         {
@@ -880,7 +887,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_frame_retains_resize_borders_and_maps_maximize_hit_testing() {
+    fn custom_frame_preserves_native_geometry_and_activation() {
+        use std::cell::Cell;
         use windows_sys::Win32::{
             Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
             System::LibraryLoader::GetModuleHandleW,
@@ -890,6 +898,23 @@ mod tests {
                 WS_THICKFRAME,
             },
         };
+
+        thread_local! {
+            static ACTIVATION: Cell<Option<(WPARAM, LPARAM)>> = const { Cell::new(None) };
+        }
+
+        unsafe extern "system" fn record_activation(
+            hwnd: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if message == WM_NCACTIVATE {
+                ACTIVATION.set(Some((wparam, lparam)));
+            }
+            // SAFETY: the fixture's original procedure receives the live Windows message unchanged.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
 
         struct HiddenWindow(HWND);
 
@@ -913,7 +938,7 @@ mod tests {
         let class = WNDCLASSW {
             hInstance: instance,
             lpszClassName: name.as_ptr(),
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(record_activation),
             ..Default::default()
         };
         // SAFETY: the class and name live through registration. Windows releases the class at exit.
@@ -945,9 +970,21 @@ mod tests {
         let decorated_style = native_style | WS_CAPTION;
         let original = window.style();
         assert_eq!(original & decorated_style, decorated_style);
+        let check_activation = |expected_lparam| {
+            for active in [0, 1] {
+                // SAFETY: activation is sent to the fixture with no other window handle.
+                let result = unsafe { SendMessageW(hwnd, WM_NCACTIVATE, active, 0) };
+                assert_eq!(ACTIVATION.take(), Some((active, expected_lparam)));
+                if active == 0 {
+                    assert_ne!(result, 0, "the window permits deactivation");
+                }
+            }
+        };
+        check_activation(0);
 
         install_custom_title_bar(hwnd).expect("install custom title bar");
         assert_eq!(window.style() & decorated_style, native_style);
+        check_activation(-1);
 
         set_window_style(hwnd, GWL_STYLE, original as isize).expect("reapply regular styles");
         assert_eq!(window.style() & decorated_style, native_style);
@@ -1003,6 +1040,7 @@ mod tests {
         unsafe {
             SendMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as WPARAM, 0);
             assert_ne!(IsZoomed(hwnd), 0);
+            check_activation(-1);
             assert_ne!(GetWindowRect(hwnd, &mut frame), 0);
             assert_ne!(GetClientRect(hwnd, &mut client), 0);
             assert_ne!(ClientToScreen(hwnd, &mut client_origin), 0);
@@ -1040,6 +1078,13 @@ mod tests {
         assert_ne!(unsafe { GetWindowRect(hwnd, &mut frame) }, 0);
         assert_eq!(edges(frame), edges(outer), "restored outer frame");
         assert_eq!(hit_test(175, 0), HTTOP as LRESULT);
+
+        // SAFETY: minimize the fixture and query its resulting size state.
+        unsafe {
+            SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as WPARAM, 0);
+            assert_ne!(IsIconic(hwnd), 0);
+        }
+        check_activation(0);
     }
 
     #[test]

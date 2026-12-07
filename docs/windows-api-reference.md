@@ -1532,6 +1532,11 @@ The existing subclass handles
 [WM_STYLECHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-stylechanging)
 because Winit 0.30.13 rebuilds regular style bits. It removes `WS_CAPTION` from the
 proposed `GWL_STYLE` value. CPUI 0.1.3's integrated title bar is macOS-only.
+For the non-minimized custom frame, the subclass forwards
+[WM_NCACTIVATE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-ncactivate)
+with the original activation state and `lParam = -1`, which preserves Winit focus
+events and skips the default non-client repaint. Minimized windows use the
+original message parameters.
 CPUI routes dragging and caption double-click through Winit. Minimize and
 Maximize or Restore queue native system commands. Close queues
 [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close)
