@@ -57,7 +57,22 @@ impl Settings {
                     ));
                 }
             }
-            for rule in &profile.cpu_limiter.rules {
+            let limiter = &profile.cpu_limiter;
+            if [
+                limiter.focus_allowed_cpu_time_percent,
+                limiter.visible_window_allowed_cpu_time_percent,
+                limiter.background_allowed_cpu_time_percent,
+            ]
+            .into_iter()
+            .any(|value| !(1..=100).contains(&value))
+                || limiter
+                    .rules
+                    .iter()
+                    .any(|rule| rule.affinity_limit.is_none() && !rule.has_valid_allowed_cpu_time())
+            {
+                return Err(rust_i18n::t!("cpu_limiter.invalid_limit").into_owned());
+            }
+            for rule in &limiter.rules {
                 if let Some(limit) = &rule.affinity_limit {
                     if !std::path::Path::new(&rule.executable_path).is_absolute()
                         || rule.executable_path.contains('\0')

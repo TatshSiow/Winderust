@@ -1340,12 +1340,58 @@ fn cpu_limiter_tier_percentages_round_trip_at_boundaries() {
 }
 
 #[test]
+fn cpu_limiter_rejects_invalid_cpu_time_in_both_profiles() {
+    let rule: CpuLimiterRule = toml::from_str(r"executable_path = 'C:\Apps\encoder.exe'").unwrap();
+    let mut settings = Settings::default();
+    settings.cpu_limiter.rules.push(rule);
+    settings
+        .battery_profile_mut()
+        .cpu_limiter
+        .focus_allowed_cpu_time_percent = 1;
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-cpu-limiter-{}.toml",
+        std::process::id()
+    ));
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+    let saved = fs::read_to_string(&path).unwrap();
+    let messages = ["en", "zh-TW"]
+        .map(|locale| rust_i18n::t!("cpu_limiter.invalid_limit", locale = locale).into_owned());
+
+    for (battery, value) in [(false, 0), (true, 101)] {
+        for rule_value in [false, true] {
+            let mut invalid = settings.clone();
+            let profile = if battery {
+                invalid.battery_profile_mut()
+            } else {
+                &mut invalid
+            };
+            if rule_value {
+                profile.cpu_limiter.rules[0].background_allowed_cpu_time_percent = value;
+            } else {
+                profile.cpu_limiter.focus_allowed_cpu_time_percent = value;
+            }
+
+            let raw = toml::to_string(&invalid).unwrap();
+            assert!(messages.contains(&parse_toml_settings(&path, &raw).unwrap_err()));
+            let error = write_toml_settings(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(messages.contains(&error.to_string()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn cpu_limiter_affinity_limits_round_trip_and_validate_in_both_profiles() {
     use crate::config::CpuLimiterAffinityLimit;
     use crate::cpu_topology::test_selection;
 
     let mut rule: CpuLimiterRule =
         toml::from_str(r"executable_path = 'C:\Apps\encoder.exe'").unwrap();
+    rule.focus_allowed_cpu_time_percent = 0;
+    rule.background_allowed_cpu_time_percent = 101;
     rule.affinity_limit = Some(CpuLimiterAffinityLimit {
         trigger_percent: 25,
         sustain_seconds: 5,
