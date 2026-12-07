@@ -9,7 +9,7 @@ use std::{
     ptr::null_mut,
     sync::{
         atomic::{AtomicU32, Ordering},
-        mpsc, Mutex, MutexGuard, OnceLock,
+        mpsc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -666,6 +666,20 @@ impl RecoveryClient {
         self.active = false;
         runtime.map_or(Ok(()), finish_recovery_runtime)
     }
+}
+
+pub(crate) fn shutdown_runtime_and_recovery(
+    runtime: &super::automation::RuntimeHandle,
+    recovery: Option<&Mutex<RecoveryClient>>,
+) -> Result<(), String> {
+    // The runtime reports its own shutdown failure. The helper can still restore its journal.
+    let _ = runtime.shutdown();
+    recovery.map_or(Ok(()), |recovery| {
+        recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .finish()
+    })
 }
 
 fn finish_recovery_runtime(mut runtime: RecoveryRuntime) -> Result<(), String> {

@@ -86,10 +86,11 @@ executable. Keep native captures and measurements under `target/`.
 
 The optional recovery harness launches the actual executable as a fixture parent
 and helper. It verifies native Process Priority restoration after pipe EOF or
-forced parent termination. For the CPU Sets case, the test driver sets a default
-CPU Set on its owned child. The fixture parent clears it under a pending intent.
-After terminating the parent, the driver reads back the exact original CPU Set
-from Windows.
+forced parent termination. It also verifies that the runtime restores Process
+Priority before finishing recovery on clean exit, with no helper replay. For the
+CPU Sets case, the test driver sets a default CPU Set on its owned child. The
+fixture parent clears it under a pending intent. After terminating the parent,
+the driver reads back the exact original CPU Set from Windows.
 
 ```powershell
 cargo test --locked --features recovery-smoke --test recovery_smoke

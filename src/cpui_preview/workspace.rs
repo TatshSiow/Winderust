@@ -15,7 +15,7 @@ use crate::application::navigation::{
 };
 use crate::application::SettingsEditor;
 use crate::backend::automation::{RuntimeHandle, RuntimeStatusSnapshot};
-use crate::backend::crash_recovery::RecoveryClient;
+use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
 use crate::SingleInstanceRestoreEvent;
@@ -27,7 +27,7 @@ use cpui::{
 use rust_i18n::t;
 use std::{
     io,
-    sync::{mpsc, Arc, Mutex, PoisonError},
+    sync::{mpsc, Arc, Mutex},
 };
 
 const EXIT_DIALOG: &str = "workspace-exit";
@@ -1461,19 +1461,8 @@ impl Workspace {
         match std::thread::Builder::new()
             .name("winderust-shutdown".into())
             .spawn(move || {
-                // RuntimeHandle reports the first shutdown failure before caching it.
-                let _ = runtime.shutdown();
-                if let Some(recovery) = recovery {
-                    if let Err(error) = recovery
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .finish()
-                    {
-                        crate::backend::diagnostics::error(
-                            "recovery.watchdog.shutdown_failed",
-                            &error,
-                        );
-                    }
+                if let Err(error) = shutdown_runtime_and_recovery(&runtime, recovery.as_deref()) {
+                    crate::backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
                 }
                 if let Some(capture) = capture {
                     if let Err(error) = capture.finish() {

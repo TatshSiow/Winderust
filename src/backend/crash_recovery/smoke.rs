@@ -7,11 +7,20 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::*;
-use crate::platform::windows::cpu_allocation::{cpu_set_inventory, CpuSetRecord};
+use crate::{
+    application::settings::{RuntimeSettingsSnapshot, SettingsRevision},
+    backend::automation::RuntimeHandle,
+    config::{ProcessPrioritySetting, Settings},
+    foreground::{
+        process_runs_as_service_account_from_handle, process_session_id, ProcessActionTarget,
+    },
+    platform::windows::cpu_allocation::{cpu_set_inventory, CpuSetRecord},
+};
 
 const HELPER_ARGUMENT: &str = "--recovery-smoke-helper";
 const PARENT_ARGUMENT: &str = "--recovery-smoke-parent";
 const CPU_SETS_SCENARIO: &str = "cpu-sets-pending-applied";
+const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
 
 pub(crate) fn run_if_requested() -> bool {
     let mut arguments = std::env::args_os().skip(1);
@@ -133,22 +142,55 @@ fn run_helper(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
         |command| authorize(&target, cpu_set_baseline, command),
-        || Ok(()),
+        || {
+            if scenario == CLEAN_RUNTIME_EXIT {
+                return Err("The recovery helper had to replay the clean-exit journal.".to_owned());
+            }
+            Ok(())
+        },
     )
 }
 
 struct Helper {
-    child: Child,
+    child: Option<Child>,
     transport: Option<RecoveryTransport>,
+}
+
+impl Helper {
+    fn child_mut(&mut self) -> Result<&mut Child, String> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| "Smoke helper process is unavailable.".to_owned())
+    }
+
+    fn into_runtime(mut self) -> Result<RecoveryRuntime, String> {
+        let transport = self
+            .transport
+            .take()
+            .ok_or_else(|| "Smoke helper transport is unavailable.".to_owned())?;
+        let child = self
+            .child
+            .take()
+            .ok_or_else(|| "Smoke helper process is unavailable.".to_owned())?;
+        Ok(RecoveryRuntime {
+            child,
+            transport,
+            entries: Vec::new(),
+            next_intent_id: 1,
+        })
+    }
 }
 
 impl Drop for Helper {
     fn drop(&mut self) {
         drop(self.transport.take());
-        drop(self.child.stdin.take());
-        drop(self.child.stdout.take());
-        if wait_for_watchdog(&mut self.child, Duration::from_secs(5)).is_err() {
-            if let Err(error) = stop_owned_helper(&mut self.child) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        drop(child.stdin.take());
+        drop(child.stdout.take());
+        if wait_for_watchdog(child, Duration::from_secs(5)).is_err() {
+            if let Err(error) = stop_owned_helper(child) {
                 eprintln!("Smoke helper cleanup failed: {error}");
             }
         }
@@ -195,6 +237,7 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         "pending-applied",
         "pending-unapplied",
         CPU_SETS_SCENARIO,
+        CLEAN_RUNTIME_EXIT,
     ]
     .contains(&scenario)
     {
@@ -237,18 +280,17 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("Could not start smoke helper: {error}"))?;
     let mut helper = Helper {
-        child,
+        child: Some(child),
         transport: None,
     };
-    let helper_identity = process_identity(helper.child.as_raw_handle().cast())?;
+    let child = helper.child_mut()?;
+    let helper_identity = process_identity(child.as_raw_handle().cast())?;
     report(serde_json::json!({"state": "spawned", "helper": helper_identity}))?;
-    let stdin = helper
-        .child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| "Smoke helper stdin is unavailable.".to_owned())?;
-    let stdout = helper
-        .child
+    let stdout = child
         .stdout
         .take()
         .ok_or_else(|| "Smoke helper stdout is unavailable.".to_owned())?;
@@ -262,6 +304,9 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         .as_mut()
         .ok_or_else(|| "Smoke helper transport is unavailable.".to_owned())?;
     let rejected = verify_scope_rejections(transport, &target, cpu_set_baseline)?;
+    if scenario == CLEAN_RUNTIME_EXIT {
+        return run_clean_exit_parent(helper.into_runtime()?, &target, &process, rejected);
+    }
     let expected_priority = if let Some(id) = cpu_set_baseline {
         transition(
             transport,
@@ -307,6 +352,65 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
             IDLE_PRIORITY_CLASS
         }
     };
+    wait_for_exit_request(&target, &process, expected_priority, rejected)?;
+    drop(helper.transport.take());
+    wait_for_watchdog(helper.child_mut()?, Duration::from_secs(5))
+}
+
+fn run_clean_exit_parent(
+    helper: RecoveryRuntime,
+    target: &ProcessIdentity,
+    process: &WinHandle,
+    rejected: usize,
+) -> Result<(), String> {
+    {
+        let mut recovery = RUNTIME
+            .lock()
+            .map_err(|_| "Smoke recovery state is poisoned.".to_owned())?;
+        if recovery.is_some() {
+            return Err("Smoke recovery was already initialized.".to_owned());
+        }
+        WATCHDOG_PROCESS_ID.store(helper.child.id(), Ordering::Relaxed);
+        *recovery = Some(helper);
+    }
+    let recovery = Mutex::new(RecoveryClient { active: true });
+    let mut settings = Settings::default();
+    settings.general.enabled = false;
+    settings.general.allow_cross_session_process_control = false;
+    let runtime = RuntimeHandle::start(&RuntimeSettingsSnapshot {
+        runtime_revision: SettingsRevision::initial(),
+        persisted_revision: SettingsRevision::initial(),
+        value: std::sync::Arc::new(settings),
+    });
+    let action = ProcessActionTarget {
+        id: target.id,
+        name: "ping.exe".to_owned(),
+        executable_path: target.executable_path.clone().into(),
+        creation_time: target.creation_time,
+        session_id: process_session_id(target.id),
+        is_service_account: process_runs_as_service_account_from_handle(process),
+    };
+    let result = (|| {
+        let receiver = runtime
+            .request_process_priority_action(vec![Ok(action)], ProcessPrioritySetting::Idle)
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
+            .into_process_list_result()?;
+        wait_for_exit_request(target, process, IDLE_PRIORITY_CLASS, rejected)
+    })();
+    let shutdown = shutdown_runtime_and_recovery(&runtime, Some(&recovery));
+    result.and(shutdown)
+}
+
+fn wait_for_exit_request(
+    target: &ProcessIdentity,
+    process: &WinHandle,
+    expected_priority: u32,
+    rejected: usize,
+) -> Result<(), String> {
     let current = query_process_value(process.raw(), &ProcessValue::PriorityClass(0))?;
     if current != ProcessValue::PriorityClass(expected_priority) {
         return Err("Smoke target did not reach its verified pre-recovery state.".to_owned());
@@ -325,8 +429,7 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
     {
         return Err("Close fixture-parent stdin to request clean EOF.".to_owned());
     }
-    drop(helper.transport.take());
-    wait_for_watchdog(&mut helper.child, Duration::from_secs(5))
+    Ok(())
 }
 
 fn transition(

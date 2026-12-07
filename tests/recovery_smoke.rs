@@ -26,6 +26,7 @@ use windows_sys::Win32::{
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CPU_SETS_PENDING_APPLIED: &str = "cpu-sets-pending-applied";
+const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Identity {
@@ -152,6 +153,11 @@ fn committed_chain_restores_after_pipe_eof() -> Result<(), String> {
 }
 
 #[test]
+fn runtime_restores_priority_before_finishing_recovery() -> Result<(), String> {
+    exercise(CLEAN_RUNTIME_EXIT, false)
+}
+
+#[test]
 fn committed_chain_restores_after_parent_death() -> Result<(), String> {
     exercise("committed", true)
 }
@@ -205,7 +211,7 @@ fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
     let path = Path::new(&system_root).join("System32").join("ping.exe");
     let mut target = OwnedChild(
         Command::new(&path)
-            .args(["-t", "127.0.0.1"])
+            .args(["-n", "45", "127.0.0.1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

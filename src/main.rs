@@ -163,13 +163,8 @@ fn main() {
     if let Some(error) = &workspace_error {
         backend::diagnostics::error("ui.workspace.failed", error);
     }
-    // The runtime records its first shutdown failure and keeps the result for callers.
-    let _ = runtime.shutdown();
-
-    if let Err(error) = recovery_client
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .finish()
+    if let Err(error) =
+        crash_recovery::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
     {
         backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
         eprintln!("{error}");
@@ -447,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn application_lifecycle_orders_settings_recovery_runtime_and_helper_finish() {
+    fn application_startup_orders_settings_recovery_and_runtime() {
         let source = include_str!("main.rs");
         let main_body = source
             .split_once("fn main()")
@@ -495,11 +490,6 @@ mod tests {
         let runtime = main_body
             .find("RuntimeHandle::start")
             .expect("runtime startup");
-        let restoration = main_body
-            .find("runtime.shutdown()")
-            .expect("managed restoration");
-        let finish = main_body.find(".finish()").expect("RecoveryClient finish");
-
         assert!(helper_mode < elevated_relaunch);
         assert!(elevated_relaunch < single_instance);
         assert!(single_instance < admin_check);
@@ -512,25 +502,5 @@ mod tests {
         assert!(release_handoff < recovery);
         assert!(recovery < runtime);
         assert!(runtime < application);
-        assert!(application < restoration);
-        assert!(restoration < finish);
-
-        let ui_source = include_str!("cpui_preview/workspace.rs");
-        let shutdown = ui_source
-            .split_once("fn begin_shutdown(&mut self")
-            .expect("UI shutdown")
-            .1
-            .split_once("impl Drop for Workspace")
-            .expect("UI exit completion")
-            .0;
-        let restoration = shutdown
-            .find("runtime.shutdown()")
-            .expect("managed restoration");
-        let helper = shutdown
-            .find(".finish()")
-            .expect("recovery helper completion");
-        let completion = shutdown.find("done.send(())").expect("UI completion");
-        assert!(restoration < helper);
-        assert!(helper < completion);
     }
 }
