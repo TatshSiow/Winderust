@@ -107,7 +107,7 @@ impl Lifecycle {
             self.menu_synced = true;
         }
 
-        let restore = tray::take_restore_requested();
+        let restore = !self.hwnd.is_null() && tray::take_restore_requested();
         events.exit = tray::take_exit_requested();
         if !self.hwnd.is_null() {
             if restore || events.exit || (tray::is_hidden_to_tray() && !self.registered()) {

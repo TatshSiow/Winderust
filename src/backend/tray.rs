@@ -761,7 +761,6 @@ fn tray_callback(lparam: LPARAM) -> Option<TrayCallback> {
 }
 
 pub(crate) fn request_restore() {
-    set_hidden_to_tray(false);
     RESTORE_REQUESTED.store(true, Ordering::Relaxed);
     wake_ui();
 }
@@ -968,6 +967,7 @@ fn icon_menu_placement(rect: RECT) -> (POINT, TPMPARAMS) {
     )
 }
 
+/// Publishes a visibility change from the workspace thread.
 pub(crate) fn set_hidden_to_tray(hidden: bool) {
     if HIDDEN_TO_TRAY.swap(hidden, Ordering::Relaxed) == hidden {
         return;
@@ -1048,6 +1048,7 @@ mod tests {
         let mut window = start_tray_window().expect("start independent tray host");
         let hwnd = window.hwnd;
         take_restore_requested();
+        let previous_visibility = HIDDEN_TO_TRAY.swap(true, Ordering::Relaxed);
         let activate = |icon| {
             // SAFETY: hwnd is this test's live hidden window, and the callback is pointer-free.
             unsafe {
@@ -1063,8 +1064,10 @@ mod tests {
         let wrong_icon = activate(TRAY_UID + 1);
         let correct_icon = activate(TRAY_UID);
         let duplicate_restore = take_restore_requested();
+        let visibility_stayed_hidden = HIDDEN_TO_TRAY.swap(previous_visibility, Ordering::Relaxed);
         window.stop().expect("stop private tray owner");
         assert!(!wrong_icon && correct_icon && !duplicate_restore);
+        assert!(visibility_stayed_hidden);
     }
 
     #[test]

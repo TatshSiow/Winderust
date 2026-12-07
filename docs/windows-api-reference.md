@@ -1430,7 +1430,9 @@ the first application window opens and while the workspace is in the tray.
 
 `src/cpui_preview/lifecycle.rs` uses [EnumThreadWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumthreadwindows)
 on CPUI's UI thread to acquire its own top-level window by exact title. It keeps
-the stock CPUI surface alive while hidden to the tray.
+the stock CPUI surface alive while hidden to the tray. Tray and duplicate-launch restore requests
+set a mailbox bit and wake CPUI. The workspace consumes the request once it owns its window
+and publishes visibility after preparing the corresponding native window styles.
 [SetWindowLongPtrW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)
 sets a transparent, nonactivating [tool-window style](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles),
 and [SetLayeredWindowAttributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes)
