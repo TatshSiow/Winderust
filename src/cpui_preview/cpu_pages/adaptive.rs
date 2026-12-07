@@ -1239,6 +1239,70 @@ mod tests {
     }
 
     #[test]
+    fn opening_setup_keeps_a_saved_minimum_restraint_above_the_editor_limit() {
+        struct Setup(Editor, SettingsEditor);
+
+        impl App for Setup {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.adaptive(ui, &mut self.1);
+            }
+        }
+
+        let mut settings = Settings::default();
+        settings.adaptive_engine_process.minimum_restraint_time_ms = 3_601_000;
+        settings.adaptive_engine_process.maximum_restraint_time_ms = 0;
+        settings.validate().unwrap();
+        let editor = Editor {
+            adaptive_expanded: [[true, false, false, false], [false; 4]],
+            topology: Some(Ok(crate::cpu_topology::test_topology())),
+            ..Editor::default()
+        };
+        let mut fixture = Setup(editor, SettingsEditor::with_settings(settings));
+        let mut surface = Offscreen::new(960.0, 1560.0, 1.0).expect("Adaptive Engine setup");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut fixture);
+        assert!(!fixture.0.has_invalid_inputs());
+        assert!(!fixture.1.has_unsaved_changes());
+
+        let labels = ["en", "zh-TW"].map(|locale| {
+            t!(
+                "adaptive_engine_process.minimum_restraint_time",
+                locale = locale
+            )
+        });
+        for (text, invalid, expected_value) in [
+            ("3602000", true, 3_601_000),
+            ("3601000", false, 3_601_000),
+            ("3600000", false, 3_600_000),
+        ] {
+            let tree = context.accessibility();
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput
+                        && labels
+                            .iter()
+                            .any(|label| node.label() == Some(label.as_ref()))
+                })
+                .expect("Minimum restraint time entry");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: Some(ActionData::Value(text.into())),
+            }));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.0.has_invalid_inputs(), invalid);
+            assert_eq!(
+                fixture.1.adaptive_engine_process.minimum_restraint_time_ms,
+                expected_value
+            );
+            assert_eq!(fixture.1.has_unsaved_changes(), expected_value != 3_601_000);
+        }
+    }
+
+    #[test]
     fn restraint_header_expands_independently_of_its_switch() {
         struct Tuning {
             process: AdaptiveEngineProcessSettings,

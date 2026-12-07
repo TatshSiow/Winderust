@@ -1513,7 +1513,12 @@ fn limit_number<
             raw = (*value + N::from(1)).to_string();
         }
     });
-    if let Some(parsed) = raw.parse().ok().filter(|parsed| range.contains(parsed)) {
+    // A saved value can be valid for persistence even when its editor limits new input.
+    if let Some(parsed) = raw
+        .parse()
+        .ok()
+        .filter(|parsed| *parsed == original || range.contains(parsed))
+    {
         *value = parsed;
     } else {
         let (min, max) = (range.start().to_string(), range.end().to_string());
