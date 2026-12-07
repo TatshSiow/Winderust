@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
+    sync::Arc,
 };
 
 use rust_i18n::t;
@@ -23,7 +24,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) struct Population {
     pub(crate) processes: Vec<ProcessInfo>,
-    pub(crate) samples: BTreeMap<u32, ProcessResourceSample>,
+    pub(crate) samples: Arc<BTreeMap<u32, ProcessResourceSample>>,
     pub(crate) gpu_memory: BTreeMap<u32, GpuMemorySample>,
     pub(crate) gpu_usage: HashMap<u32, f32>,
     pub(crate) total_memory_bytes: Option<u64>,
@@ -159,7 +160,7 @@ pub(crate) fn load_population(
     Ok(Population {
         total_memory_bytes: crate::dashboard_metrics::sample_memory_usage().total_physical_bytes,
         processes,
-        samples,
+        samples: Arc::new(samples),
         gpu_memory,
         gpu_usage,
     })

@@ -39,7 +39,7 @@ type ProcessIcons = HashMap<PathBuf, Option<Bitmap>>;
 #[derive(Default)]
 pub(in crate::cpui_preview) struct LiveSampler {
     gpu_query: Option<GpuUsageQuery>,
-    previous: BTreeMap<u32, ProcessResourceSample>,
+    previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
     icons: Arc<ProcessIcons>,
 }
 
@@ -61,17 +61,7 @@ impl LiveSampler {
             self.gpu_query = None;
         }
         let population = load_population(gpu_memory, gpu_usage.then_some(&mut self.gpu_query))?;
-        let mut measure = process_cpu_usage_batch();
-        let cpu = population
-            .samples
-            .iter()
-            .filter_map(|(&pid, sample)| {
-                let previous = self.previous.get(&pid)?;
-                (previous.creation_time == sample.creation_time).then_some(())?;
-                Some((pid, measure(previous.cpu, sample.cpu)?))
-            })
-            .collect();
-        self.previous.clone_from(&population.samples);
+        let cpu = self.sample_cpu(&population.samples);
         let icons = self.refresh_icons(
             population
                 .processes
@@ -84,6 +74,23 @@ impl LiveSampler {
             cpu,
             icons,
         })
+    }
+
+    fn sample_cpu(
+        &mut self,
+        samples: &Arc<BTreeMap<u32, ProcessResourceSample>>,
+    ) -> HashMap<u32, f32, RandomState> {
+        let mut measure = process_cpu_usage_batch();
+        let cpu = samples
+            .iter()
+            .filter_map(|(&pid, sample)| {
+                let previous = self.previous.get(&pid)?;
+                (previous.creation_time == sample.creation_time).then_some(())?;
+                Some((pid, measure(previous.cpu, sample.cpu)?))
+            })
+            .collect();
+        self.previous = Arc::clone(samples);
+        cpu
     }
 
     fn refresh_icons<'a>(
@@ -987,7 +994,7 @@ pub(in crate::cpui_preview) fn grouped_fixture() -> LiveSnapshot {
                     image_path: Some(PathBuf::from(r"C:\Apps\grouped.exe")),
                 })
                 .collect(),
-            samples: BTreeMap::new(),
+            samples: Arc::default(),
             gpu_memory: BTreeMap::new(),
             gpu_usage: HashMap::new(),
             total_memory_bytes: None,
@@ -1003,6 +1010,48 @@ mod interaction_tests {
     use crate::application::priority_control::Kind;
     use crate::platform::windows::gpu_memory::GpuMemorySample;
     use cpui::{accesskit::Role, App, Offscreen, Theme};
+
+    #[cfg(not(miri))]
+    #[test]
+    fn cpu_samples_share_whole_generations_without_reusing_a_replaced_pid() {
+        use crate::cpu::ProcessCpuSample;
+        use std::time::{Duration, Instant};
+
+        let mut sampler = LiveSampler::default();
+        let pid = 101;
+        let start = Instant::now();
+        let sample = |second, creation_time, cpu_time_100ns| {
+            Arc::new(BTreeMap::from([(
+                pid,
+                ProcessResourceSample {
+                    cpu: ProcessCpuSample {
+                        cpu_time_100ns,
+                        sampled_at: start + Duration::from_secs(second),
+                    },
+                    creation_time,
+                    working_set_bytes: None,
+                    private_commit_bytes: None,
+                    efficiency_mode: None,
+                },
+            )]))
+        };
+        let first = sample(0, 1, 1_000);
+        assert!(sampler.sample_cpu(&first).is_empty());
+        assert!(Arc::ptr_eq(&sampler.previous, &first));
+
+        let later = sample(1, 1, 10_000);
+        assert!(sampler.sample_cpu(&later)[&pid] > 0.0);
+        assert!(Arc::ptr_eq(&sampler.previous, &later));
+
+        let replacement = sample(2, 2, 20_000);
+        assert!(sampler.sample_cpu(&replacement).is_empty());
+        assert!(Arc::ptr_eq(&sampler.previous, &replacement));
+
+        let later_replacement = sample(3, 2, 30_000);
+        assert!(sampler.sample_cpu(&later_replacement)[&pid] > 0.0);
+        assert!(Arc::ptr_eq(&sampler.previous, &later_replacement));
+        assert_eq!(first[&pid].cpu.cpu_time_100ns, 1_000);
+    }
 
     #[test]
     fn icon_snapshots_reuse_unchanged_paths_and_forget_removed_icons() {
