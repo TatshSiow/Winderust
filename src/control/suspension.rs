@@ -664,11 +664,14 @@ where
                 }
                 Some(SuspensionState::Thawed | SuspensionState::Frozen) | None => continue,
             };
-            if let Err(error) = result {
-                debug_assert!(
-                    matches!(error, SuspensionError::RetryPending(_)),
-                    "pending suspension reconciliation returned an unexpected error: {error}"
-                );
+            match result {
+                Err(error) if error.should_report() => {
+                    crate::backend::diagnostics::error(&format!(
+                        "Suspension cleanup failed for process {}: {error}",
+                        key.id
+                    ));
+                }
+                Ok(()) | Err(_) => {}
             }
         }
     }
@@ -1329,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_commit_compensation_is_retried_without_another_freeze_request() {
+    fn failed_commit_compensation_retries_a_later_cleanup_failure_without_thawing_twice() {
         let (mut controller, state) = controller();
         {
             let mut state = state.borrow_mut();
@@ -1340,6 +1343,9 @@ mod tests {
             state
                 .freeze_results
                 .push_back(Err(SuspensionError::Failed("thaw failed".to_owned())));
+            state
+                .forget_results
+                .push_back(Err(SuspensionError::Failed("forget failed".to_owned())));
         }
 
         assert!(controller.freeze(&target(7), true).is_err());
@@ -1355,6 +1361,13 @@ mod tests {
 
         controller.reconcile_pending(true);
         assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
+        assert_eq!(state.borrow().forget_calls, 1);
+        assert!(!controller.is_frozen_process(42));
+        assert!(controller.contains_process(42));
+
+        controller.reconcile_pending(true);
+        assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
+        assert_eq!(state.borrow().forget_calls, 2);
         assert!(!controller.contains_process(42));
     }
 
