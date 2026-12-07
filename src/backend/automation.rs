@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, VecDeque},
+    io,
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -599,7 +600,7 @@ impl RuntimeHandle {
         };
         automation.sync_windows_event_watcher(settings);
         automation.sync_input_hook(settings);
-        automation.sync_worker(settings, false);
+        let _ = automation.sync_worker(None);
         automation
     }
 
@@ -656,7 +657,7 @@ impl RuntimeHandle {
             }
             self.sync_windows_event_watcher(settings);
             self.sync_input_hook(settings);
-            self.sync_worker(settings, false);
+            let _ = self.sync_worker(None);
         }
     }
 
@@ -954,25 +955,7 @@ impl RuntimeHandle {
         &self,
         command: ProcessControlCommand,
     ) -> Result<(), RuntimeCommandError> {
-        let settings = {
-            let mut worker = lock_unpoisoned(&self.shared.state);
-            if worker.stop_requested {
-                return Err(RuntimeCommandError::RuntimeStopped);
-            }
-            if worker.process_control_commands.len() >= PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY {
-                return Err(RuntimeCommandError::QueueFull);
-            }
-            worker.process_control_commands.push_back(command);
-            worker.change_generation = worker.change_generation.wrapping_add(1);
-            self.shared.changed.notify_one();
-            RuntimeSettingsSnapshot {
-                runtime_revision: worker.runtime_revision,
-                persisted_revision: worker.persisted_revision,
-                value: Arc::clone(&worker.settings),
-            }
-        };
-        self.sync_worker(&settings, true);
-        Ok(())
+        self.sync_worker(Some(command))
     }
 
     pub(crate) fn request_power_plan_switch(
@@ -1052,13 +1035,49 @@ impl RuntimeHandle {
         })
     }
 
-    fn sync_worker(&self, settings: &RuntimeSettingsSnapshot, start_requested: bool) {
+    fn sync_worker(
+        &self,
+        command: Option<ProcessControlCommand>,
+    ) -> Result<(), RuntimeCommandError> {
+        self.sync_worker_with_spawn(command, |shared| {
+            thread::Builder::new()
+                .name("winderust-automation".into())
+                .spawn(move || {
+                    run_background_automation(
+                        shared,
+                        power_source::is_plugged_in,
+                        tray::is_hidden_to_tray,
+                        RuntimeCore::run_bottleneck_classifier_update,
+                    )
+                })
+        })
+    }
+
+    fn sync_worker_with_spawn(
+        &self,
+        command: Option<ProcessControlCommand>,
+        spawn: impl FnOnce(Arc<SharedAutomationState>) -> io::Result<JoinHandle<Result<(), String>>>,
+    ) -> Result<(), RuntimeCommandError> {
+        // Admission and worker start share the shutdown lock so a failed start cannot
+        // drain a command whose caller is still waiting to check the worker.
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        if lock_unpoisoned(&self.shared.state).stop_requested {
-            return;
-        }
         let mut thread = lock_unpoisoned(&self.thread);
-        let worker_accepting_work = lock_unpoisoned(&self.shared.state).worker_accepting_work;
+        let start_requested = command.is_some();
+        let worker_accepting_work = {
+            let mut state = lock_unpoisoned(&self.shared.state);
+            if state.stop_requested {
+                return Err(RuntimeCommandError::RuntimeStopped);
+            }
+            if let Some(command) = command {
+                if state.process_control_commands.len() >= PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY {
+                    return Err(RuntimeCommandError::QueueFull);
+                }
+                state.process_control_commands.push_back(command);
+                state.change_generation = state.change_generation.wrapping_add(1);
+                self.shared.changed.notify_one();
+            }
+            state.worker_accepting_work
+        };
 
         if thread.as_ref().is_some_and(|thread| thread.is_finished())
             || (thread.is_some() && !worker_accepting_work)
@@ -1090,17 +1109,34 @@ impl RuntimeHandle {
             lock_unpoisoned(&self.shared.state).worker_accepting_work = false;
         }
 
-        if (start_requested || automation_worker_required(&settings.value)) && thread.is_none() {
-            let thread_shared = Arc::clone(&self.shared);
-            lock_unpoisoned(&self.shared.state).worker_accepting_work = true;
-            *thread = Some(thread::spawn(move || {
-                run_background_automation(
-                    thread_shared,
-                    power_source::is_plugged_in,
-                    tray::is_hidden_to_tray,
-                    RuntimeCore::run_bottleneck_classifier_update,
-                )
-            }));
+        if thread.is_some() {
+            return Ok(());
+        }
+        {
+            let mut state = lock_unpoisoned(&self.shared.state);
+            if !start_requested && !automation_worker_required(&state.settings) {
+                return Ok(());
+            }
+            state.worker_accepting_work = true;
+        }
+        match spawn(Arc::clone(&self.shared)) {
+            Ok(started) => {
+                *thread = Some(started);
+                Ok(())
+            }
+            Err(error) => {
+                let detail = format!("Could not start the background automation worker. {error}");
+                let error = RuntimeCommandError::CommandFailed(detail.clone());
+                {
+                    let mut state = lock_unpoisoned(&self.shared.state);
+                    state.worker_accepting_work = false;
+                    for command in state.process_control_commands.drain(..) {
+                        command.reject(error.clone());
+                    }
+                }
+                update_worker_error(&self.shared, Some(detail));
+                Err(error)
+            }
         }
     }
 

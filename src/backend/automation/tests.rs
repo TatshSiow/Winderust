@@ -530,6 +530,45 @@ fn runtime_handle_default_settings_start_no_worker() {
 }
 
 #[test]
+fn worker_start_failure_rejects_admitted_work_and_allows_retry() {
+    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let generation = automation.status_generation();
+    let (result, receiver) = sync_channel(1);
+    let command = ProcessControlCommand::DynamicPriorityBoost {
+        targets: Vec::new(),
+        state: DynamicPriorityBoostState::Enabled,
+        result,
+    };
+    let failure = automation
+        .sync_worker_with_spawn(Some(command), |_| {
+            Err(io::Error::other("simulated thread creation failure"))
+        })
+        .expect_err("command must report the startup failure");
+
+    let detail = failure.to_string();
+    assert!(detail.contains("simulated thread creation failure"));
+    assert!(matches!(receiver.try_recv(), Ok(Err(error)) if error == failure));
+    assert!(lock_unpoisoned(&automation.thread).is_none());
+    {
+        let state = lock_unpoisoned(&automation.shared.state);
+        assert!(!state.worker_accepting_work);
+        assert!(state.process_control_commands.is_empty());
+    }
+    let snapshot = automation
+        .status_snapshot_since(generation)
+        .expect("worker start failure must publish status");
+    assert_eq!(snapshot.worker_error.as_deref(), Some(detail.as_str()));
+
+    let retry = automation
+        .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
+        .expect("another request can start the worker");
+    assert!(matches!(
+        retry.recv_timeout(Duration::from_secs(2)),
+        Ok(Ok(batch)) if batch.results.is_empty()
+    ));
+}
+
+#[test]
 fn runtime_handle_rejects_commands_after_shutdown_starts() {
     let baseline = runtime_settings(Settings::default());
     let automation = RuntimeHandle::start(&baseline);
@@ -549,7 +588,10 @@ fn runtime_handle_rejects_commands_after_shutdown_starts() {
         baseline.persisted_revision.next(),
     );
     automation.replace_settings(&replacement);
-    automation.sync_worker(&replacement, true);
+    assert_eq!(
+        automation.sync_worker(None),
+        Err(RuntimeCommandError::RuntimeStopped)
+    );
     let dynamic_priority_boost_error = automation
         .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
         .err();
