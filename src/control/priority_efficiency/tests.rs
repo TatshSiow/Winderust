@@ -256,6 +256,55 @@ fn target(id: u32, creation_time: u64) -> ProcessControlTarget {
     identity(id, creation_time).target()
 }
 
+#[test]
+fn stale_policy_discovery_keeps_exact_active_and_pending_identities() {
+    let owner = ControlOwner::EfficiencyMode;
+    let active = identity(7, 1).key();
+    let stale_claim = ProcessTargetKey::new(7, 1, Path::new(r"C:\Other\app7.exe"));
+    let managed_only = identity(7, 2);
+    let pending = identity(8, 1);
+    let mut claims = BTreeMap::from([(
+        owner,
+        BTreeMap::from([(active.clone(), ()), (stale_claim.clone(), ())]),
+    )]);
+    let managed_value = ManagedValue {
+        baseline: 0,
+        expected: 1,
+        owner,
+        apply_sequence: 1,
+        verified: true,
+    };
+    let managed = BTreeMap::from([
+        (managed_only.clone(), managed_value.clone()),
+        (pending.clone(), managed_value),
+    ]);
+    let pending = BTreeMap::from([(
+        pending.key(),
+        PendingRelease {
+            owner,
+            failure: release_failure_for_identity(
+                &pending,
+                "Power Throttling",
+                ProcessControlError::Unavailable("still retrying".to_owned()),
+            ),
+            adaptive_restraint: None,
+        },
+    )]);
+    let stale = stale_policy_keys(
+        &claims,
+        &managed,
+        &pending,
+        owner,
+        &BTreeSet::from([active.clone()]),
+    );
+    assert_eq!(stale, BTreeSet::from([stale_claim, managed_only.key()]));
+
+    remove_claim_keys(&mut claims, owner, &BTreeSet::new());
+    assert_eq!(claims[&owner].len(), 2);
+    remove_claim_keys(&mut claims, owner, &stale);
+    assert_eq!(claims[&owner], BTreeMap::from([(active, ())]));
+}
+
 fn action_target(id: u32, creation_time: u64) -> ProcessActionTarget {
     let identity = identity(id, creation_time);
     ProcessActionTarget {

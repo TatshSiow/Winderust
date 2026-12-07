@@ -2374,14 +2374,14 @@ fn stale_policy_keys<C, T>(
         .iter()
         .filter(|(_, value)| value.owner == owner)
         .map(|(identity, _)| identity.key())
-        .filter(|key| !pending_releases.contains_key(key));
+        .filter(|key| !pending_releases.contains_key(key) && !active_targets.contains(key));
     claims
         .get(&owner)
         .into_iter()
         .flat_map(BTreeMap::keys)
+        .filter(|&key| !active_targets.contains(key))
         .cloned()
         .chain(managed_keys)
-        .filter(|key| !active_targets.contains(key))
         .collect()
 }
 
@@ -2390,6 +2390,9 @@ fn remove_claim_keys<C>(
     owner: ControlOwner,
     keys: &BTreeSet<ProcessTargetKey>,
 ) {
+    if keys.is_empty() {
+        return;
+    }
     if let Some(owner_claims) = claims.get_mut(&owner) {
         owner_claims.retain(|key, _| !keys.contains(key));
         if owner_claims.is_empty() {
