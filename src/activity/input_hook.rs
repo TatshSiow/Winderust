@@ -8,20 +8,21 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_0, VK_9, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
             VK_NUMPAD0, VK_NUMPAD9, VK_RIGHT, VK_RWIN, VK_T, VK_TAB,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
-            SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
+            CallNextHookEx, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK,
             KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
         },
     },
 };
+
+use crate::{platform::windows::message_loop::MessageLoop, win_util::last_error};
 
 const KEYBOARD_EVENT: u8 = 0b01;
 const MOUSE_EVENT: u8 = 0b10;
@@ -54,7 +55,7 @@ pub struct InputHookConfig {
 
 pub struct InputHook {
     config: InputHookConfig,
-    thread_id: u32,
+    message_loop: Arc<MessageLoop>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -65,15 +66,20 @@ impl InputHook {
         }
 
         let (sender, receiver) = mpsc::channel();
+        let message_loop = Arc::new(
+            MessageLoop::new()
+                .map_err(|error| format!("CreateEventW for the input hook failed: {error}"))?,
+        );
+        let worker_loop = Arc::clone(&message_loop);
         let thread = thread::Builder::new()
             .name("winderust-input-hooks".into())
-            .spawn(move || hook_thread(config, callback, sender))
+            .spawn(move || hook_thread(config, callback, sender, &worker_loop))
             .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
 
         match receiver.recv() {
-            Ok(Ok(thread_id)) => Ok(Self {
+            Ok(Ok(())) => Ok(Self {
                 config,
-                thread_id,
+                message_loop,
                 thread: Some(thread),
             }),
             Ok(Err(err)) => {
@@ -94,12 +100,10 @@ impl InputHook {
 
 impl Drop for InputHook {
     fn drop(&mut self) {
-        // SAFETY: thread_id identifies the live hook thread, and WM_QUIT carries no pointers.
-        unsafe {
-            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
-        }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if let Err(error) = self.message_loop.stop_and_join(thread) {
+                eprintln!("Input hook shutdown failed: {error}");
+            }
         }
     }
 }
@@ -107,24 +111,29 @@ impl Drop for InputHook {
 fn hook_thread(
     config: InputHookConfig,
     callback: EventCallback,
-    sender: mpsc::Sender<Result<u32, String>>,
+    sender: mpsc::Sender<Result<(), String>>,
+    message_loop: &MessageLoop,
 ) {
-    // SAFETY: GetCurrentThreadId takes no arguments and has no caller requirements.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let mut msg = MSG::default();
+    // SAFETY: A null module name asks Windows for the current process module.
+    let module = unsafe { GetModuleHandleW(null()) };
+    if module.is_null() {
+        let error = last_error();
+        let _ = sender.send(Err(format!(
+            "GetModuleHandleW for the input hook failed with error {error}."
+        )));
+        return;
+    }
 
     INPUT_EVENT_CALLBACK.with(|slot| {
         *slot.borrow_mut() = Some(callback);
     });
 
-    // SAFETY: msg is valid writable storage; PM_NOREMOVE creates this thread's message queue
-    // without consuming a message.
+    let mut msg = MSG::default();
+    // SAFETY: msg is writable. PM_NOREMOVE creates the queue before a hook can receive input.
     unsafe {
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
     }
 
-    // SAFETY: A null module name asks Windows for the current process module.
-    let module = unsafe { GetModuleHandleW(null()) };
     let mut keyboard_hook = std::ptr::null_mut();
     if config.keyboard {
         // SAFETY: keyboard_proc has the required static callback ABI, module belongs to this
@@ -132,10 +141,13 @@ fn hook_thread(
         keyboard_hook =
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
         if keyboard_hook.is_null() {
+            let error = last_error();
             INPUT_EVENT_CALLBACK.with(|slot| {
                 *slot.borrow_mut() = None;
             });
-            let _ = sender.send(Err("Failed to install keyboard input hook.".to_owned()));
+            let _ = sender.send(Err(format!(
+                "Failed to install keyboard input hook (Windows error {error})."
+            )));
             return;
         }
     }
@@ -146,6 +158,7 @@ fn hook_thread(
         // process, and a zero thread id requests the documented global low-level hook.
         mouse_hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
         if mouse_hook.is_null() {
+            let error = last_error();
             // SAFETY: keyboard_hook, when non-null, is owned by this thread and has not yet
             // been unhooked.
             unsafe {
@@ -156,21 +169,21 @@ fn hook_thread(
             INPUT_EVENT_CALLBACK.with(|slot| {
                 *slot.borrow_mut() = None;
             });
-            let _ = sender.send(Err("Failed to install mouse input hook.".to_owned()));
+            let _ = sender.send(Err(format!(
+                "Failed to install mouse input hook (Windows error {error})."
+            )));
             return;
         }
     }
 
-    let _ = sender.send(Ok(thread_id));
-
-    // SAFETY: msg remains valid for the loop; Windows owns callback dispatch, and both hook
-    // handles are unhooked exactly once by their owning thread after the loop.
-    unsafe {
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    if sender.send(Ok(())).is_ok() {
+        if let Err(error) = message_loop.run() {
+            eprintln!("Input hook message loop failed: {error}");
         }
+    }
 
+    // SAFETY: each non-null hook belongs to this thread and is unhooked at most once.
+    unsafe {
         if !keyboard_hook.is_null() {
             UnhookWindowsHookEx(keyboard_hook);
         }

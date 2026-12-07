@@ -107,6 +107,7 @@ pub(crate) mod keep_running;
 pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod menu_theme;
+pub(crate) mod message_loop;
 pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;

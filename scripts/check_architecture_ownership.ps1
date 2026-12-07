@@ -421,8 +421,13 @@ Assert-NoSourceMatch `
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'CPU Limiter waitable timer' `
-    -ApiPattern 'CreateWaitableTimerExW|SetWaitableTimer|CancelWaitableTimer|WaitForMultipleObjects' `
+    -ApiPattern '\b(?:CreateWaitableTimerExW|SetWaitableTimer(?:Ex)?|CancelWaitableTimer|WaitForMultipleObjects(?:Ex)?)\b' `
     -AllowedLocationPattern '^src\\platform\\windows\\cpu_limiter\.rs:'
+
+Assert-NoUnexpectedWriter `
+    -Mechanism 'Windows message-loop wait' `
+    -ApiPattern '\bMsgWaitForMultipleObjects(?:Ex)?\b' `
+    -AllowedLocationPattern '^src\\platform\\windows\\message_loop\.rs:'
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'CPU Limiter thread suspension' `
