@@ -50,5 +50,8 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-      - name: Check benchmark preset parity
-        run: cargo test --locked --features runtime-benchmark runtime::benchmark::tests
+      - name: Run Clippy with optional features
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings -D unsafe-op-in-unsafe-fn
+
+      - name: Run tests with optional features
+        run: cargo test --locked --all-features

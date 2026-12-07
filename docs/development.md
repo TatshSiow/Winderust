@@ -320,7 +320,9 @@ subject for other maintenance.
 Work directly on `dev`. Do not create feature branches or switch to another
 branch unless the user explicitly requests it. Keep `main` for releasable code;
 promote tested `dev` changes to `main` for an explicitly requested release.
-CI runs on pushes to `main` and `dev`, and on every pull request. Release automation remains tag-only.
+CI runs on pushes to `main`, `dev`, and `cpui-port`, and on every pull request.
+Its Windows job checks and tests the default build and the build with both
+`runtime-benchmark` and `recovery-smoke` enabled. Release automation remains tag-only.
 
 ## Rust Engineering Practices
 
