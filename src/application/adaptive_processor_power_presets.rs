@@ -23,26 +23,30 @@ impl BuiltInPreset {
 
     pub(crate) fn apply(self, settings: &mut AdaptiveEngineSettings, source: PowerSourceProfile) {
         settings.base_processor_policy = match self {
-            Self::PowerSave => {
-                ProcessorPowerValues::new_with_boost_mode(0, 5, 45, 0, ProcessorBoostMode::Disabled)
-            }
-            Self::Balanced => ProcessorPowerValues::new_with_boost_mode(
-                25,
-                5,
-                match source {
+            Self::PowerSave => ProcessorPowerValues {
+                core_parking_min: 0,
+                performance_min: 5,
+                performance_max: 45,
+                boost_policy: 0,
+                boost_mode: ProcessorBoostMode::Disabled,
+            },
+            Self::Balanced => ProcessorPowerValues {
+                core_parking_min: 25,
+                performance_min: 5,
+                performance_max: match source {
                     PowerSourceProfile::PluggedIn => 100,
                     PowerSourceProfile::OnBattery => 95,
                 },
-                60,
-                ProcessorBoostMode::EfficientEnabled,
-            ),
-            Self::Performance => ProcessorPowerValues::new_with_boost_mode(
-                100,
-                25,
-                100,
-                85,
-                ProcessorBoostMode::EfficientAggressive,
-            ),
+                boost_policy: 60,
+                boost_mode: ProcessorBoostMode::EfficientEnabled,
+            },
+            Self::Performance => ProcessorPowerValues {
+                core_parking_min: 100,
+                performance_min: 25,
+                performance_max: 100,
+                boost_policy: 85,
+                boost_mode: ProcessorBoostMode::EfficientAggressive,
+            },
         };
         settings.restraint_core_parking_min = 0;
         settings.restraint_core_parking_min_class1 = 0;

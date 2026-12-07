@@ -149,14 +149,13 @@ fn settings_for(case: &str) -> Result<Settings, String> {
             );
             settings.adaptive_engine.enabled = true;
             settings.adaptive_engine.adaptive_processor_power_enabled = case != "SpeedPowerOff";
-            settings.adaptive_engine.base_processor_policy =
-                power::ProcessorPowerValues::new_with_boost_mode(
-                    100,
-                    25,
-                    100,
-                    100,
-                    power::ProcessorBoostMode::Aggressive,
-                );
+            settings.adaptive_engine.base_processor_policy = power::ProcessorPowerValues {
+                core_parking_min: 100,
+                performance_min: 25,
+                performance_max: 100,
+                boost_policy: 100,
+                boost_mode: power::ProcessorBoostMode::Aggressive,
+            };
             if case == "SpeedRestraint" {
                 settings
                     .adaptive_engine_process

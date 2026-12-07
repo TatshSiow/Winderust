@@ -119,13 +119,13 @@ impl AdvancedPowerPlanTuningStore for FakeStore {
 
 fn values(percent: u32) -> AdvancedPowerPlanTuningSourceValues {
     AdvancedPowerPlanTuningSourceValues::same(
-        ProcessorPowerValues::new_with_boost_mode(
-            percent,
-            percent,
-            percent,
-            percent,
-            ProcessorBoostMode::EfficientEnabled,
-        )
+        ProcessorPowerValues {
+            core_parking_min: percent,
+            performance_min: percent,
+            performance_max: percent,
+            boost_policy: percent,
+            boost_mode: ProcessorBoostMode::EfficientEnabled,
+        }
         .into(),
     )
 }

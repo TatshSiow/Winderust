@@ -588,8 +588,14 @@ impl Default for AdaptiveEngineSettings {
 }
 
 fn default_adaptive_engine_base_processor_policy() -> ProcessorPowerValues {
-    ProcessorPowerValues::new_with_boost_mode(0, 5, 45, 0, ProcessorBoostMode::Disabled)
-        .normalized()
+    ProcessorPowerValues {
+        core_parking_min: 0,
+        performance_min: 5,
+        performance_max: 45,
+        boost_policy: 0,
+        boost_mode: ProcessorBoostMode::Disabled,
+    }
+    .normalized()
 }
 
 const fn default_adaptive_background_pressure_profile() -> AdaptivePowerBoostValues {

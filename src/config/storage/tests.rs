@@ -1614,13 +1614,13 @@ fn toml_round_trip_preserves_settings() {
         adaptive_engine_presets: vec![AdaptiveEnginePreset {
             name: "Quiet work".to_owned(),
             processor_power_policy_enabled: true,
-            base_processor_policy: crate::power::plan::ProcessorPowerValues::new_with_boost_mode(
-                25,
-                5,
-                80,
-                40,
-                crate::power::plan::ProcessorBoostMode::EfficientEnabled,
-            ),
+            base_processor_policy: crate::power::plan::ProcessorPowerValues {
+                core_parking_min: 25,
+                performance_min: 5,
+                performance_max: 80,
+                boost_policy: 40,
+                boost_mode: crate::power::plan::ProcessorBoostMode::EfficientEnabled,
+            },
             background_pressure_profile:
                 crate::power::AdaptivePowerBoostValues::BACKGROUND_PRESSURE,
             focus_and_launch_profile: crate::power::AdaptivePowerBoostValues::FOCUS_AND_LAUNCH,
@@ -1785,13 +1785,13 @@ fn toml_round_trip_preserves_settings() {
         }],
         advanced_power_plan_tuning_presets: vec![AdvancedPowerPlanTuningPreset {
             name: "Plugged in performance".to_owned(),
-            values: crate::power::plan::ProcessorPowerValues::new_with_boost_mode(
-                100,
-                100,
-                100,
-                100,
-                crate::power::plan::ProcessorBoostMode::Aggressive,
-            )
+            values: crate::power::plan::ProcessorPowerValues {
+                core_parking_min: 100,
+                performance_min: 100,
+                performance_max: 100,
+                boost_policy: 100,
+                boost_mode: crate::power::plan::ProcessorBoostMode::Aggressive,
+            }
             .into(),
         }],
         cpu_limiter: CpuLimiterSettings {

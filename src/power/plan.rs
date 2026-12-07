@@ -344,30 +344,14 @@ impl From<AdvancedPowerPlanTuningSourceValues> for AdvancedPowerPlanTuningReadba
 }
 
 impl<B> ProcessorPowerValues<B> {
-    pub const fn new_with_boost_mode(
-        core_parking_min: u32,
-        performance_min: u32,
-        performance_max: u32,
-        boost_policy: u32,
-        boost_mode: B,
-    ) -> Self {
-        Self {
-            core_parking_min,
-            performance_min,
-            performance_max,
-            boost_policy,
-            boost_mode,
-        }
-    }
-
     pub(crate) fn with_boost_mode<C>(self, mode: C) -> ProcessorPowerValues<C> {
-        ProcessorPowerValues::new_with_boost_mode(
-            self.core_parking_min,
-            self.performance_min,
-            self.performance_max,
-            self.boost_policy,
-            mode,
-        )
+        ProcessorPowerValues {
+            core_parking_min: self.core_parking_min,
+            performance_min: self.performance_min,
+            performance_max: self.performance_max,
+            boost_policy: self.boost_policy,
+            boost_mode: mode,
+        }
     }
 
     pub fn normalized(self) -> Self {
@@ -411,32 +395,18 @@ impl ProcessorPowerValues {
 }
 
 impl AdaptivePowerBoostValues {
-    pub const BACKGROUND_PRESSURE: Self = Self::new(
-        80,
-        ProcessorBoostMode::EfficientAggressive,
-        60,
-        ProcessorBoostMode::EfficientEnabled,
-    );
-    pub const FOCUS_AND_LAUNCH: Self = Self::new(
-        100,
-        ProcessorBoostMode::Aggressive,
-        80,
-        ProcessorBoostMode::EfficientAggressive,
-    );
-
-    pub const fn new(
-        ac_policy: u32,
-        ac_mode: ProcessorBoostMode,
-        battery_policy: u32,
-        battery_mode: ProcessorBoostMode,
-    ) -> Self {
-        Self {
-            ac_policy,
-            ac_mode,
-            battery_policy,
-            battery_mode,
-        }
-    }
+    pub const BACKGROUND_PRESSURE: Self = Self {
+        ac_policy: 80,
+        ac_mode: ProcessorBoostMode::EfficientAggressive,
+        battery_policy: 60,
+        battery_mode: ProcessorBoostMode::EfficientEnabled,
+    };
+    pub const FOCUS_AND_LAUNCH: Self = Self {
+        ac_policy: 100,
+        ac_mode: ProcessorBoostMode::Aggressive,
+        battery_policy: 80,
+        battery_mode: ProcessorBoostMode::EfficientAggressive,
+    };
 
     pub fn normalized(self) -> Self {
         Self {
@@ -551,68 +521,68 @@ impl AdaptivePowerProfile {
     pub const fn power_values(self) -> ProcessorPowerSourceValues {
         match self {
             Self::Idle => ProcessorPowerSourceValues::new(
-                ProcessorPowerValues::new_with_boost_mode(
-                    0,
-                    5,
-                    55,
-                    0,
-                    ProcessorBoostMode::Disabled,
-                ),
-                ProcessorPowerValues::new_with_boost_mode(
-                    0,
-                    5,
-                    45,
-                    0,
-                    ProcessorBoostMode::Disabled,
-                ),
+                ProcessorPowerValues {
+                    core_parking_min: 0,
+                    performance_min: 5,
+                    performance_max: 55,
+                    boost_policy: 0,
+                    boost_mode: ProcessorBoostMode::Disabled,
+                },
+                ProcessorPowerValues {
+                    core_parking_min: 0,
+                    performance_min: 5,
+                    performance_max: 45,
+                    boost_policy: 0,
+                    boost_mode: ProcessorBoostMode::Disabled,
+                },
             ),
             Self::Responsive => ProcessorPowerSourceValues::new(
-                ProcessorPowerValues::new_with_boost_mode(
-                    25,
-                    10,
-                    85,
-                    45,
-                    ProcessorBoostMode::EfficientEnabled,
-                ),
-                ProcessorPowerValues::new_with_boost_mode(
-                    10,
-                    5,
-                    70,
-                    30,
-                    ProcessorBoostMode::EfficientEnabled,
-                ),
+                ProcessorPowerValues {
+                    core_parking_min: 25,
+                    performance_min: 10,
+                    performance_max: 85,
+                    boost_policy: 45,
+                    boost_mode: ProcessorBoostMode::EfficientEnabled,
+                },
+                ProcessorPowerValues {
+                    core_parking_min: 10,
+                    performance_min: 5,
+                    performance_max: 70,
+                    boost_policy: 30,
+                    boost_mode: ProcessorBoostMode::EfficientEnabled,
+                },
             ),
             Self::BackgroundPressure => ProcessorPowerSourceValues::new(
-                ProcessorPowerValues::new_with_boost_mode(
-                    60,
-                    20,
-                    100,
-                    AdaptivePowerBoostValues::BACKGROUND_PRESSURE.ac_policy,
-                    AdaptivePowerBoostValues::BACKGROUND_PRESSURE.ac_mode,
-                ),
-                ProcessorPowerValues::new_with_boost_mode(
-                    30,
-                    10,
-                    90,
-                    AdaptivePowerBoostValues::BACKGROUND_PRESSURE.battery_policy,
-                    AdaptivePowerBoostValues::BACKGROUND_PRESSURE.battery_mode,
-                ),
+                ProcessorPowerValues {
+                    core_parking_min: 60,
+                    performance_min: 20,
+                    performance_max: 100,
+                    boost_policy: AdaptivePowerBoostValues::BACKGROUND_PRESSURE.ac_policy,
+                    boost_mode: AdaptivePowerBoostValues::BACKGROUND_PRESSURE.ac_mode,
+                },
+                ProcessorPowerValues {
+                    core_parking_min: 30,
+                    performance_min: 10,
+                    performance_max: 90,
+                    boost_policy: AdaptivePowerBoostValues::BACKGROUND_PRESSURE.battery_policy,
+                    boost_mode: AdaptivePowerBoostValues::BACKGROUND_PRESSURE.battery_mode,
+                },
             ),
             Self::FocusAndLaunch => ProcessorPowerSourceValues::new(
-                ProcessorPowerValues::new_with_boost_mode(
-                    100,
-                    35,
-                    100,
-                    AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.ac_policy,
-                    AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.ac_mode,
-                ),
-                ProcessorPowerValues::new_with_boost_mode(
-                    60,
-                    20,
-                    100,
-                    AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.battery_policy,
-                    AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.battery_mode,
-                ),
+                ProcessorPowerValues {
+                    core_parking_min: 100,
+                    performance_min: 35,
+                    performance_max: 100,
+                    boost_policy: AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.ac_policy,
+                    boost_mode: AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.ac_mode,
+                },
+                ProcessorPowerValues {
+                    core_parking_min: 60,
+                    performance_min: 20,
+                    performance_max: 100,
+                    boost_policy: AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.battery_policy,
+                    boost_mode: AdaptivePowerBoostValues::FOCUS_AND_LAUNCH.battery_mode,
+                },
             ),
         }
     }
@@ -633,13 +603,13 @@ impl AdaptivePowerProfile {
             values: ProcessorPowerValues,
             baseline: ProcessorPowerValues,
         ) -> ProcessorPowerValues {
-            ProcessorPowerValues::new_with_boost_mode(
-                values.core_parking_min.max(baseline.core_parking_min),
-                values.performance_min.max(baseline.performance_min),
-                values.performance_max.max(baseline.performance_max),
-                values.boost_policy.max(baseline.boost_policy),
-                values.boost_mode,
-            )
+            ProcessorPowerValues {
+                core_parking_min: values.core_parking_min.max(baseline.core_parking_min),
+                performance_min: values.performance_min.max(baseline.performance_min),
+                performance_max: values.performance_max.max(baseline.performance_max),
+                boost_policy: values.boost_policy.max(baseline.boost_policy),
+                boost_mode: values.boost_mode,
+            }
             .normalized()
         }
 
@@ -956,13 +926,13 @@ mod adaptive_tests {
 
     #[test]
     fn adaptive_profiles_preserve_the_configured_baseline() {
-        let baseline = ProcessorPowerValues::new_with_boost_mode(
-            30,
-            15,
-            95,
-            60,
-            ProcessorBoostMode::EfficientEnabled,
-        );
+        let baseline = ProcessorPowerValues {
+            core_parking_min: 30,
+            performance_min: 15,
+            performance_max: 95,
+            boost_policy: 60,
+            boost_mode: ProcessorBoostMode::EfficientEnabled,
+        };
 
         assert_eq!(
             AdaptivePowerProfile::Idle.calibrated_power_values(
@@ -989,8 +959,13 @@ mod adaptive_tests {
 
     #[test]
     fn adaptive_profiles_preserve_hybrid_turbo_headroom() {
-        let baseline =
-            ProcessorPowerValues::new_with_boost_mode(0, 5, 45, 0, ProcessorBoostMode::Disabled);
+        let baseline = ProcessorPowerValues {
+            core_parking_min: 0,
+            performance_min: 5,
+            performance_max: 45,
+            boost_policy: 0,
+            boost_mode: ProcessorBoostMode::Disabled,
+        };
         let background_pressure = AdaptivePowerProfile::BackgroundPressure
             .calibrated_power_values(
                 baseline,
@@ -1036,20 +1011,25 @@ mod adaptive_tests {
 
     #[test]
     fn adaptive_pressure_and_focus_boost_values_are_tunable() {
-        let baseline =
-            ProcessorPowerValues::new_with_boost_mode(0, 5, 45, 0, ProcessorBoostMode::Disabled);
-        let background = AdaptivePowerBoostValues::new(
-            72,
-            ProcessorBoostMode::EfficientEnabled,
-            42,
-            ProcessorBoostMode::Disabled,
-        );
-        let focus = AdaptivePowerBoostValues::new(
-            91,
-            ProcessorBoostMode::AggressiveAtGuaranteed,
-            63,
-            ProcessorBoostMode::EfficientAggressiveAtGuaranteed,
-        );
+        let baseline = ProcessorPowerValues {
+            core_parking_min: 0,
+            performance_min: 5,
+            performance_max: 45,
+            boost_policy: 0,
+            boost_mode: ProcessorBoostMode::Disabled,
+        };
+        let background = AdaptivePowerBoostValues {
+            ac_policy: 72,
+            ac_mode: ProcessorBoostMode::EfficientEnabled,
+            battery_policy: 42,
+            battery_mode: ProcessorBoostMode::Disabled,
+        };
+        let focus = AdaptivePowerBoostValues {
+            ac_policy: 91,
+            ac_mode: ProcessorBoostMode::AggressiveAtGuaranteed,
+            battery_policy: 63,
+            battery_mode: ProcessorBoostMode::EfficientAggressiveAtGuaranteed,
+        };
 
         let background_pressure = AdaptivePowerProfile::BackgroundPressure
             .calibrated_power_values(baseline, false, background, focus);

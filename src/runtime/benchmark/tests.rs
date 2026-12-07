@@ -76,14 +76,13 @@ fn benchmark_cases_change_only_the_named_tuning() {
     apply_built_in_adaptive_engine_preset(&mut expected, BuiltInAdaptiveEnginePreset::Speed);
     expected.adaptive_engine.enabled = true;
     expected.adaptive_engine.adaptive_processor_power_enabled = true;
-    expected.adaptive_engine.base_processor_policy =
-        power::ProcessorPowerValues::new_with_boost_mode(
-            100,
-            25,
-            100,
-            100,
-            power::ProcessorBoostMode::Aggressive,
-        );
+    expected.adaptive_engine.base_processor_policy = power::ProcessorPowerValues {
+        core_parking_min: 100,
+        performance_min: 25,
+        performance_max: 100,
+        boost_policy: 100,
+        boost_mode: power::ProcessorBoostMode::Aggressive,
+    };
     assert_eq!(speed, expected);
     expected.adaptive_engine.adaptive_processor_power_enabled = false;
     assert_eq!(settings_for("SpeedPowerOff").unwrap(), expected);
