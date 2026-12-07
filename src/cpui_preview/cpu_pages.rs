@@ -38,7 +38,7 @@ use crate::{
 };
 
 use super::{
-    fitted_table,
+    rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
     watchdog::{remove_rule, rule_actions, rule_enabled, rule_identity, PathField},
 };
@@ -342,7 +342,7 @@ impl Editor {
                 TableColumn::new(&actions).w(86).align(Align::Center),
             ];
             let modes = limiter_modes();
-            fitted_table(
+            rule_table(
                 ui,
                 &columns,
                 rules.len(),
@@ -588,7 +588,7 @@ impl Editor {
                 TableColumn::new(&app),
                 TableColumn::new(&actions).w(86).align(Align::Center),
             ];
-            fitted_table(ui, &columns, rules.len(), 430, 50, |row, index| {
+            rule_table(ui, &columns, rules.len(), 430, 50, |row, index| {
                 let rule = &mut rules[index];
                 let result = status.rule_result(rule);
                 let enabled = master_enabled && rule.enabled;
@@ -867,7 +867,7 @@ fn allocation_rule_table(
         .unwrap_or_default();
     let mut edit = None;
     let mut remove = None;
-    fitted_table(
+    rule_table(
         ui,
         &columns,
         rules.len(),

@@ -1,4 +1,4 @@
-use super::fitted_table;
+use super::rule_table;
 use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
 use super::watchdog::{rule_enabled, rule_identity, rule_remove, PathField};
 use crate::application::efficiency_mode;
@@ -332,7 +332,7 @@ fn policy_table<'a>(
         TableColumn::new(&background).w(160),
         TableColumn::new(&actions).w(80).align(Align::Center),
     ];
-    fitted_table(ui, &columns, rows, 884, 50, render);
+    rule_table(ui, &columns, rows, 884, 50, render);
 }
 
 fn rule_select<V: Clone + PartialEq, L: std::fmt::Display>(

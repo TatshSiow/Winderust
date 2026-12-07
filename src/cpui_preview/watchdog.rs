@@ -15,7 +15,7 @@ use cpui::{Align, IconName, TableColumn, Ui};
 use rust_i18n::t;
 
 use super::{
-    fitted_table,
+    rule_table,
     settings_pages::{
         setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
     },
@@ -286,7 +286,7 @@ impl Editor {
                     TableColumn::new(&enable).w(86).align(Align::Center),
                     TableColumn::new(&actions).w(82).align(Align::Center),
                 ];
-                fitted_table(
+                rule_table(
                     ui,
                     &columns,
                     draft.exclusions.len(),
@@ -439,7 +439,7 @@ impl Editor {
                     TableColumn::new(&display).w(140).align(Align::Center),
                     TableColumn::new(&actions).w(82).align(Align::Center),
                 ];
-                fitted_table(ui, &columns, draft.rules.len(), 520, 50, |row, index| {
+                rule_table(ui, &columns, draft.rules.len(), 520, 50, |row, index| {
                     let rule = &mut draft.rules[index];
                     row.cell(|ui| rule_identity(ui, &rule.executable_path));
                     row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -521,7 +521,7 @@ impl Editor {
             } else {
                 84
             };
-            fitted_table(
+            rule_table(
                 ui,
                 &columns,
                 draft.rules.len(),
@@ -683,7 +683,7 @@ impl Editor {
                     TableColumn::new(&actions).w(88).align(Align::Center),
                 ];
                 let mut edit_rule = None;
-                fitted_table(ui, &columns, draft.rules.len(), 600, 50, |row, index| {
+                rule_table(ui, &columns, draft.rules.len(), 600, 50, |row, index| {
                     let rule = &mut draft.rules[index];
                     row.cell(|ui| rule_identity(ui, &rule.executable_path));
                     row.cell(|ui| rule_enabled(ui, &mut rule.enabled));

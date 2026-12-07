@@ -12,8 +12,8 @@ use crate::backend::interrupt_timing::{
     InterruptTimingReport,
 };
 use crate::cpui_preview::{
-    fitted_table,
     settings_pages::{setting_row, settings_card},
+    table::fitted_table,
 };
 
 const EXPORT: &str = "cpui-interrupt-timing-export";

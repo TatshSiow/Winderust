@@ -31,7 +31,7 @@ use super::{
     numeric_setting, percentage_setting, processor_picker, profile_index, select, Editor,
     ExclusionKind, LimitDrafts, Tab,
 };
-use crate::cpui_preview::fitted_table;
+use crate::cpui_preview::rule_table;
 use crate::cpui_preview::settings_pages::{
     setting_row, settings_card, settings_heading, CARD_RADIUS,
 };
@@ -261,7 +261,7 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
             TableColumn::new(&details),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
-        fitted_table(ui, &columns, rules.len(), 600, 50, |row, index| {
+        rule_table(ui, &columns, rules.len(), 600, 50, |row, index| {
             let rule = &mut rules[index];
             let (name, kind, target) = match &rule.selector {
                 AdaptiveEngineExclusionSelector::Exact(ExecutableSelector::ExactPath {

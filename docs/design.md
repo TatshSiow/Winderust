@@ -84,6 +84,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Use Iced rows and columns with explicit `Fill`, `Shrink`, and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
 - Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
+- CPUI rule tables grow with the space below their controls up to the height of
+  their rows. Long lists scroll under a fixed header. At short window heights,
+  the page can scroll to a table that shows at least one full rule row.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus

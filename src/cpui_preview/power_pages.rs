@@ -42,8 +42,8 @@ use crate::{
 };
 
 use super::{
-    fitted_table,
     process_list::executable_icon,
+    rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
     watchdog::{rule_actions, rule_enabled, Job, PathField},
 };
@@ -863,8 +863,9 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         }
         if edited.is_empty() {
             ui.text(t!("common.no_custom_rules")).muted();
-            return;
         }
+    });
+    if !edited.is_empty() {
         let [enable, state, name, actions] = [
             "common.enable",
             "common.status",
@@ -878,7 +879,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
             TableColumn::new(&name),
             TableColumn::new(&actions).w(152).align(Align::End),
         ];
-        fitted_table(ui, &columns, edited.len(), 500, 48, |row, index| {
+        rule_table(ui, &columns, edited.len(), 500, 48, |row, index| {
             let ScheduleRuleFields {
                 name,
                 enabled,
@@ -893,7 +894,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
                 }
             });
         });
-    });
+    }
     apply_rule_action(ui, &mut edited, draft, source, action);
     rule_editor(
         ui,
@@ -1559,7 +1560,7 @@ fn app_rules<T: Clone + PartialEq>(
         TableColumn::new(&plan).w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
-    fitted_table(ui, &columns, edited.len(), 660, 52, |row, index| {
+    rule_table(ui, &columns, edited.len(), 660, 52, |row, index| {
         let AppRuleFields {
             name,
             enabled,

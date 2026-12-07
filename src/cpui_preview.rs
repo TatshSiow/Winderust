@@ -20,7 +20,7 @@ mod workspace;
 
 pub(super) use workspace::run_workspace;
 
-use table::fitted_table;
+use table::rule_table;
 
 use crate::application::SettingsEditor;
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};

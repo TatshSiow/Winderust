@@ -12,8 +12,8 @@ use crate::{
 };
 
 use super::{
-    enable_card, fitted_table, process_rules, remove_rule, rule_enabled, rule_identity,
-    rule_remove, settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
+    enable_card, process_rules, remove_rule, rule_enabled, rule_identity, rule_remove, rule_table,
+    settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
 };
 
 const RULES_WIDTH: i32 = 1120;
@@ -212,7 +212,7 @@ impl Editor {
                 TableColumn::new(&upload).w(168),
                 TableColumn::new(&actions).w(88).align(Align::Center),
             ];
-            fitted_table(
+            rule_table(
                 ui,
                 &columns,
                 draft.suspendable_apps.len(),

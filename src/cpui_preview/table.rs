@@ -1,5 +1,9 @@
 use cpui::{Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
 
+const SCROLLBAR_GUTTER: i32 = 10;
+// Reserve room for the floating Save card without resizing the table during edits.
+const SAVE_NOTICE_CLEARANCE: i32 = 96;
+
 pub(super) fn scroll_table<'a>(
     ui: &mut Ui<'a>,
     min_width: f32,
@@ -13,7 +17,7 @@ pub(super) fn scroll_table<'a>(
             .flex_row()
             .w_fill()
             .h(height)
-            .pb(10)
+            .pb(SCROLLBAR_GUTTER)
             .children(|ui| {
                 ui.stack()
                     .w_fill()
@@ -58,14 +62,66 @@ pub(super) fn fitted_table<'a>(
     row_height: i32,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
-    scroll_table(ui, min_width as f32, Sizing::Fit, true, |ui| {
+    selected_table(
+        ui,
+        columns,
+        rows,
+        min_width,
+        row_height,
+        Sizing::Fit,
+        render,
+    );
+}
+
+pub(super) fn rule_table<'a>(
+    ui: &mut Ui<'a>,
+    columns: &[TableColumn<'_>],
+    rows: usize,
+    min_width: i32,
+    row_height: i32,
+    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+) {
+    // CPUI uses one header row and 3 px for the frame and separator.
+    let frame = row_height + 3 + SCROLLBAR_GUTTER + SAVE_NOTICE_CLEARANCE;
+    ui.column()
+        .w_fill()
+        .h_fill()
+        .min_h(frame + row_height)
+        .max_h(frame as f32 + rows.max(1) as f32 * row_height as f32)
+        .pb(SAVE_NOTICE_CLEARANCE)
+        .children(|ui| {
+            selected_table(
+                ui,
+                columns,
+                rows,
+                min_width,
+                row_height,
+                Sizing::FILL,
+                render,
+            );
+        });
+}
+
+fn selected_table<'a>(
+    ui: &mut Ui<'a>,
+    columns: &[TableColumn<'_>],
+    rows: usize,
+    min_width: i32,
+    row_height: i32,
+    height: Sizing,
+    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+) {
+    scroll_table(ui, min_width as f32, height, true, |ui| {
         let mut selected = ui.local("selected-row", || None::<usize>);
         selected = selected.filter(|&index| index < rows);
-        let result = ui
+        let mut table = ui
             .table(columns, rows)
             .row_height(row_height)
-            .selected(&mut selected)
-            .show(render);
+            .selected(&mut selected);
+        if height != Sizing::Fit {
+            table = table.h(height);
+        }
+        let result = table.show(render);
         ui.local_mut("selected-row", || None, |row| *row = selected);
         result
     });
@@ -78,6 +134,69 @@ mod tests {
         accesskit::{Action, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    #[test]
+    fn rules_resize_with_the_window_and_keep_the_last_row_reachable() {
+        struct Rules(usize);
+        impl App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                    ui.column().h(80);
+                    let columns = [TableColumn::new("Rule")];
+                    rule_table(ui, &columns, self.0, 440, 48, |row, index| {
+                        row.text(format!("Rule {}", index + 1));
+                    });
+                });
+            }
+        }
+
+        let mut app = Rules(30);
+        let mut context = Context::new(Theme::dark());
+        let mut compact = Offscreen::new(560.0, 470.0, 1.0).expect("compact rules surface");
+        let mut tall = Offscreen::new(560.0, 830.0, 1.0).expect("tall rules surface");
+        let table = |context: &Context| {
+            let (id, node) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .expect("rules table");
+            (id, node.bounds().expect("table bounds"))
+        };
+
+        context.frame(&mut compact, &mut app);
+        let (_, small) = table(&context);
+        context.frame(&mut tall, &mut app);
+        let (id, large) = table(&context);
+        assert_eq!(large.y0, small.y0);
+        assert_eq!(large.y1 - small.y1, 360.0);
+
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        }));
+        context.frame(&mut tall, &mut app);
+        context.input.push_key(Key::End);
+        context.frame(&mut tall, &mut app);
+        context.frame(&mut tall, &mut app);
+        let last = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.value() == Some("Rule 30"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("last rule is visible");
+        assert!(last.y0 >= large.y0 && last.y1 <= large.y1);
+        assert!(last.y1 <= 830.0 - f64::from(SAVE_NOTICE_CLEARANCE));
+
+        app.0 = 1;
+        tall.invalidate();
+        context.frame(&mut tall, &mut app);
+        let (_, single) = table(&context);
+        assert_eq!(single.y1 - single.y0, 99.0);
+    }
 
     #[test]
     fn focused_table_reaches_clipped_actions_and_leaves_input_keys_alone() {
