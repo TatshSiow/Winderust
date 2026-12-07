@@ -364,7 +364,7 @@ mod tests {
             System::Threading::{CreateThread, GetExitCodeThread, CREATE_SUSPENDED},
         };
 
-        unsafe extern "system" fn return_exit_code(_: *mut c_void) -> u32 {
+        extern "system" fn return_exit_code(_: *mut c_void) -> u32 {
             STILL_ACTIVE as u32
         }
 

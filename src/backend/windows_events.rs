@@ -436,7 +436,7 @@ unsafe extern "system" fn event_window_proc(
     }
 }
 
-unsafe extern "system" fn win_event_proc(
+extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,
