@@ -7,7 +7,6 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    audio_activity::active_audio_process_ids,
     config::{EfficiencyModeSettings, ProcessGuardSettings},
     control::{
         priority_efficiency::{
@@ -56,7 +55,6 @@ struct EfficiencyModeTarget {
     process_name: String,
     executable_path: String,
     creation_time: u64,
-    ignore_timer_resolution: bool,
     guarded: bool,
 }
 
@@ -161,7 +159,6 @@ impl EfficiencyModeManager {
             foreground_process_id,
             &visible_processes,
         );
-        let active_audio_process_ids = active_audio_process_ids().ok();
         let targets = processes
             .iter()
             .filter_map(|process| {
@@ -208,10 +205,6 @@ impl EfficiencyModeManager {
                     process_name: process.name.clone(),
                     executable_path: path.to_owned(),
                     creation_time,
-                    ignore_timer_resolution: ignore_timer_resolution_allowed(
-                        process.id,
-                        active_audio_process_ids.as_ref(),
-                    ),
                     guarded,
                 })
             })
@@ -264,7 +257,10 @@ impl EfficiencyModeManager {
                     control_target
                 },
                 owner: ControlOwner::EfficiencyMode,
-                ignore_timer_resolution: target.ignore_timer_resolution,
+                ignore_timer_resolution: ignore_timer_resolution_allowed(
+                    target.process_id,
+                    observations.active_audio_process_ids(),
+                ),
             };
             match controller.apply_efficiency_claim(claim, allow_cross_session_process_control) {
                 Ok(ProcessPropertyApplyOutcome::Applied) => {
@@ -605,7 +601,63 @@ fn efficiency_mode_enabled_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProcessRuleMode;
+    use crate::{
+        config::ProcessRuleMode,
+        rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+    };
+
+    #[test]
+    fn efficiency_mode_skips_audio_when_disabled_idle_or_suppressed() {
+        let update =
+            |automation_enabled, enabled, processes, manager: &mut EfficiencyModeManager| {
+                let mut observations = CycleObservations::with_processes(processes)
+                    .with_audio_source(|| panic!("a pass without claims must not read audio"));
+                manager.update(
+                    &mut PriorityEfficiencyController::default(),
+                    &EfficiencyModeSettings {
+                        enabled,
+                        foreground_detection_enabled: false,
+                        ..Default::default()
+                    },
+                    &ProcessGuardSettings::default(),
+                    automation_enabled,
+                    true,
+                    None,
+                    &mut observations,
+                    &mut ActionLog::default(),
+                )
+            };
+        let mut manager = EfficiencyModeManager::default();
+        for (automation_enabled, enabled) in [(false, true), (true, false), (true, true)] {
+            let snapshot = update(automation_enabled, enabled, Vec::new(), &mut manager);
+            assert_eq!(snapshot.enabled, automation_enabled && enabled);
+            assert!(!snapshot.observation_paused);
+            assert_eq!(snapshot.scanned_processes, 0);
+        }
+
+        let path = r"C:\Apps\synthetic.exe";
+        for _ in 0..MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD {
+            manager.record_process_failure(path);
+        }
+        let snapshot = update(
+            true,
+            true,
+            vec![crate::foreground::ProcessInfo {
+                id: u32::MAX,
+                name: "synthetic.exe".to_owned(),
+                image_path: Some(path.into()),
+                creation_time: Some(1),
+                parent_id: None,
+                session_id: Some(1),
+                user_name: None,
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+            }],
+            &mut manager,
+        );
+        assert_eq!(snapshot.skipped_processes, 1);
+    }
 
     #[test]
     fn unverified_focused_executable_pauses_only_with_focus_detection() {
@@ -855,11 +907,33 @@ mod tests {
 
     #[test]
     fn timer_ignore_guard_fails_closed_for_audio_detection() {
-        let mut audio_processes = BTreeSet::new();
-        audio_processes.insert(42);
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-        assert!(!ignore_timer_resolution_allowed(42, Some(&audio_processes)));
-        assert!(ignore_timer_resolution_allowed(7, Some(&audio_processes)));
-        assert!(!ignore_timer_resolution_allowed(7, None));
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let known = CycleObservations::default().with_audio_source(|| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Ok(BTreeSet::from([42]))
+        });
+        let unavailable = CycleObservations::default().with_audio_source(|| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Err("audio unavailable".to_owned())
+        });
+
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        assert!(!ignore_timer_resolution_allowed(
+            42,
+            known.active_audio_process_ids()
+        ));
+        assert!(ignore_timer_resolution_allowed(
+            7,
+            known.active_audio_process_ids()
+        ));
+        for _ in 0..2 {
+            assert!(!ignore_timer_resolution_allowed(
+                7,
+                unavailable.active_audio_process_ids()
+            ));
+        }
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     }
 }

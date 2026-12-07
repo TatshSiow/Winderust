@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::Arc,
@@ -7,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    audio_activity::active_audio_process_ids,
     config::PriorityChildProtectionSettings,
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
     foreground::{
@@ -113,6 +115,7 @@ struct ObservationSources {
     top_level_window_process_ids: fn() -> BTreeSet<u32>,
     cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
     service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
 }
 
 impl Default for ObservationSources {
@@ -128,6 +131,7 @@ impl Default for ObservationSources {
             cpu_topology: crate::features::cpu_control::cpu_allocation::processor_topology,
             service_process_ids:
                 crate::platform::windows::service_hosts::active_service_process_ids,
+            active_audio_process_ids,
         }
     }
 }
@@ -151,6 +155,7 @@ pub(crate) struct CycleObservations {
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
+    active_audio_process_ids: OnceCell<Option<BTreeSet<u32>>>,
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
     priority_visible_children: Option<Arc<BTreeSet<u32>>>,
     cpu_topology: Observation<Arc<crate::cpu_topology::CpuTopology>>,
@@ -181,6 +186,12 @@ impl CycleObservations {
         (self.sources.service_process_ids)()
     }
 
+    pub(crate) fn active_audio_process_ids(&self) -> Option<&BTreeSet<u32>> {
+        self.active_audio_process_ids
+            .get_or_init(|| (self.sources.active_audio_process_ids)().ok())
+            .as_ref()
+    }
+
     fn with_sources(sources: ObservationSources) -> Self {
         Self {
             sources,
@@ -195,6 +206,7 @@ impl CycleObservations {
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
             top_level_window_process_ids: Observation::NotRequested,
+            active_audio_process_ids: OnceCell::new(),
             priority_focused_children: None,
             priority_visible_children: None,
             cpu_topology: Observation::NotRequested,
@@ -239,6 +251,21 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_foreground_source(mut self, source: fn() -> Option<u32>) -> Self {
         self.sources.foreground_process_id = source;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_audio_source(
+        mut self,
+        source: fn() -> Result<BTreeSet<u32>, String>,
+    ) -> Self {
+        self.sources.active_audio_process_ids = source;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_process_path_source(mut self, source: fn(&mut ProcessInfo)) -> Self {
+        self.sources.enrich_process_path = source;
         self
     }
 
