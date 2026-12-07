@@ -396,7 +396,7 @@ pub struct RuntimeStatusSnapshot {
     pub(crate) power_plan_status: Arc<PowerPlanStatus>,
     pub(crate) power_plan_rule_context: Option<PowerPlanRuleContext>,
     pub(crate) by_activity: Option<ByActivityObservation>,
-    pub action_log_entries: Arc<Vec<ActionLogEntry>>,
+    pub action_log_entries: Arc<[ActionLogEntry]>,
     pub action_log_summaries: Arc<ActionLogSummaries>,
     pub appearance_change_generation: u64,
 }
@@ -752,7 +752,7 @@ impl RuntimeHandle {
         if state.stop_requested {
             return;
         }
-        state.status.action_log_entries = Arc::new(Vec::new());
+        state.status.action_log_entries = Arc::default();
         state.status.action_log_summaries = Arc::new(ActionLogSummaries::new());
         bump_status_generation(&self.shared, &mut state);
         if let Some(log) = &mut state.idle_action_log {

@@ -30,7 +30,7 @@ const TABLE_WIDTH: i32 = 1024;
 
 pub(super) enum Action {
     Clear,
-    Export(Arc<Vec<ActionLogEntry>>),
+    Export(Arc<[ActionLogEntry]>),
 }
 
 pub(super) struct Editor {
@@ -301,20 +301,18 @@ mod tests {
     #[test]
     fn compact_log_can_scroll_to_process_groups_and_open_details() {
         let status = RuntimeStatusSnapshot {
-            action_log_entries: Arc::new(
-                [("One.exe", 1), ("Two.exe", 2)]
-                    .map(|(name, pid)| ActionLogEntry {
-                        sequence: pid.into(),
-                        batch_id: 1,
-                        timestamp_epoch_ms: 0,
-                        feature: ActionLogFeature::MemoryTrim,
-                        process_id: Some(pid),
-                        process_name: name.into(),
-                        result: ActionLogResult::Failed,
-                        reason: "Fixture result".into(),
-                    })
-                    .into(),
-            ),
+            action_log_entries: Arc::from([("One.exe", 1), ("Two.exe", 2)].map(|(name, pid)| {
+                ActionLogEntry {
+                    sequence: pid.into(),
+                    batch_id: 1,
+                    timestamp_epoch_ms: 0,
+                    feature: ActionLogFeature::MemoryTrim,
+                    process_id: Some(pid),
+                    process_name: name.into(),
+                    result: ActionLogResult::Failed,
+                    reason: "Fixture result".into(),
+                }
+            })),
             ..RuntimeStatusSnapshot::default()
         };
         let mut log = Log(Editor::default(), status);

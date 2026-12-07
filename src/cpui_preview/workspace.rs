@@ -1987,7 +1987,7 @@ mod tests {
             result: ActionLogResult::Applied,
             reason: "Applied fixture rule".into(),
         };
-        workspace.status.action_log_entries = Arc::new(vec![
+        workspace.status.action_log_entries = Arc::from([
             ActionLogEntry {
                 sequence: 1,
                 reason: "Older fixture rule".into(),

@@ -507,7 +507,7 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
 pub(super) fn update_action_log(
     shared: &SharedAutomationState,
     state: &mut AutomationWorkerState,
-    entries: Arc<Vec<ActionLogEntry>>,
+    entries: Arc<[ActionLogEntry]>,
     summaries: ActionLogSummaries,
 ) {
     if state.action_log_clear_requested {

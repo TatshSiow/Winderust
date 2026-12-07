@@ -98,7 +98,7 @@ impl ActionLogResult {
 
 pub struct ActionLog {
     entries: VecDeque<(Instant, ActionLogEntry)>,
-    entries_snapshot: Option<Arc<Vec<ActionLogEntry>>>,
+    entries_snapshot: Option<Arc<[ActionLogEntry]>>,
     next_sequence: u64,
     batch_id: Option<u64>,
     revision: u64,
@@ -198,6 +198,7 @@ impl ActionLog {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    #[cfg(test)]
     pub fn entries(&self) -> Vec<ActionLogEntry> {
         self.entries
             .iter()
@@ -205,11 +206,15 @@ impl ActionLog {
             .collect()
     }
 
-    pub(crate) fn entries_snapshot(&mut self) -> Arc<Vec<ActionLogEntry>> {
+    pub(crate) fn entries_snapshot(&mut self) -> Arc<[ActionLogEntry]> {
         if let Some(entries) = &self.entries_snapshot {
             return Arc::clone(entries);
         }
-        let entries = Arc::new(self.entries());
+        let entries = self
+            .entries
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect::<Arc<[_]>>();
         self.entries_snapshot = Some(Arc::clone(&entries));
         entries
     }
