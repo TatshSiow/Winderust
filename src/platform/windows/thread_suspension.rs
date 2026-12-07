@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr::null_mut,
 };
 

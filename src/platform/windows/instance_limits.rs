@@ -1,7 +1,6 @@
 //! One fresh, read-only catalog for all Instance Limits rules. Paths identify names, not files.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr,
 };
 

@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    mem::{align_of, offset_of, size_of, size_of_val},
+    mem::offset_of,
     ptr::{null_mut, read_unaligned},
     slice,
 };

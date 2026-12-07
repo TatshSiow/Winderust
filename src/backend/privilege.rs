@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, io, mem::size_of, os::windows::ffi::OsStrExt};
+use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt};
 
 use windows_sys::Win32::{
     Foundation::{ERROR_CANCELLED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},

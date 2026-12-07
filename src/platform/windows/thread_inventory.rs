@@ -1,4 +1,4 @@
-use std::mem::{offset_of, size_of};
+use std::mem::offset_of;
 
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_DATA, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},

@@ -1,6 +1,6 @@
 //! Read-only native diagnostics for disposable benchmark workers.
 
-use std::{mem::size_of, os::windows::io::AsRawHandle, ptr::null_mut, thread::JoinHandle};
+use std::{os::windows::io::AsRawHandle, ptr::null_mut, thread::JoinHandle};
 
 use serde_json::{json, Value};
 use windows_sys::Win32::{

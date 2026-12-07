@@ -1,4 +1,4 @@
-use std::{ffi::c_void, mem::size_of};
+use std::ffi::c_void;
 
 use windows_sys::Win32::{
     Foundation::HANDLE,

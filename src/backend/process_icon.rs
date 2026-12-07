@@ -1,6 +1,4 @@
-use std::{
-    ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, slice,
-};
+use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, slice};
 
 use windows_sys::Win32::{
     Graphics::Gdi::{

@@ -1,7 +1,7 @@
 //! A five-second, real-time ETW session owned exclusively by the diagnostic helper.
 
 use std::{
-    mem::{offset_of, size_of},
+    mem::offset_of,
     sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     thread,
     time::{Duration, Instant, SystemTime},

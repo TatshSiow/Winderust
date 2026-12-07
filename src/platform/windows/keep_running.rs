@@ -5,7 +5,7 @@
 use std::{
     cell::OnceCell,
     ffi::c_void,
-    mem::{offset_of, size_of},
+    mem::offset_of,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,

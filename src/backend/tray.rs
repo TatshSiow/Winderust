@@ -1,7 +1,6 @@
 use std::{
     cell::OnceCell,
     io,
-    mem::size_of,
     os::windows::io::AsRawHandle,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null,

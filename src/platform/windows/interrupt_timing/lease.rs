@@ -1,7 +1,7 @@
 use std::{
     io,
     marker::PhantomData,
-    mem::{offset_of, size_of},
+    mem::offset_of,
     ptr::{null, null_mut, NonNull},
     rc::Rc,
 };

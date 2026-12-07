@@ -1,4 +1,4 @@
-use std::{mem::size_of, ptr};
+use std::ptr;
 
 use windows_sys::Win32::System::Performance::{
     PdhGetFormattedCounterArrayW, PDH_CSTATUS_INVALID_DATA, PDH_FMT_COUNTERVALUE,

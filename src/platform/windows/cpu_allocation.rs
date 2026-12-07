@@ -1,5 +1,4 @@
 use std::{
-    mem::{align_of, size_of},
     ptr::{null_mut, read_unaligned},
     slice,
 };

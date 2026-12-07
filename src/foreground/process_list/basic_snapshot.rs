@@ -1,8 +1,4 @@
-use std::{
-    cell::RefCell,
-    mem::{size_of, size_of_val},
-    slice,
-};
+use std::{cell::RefCell, slice};
 
 use windows_sys::{
     Wdk::System::SystemInformation::NtQuerySystemInformation,
