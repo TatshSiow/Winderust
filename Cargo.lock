@@ -3301,6 +3301,7 @@ dependencies = [
  "cpui",
  "csv",
  "embed-resource",
+ "foldhash",
  "image",
  "resvg",
  "rfd",

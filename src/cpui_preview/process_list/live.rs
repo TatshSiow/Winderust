@@ -1,14 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fmt::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use cpui::{
     Align, Bitmap, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn, Ui,
 };
+use foldhash::fast::RandomState;
 use rust_i18n::t;
 
 use crate::{
@@ -33,19 +34,21 @@ const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
 
+type ProcessIcons = HashMap<PathBuf, Option<Bitmap>>;
+
 #[derive(Default)]
 pub(in crate::cpui_preview) struct LiveSampler {
     gpu_query: Option<GpuUsageQuery>,
     previous: BTreeMap<u32, ProcessResourceSample>,
-    icons: HashMap<PathBuf, Option<Bitmap>>,
+    icons: Arc<ProcessIcons>,
 }
 
 pub(in crate::cpui_preview) type LiveSnapshot = Result<Snapshot, String>;
 
 pub(in crate::cpui_preview) struct Snapshot {
     population: Population,
-    cpu: HashMap<u32, f32>,
-    icons: HashMap<PathBuf, Option<Bitmap>>,
+    cpu: HashMap<u32, f32, RandomState>,
+    icons: Arc<ProcessIcons>,
 }
 
 impl LiveSampler {
@@ -69,24 +72,44 @@ impl LiveSampler {
             })
             .collect();
         self.previous.clone_from(&population.samples);
-        let mut icons = HashMap::new();
-        for path in population
-            .processes
-            .iter()
-            .filter_map(|process| process.image_path.as_ref())
-        {
-            icons.entry(path.clone()).or_insert_with(|| {
-                self.icons
-                    .remove(path)
-                    .unwrap_or_else(|| executable_icon(path))
-            });
-        }
-        self.icons.clone_from(&icons);
+        let icons = self.refresh_icons(
+            population
+                .processes
+                .iter()
+                .filter_map(|process| process.image_path.as_deref()),
+            executable_icon,
+        );
         Ok(Snapshot {
             population,
             cpu,
             icons,
         })
+    }
+
+    fn refresh_icons<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+        mut load_icon: impl FnMut(&Path) -> Option<Bitmap>,
+    ) -> Arc<ProcessIcons> {
+        let paths = paths.into_iter().collect::<HashSet<_>>();
+        if paths.len() != self.icons.len()
+            || paths.iter().any(|&path| !self.icons.contains_key(path))
+        {
+            self.icons = Arc::new(
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let icon = self
+                            .icons
+                            .get(path)
+                            .cloned()
+                            .unwrap_or_else(|| load_icon(path));
+                        (path.to_path_buf(), icon)
+                    })
+                    .collect(),
+            );
+        }
+        Arc::clone(&self.icons)
     }
 }
 
@@ -969,8 +992,8 @@ pub(in crate::cpui_preview) fn grouped_fixture() -> LiveSnapshot {
             gpu_usage: HashMap::new(),
             total_memory_bytes: None,
         },
-        cpu: HashMap::new(),
-        icons: HashMap::new(),
+        cpu: HashMap::default(),
+        icons: Arc::default(),
     })
 }
 
@@ -980,6 +1003,40 @@ mod interaction_tests {
     use crate::application::priority_control::Kind;
     use crate::platform::windows::gpu_memory::GpuMemorySample;
     use cpui::{accesskit::Role, App, Offscreen, Theme};
+
+    #[test]
+    fn icon_snapshots_reuse_unchanged_paths_and_forget_removed_icons() {
+        let present = Path::new(r"C:\Apps\present.exe");
+        let missing = Path::new(r"C:\Apps\missing.exe");
+        let replacement = Path::new(r"C:\Apps\replacement.exe");
+        let loads = std::cell::Cell::new(0);
+        let load = |path: &Path| {
+            loads.set(loads.get() + 1);
+            (path != missing).then(|| Bitmap::from_rgba(1, 1, vec![0, 0, 0, 255]).unwrap())
+        };
+        let mut sampler = LiveSampler::default();
+        let first = sampler.refresh_icons([present, missing, present], load);
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first.get(present), Some(Some(_))));
+        assert!(matches!(first.get(missing), Some(None)));
+        assert_eq!(loads.get(), 2);
+
+        let reordered = sampler.refresh_icons([missing, present], load);
+        assert!(Arc::ptr_eq(&first, &reordered));
+        assert_eq!(loads.get(), 2);
+
+        let updated = sampler.refresh_icons([present, replacement], load);
+        assert_eq!(updated.len(), 2);
+        assert!(matches!(updated.get(replacement), Some(Some(_))));
+        assert!(!updated.contains_key(missing));
+        assert!(first.contains_key(missing));
+        assert_eq!(loads.get(), 3);
+
+        let restored = sampler.refresh_icons([missing], load);
+        assert_eq!(restored.len(), 1);
+        assert!(matches!(restored.get(missing), Some(None)));
+        assert_eq!(loads.get(), 4);
+    }
 
     #[test]
     fn live_search_matches_across_fields_with_unicode_and_ascii_case() {
