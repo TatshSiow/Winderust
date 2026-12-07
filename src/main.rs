@@ -110,7 +110,7 @@ fn main() {
                     error = error
                 )
             };
-            backend::diagnostics::error(&message);
+            backend::diagnostics::error("recovery.handoff.wait_failed", &message);
             backend::diagnostics::finish();
             let _ = rfd::MessageDialog::new()
                 .set_title("Winderust")
@@ -121,7 +121,10 @@ fn main() {
         }
     };
     if let Err(error) = backend::interrupt_timing::recover_at_startup() {
-        backend::diagnostics::error(&format!("Interrupt Timing startup cleanup failed: {error}"));
+        backend::diagnostics::error(
+            "interrupt_timing.startup.cleanup_failed",
+            format_args!("Interrupt Timing startup cleanup failed: {error}"),
+        );
     }
 
     let (mut settings, outcome) = SettingsEditor::load();
@@ -142,7 +145,7 @@ fn main() {
         .into_iter()
         .flatten()
     {
-        backend::diagnostics::error(&warning);
+        backend::diagnostics::error("application.startup.warning", &warning);
         startup_warnings.push(warning);
     }
     startup_warnings.extend(crash_recovery::startup_error());
@@ -158,7 +161,7 @@ fn main() {
     )
     .err();
     if let Some(error) = &workspace_error {
-        backend::diagnostics::error(&error.to_string());
+        backend::diagnostics::error("ui.workspace.failed", error);
     }
     // The runtime records its first shutdown failure and keeps the result for callers.
     let _ = runtime.shutdown();
@@ -168,10 +171,10 @@ fn main() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .finish()
     {
-        backend::diagnostics::error(&error.to_string());
+        backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
         eprintln!("{error}");
     }
-    backend::diagnostics::event("Application exit completed.");
+    backend::diagnostics::event("application.exit.completed", "Application exit completed.");
     backend::diagnostics::finish();
     if let Some(error) = workspace_error {
         show_workspace_start_error(&error);
@@ -264,9 +267,10 @@ impl SingleInstanceRestoreEvent {
                     Ok(true) => tray::request_restore(),
                     Ok(false) => break,
                     Err(error) => {
-                        backend::diagnostics::error(&format!(
-                            "Single-instance restore listener stopped. {error}"
-                        ));
+                        backend::diagnostics::error(
+                            "ui.restore_listener.wait_failed",
+                            format_args!("Single-instance restore listener stopped. {error}"),
+                        );
                         break;
                     }
                 }

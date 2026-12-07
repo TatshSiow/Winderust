@@ -69,6 +69,7 @@ impl PreparedShortcut {
         // Subsequent owner dispatch observes the decision even if the message queue is full.
         if self.decision.set(decision).is_ok() && !wake(self.hwnd) {
             diagnostics::error(
+                "tray.shortcut.wake_failed",
                 "Could not wake the tray window to reconcile the Show Winderust shortcut.",
             );
         }
@@ -165,9 +166,10 @@ impl Drop for Registration {
         if unsafe { UnregisterHotKey(self.hwnd, self.id) } == 0 {
             // SAFETY: GetLastError immediately follows the failed unregistration on its caller thread.
             let error = unsafe { GetLastError() };
-            diagnostics::error(&format!(
-                "Could not release the Show Winderust shortcut: {error}."
-            ));
+            diagnostics::error(
+                "tray.shortcut.unregister_failed",
+                format_args!("Could not release the Show Winderust shortcut: {error}."),
+            );
         }
     }
 }

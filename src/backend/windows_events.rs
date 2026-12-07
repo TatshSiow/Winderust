@@ -153,7 +153,10 @@ impl Drop for WindowsEventWatcher {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             if let Err(error) = self.message_loop.stop_and_join(thread) {
-                diagnostics::error(&format!("Windows event watcher shutdown failed: {error}"));
+                diagnostics::error(
+                    "windows.watcher.shutdown_failed",
+                    format_args!("Windows event watcher shutdown failed: {error}"),
+                );
             }
         }
     }
@@ -218,9 +221,10 @@ fn event_thread(
     ) {
         if sender.send(Ok(())).is_ok() {
             if let Err(error) = message_loop.run() {
-                diagnostics::error(&format!(
-                    "Windows event watcher message loop failed: {error}"
-                ));
+                diagnostics::error(
+                    "windows.watcher.loop_failed",
+                    format_args!("Windows event watcher message loop failed: {error}"),
+                );
             }
         }
     } else {
@@ -459,9 +463,12 @@ fn notify_event(event: WindowsAutomationEvent) {
             // SAFETY: Both the hidden window and the out-of-context hooks dispatch on the
             // watcher thread. The quit message targets only this thread's message loop.
             unsafe { PostQuitMessage(0) };
-            diagnostics::error(&format!(
+            diagnostics::error(
+                "windows.watcher.subscriber_panicked",
+                format_args!(
                 "Windows event callback panicked while handling {event:?}. Stopping the watcher."
-            ));
+            ),
+            );
         }
     }
 }

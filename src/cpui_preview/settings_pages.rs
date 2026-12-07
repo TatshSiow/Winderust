@@ -864,7 +864,7 @@ impl Editor {
             }) {
             Ok(_) => self.pending_check = Some(PendingCheck { result, notify }),
             Err(error) => {
-                diagnostics::error(&error.to_string());
+                diagnostics::error("settings.update_worker.start_failed", &error);
                 self.update_failed = true;
             }
         }
@@ -882,7 +882,7 @@ impl Editor {
                 self.update_failed = false;
             }
             Ok(Err(error)) => {
-                diagnostics::error(&error.to_string());
+                diagnostics::error("settings.update_check.failed", &error);
                 self.update_failed = true;
             }
             Err(TryRecvError::Disconnected) => self.update_failed = true,
@@ -1152,7 +1152,7 @@ fn contrast_theme(mut theme: Theme, contrast: appearance::ContrastColors) -> The
 
 fn open_link(ui: &mut Ui<'_>, url: &str) {
     if let Err(error) = win_util::open_url(url) {
-        diagnostics::error(&error);
+        diagnostics::error("ui.link.open_failed", &error);
         ui.toast(t!("common.error")).description(error).danger();
     }
 }

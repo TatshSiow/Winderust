@@ -83,9 +83,10 @@ impl InterruptTimingCapture {
                 let result = supervise_worker(identity, &cancelled, deadline);
                 drop(reservation);
                 if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
-                    crate::backend::diagnostics::error(&format!(
-                        "Interrupt Timing failed with {error}"
-                    ));
+                    crate::backend::diagnostics::error(
+                        "interrupt_timing.capture.result_unobserved",
+                        format_args!("Interrupt Timing failed with {error}"),
+                    );
                 }
             })
             .map_err(worker_error)?;

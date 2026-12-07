@@ -76,7 +76,7 @@ pub(crate) fn run_workspace(
         .appearance(appearance(general.theme_mode));
     if let Err(error) = restore_event.and_then(SingleInstanceRestoreEvent::listen) {
         let warning = t!("status.restore_listener_failed", error = error).into_owned();
-        crate::backend::diagnostics::error(&warning);
+        crate::backend::diagnostics::error("ui.restore_listener.start_failed", &warning);
         startup_warnings.push(warning);
     }
     cpui::run(
@@ -101,9 +101,10 @@ impl Workspace {
     ) -> Self {
         let reader = Reader::start(Some(Arc::downgrade(&runtime)))
             .inspect_err(|error| {
-                crate::backend::diagnostics::error(&format!(
-                    "Could not start Windows readings. {error}"
-                ));
+                crate::backend::diagnostics::error(
+                    "ui.readings.start_failed",
+                    format_args!("Could not start Windows readings. {error}"),
+                );
                 warnings.push(t!("cpui_preview.readings_unavailable").into_owned());
             })
             .ok();
@@ -1445,7 +1446,10 @@ impl Workspace {
     }
 
     fn begin_shutdown(&mut self, ui: &mut Ui<'_>) {
-        crate::backend::diagnostics::event("Exit requested; restoring managed state.");
+        crate::backend::diagnostics::event(
+            "application.exit.requested",
+            "Exit requested; restoring managed state.",
+        );
         let runtime = Arc::clone(&self.runtime);
         let recovery = self.recovery_client.clone();
         let capture = self.cpu.take_interrupt_capture();
@@ -1462,12 +1466,18 @@ impl Workspace {
                         .unwrap_or_else(PoisonError::into_inner)
                         .finish()
                     {
-                        crate::backend::diagnostics::error(&error);
+                        crate::backend::diagnostics::error(
+                            "recovery.watchdog.shutdown_failed",
+                            &error,
+                        );
                     }
                 }
                 if let Some(capture) = capture {
                     if let Err(error) = capture.finish() {
-                        crate::backend::diagnostics::error(&error.to_string());
+                        crate::backend::diagnostics::error(
+                            "interrupt_timing.capture.finish_failed",
+                            &error,
+                        );
                     }
                 }
                 let _ = done.send(());
@@ -1478,7 +1488,7 @@ impl Workspace {
                 ui.request_repaint();
             }
             Err(error) => {
-                crate::backend::diagnostics::error(&error.to_string());
+                crate::backend::diagnostics::error("ui.shutdown_worker.start_failed", &error);
                 ui.quit();
             }
         }
@@ -1488,7 +1498,7 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         if let Err(error) = self.cpu.finish_capture() {
-            crate::backend::diagnostics::error(&error);
+            crate::backend::diagnostics::error("interrupt_timing.capture.finish_failed", &error);
         }
     }
 }

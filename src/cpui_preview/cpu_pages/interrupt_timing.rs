@@ -222,7 +222,10 @@ fn log_failure(error: InterruptTimingError) -> InterruptTimingError {
             | InterruptTimingError::Cleanup(_)
             | InterruptTimingError::TimedOut(_)
     ) {
-        crate::backend::diagnostics::error(&format!("Interrupt Timing failed with {error}"));
+        crate::backend::diagnostics::error(
+            "interrupt_timing.ui.capture_failed",
+            format_args!("Interrupt Timing failed with {error}"),
+        );
     }
     error
 }

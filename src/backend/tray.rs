@@ -133,7 +133,10 @@ fn wake_ui() {
         .clone();
     if let Some(wake) = wake {
         if catch_unwind(AssertUnwindSafe(|| wake())).is_err() {
-            diagnostics::error("Tray UI wake callback panicked.");
+            diagnostics::error(
+                "tray.wake.subscriber_panicked",
+                "Tray UI wake callback panicked.",
+            );
         }
     }
 }
@@ -496,9 +499,10 @@ impl TrayWindow {
             None
         } else {
             if let Err(error) = self.message_loop.request_stop() {
-                diagnostics::error(&format!(
-                    "Could not signal the tray window stop event: {error}"
-                ));
+                diagnostics::error(
+                    "tray.stop.signal_failed",
+                    format_args!("Could not signal the tray window stop event: {error}"),
+                );
             }
             // SAFETY: the HWND identifies the worker's own hidden window and the message carries
             // no pointers. Calls to the separate owner thread return without waiting for dispatch.
@@ -510,7 +514,10 @@ impl TrayWindow {
             WAIT_OBJECT_0 => {}
             WAIT_TIMEOUT => {
                 if let Some(error) = cancel_error {
-                    diagnostics::error(&format!("Could not cancel the tray menu: {error}"));
+                    diagnostics::error(
+                        "tray.menu.cancel_failed",
+                        format_args!("Could not cancel the tray menu: {error}"),
+                    );
                 }
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -533,7 +540,10 @@ impl TrayWindow {
 impl Drop for TrayWindow {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
-            diagnostics::error(&format!("Tray window shutdown failed: {error}"));
+            diagnostics::error(
+                "tray.owner.shutdown_failed",
+                format_args!("Tray window shutdown failed: {error}"),
+            );
         }
     }
 }
@@ -563,7 +573,10 @@ fn start_tray_window() -> Result<TrayWindow, String> {
         }),
         Err(error) => {
             if worker.join().is_err() {
-                diagnostics::error("Tray window thread panicked during startup.");
+                diagnostics::error(
+                    "tray.owner.start_panicked",
+                    "Tray window thread panicked during startup.",
+                );
             }
             Err(error)
         }
@@ -582,7 +595,10 @@ fn tray_window_thread(
         Ok(hwnd) => hwnd,
         Err(error) => {
             if sender.send(Err(error)).is_err() {
-                diagnostics::error("Tray window startup receiver disconnected.");
+                diagnostics::error(
+                    "tray.owner.start_receiver_closed",
+                    "Tray window startup receiver disconnected.",
+                );
             }
             return;
         }
@@ -590,7 +606,10 @@ fn tray_window_thread(
     show_winderust_shortcut::start(shortcut_requests);
     if sender.send(Ok(hwnd as usize)).is_ok() {
         if let Err(error) = message_loop.run() {
-            diagnostics::error(&format!("Tray window message loop failed: {error}"));
+            diagnostics::error(
+                "tray.owner.loop_failed",
+                format_args!("Tray window message loop failed: {error}"),
+            );
             request_restore();
         }
     }
@@ -657,9 +676,10 @@ unsafe extern "system" fn tray_wnd_proc(
             let stop = TRAY_MESSAGE_LOOP
                 .try_with(|slot| slot.get().map(|message_loop| message_loop.request_stop()));
             if let Ok(Some(Err(error))) = stop {
-                diagnostics::error(&format!(
-                    "Could not signal the tray window stop event: {error}"
-                ));
+                diagnostics::error(
+                    "tray.stop.signal_failed",
+                    format_args!("Could not signal the tray window stop event: {error}"),
+                );
             }
         }
         // The message loop releases shortcuts before destroying the native window.
@@ -959,7 +979,10 @@ pub(crate) fn set_hidden_to_tray(hidden: bool) {
         .clone();
     if let Some(callback) = callback {
         if catch_unwind(AssertUnwindSafe(|| callback(hidden))).is_err() {
-            diagnostics::error("Tray visibility callback panicked.");
+            diagnostics::error(
+                "tray.visibility.subscriber_panicked",
+                "Tray visibility callback panicked.",
+            );
         }
     }
 }

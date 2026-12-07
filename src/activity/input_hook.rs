@@ -126,7 +126,10 @@ impl Drop for InputHook {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             if let Err(error) = self.message_loop.stop_and_join(thread) {
-                diagnostics::error(&format!("Input hook shutdown failed: {error}"));
+                diagnostics::error(
+                    "activity.input_hook.shutdown_failed",
+                    format_args!("Input hook shutdown failed: {error}"),
+                );
             }
         }
     }
@@ -197,14 +200,20 @@ fn hook_thread(
 
     if sender.send(Ok(())).is_ok() {
         if let Err(error) = message_loop.run() {
-            diagnostics::error(&format!("Input hook message loop failed: {error}"));
+            diagnostics::error(
+                "activity.input_hook.loop_failed",
+                format_args!("Input hook message loop failed: {error}"),
+            );
         }
     }
 
     let callback_panicked = INPUT_EVENT_CALLBACK.take().is_none();
     drop(on_exit);
     if callback_panicked {
-        diagnostics::error("Input hook callback panicked. The hook was stopped.");
+        diagnostics::error(
+            "activity.input_hook.subscriber_panicked",
+            "Input hook callback panicked. The hook was stopped.",
+        );
     }
     // SAFETY: each non-null hook belongs to this thread and is unhooked at most once.
     unsafe {

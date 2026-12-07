@@ -359,11 +359,12 @@ impl Drop for EffectivePowerModeRegistration {
             PowerUnregisterFromEffectivePowerModeNotifications(self.registration.cast_const())
         };
         if result != 0 {
-            eprintln!(
-                "PowerUnregisterFromEffectivePowerModeNotifications failed with HRESULT {result:#x}."
+            crate::backend::diagnostics::native_error(
+                "power.effective_mode.unregister_failed",
+                "Windows could not unregister the effective power mode callback.",
+                result as u32,
             );
-            // ponytail: Retain the callback context after failed unregister; process exit is the
-            // only safe cleanup while Windows may still invoke the callback.
+            // Windows may still invoke the callback, so keep its context alive until process exit.
             std::mem::forget(Arc::clone(&self.mode));
         }
     }

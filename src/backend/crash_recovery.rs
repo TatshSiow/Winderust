@@ -451,12 +451,18 @@ pub(crate) fn run_watchdog_if_requested() -> bool {
             )
         });
     if let Err(error) = recovery {
-        super::diagnostics::error(&format!("Crash recovery failed: {error}"));
+        super::diagnostics::error(
+            "recovery.watchdog.failed",
+            format_args!("Crash recovery failed: {error}"),
+        );
         eprintln!("Winderust crash recovery failed: {error}");
         super::diagnostics::finish();
         std::process::exit(2);
     }
-    super::diagnostics::event("Recovery helper finished restoration.");
+    super::diagnostics::event(
+        "recovery.watchdog.finished",
+        "Recovery helper finished restoration.",
+    );
     super::diagnostics::finish();
     true
 }
@@ -484,7 +490,7 @@ fn run_watchdog_loop(
         let response = match result {
             Ok(()) => "ok".to_owned(),
             Err(error) => {
-                super::diagnostics::error(&error);
+                super::diagnostics::error("recovery.protocol.rejected", &error);
                 format!("error:{error}")
             }
         };
@@ -1873,7 +1879,7 @@ impl RecoveryTransport {
             Err(RecoveryTransportError::Uncertain(error)) => {
                 let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
                 self.failed = Some(error.clone());
-                super::diagnostics::error(&error);
+                super::diagnostics::error("recovery.transport.uncertain", &error);
                 Err(error)
             }
         }
@@ -1938,7 +1944,7 @@ fn fnv1a64(input: impl IntoIterator<Item = u16>) -> u64 {
 }
 
 fn set_startup_error(error: String) {
-    super::diagnostics::error(&error);
+    super::diagnostics::error("recovery.watchdog.start_failed", &error);
     let _ = STARTUP_ERROR.set(error);
 }
 

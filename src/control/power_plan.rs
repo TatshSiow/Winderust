@@ -611,7 +611,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             Err(ActivePlanCheckError::Read(error))
                 if self.active_plan_read_error.as_ref() != Some(error) =>
             {
-                crate::backend::diagnostics::error(error);
+                crate::backend::diagnostics::error("power.managed_plan.recovery_failed", error);
                 self.active_plan_read_error = Some(error.clone());
             }
             _ => {}

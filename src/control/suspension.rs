@@ -666,10 +666,10 @@ where
             };
             match result {
                 Err(error) if error.should_report() => {
-                    crate::backend::diagnostics::error(&format!(
-                        "Suspension cleanup failed for process {}: {error}",
-                        key.id
-                    ));
+                    crate::backend::diagnostics::error(
+                        "process.suspension.cleanup_failed",
+                        format_args!("Suspension cleanup failed for process {}: {error}", key.id),
+                    );
                 }
                 Ok(()) | Err(_) => {}
             }

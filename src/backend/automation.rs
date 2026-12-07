@@ -1244,7 +1244,7 @@ fn report_self_power_result(
     let mut previous = lock_unpoisoned(previous_error);
     if error != *previous {
         if let Some(error) = &error {
-            crate::backend::diagnostics::error(error);
+            crate::backend::diagnostics::error("runtime.event_source.failed", error);
         }
     }
     let mut state = lock_unpoisoned(&shared.state);

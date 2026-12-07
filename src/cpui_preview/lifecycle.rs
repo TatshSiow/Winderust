@@ -92,10 +92,10 @@ impl Lifecycle {
                     events.error = Some(error);
                 }
                 if let Err(error) = window_dpi::install(self.hwnd) {
-                    crate::backend::diagnostics::error(&error);
+                    crate::backend::diagnostics::error("ui.window.dpi_install_failed", &error);
                 }
                 if let Err(error) = tray::set_window_icon(self.hwnd) {
-                    crate::backend::diagnostics::error(&error);
+                    crate::backend::diagnostics::error("ui.window.icon_failed", &error);
                 }
             }
         }
@@ -146,7 +146,7 @@ impl Lifecycle {
         match self.hide_window() {
             Ok(()) => true,
             Err(error) => {
-                crate::backend::diagnostics::error(&error);
+                crate::backend::diagnostics::error("tray.icon.initialize_failed", &error);
                 false
             }
         }
@@ -226,7 +226,7 @@ impl Lifecycle {
         }
         if requested.is_some() {
             self.ensure_icon().map_err(|error| {
-                crate::backend::diagnostics::error(&error);
+                crate::backend::diagnostics::error("tray.shortcut.icon_failed", &error);
                 tray::ShortcutError::Unavailable
             })?;
         }

@@ -1,5 +1,6 @@
 use std::{
     backtrace::Backtrace,
+    fmt::{self, Display},
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
@@ -28,19 +29,38 @@ enum Command {
 struct Record {
     captured_at: Timestamp,
     level: &'static str,
+    name: &'static str,
     message: String,
+    native_code: Option<u32>,
     truncated: bool,
 }
 
 impl Record {
-    fn new(level: &'static str, message: &str) -> Self {
-        let end = message.floor_char_boundary(MAX_RECORD_BYTES);
+    fn new(level: &'static str, name: &'static str, message: impl Display) -> Self {
+        let mut text = BoundedMessage(String::new());
+        let truncated = fmt::write(&mut text, format_args!("{message}")).is_err();
         Self {
             captured_at: Timestamp::now(),
             level,
-            message: message[..end].to_owned(),
-            truncated: end < message.len(),
+            name,
+            message: text.0,
+            native_code: None,
+            truncated,
         }
+    }
+}
+
+struct BoundedMessage(String);
+
+impl fmt::Write for BoundedMessage {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let remaining = MAX_RECORD_BYTES - self.0.len();
+        let end = text.floor_char_boundary(remaining);
+        self.0.push_str(&text[..end]);
+        if end < text.len() {
+            return Err(fmt::Error);
+        }
+        Ok(())
     }
 }
 
@@ -64,19 +84,26 @@ pub(crate) fn initialize(name: &str) {
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        record("PANIC", &format!("{panic}\n{}", Backtrace::force_capture()));
+        record(
+            "PANIC",
+            "application.runtime.panicked",
+            format_args!("{panic}\n{}", Backtrace::force_capture()),
+            None,
+        );
         // Best effort only: a stalled writer must not prevent panic handling.
         finish();
         previous(panic);
     }));
     record(
         "START",
-        &format!(
+        "application.lifecycle.started",
+        format_args!(
             "Winderust {} ({}, {})",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
         ),
+        None,
     );
 }
 
@@ -103,17 +130,24 @@ fn start_writer(
     Ok(sender)
 }
 
-pub(crate) fn error(message: &str) {
-    record("ERROR", message);
-}
-pub(crate) fn event(message: &str) {
-    record("INFO", message);
+pub(crate) fn error(name: &'static str, message: impl Display) {
+    record("ERROR", name, message, None);
 }
 
-fn record(level: &'static str, message: &str) {
+pub(crate) fn event(name: &'static str, message: &'static str) {
+    record("INFO", name, message, None);
+}
+
+pub(crate) fn native_error(name: &'static str, message: &'static str, code: u32) {
+    record("ERROR", name, message, Some(code));
+}
+
+fn record(level: &'static str, name: &'static str, message: impl Display, code: Option<u32>) {
     let Some(log) = LOG.get() else { return };
+    let mut record = Record::new(level, name, message);
+    record.native_code = code;
     // Drop new records when full/disconnected; never wait for capacity or disk I/O.
-    let _ = log.try_send(Command::Record(Record::new(level, message)));
+    let _ = log.try_send(Command::Record(record));
 }
 
 /// Called only at process exit or panic, never on recovery/UI submission paths.
@@ -139,12 +173,19 @@ fn append_record(path: &Path, record: &Record) -> io::Result<()> {
     };
     let timestamp = record.captured_at.display_with_offset(Offset::UTC);
     let precision = rfc3339_fraction_digits(record.captured_at);
-    let line = format!(
-        "{timestamp:.precision$} [{}] pid={} {}{suffix}",
+    let mut line = format!(
+        "{timestamp:.precision$} [{}] pid={} event={}",
         record.level,
         std::process::id(),
-        record.message,
+        record.name,
     );
+    if let Some(code) = record.native_code {
+        use fmt::Write;
+        write!(line, " error.code={code:#010x}").expect("writing to String cannot fail");
+    }
+    line.push(' ');
+    line.push_str(&record.message);
+    line.push_str(suffix);
     let size = match fs::metadata(path) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
@@ -179,7 +220,7 @@ mod tests {
         })
         .unwrap();
         writer
-            .try_send(Command::Record(Record::new("INFO", "first")))
+            .try_send(Command::Record(Record::new("INFO", "test.queued", "first")))
             .unwrap();
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         // Even a queued flush returns while the sink remains blocked.
@@ -188,11 +229,19 @@ mod tests {
         assert!(before.elapsed() < Duration::from_secs(2));
         for _ in 1..QUEUE_CAPACITY {
             writer
-                .try_send(Command::Record(Record::new("INFO", "queued")))
+                .try_send(Command::Record(Record::new(
+                    "INFO",
+                    "test.queued",
+                    "queued",
+                )))
                 .unwrap();
         }
         assert!(matches!(
-            writer.try_send(Command::Record(Record::new("INFO", "overflow"))),
+            writer.try_send(Command::Record(Record::new(
+                "INFO",
+                "test.queued",
+                "overflow"
+            ))),
             Err(mpsc::TrySendError::Full(_))
         ));
         flush(&writer); // A full queue is also nonblocking.
@@ -211,7 +260,7 @@ mod tests {
         .unwrap();
         for message in ["first", "second"] {
             writer
-                .try_send(Command::Record(Record::new("INFO", message)))
+                .try_send(Command::Record(Record::new("INFO", "test.write", message)))
                 .unwrap();
         }
         flush(&writer);
@@ -244,6 +293,7 @@ mod tests {
         let log = fs::read_to_string(&path).unwrap();
         assert!(log.contains(env!("CARGO_PKG_VERSION")));
         assert!(log.contains("[PANIC]"));
+        assert!(log.contains("event=application.runtime.panicked"));
         assert!(log.contains("diagnostic panic fixture"));
         assert!(log.contains("diagnostics.rs"));
         fs::remove_file(path).unwrap();
@@ -259,12 +309,12 @@ mod tests {
         let backup = path.with_extension("previous.log");
         fs::write(&backup, "old backup").unwrap();
         let message = format!("a{}", "\u{1f980}".repeat(MAX_RECORD_BYTES / 4));
-        let record = Record::new("ERROR", &message);
+        let record = Record::new("ERROR", "test.record", &message);
         assert_eq!(record.message.len(), MAX_RECORD_BYTES - 3);
         append_record(&path, &record).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&format!(
-            "{:.precision$} [ERROR] pid={} ",
+            "{:.precision$} [ERROR] pid={} event=test.record ",
             record.captured_at.display_with_offset(Offset::UTC),
             std::process::id(),
             precision = rfc3339_fraction_digits(record.captured_at),
@@ -272,10 +322,12 @@ mod tests {
         assert!(text.ends_with("[truncated]\n"));
         assert!(text.len() < MAX_RECORD_BYTES + 100);
         assert_eq!(fs::metadata(&backup).unwrap().len(), MAX_LOG_BYTES);
-        append_record(&path, &Record::new("INFO", "next entry")).unwrap();
+        let mut next = Record::new("ERROR", "test.native_error", "next entry");
+        next.native_code = Some(0x8007_0005);
+        append_record(&path, &next).unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
-            .ends_with(" next entry\n"));
+            .ends_with(" event=test.native_error error.code=0x80070005 next entry\n"));
         fs::remove_file(path).unwrap();
         fs::remove_file(backup).unwrap();
         fs::remove_dir(dir).unwrap();

@@ -170,7 +170,7 @@ impl Editor {
                     self.catalog_loaded = true;
                 }
                 Err(error) => {
-                    diagnostics::error(&error);
+                    diagnostics::error("power.list.load_failed", &error);
                     self.loading_failed = true;
                 }
             }
@@ -647,7 +647,7 @@ impl Editor {
                         ) {
                             Ok(preview) => self.running_preview = Some(preview),
                             Err(error) => {
-                                diagnostics::error(&error.to_string());
+                                diagnostics::error("power.preview.start_failed", &error);
                                 self.preview_start_failed = true;
                             }
                         }
@@ -1326,7 +1326,7 @@ fn switch_error(error: RuntimeCommandError) -> String {
             "power_plan_control.switch_managed_target"
         }
         RuntimeCommandError::PowerPlan(ManualPowerPlanError::ActiveRecoveryPending(detail)) => {
-            diagnostics::error(&detail);
+            diagnostics::error("power.manual_switch.recovery_pending", &detail);
             "power_plan_control.switch_active_recovery_pending"
         }
         RuntimeCommandError::RuntimeStopped | RuntimeCommandError::WorkerExited => {
@@ -1336,7 +1336,7 @@ fn switch_error(error: RuntimeCommandError) -> String {
         RuntimeCommandError::InvalidRequest(detail)
         | RuntimeCommandError::CommandFailed(detail)
         | RuntimeCommandError::PowerPlan(ManualPowerPlanError::SwitchFailed(detail)) => {
-            diagnostics::error(&detail);
+            diagnostics::error("power.manual_switch.failed", &detail);
             "power_plan_control.switch_failed"
         }
     };
@@ -1481,7 +1481,7 @@ impl RuleIcons {
     fn refresh<'a>(&mut self, ui: &Ui<'_>, paths: impl Iterator<Item = &'a str>) {
         match self.load.take() {
             Some(Ok(icons)) => self.by_path.extend(icons),
-            Some(Err(error)) => diagnostics::error(&error),
+            Some(Err(error)) => diagnostics::error("power.rule_icons.load_failed", &error),
             None => {}
         }
         if self.load.pending() {
@@ -1504,7 +1504,7 @@ impl RuleIcons {
                     })
                     .collect())
             }) {
-                diagnostics::error(&error);
+                diagnostics::error("power.rule_icons.start_failed", &error);
             }
         }
     }
