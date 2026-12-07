@@ -802,17 +802,22 @@ pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, Strin
 }
 
 fn process_ancestry(mut processes: Vec<ProcessInfo>, root: u32) -> Vec<ProcessInfo> {
-    let mut children = BTreeMap::<u32, Vec<u32>>::new();
-    for process in &processes {
-        if let Some(parent) = process.parent_id {
-            children.entry(parent).or_default().push(process.id);
-        }
-    }
+    let mut links: Vec<_> = processes
+        .iter()
+        .filter_map(|process| process.parent_id.map(|parent| (parent, process.id)))
+        .collect();
+    links.sort_unstable();
     let mut pending = vec![root];
     let mut candidates = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if candidates.insert(id) {
-            pending.extend(children.remove(&id).into_iter().flatten());
+            let first = links.partition_point(|&(parent, _)| parent < id);
+            pending.extend(
+                links[first..]
+                    .iter()
+                    .take_while(|&&(parent, _)| parent == id)
+                    .map(|&(_, child)| child),
+            );
         }
     }
     processes.retain(|process| candidates.contains(&process.id));
