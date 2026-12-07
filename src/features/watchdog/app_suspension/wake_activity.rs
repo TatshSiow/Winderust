@@ -1,4 +1,9 @@
 use super::*;
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+};
+
+const MAX_TCP_TABLE_BYTES: u32 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct NetworkActivityCounters {
@@ -145,8 +150,8 @@ pub(super) fn add_tcp_connections(
     address_family: u32,
 ) -> Result<(), String> {
     let buffer = query_ip_helper_table(|table, size| {
-        // SAFETY: query_ip_helper_table passes either a null sizing buffer or writable storage of
-        // the byte count in size; address_family and table class are documented constants.
+        // SAFETY: query_ip_helper_table passes either a null sizing buffer or aligned writable
+        // storage of the byte count in size; address_family and table class are documented.
         unsafe {
             GetExtendedTcpTable(
                 table,
@@ -160,7 +165,7 @@ pub(super) fn add_tcp_connections(
     })?;
 
     if address_family == AF_INET as u32 {
-        for row in table_rows::<MIB_TCPROW_OWNER_PID>(&buffer) {
+        for row in table_rows::<MIB_TCPROW_OWNER_PID>(buffer.as_bytes())? {
             if target_ids.contains(&row.dwOwningPid) {
                 let Some(connection) = tcp4_connection_key(&row) else {
                     continue;
@@ -174,7 +179,7 @@ pub(super) fn add_tcp_connections(
             }
         }
     } else {
-        for row in table_rows::<MIB_TCP6ROW_OWNER_PID>(&buffer) {
+        for row in table_rows::<MIB_TCP6ROW_OWNER_PID>(buffer.as_bytes())? {
             if target_ids.contains(&row.dwOwningPid) {
                 let Some(connection) = tcp6_connection_key(&row) else {
                     continue;
@@ -359,9 +364,26 @@ pub(super) fn is_monitored_tcp_state(state: u32) -> bool {
     )
 }
 
-pub(super) fn query_ip_helper_table(
+#[derive(Default)]
+struct TcpTable {
+    words: Vec<u32>,
+    bytes: usize,
+}
+
+impl TcpTable {
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: bytes is at most the number of initialized bytes in words.
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast(), self.bytes) }
+    }
+}
+
+fn query_ip_helper_table(
     mut query: impl FnMut(*mut c_void, *mut u32) -> u32,
-) -> Result<Vec<u8>, String> {
+) -> Result<TcpTable, String> {
+    const _: () = {
+        assert!(mem::align_of::<u32>() >= mem::align_of::<MIB_TCPTABLE_OWNER_PID>());
+        assert!(mem::align_of::<u32>() >= mem::align_of::<MIB_TCP6TABLE_OWNER_PID>());
+    };
     let mut size = 0;
     let first_status = query(null_mut(), &mut size);
     if first_status != ERROR_INSUFFICIENT_BUFFER && first_status != NO_ERROR {
@@ -370,58 +392,81 @@ pub(super) fn query_ip_helper_table(
         ));
     }
 
+    let mut table = TcpTable::default();
     if size == 0 {
-        return Ok(Vec::new());
+        return Ok(table);
     }
 
-    let mut buffer = vec![0u8; size as usize];
-    let mut status = query(buffer.as_mut_ptr() as *mut c_void, &mut size);
-    while status == ERROR_INSUFFICIENT_BUFFER && size as usize > buffer.len() {
-        buffer.resize(size as usize, 0);
-        status = query(buffer.as_mut_ptr() as *mut c_void, &mut size);
+    for _ in 0..4 {
+        if size > MAX_TCP_TABLE_BYTES {
+            return Err("IP Helper TCP table exceeded the supported size.".into());
+        }
+        let capacity = size;
+        let words = (capacity as usize).div_ceil(mem::size_of::<u32>());
+        table
+            .words
+            .try_reserve_exact(words - table.words.len())
+            .map_err(|error| format!("Could not allocate the IP Helper TCP table: {error}"))?;
+        table.words.resize(words, 0);
+        let status = query(table.words.as_mut_ptr().cast(), &mut size);
+        if status == NO_ERROR {
+            if size > capacity {
+                return Err("IP Helper returned an invalid TCP table size.".into());
+            }
+            table.bytes = size as usize;
+            return Ok(table);
+        }
+        if status != ERROR_INSUFFICIENT_BUFFER || size <= capacity {
+            return Err(format!(
+                "TCP activity detection failed to read IP Helper table with error {status}."
+            ));
+        }
     }
-    if status != NO_ERROR {
-        return Err(format!(
-            "TCP activity detection failed to read IP Helper table with error {status}."
-        ));
-    }
-
-    Ok(buffer)
+    Err("The IP Helper TCP table kept growing during capture.".into())
 }
 
-pub(super) fn table_rows<T: Copy>(buffer: &[u8]) -> Vec<T> {
-    if buffer.len() < mem::size_of::<u32>() {
-        return Vec::new();
-    }
+/// An IP Helper owner PID table row with its SDK table offset.
+///
+/// # Safety
+/// The row must have a nonzero size and accept every initialized byte pattern.
+pub(super) unsafe trait TcpOwnerRow: Copy + 'static {
+    const TABLE_OFFSET: usize;
+}
 
-    // SAFETY: The length check above guarantees a complete u32 header; unaligned access matches
-    // the byte-packed IP Helper table.
-    let count = unsafe { ptr::read_unaligned(buffer.as_ptr() as *const u32) as usize };
-    if count == 0 {
-        return Vec::new();
-    }
+// SAFETY: All six fields are u32 and the offset comes from the SDK's IPv4 table layout.
+unsafe impl TcpOwnerRow for MIB_TCPROW_OWNER_PID {
+    const TABLE_OFFSET: usize = mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+}
 
-    let rows_offset = mem::size_of::<u32>();
+// SAFETY: The two addresses are byte arrays, all other fields are u32, and the offset comes
+// from the SDK's IPv6 table layout.
+unsafe impl TcpOwnerRow for MIB_TCP6ROW_OWNER_PID {
+    const TABLE_OFFSET: usize = mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+}
+
+pub(super) fn table_rows<T: TcpOwnerRow>(
+    buffer: &[u8],
+) -> Result<impl Iterator<Item = T> + '_, &'static str> {
+    const INVALID_TABLE: &str = "IP Helper returned an incomplete TCP table.";
+    let count = if buffer.is_empty() {
+        0
+    } else {
+        u32::from_ne_bytes(*buffer.first_chunk().ok_or(INVALID_TABLE)?) as usize
+    };
     let row_size = mem::size_of::<T>();
-    let Some(rows_len) = count.checked_mul(row_size) else {
-        return Vec::new();
+    let rows = if count == 0 {
+        &[]
+    } else {
+        let end = count
+            .checked_mul(row_size)
+            .and_then(|len| T::TABLE_OFFSET.checked_add(len))
+            .ok_or(INVALID_TABLE)?;
+        buffer.get(T::TABLE_OFFSET..end).ok_or(INVALID_TABLE)?
     };
-    let Some(required_len) = rows_offset.checked_add(rows_len) else {
-        return Vec::new();
-    };
-    if row_size == 0 || buffer.len() < required_len {
-        return Vec::new();
-    }
-
-    // SAFETY: required_len was checked against buffer, so rows_offset is in bounds.
-    let rows_ptr = unsafe { buffer.as_ptr().add(rows_offset) as *const T };
-    (0..count)
-        .map(|index| {
-            // SAFETY: count and row_size were checked against buffer; each indexed row is fully
-            // contained and read unaligned to match the packed table.
-            unsafe { ptr::read_unaligned(rows_ptr.add(index)) }
-        })
-        .collect()
+    Ok(rows.chunks_exact(row_size).map(|row| {
+        // SAFETY: each chunk contains one full row. TcpOwnerRow admits all byte patterns.
+        unsafe { row.as_ptr().cast::<T>().read_unaligned() }
+    }))
 }
 
 pub(super) fn should_skip_foreground_process(
@@ -438,6 +483,71 @@ pub(super) fn should_skip_foreground_process(
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn tcp6_table_uses_the_sdk_offset_and_requires_the_complete_row() {
+        let row_start = mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+        let mut buffer = vec![0; row_start + mem::size_of::<MIB_TCP6ROW_OWNER_PID>()];
+        buffer[..4].copy_from_slice(&1_u32.to_ne_bytes());
+        let pid_offset = row_start + mem::offset_of!(MIB_TCP6ROW_OWNER_PID, dwOwningPid);
+        buffer[pid_offset..][..4].copy_from_slice(&42_u32.to_ne_bytes());
+        let mut rows = table_rows::<MIB_TCP6ROW_OWNER_PID>(&buffer).unwrap();
+        assert_eq!(rows.next().unwrap().dwOwningPid, 42);
+        assert!(rows.next().is_none());
+        assert!(table_rows::<MIB_TCP6ROW_OWNER_PID>(&buffer[..buffer.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn tcp_table_bounds_the_native_size_and_retries_growth() {
+        let mut calls = 0;
+        let table = query_ip_helper_table(|buffer, size| {
+            calls += 1;
+            // SAFETY: query_ip_helper_table passes the address of its live size word.
+            let size = unsafe { &mut *size };
+            match calls {
+                1 => {
+                    assert!(buffer.is_null());
+                    *size = 4;
+                    ERROR_INSUFFICIENT_BUFFER
+                }
+                2 => {
+                    assert_eq!(*size, 4);
+                    *size = 8;
+                    ERROR_INSUFFICIENT_BUFFER
+                }
+                _ => {
+                    assert_eq!(*size, 8);
+                    assert!(buffer.cast::<u32>().is_aligned());
+                    *size = 4;
+                    NO_ERROR
+                }
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(table.as_bytes(), &[0; 4]);
+
+        let mut calls = 0;
+        let result = query_ip_helper_table(|_, size| {
+            calls += 1;
+            // SAFETY: the helper supplies a live size word for each call.
+            unsafe { *size += 4 };
+            ERROR_INSUFFICIENT_BUFFER
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 5);
+
+        let result = query_ip_helper_table(|buffer, size| {
+            // SAFETY: the helper supplies a live size word for each call.
+            unsafe { *size += 4 };
+            if buffer.is_null() {
+                ERROR_INSUFFICIENT_BUFFER
+            } else {
+                NO_ERROR
+            }
+        });
+        assert!(result.is_err());
+    }
 
     #[test]
     fn tcp_counters_require_a_successful_read_with_collection_enabled() {

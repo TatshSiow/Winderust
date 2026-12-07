@@ -3852,12 +3852,15 @@ mod tests {
             [TCP_STATE_ESTABLISHED, 1, 2, 3, 4, 42],
             [TCP_STATE_ESTABLISHED, 5, 6, 7, 8, 99],
         ];
-        let mut buffer = (rows.len() as u32).to_ne_bytes().to_vec();
+        let mut buffer = vec![0; MIB_TCPROW_OWNER_PID::TABLE_OFFSET];
+        buffer[..4].copy_from_slice(&(rows.len() as u32).to_ne_bytes());
         for field in rows.into_iter().flatten() {
             buffer.extend_from_slice(&field.to_ne_bytes());
         }
 
-        let parsed = table_rows::<MIB_TCPROW_OWNER_PID>(&buffer);
+        let parsed = table_rows::<MIB_TCPROW_OWNER_PID>(&buffer)
+            .unwrap()
+            .collect::<Vec<_>>();
 
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].dwOwningPid, 42);
@@ -3868,7 +3871,7 @@ mod tests {
     fn table_rows_rejects_row_count_beyond_the_buffer() {
         let buffer = u32::MAX.to_ne_bytes();
 
-        assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&buffer).is_empty());
+        assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&buffer).is_err());
     }
 
     #[test]

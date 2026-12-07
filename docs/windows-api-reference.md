@@ -1002,6 +1002,13 @@ Implementation paths:
 - `src/features/watchdog/app_suspension/wake_activity.rs`: audio and IP Helper wake detection.
 - `src/backend/crash_recovery.rs`: independent helper-held recovery mirror.
 
+Network wake reads [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)
+into aligned storage with bounded size and growth retries. It checks the
+declared entry count against the available bytes and uses the first-row offset
+and stride from the [IPv4 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcptable_owner_pid)
+or [IPv6 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcp6table_owner_pid)
+layout. An incomplete table reports network detection unavailable.
+
 User-facing behavior:
 
 - Winderust finds selected background apps from `Suspendable Apps`.
