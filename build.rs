@@ -1,21 +1,19 @@
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-changed=resources/winderust.ico");
 
     if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
-        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
-        let mut parts = version
-            .split(['.', '-'])
-            .take(3)
-            .map(|part| part.parse::<u16>().unwrap_or(0))
-            .chain(std::iter::repeat(0));
-        let file_version = format!(
-            "{},{},{},{}",
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-        );
+        let version = env!("CARGO_PKG_VERSION");
+        let [major, minor, patch] = [
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ]
+        .map(|part| {
+            part.parse::<u16>()
+                .expect("Windows VERSIONINFO requires each package version component to fit in u16")
+        });
+        let file_version = format!("{major},{minor},{patch},0");
         let icon = std::path::PathBuf::from(
             std::env::var_os("CARGO_MANIFEST_DIR")
                 .expect("Cargo must set CARGO_MANIFEST_DIR for build scripts"),
@@ -64,10 +62,16 @@ END
 "#
             ),
         )
-        .unwrap();
+        .map_err(|error| {
+            format!(
+                "Could not write Windows resources to {}. {error}",
+                rc.display()
+            )
+        })?;
 
         embed_resource::compile(&rc, embed_resource::NONE)
             .manifest_optional()
-            .unwrap();
+            .map_err(|error| format!("Could not embed Windows resources. {error}"))?;
     }
+    Ok(())
 }
