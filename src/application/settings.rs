@@ -376,7 +376,7 @@ impl SettingsEditor {
         ConfigStorage.load().map(|settings| settings.general)
     }
 
-    #[cfg(any(test, feature = "render-smoke"))]
+    #[cfg(test)]
     pub(crate) fn with_settings(settings: Settings) -> Self {
         let (coordinator, draft) =
             SettingsCoordinator::from_loaded_settings(settings, Box::new(ConfigStorage));

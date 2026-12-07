@@ -68,53 +68,6 @@ impl DashboardMetrics {
     }
 }
 
-#[cfg(feature = "iced-ui")]
-#[derive(Debug)]
-pub(crate) struct Sampler {
-    channels: Result<
-        (
-            std::sync::mpsc::Sender<()>,
-            std::sync::mpsc::Receiver<Sample>,
-        ),
-        String,
-    >,
-}
-
-#[cfg(feature = "iced-ui")]
-impl Default for Sampler {
-    fn default() -> Self {
-        let (request, requests) = std::sync::mpsc::channel();
-        let (samples, response) = std::sync::mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("winderust-dashboard".into())
-            .spawn(move || {
-                // PDH handles stay owned, sampled, and dropped on this worker thread.
-                let mut metrics = DashboardMetrics::default();
-                while requests.recv().is_ok() {
-                    if samples.send(metrics.sample()).is_err() {
-                        break;
-                    }
-                }
-            });
-        Self {
-            channels: worker
-                .map(|_| (request, response))
-                .map_err(|error| error.to_string()),
-        }
-    }
-}
-
-#[cfg(feature = "iced-ui")]
-impl Sampler {
-    // Call from an application task once per second while Dashboard sampling is enabled.
-    // Dropping Sampler disconnects requests and lets its worker drop all native monitors.
-    pub(crate) fn sample(&mut self) -> Result<Sample, String> {
-        let (request, response) = self.channels.as_ref().map_err(Clone::clone)?;
-        request.send(()).map_err(|error| error.to_string())?;
-        response.recv().map_err(|error| error.to_string())
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) enum PowerSourceReading {
     #[default]

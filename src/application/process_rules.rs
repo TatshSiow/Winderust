@@ -12,27 +12,7 @@ use crate::foreground::{
     process_list::{normalize_path_slashes, same_executable_name},
     same_executable_path,
 };
-#[cfg(feature = "iced-ui")]
-use rust_i18n::t;
 use std::path::Path;
-
-#[cfg(feature = "iced-ui")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum MatchBy {
-    #[default]
-    ExecutablePath,
-    ExecutableName,
-}
-
-#[cfg(feature = "iced-ui")]
-impl std::fmt::Display for MatchBy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&t!(match self {
-            Self::ExecutablePath => "common.executable_path",
-            Self::ExecutableName => "common.executable_name",
-        }))
-    }
-}
 
 pub(crate) fn can_add_exact_process_candidate(
     process: &str,

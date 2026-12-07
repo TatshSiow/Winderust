@@ -1210,11 +1210,6 @@ pub fn logical_processor_no_smt_mask(processors: &[LogicalProcessorInfo]) -> u64
     mask
 }
 
-#[cfg(feature = "iced-ui")]
-pub fn has_multiple_processor_groups() -> bool {
-    crate::cpu::active_processor_group_count() > 1
-}
-
 pub(crate) fn processor_topology() -> Result<crate::cpu_topology::CpuTopology, String> {
     crate::platform::windows::cpu_allocation::topology::query()
         .map_err(|error| format!("CPU topology discovery failed: {error:?}"))

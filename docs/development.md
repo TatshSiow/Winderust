@@ -67,17 +67,8 @@ cargo run --locked -- --cpui-preview
 The read-only preview samples live telemetry and reads portable language and
 appearance settings. It opens without elevation or automation.
 
-### Temporary Iced comparison
-
-```powershell
-cargo run --locked --features iced-ui -- --iced
-```
-
-Both interactive frontends use the same single-instance guard, elevation,
-portable settings, runtime, and recovery. Run the
-[release smoke checks](release-checklist.md) against the packaged CPUI
-executable before removing Iced. Keep native captures and measurements under
-`target/`.
+Run the [release smoke checks](release-checklist.md) against the packaged
+executable. Keep native captures and measurements under `target/`.
 
 ## Recovery subprocess tests
 
@@ -265,16 +256,16 @@ Run the smallest reproducible check at the boundary where a user would encounter
 the change. Run the required repository checks as well.
 
 - For UI changes, drive the affected workflow in the current Windows build and
-  inspect the result. Use the render harness for layout and theme evidence, and
-  native input for keyboard, DPI, IME, tray, and accessibility claims. Check both
-  locales and relevant window sizes. Shared controls need coverage at their
-  affected entry points, including cancellation and disabled or unavailable states.
+  inspect layout and theme at relevant window sizes in both locales. Use native
+  input for keyboard, DPI, IME, tray, and accessibility checks. Shared controls
+  need coverage at their affected entry points, including cancellation and
+  disabled or unavailable states.
 - For Windows state changes, use an isolated fixture. Read back the actual effect
   and verify restoration at the Windows boundary. Check settings persistence from
   the isolated executable's settings file when the workflow saves changes.
 - Keep evidence under ignored `target/` paths. Report the build or commit checked,
-  observed results, and any unverified paths. Keep repeatable checks in the existing
-  harness when they catch a regression the current checks miss.
+  observed results, and any unverified paths. Keep repeatable checks in the
+  applicable test suite when they catch a regression the current checks miss.
 
 ## Rendering and performance
 
@@ -284,88 +275,11 @@ the change. Run the required repository checks as well.
 - Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance. Raster timings exclude layout and event handling.
 - Documentation-only changes need link/path, whitespace, and legacy-name checks. Run the Rust checks above after code or dependency changes.
 
-### Iced comparison probes
-
-- `src/ui/scrolling.rs` owns scroll construction, virtual-list buffering, table surfaces, and card repaint grouping in Iced.
-- Floating surfaces use `repaint_popup` to include antialiased edges in their
-  repaint bounds, even when an overlay host supplies an exact surface viewport.
-  Use `popup_scrollable` inside them so only overflowing menus reserve a gutter;
-  page and tab scrolling retains its permanent gutter.
-- `src/ui/select.rs` retains native input while avoiding option measurement for explicitly sized fields.
-- `src/ui/motion.rs` and `animated_controls.rs` own small transitions.
-
-The `render-smoke` feature enables Iced and its render and window lifecycle
-probes. The render probe uses an in-memory configuration with automation disabled
-and read-only queries:
-
-```powershell
-cargo run --locked --features render-smoke -- --render-smoke
-cargo run --locked --features render-smoke -- --render-smoke --process-guard-only
-```
-
-Append `--adaptive-restraint-only` to run the Adaptive Engine child-affinity
-and executable-name pattern scenarios in English and Traditional Chinese.
-Append `--feature-tabs-only` to check the tabbed editors, compact Watchdog pages,
-and power-plan layouts, including mixed temporary timer states.
-Append `--resource-thresholds-only` to check Resource Thresholds settings,
-action selectors, and Preview matches at wide and compact sizes.
-Append `--memory-trim-only` to check Memory Trim settings in both languages and
-at wide and compact sizes.
-Append `--percentage-popups-only` to check the accent color picker and custom
-Advanced Power Plan Tuning preset in both languages and at wide and compact sizes.
-Append `--priority-control-only` to check the Priority Control detection cards,
-preservation switches, and child-protection drafts in both languages.
-Append `--side-panel-only` to check the workspace-row toggle and dock in both languages
-and window sizes, including navigation through a page without panel content.
-Append `--navigation-only` to check workspace navigation, the page list, and
-resizing at the minimum window width.
-Append `--search-only` to check the centered title-bar Search field, results,
-and keyboard selection in both languages.
-Append `--dashboard-only` to check the metric strip, process table and
-Side panel in both languages at the minimum window size. Use
-`--dashboard-preview-only` for the wide README capture with sample data.
-Append `--watchdog-only` to capture the configured Watchdog pages and rule
-editors in both languages.
-
-Captures are written under `target/iced-smoke/`. Review relevant pages and states in
-both locales/themes and at minimum window size. Captures establish rendering coverage;
-they do not establish physical input, IME, DPI-transition, tray, accessibility, or
-pixel-identical visual behavior. Exercise those interactions on Windows when relevant.
-Keep production memory and performance claims tied to measured release builds.
-
-The Iced lifecycle probe uses disabled automation and in-memory settings, preserves an
-unsaved draft across three close/reopen cycles, and checks native window destruction and Exit
-cancellation. It also recreates a window with an off-screen remembered position while maximized,
-then restores it to verify that its normal placement is reachable. Run the same release build
-with both window lifecycles to compare resident memory
-and private commit; CSV samples are written under `target/window-lifecycle-smoke/`.
-
-```powershell
-cargo build --locked --release --features render-smoke
-.\target\release\winderust.exe --window-lifecycle-smoke --retain-window
-.\target\release\winderust.exe --window-lifecycle-smoke
-.\target\release\winderust.exe --window-lifecycle-smoke --start-minimized
-.\target\release\winderust.exe --window-lifecycle-smoke --show-winderust-shortcut
-```
-
-The retained-window option models an earlier Iced lifecycle. CPUI retains a
-transparent tool window while hidden. Measure release memory and CPU use
-directly in CPUI under the scenario being evaluated.
-The shortcut option requires an unlocked interactive Windows desktop. It checks that
-the original native window is destroyed before sending Ctrl+Alt+Shift+F24 from a
-dedicated foreground window, then verifies that one visible Iced window reopens.
-Leave the keyboard untouched while it runs. See `shortcut-visible.csv` under the
-same output directory for the recorded transition.
-Append `--post-hotkey` to check the tray message and window recreation without
-physical input. That run records `posted-shortcut-visible.csv`.
-
-Iced scrolling uses `scrolling::scrollable`, including dialogs and dropdowns. It keeps
-native Iced input while clipping repaint sections; virtual lists use
-`scrolling::buffered` and tables use `scrolling::table_surface`. Keep native scrollable
-construction inside that module. Idle controls must not schedule continuous redraws.
-Keep overlay scrollbars: `Scrollable::spacing` and `Scrollbar::spacing` embed the
-scrollbar and change content width when overflow appears. Put spacing on content
-rows and columns instead.
+CPUI retains a transparent tool window while hidden. Use a release build to
+measure working set, private commit, and CPU time in each visibility state.
+Use the interactive build to verify tray restore, Start minimized, and the
+Show Winderust shortcut. The read-only Dashboard is available for telemetry
+and layout checks.
 
 ## Research before custom implementation
 
@@ -384,42 +298,11 @@ does not expose those operations, so adopting it would still require custom
 Win32 integration. Keep the current tray owner until a replacement covers these
 behaviors and registration failure handling before hiding the window.
 
-In the Iced comparison frontend, `iced_aw` supplies picker popup placement and
-dismissal, HSV conversion, saved-color context menus, and wrapping palette
-layouts. `src/ui/pickers.rs` composes compact
-24-hour and opaque color editors from shared controls. The analog selector draws
-only the active hour or minute dial and retains numeric entry. The color square uses two
-gradient fills; the upstream color picker's per-pixel canvas grid is too expensive
-for interactive software rendering. Keep the time popup outside the scroll body
-and cap its responsive host to the rule dialog's dimensions so both stay centered.
-`src/ui/modal.rs` shields modal backgrounds and makes picker overlays consume
-workspace input even outside their popup bounds. Keep popup surfaces opaque for
-hit testing through Iced overlay groups. Guard the workspace below the window
-chrome so caption controls and resize edges remain available.
-The shared popover
-wrapper retains context-menu dismissal on focus loss, clipped hit testing, and
-item identity resets. Action Log retains its hover popover. Numeric steppers keep
-raw draft strings so empty and invalid edits remain visible to validation;
-`iced_aw::NumberInput` only publishes valid numbers. By Time and By CPU Load use
-the shared keyed rule-table surface. Process List retains its virtualized rows.
-
-Keep the shared animated button tabs. They preserve release-to-select behavior,
-distinct selected and hovered styles, wrapping, live indicators, and weekday
-multi-selection. `iced_aw::TabBar` selects on press and exposes hover styling
-without the tab's selected state; adapting it adds code without simplifying these
-controls. Keep the app picker and Select menu's keyboard navigation, unavailable
-choices, process icons, and per-option priority colors when evaluating list widgets.
-
-Process List also retains its nested context menu in `src/ui/process_list.rs`.
-In `iced_aw` 0.14.1, the public nested-menu host is a horizontal `MenuBar`, whose
-root requires a click before hover switching works. Wrapping it in `ContextMenu`
-closes the enclosing popup when a submenu heading receives a left-button release.
-Keep the current menu until an upstream replacement supports standalone nested
-context menus without extra event-routing adapters.
-
 ## Routine Chores
 
-- Dependabot version updates target `dev`; Iced and its renderer are grouped for review. GitHub reads Dependabot configuration from the default branch, so configuration changes must also reach `main` to take effect. Security updates retain GitHub's default-branch behavior.
+- Dependabot version updates target `dev`. GitHub reads Dependabot configuration
+  from the default branch, so configuration changes must also reach `main` to
+  take effect. Security updates retain GitHub's default-branch behavior.
 - CI and releases run the shared architecture and legacy-name scripts before Rust checks. CI supports manual runs and cancels superseded runs for the same PR or branch.
 
 For dependency PRs, review each update independently. Check the changed files,

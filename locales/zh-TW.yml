@@ -151,7 +151,6 @@ common:
   add_preset: "新增預設"
   edit_preset: "編輯預設"
   use_preset: "使用預設"
-  control: "控制項"
   visible_window: "可見視窗"
   background_process: "背景"
   level: "層級"
@@ -162,7 +161,6 @@ common:
   preserve_visible_window_priority: "相同或更高時忽略可見視窗應用程式"
   loading: "載入中…"
   add_rule: "新增規則"
-  clear: "清除"
   cancel: "取消"
   ok: "確定"
   discard: "放棄"
@@ -216,8 +214,6 @@ common:
   match_by: "比對方式"
   executable_path: "執行檔路徑"
   executable_path_format_hint: "請輸入完整的磁碟機或網路路徑。請勿使用 . 或 .. 路徑區段，名稱結尾也不可有句點或空格。"
-  executable_path_readd: "此路徑格式可能無法比對。請移除此規則，再以完整的磁碟機或網路路徑重新加入。"
-  executable_path_check_failed: "無法驗證執行檔路徑。%{error}"
   executable_name: "執行檔名稱"
   any_path: "不限路徑"
   executable_name_pattern: "執行檔名稱模式"
@@ -231,7 +227,6 @@ common:
   rules: "自訂規則"
   all: "全部"
   rule_count: "%{count} 個規則"
-  seconds_ago: "%{count} 秒前"
 
 theme:
   system: "跟隨系統"
@@ -242,9 +237,6 @@ theme:
 accent:
   hex_color: "十六進位色碼"
   choose_color: "選擇顏色"
-  hue: "色相"
-  saturation: "飽和度"
-  brightness: "明度"
   add_color: "加入色彩"
   custom_colors: "自訂色彩"
   color_palette: "調色盤"
@@ -257,11 +249,9 @@ accent:
 status:
   previous_recovery_running: "Winderust 仍在還原上次工作階段的變更。請在還原完成後重新開啟。"
   previous_recovery_wait_failed: "Winderust 無法確認上次工作階段的變更是否已還原。%{error}"
-  action_log_export_failed: "無法將動作記錄匯出至 %{path}：%{error}"
 
 unsaved:
   title: "未儲存的設定"
-  message: "請先完成或放棄目前的編輯。"
 
 admin_rights:
   relaunch: "重新啟動"
@@ -277,10 +267,6 @@ dashboard:
   memory_used: "使用量"
   memory_available: "可用記憶體"
   memory_committed: "已認可：%{amount}"
-  chart_history: "歷程記錄"
-  chart_history_at: "歷程記錄 · %{time}"
-  chart_history_empty: "沒有已記錄的資料"
-  recent_logs: "最近記錄"
   recent_activity: "最近活動"
   view_log: "查看記錄"
   io_usage: "磁碟 I/O"
@@ -305,19 +291,12 @@ dashboard:
   trimmed_count: "%{count} 個已修剪"
 
 process_list:
-  plans_not_loaded: "電源計畫尚未載入。請按重新整理以重試。"
   display_options: "顯示選項"
   filter: "篩選"
-  grouping: "分組"
-  metrics: "指標"
-  metric_value: "數值"
-  metric_percentage: "百分比"
   group_by_app: "依應用程式分組"
   columns: "欄位"
   columns_process_and_cpu: "處理程序與 CPU"
   columns_memory_and_gpu: "記憶體與 GPU"
-  include: "包含"
-  exclude: "排除"
   user: "使用者"
   mixed_accounts_or_sessions: "帳戶或工作階段不一致"
   user_unavailable: "\u7121\u6cd5\u53d6\u5f97"
@@ -330,7 +309,6 @@ process_list:
   count: "%{count} 個執行中的處理程序"
   no_filter_matches: "沒有符合目前搜尋或篩選條件的處理程序。"
   process_name: "處理程序名稱"
-  executable_path: "執行檔路徑"
   pid: "PID"
   status: "狀態"
   status_unavailable: "無法使用"
@@ -371,17 +349,12 @@ process_list:
   private_commit: "認可大小"
   dedicated_gpu_memory: "專用 GPU 記憶體"
   shared_gpu_memory: "共用 GPU 記憶體"
-  no_path_specific_plan: "此路徑不指定電源計畫"
 
   details_power: "電源計畫"
 
   immediate_actions: "即時操作"
   rulesets: "規則集"
   rulesets_unsupported_path: "執行檔路徑包含無效的 Unicode 字元，無法為此路徑設定規則集。"
-  details_exclusions: "功能排除"
-  adaptive_excluded_by_name: "已依執行檔名稱排除。請在排除項目中編輯。"
-  details_priority: "優先順序控制"
-  use_page_defaults: "使用頁面預設值"
 
 settings:
   control_visibility: "控制項顯示"
@@ -499,10 +472,7 @@ settings:
   import_settings: "匯入設定（.toml）"
   import_settings_help: "選擇有效檔案後，會立即取代使用中的設定。請先儲存或捨棄尚未儲存的設定變更。"
   import_settings_open: "選擇檔案…"
-  import_failed: "無法匯入設定。 %{error}"
-  imported_startup_failed: "設定已匯入，但無法更新 Winderust 的 Windows 啟動設定。 %{error}"
   saved_startup_failed: "設定已儲存，但無法更新 Winderust 的 Windows 啟動設定。 %{error}"
-  import_unsaved: "請先儲存或捨棄設定變更，再匯入設定。"
 
 processor_power:
   invalid_percentage: "請輸入 0 到 100 的整數百分比。"
@@ -608,13 +578,10 @@ by_activity:
 by_focus:
   enable: "啟用焦點電源計畫"
   enable_help: "應用程式取得焦點時，依執行檔路徑或名稱採用第一條相符、已啟用且已選取電源計畫的規則。"
-  preview_scope: "輸入完整執行檔路徑以檢查目前編輯的規則。符合條件的第一條規則會優先套用。即使焦點電源計畫已關閉，仍可預覽。"
   preview_other_matches: "其他符合的規則"
   preview_failed: "無法檢查焦點電源計畫的規則。%{error}"
 
 by_time:
-  hour: "時（0–23）"
-  minute: "分（0–59）"
   schedule: "排程"
   invalid_time: "請輸入 00:00 至 23:59 的 24 小時制時間。"
   no_days: "請至少選擇一天，規則才會套用。"
@@ -740,7 +707,6 @@ adaptive_engine:
   enable_balanced_help: "此電源來源會先採用「平衡」預設。儲存後生效。"
   preset: "CPU 預設"
   preset_help: "為此電源來源選擇預設。儲存後生效。"
-  preset_placeholder: "選擇預設"
   custom_tuning: "自訂調校"
   no_cpu_policies: "目前未啟用任何 CPU 原則。請選擇預設以開始使用。"
   preset_name: "預設名稱"
@@ -773,7 +739,6 @@ adaptive_processor_power:
   preset_help: "選擇此電源來源的調校預設。"
   preset_preview: "預覽預設"
   preset_name: "預設名稱"
-  preset_name_placeholder: "輸入預設名稱..."
   duplicate_preset_name: "已有相同名稱的預設。"
   preset_creator_help: "複製所選電源來源目前的調校設定。此預設可用於任一電源來源。"
   use_current_settings: "使用目前設定"
@@ -808,7 +773,6 @@ app_suspension:
   background_delay_help: "選定的應用程式必須在背景執行多久，才可暫停。"
   auto_resume_when_focused: "取得焦點時自動恢復執行"
   auto_resume_when_focused_help: "在應用程式取得焦點、使用切換應用程式的快速鍵或操作工作列時，恢復已暫停的應用程式。"
-  invalid_delay: "%{setting}必須是 1 到 %{maximum} 秒之間的整數。"
   temporary_resume_section: "暫時恢復執行"
   temporary_resume: "定期恢復執行"
   temporary_resume_help: "定期讓暫停的應用程式短暫恢復執行。"
@@ -1125,12 +1089,10 @@ memory_trim:
 cpu_sets_soft:
   enable: "啟用 CPU 集合（軟性）"
   enable_help: "優先使用所選的邏輯處理器，可跨處理器群組選取。Windows 仍可使用其他處理器，執行緒的 CPU 集合與親和性限制會優先套用。"
-  warning: "CPU 集合可選擇跨處理器群組的 CPU。應用程式的執行緒 CPU 集合與親和性限制會優先套用。已驗證的配置不代表執行緒實際使用的 CPU。"
 
 processor_affinity_hard:
   enable: "啟用處理器親和性（硬性）"
   enable_help: "將只使用處理器群組 0 的應用程式限制在所選的邏輯處理器上。這可能降低效能與回應速度。"
-  warning: "硬性親和性可能降低效能或回應速度。Winderust 僅會將其套用至確認只使用處理器群組 0 的處理程序。"
 
 cpu_allocation:
   selected_logical_cpus: "已選取的邏輯處理器"
@@ -1140,8 +1102,6 @@ cpu_allocation:
   e_core: "E 核心"
   core: "核心"
   rules_help: "為每個應用程式選擇焦點、可見視窗與背景預設。應用程式只能屬於 CPU 集合（軟性）或處理器親和性（硬性）其中之一。"
-  ownership_conflict: "請先移除此應用程式的 %{owner} 規則。"
-  builtin_exclusion: "此應用程式無法使用 CPU 配置規則。"
   all: "全部"
   p_cores: "P 核心"
   e_cores: "E 核心"
@@ -1160,7 +1120,6 @@ cpu_allocation:
   selection_invalid: "此選取範圍包含無效或重複的 CPU 識別資料。"
   selection_unavailable: "此選擇包含目前 CPU 配置中無法使用的 CPU。請選取有效預設或檢查已選取的 CPU。"
   unavailable_selection: "無法使用的選擇"
-  topology_changed: "開啟此預設後 CPU 拓撲已變更。請先檢查目前的 CPU 配置，再儲存預設。"
   topology_summary: "偵測到 %{processors} 個邏輯處理器、%{cores} 個實體核心、%{groups} 個處理器群組及 %{numa_nodes} 個 NUMA 節點。"
   preset_topology_unavailable: "無法驗證 CPU 拓撲：%{error}。儲存前請關閉並重新開啟此預設。"
   topology_unavailable: "無法驗證 CPU 拓撲：%{error}。"
@@ -1185,7 +1144,6 @@ action_log:
   intro_2: "項目會保存在記憶體中，並在 Winderust 結束時重設。"
   clear: "清除記錄"
   export_csv: "匯出記錄"
-  csv_files: "CSV 檔案"
   level_filter: "層級篩選"
   level_filter_help: "表格只顯示選取的層級。匯出會包含完整記錄。"
   feature_filter: "功能篩選"
@@ -1205,7 +1163,6 @@ by_running_app:
   power_plan: "電源計畫"
   preview_loading: "正在檢查執行中的處理程序…"
   preview_failed: "無法檢查執行中的處理程序。%{error}"
-  preview_scope: "即使自動化已關閉，預覽仍會使用目前編輯的規則。實際使用的電源計畫由電源計畫控制決定。"
   preview_lower_priority: "較低優先順序的相符規則（%{plan}）"
   preview_no_plan: "尚未選取電源計畫"
   preview_matches: "符合的處理程序"
@@ -1340,9 +1297,7 @@ resource_thresholds:
   trigger_detail: "%{level} · %{metric}：%{value} %{comparison} %{threshold} · %{count} 個處理程序 · %{app}"
   cpu_tab: "CPU"
   memory_tab: "記憶體"
-  name_rule_mode: "執行檔名稱規則（僅監控）"
   name_placeholder: "app.exe 或 abc*def.exe"
-  pattern_rule_mode: "執行檔名稱模式（僅監控）"
   preview_loading: "正在檢查執行中的處理程序…"
   preview_failed: "無法檢查執行中的處理程序。%{error}"
   preview_no_matches: "目前沒有相符的處理程序。"
@@ -1362,7 +1317,6 @@ resource_thresholds:
   memory_percent: "工作集 (%)"
   memory_mb: "工作集 (MB)"
   duration: "持續時間"
-  invalid_duration: "請輸入 1 至 3600 秒的持續時間。"
   duration_help: "使用量達到或超過門檻後，須持續這段時間才執行回應。"
   warning: "警告"
   critical: "嚴重"

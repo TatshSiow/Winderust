@@ -189,9 +189,6 @@ pub(crate) struct ProcessControlBatchResult {
 
 pub(crate) type ProcessControlActionReceiver =
     Receiver<Result<ProcessControlBatchResult, RuntimeCommandError>>;
-#[cfg(feature = "iced-ui")]
-pub(crate) type MemoryTrimActionReceiver =
-    Receiver<Result<MemoryTrimSnapshot, RuntimeCommandError>>;
 pub(crate) type ProcessTerminationActionReceiver =
     Receiver<Result<ProcessTerminationBatchResult, RuntimeCommandError>>;
 pub(crate) type AppSuspensionPathActionReceiver =

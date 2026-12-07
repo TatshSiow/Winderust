@@ -109,10 +109,6 @@ pub(crate) enum Message {
     ProtectChildren(ChildProtection, bool),
     Preserve(Tier, bool),
     Default(Tier, Value),
-    #[cfg(feature = "iced-ui")]
-    Path(String),
-    #[cfg(feature = "iced-ui")]
-    Browse,
     Add,
     RuleEnabled(usize, bool),
     RuleValue(usize, Tier, Value),
@@ -354,10 +350,6 @@ impl Editor {
                     protection.set(kind.child_protection_mut(settings), value);
                 }
             }
-            #[cfg(feature = "iced-ui")]
-            Message::Path(path) => self.path = path,
-            #[cfg(feature = "iced-ui")]
-            Message::Browse => {} // The application opens the native executable picker.
             Message::Add => {
                 let path = exact_path_input(&self.path);
                 if kind.can_add(settings, path) {

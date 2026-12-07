@@ -63,8 +63,6 @@ settings drafts, and background owners remain alive. The tray owns a separate
 hidden top-level window and message thread for notifications, menu actions,
 Explorer restart recovery, and duplicate-launch restore requests. Explicit
 application exit shuts down automation and performs managed-state restoration.
-The opt-in Iced comparison build destroys and recreates its window around tray
-visibility, releasing the renderer and compositor while hidden.
 
 Process enumeration and presentation remain a read-side query. A query result can suggest a
 target, but every mutation reopens and revalidates the exact process or thread identity.
@@ -128,7 +126,6 @@ remain available in Git history rather than in the active documentation set.
   live in sibling modules. Runtime work goes through typed commands and services.
 - `src/cpui_preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
-- `src/ui/`: Iced comparison frontend, available through the `iced-ui` feature.
 - `src/application/process_rules.rs`: shared rule-construction helpers.
 - `src/application/navigation.rs`: shared page enum, section grouping, labels,
   search, and history.
@@ -214,8 +211,6 @@ remain available in Git history rather than in the active documentation set.
   restoration of Winderust's hidden-to-tray process priority and Power Throttling state.
   `src/platform/windows/self_power.rs` is the sole raw current-process query/set adapter; this
   process-lifetime state intentionally has no crash-recovery journal.
-- `src/backend/file_dialog.rs`: native settings and Action Log file dialogs for Iced.
-  CPUI opens its file dialogs through the workspace.
 - `src/backend/update_checker.rs`: GitHub release checks and Stable/Pre-release filtering.
 - `src/rules/decision_engine.rs`: power-plan decision priority.
 - Feature backends use the UI names. CPU Sets (Soft) and Processor Affinity

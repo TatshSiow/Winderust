@@ -63,6 +63,9 @@ function Assert-SourceMatchCount {
     Write-Host "Architecture ownership gate passed: $Boundary"
 }
 
+$frontEnd = @('src/cpui_preview.rs', 'src/cpui_preview')
+$processList = @('src/cpui_preview/process_list.rs', 'src/cpui_preview/process_list')
+
 Assert-NoUnexpectedWriter `
     -Mechanism 'process priority class' `
     -ApiPattern 'SetPriorityClass' `
@@ -104,7 +107,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'Winderust self-power Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/self_power.rs')
 
 Assert-NoSourceMatch `
@@ -133,10 +136,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Process Priority or Efficiency Mode restoration' `
     -Pattern 'process_priority::apply_once|efficiency_mode::apply_efficiency_mode_once|process_quick_action_restore|process_efficiency_mode_overrides' `
-    -Paths @(
-        'src/ui/app.rs',
-        'src/ui/process_list.rs'
-    )
+    -Paths (@('src/cpui_preview/workspace.rs') + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single Memory Priority production adapter call' `
@@ -157,7 +157,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Memory Priority mutation or restoration' `
     -Pattern 'memory_priority::apply_once|memory_priority::current_priority|quick_apply_memory_priority|current_memory_priority\(' `
-    -Paths @('src/ui/process_list.rs')
+    -Paths $processList
 
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a Memory Priority writer' `
@@ -219,7 +219,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'Thread Priority Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/thread_priority.rs')
 
 Assert-NoSourceMatch `
@@ -230,7 +230,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Thread Priority mutation or restoration' `
     -Pattern 'quick_apply_thread_priority|thread_priority::apply_once|thread_priority::current_priority' `
-    -Paths @('src/ui/process_list.rs')
+    -Paths $processList
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Dynamic Priority Boost' `
@@ -285,7 +285,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own I/O Priority mutation or restoration' `
     -Pattern 'io_priority::apply_once|io_priority::current_priority|current_io_priority\(' `
-    -Paths @('src/ui/process_list.rs')
+    -Paths $processList
 
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own an I/O Priority writer' `
@@ -319,7 +319,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own GPU Priority mutation or restoration' `
     -Pattern 'gpu_priority::apply_once|gpu_priority::current_priority|current_gpu_priority\(' `
-    -Paths @('src/ui/process_list.rs')
+    -Paths $processList
 
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a GPU Priority writer' `
@@ -358,7 +358,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'CPU allocation Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/cpu_allocation.rs', 'src/platform/windows/cpu_allocation/topology.rs')
 
 Assert-NoSourceMatch `
@@ -394,7 +394,7 @@ Assert-SourceMatchCount `
 
 Assert-NoSourceMatch `
     -Boundary 'shared Job Object adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/job.rs')
 
 Assert-SourceMatchCount `
@@ -416,7 +416,7 @@ Assert-SourceMatchCount `
 
 Assert-NoSourceMatch `
     -Boundary 'App Suspension Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/suspension.rs')
 
 Assert-NoUnexpectedWriter `
@@ -457,13 +457,12 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'App Suspension feature and UI layers do not own mutation or restoration' `
     -Pattern 'SetInformationJobObject|ProcessFreezer|record_suspended_job|forget_suspended_job|app_suspension_(?:freeze_requests|process_requests)' `
-    -Paths @(
+    -Paths (@(
         'src/features/watchdog/app_suspension.rs',
-        'src/ui/app_suspension.rs',
-        'src/ui/process_list.rs',
+        'src/cpui_preview/watchdog/suspension.rs',
         'src/backend/automation.rs',
         'src/backend/automation/status.rs'
-    )
+    ) + $processList)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Timer Resolution' `
@@ -515,7 +514,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'Sleep Prevention Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/sleep_prevention.rs')
 
 Assert-SourceMatchCount `
@@ -537,7 +536,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'shared process-control adapter imports no feature or control policy' `
-    -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/process.rs')
 
 Assert-NoUnexpectedWriter `
@@ -564,10 +563,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'process query and UI layers do not own termination mutation' `
     -Pattern 'TerminateProcess|fn terminate_process|fn terminate_process_trees' `
-    -Paths @(
-        'src/foreground/process_list.rs',
-        'src/ui/process_list.rs'
-    )
+    -Paths (@('src/foreground/process_list.rs') + $processList)
 
 Assert-NoSourceMatch `
     -Boundary 'process termination remains irreversible and outside recovery ownership' `
@@ -616,13 +612,13 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'power-plan Windows adapter imports no policy or application layer' `
-    -Pattern 'crate::(?:application|control|features|foreground|rules|ui)' `
+    -Pattern 'crate::(?:application|control|features|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/power_plan.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'UI contains no automatic power-plan decision or recovery mutation' `
     -Pattern 'record_power_plan_change|\bdecide\(|power::[^;]*\bset_active\b' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-SourceMatchCount `
     -Boundary 'Advanced Power Plan Tuning applies through one staged application-service adapter' `
@@ -633,7 +629,7 @@ Assert-SourceMatchCount `
 Assert-NoSourceMatch `
     -Boundary 'UI does not own Advanced Power Plan Tuning persistence' `
     -Pattern 'apply_processor_power_values|read_processor_power_values|read_plan_personality' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-NoSourceMatch `
     -Boundary 'persistent Advanced Power Plan Tuning stays outside recovery ownership' `
@@ -655,7 +651,7 @@ Assert-SourceMatchCount `
 Assert-NoSourceMatch `
     -Boundary 'UI does not own input-hook lifecycle' `
     -Pattern '\bInputHook\b|InputHook::install' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-SourceMatchCount `
     -Boundary 'RuntimeHandle owns the single input-hook installation site' `
@@ -683,7 +679,7 @@ Assert-SourceMatchCount `
 Assert-NoSourceMatch `
     -Boundary 'UI does not own Win32 Priority Separation registry access' `
     -Pattern 'HKEY_LOCAL_MACHINE|write_registry_dword_(?:root|create_root)|(?:read|write|ensure)_win32_priority_separation(?:_backup|_with_status)?\(' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-NoSourceMatch `
     -Boundary 'persistent Win32 Priority Separation stays outside recovery ownership' `
@@ -704,7 +700,7 @@ Assert-SourceMatchCount `
 Assert-NoSourceMatch `
     -Boundary 'UI does not own settings coordination or startup registration' `
     -Pattern 'SettingsCoordinator|SettingsDraft|set_startup_with_windows' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'persisted settings I/O' `
@@ -737,84 +733,45 @@ Assert-SourceMatchCount `
     -Paths @('src/backend/automation.rs') `
     -ExpectedCount 1
 
-# The front ends own UI state and subscriptions. RuntimeHandle owns automation access.
+# The front end owns UI state and subscriptions. RuntimeHandle owns automation access.
 Assert-SourceMatchCount `
     -Boundary 'Process List enumeration and confirmed tree refresh stay independent of RuntimeCore observations' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths @('src/ui/process_list.rs', 'src/application/process_list_values.rs') `
+    -Paths ($processList + @('src/application/process_list_values.rs')) `
     -ExpectedCount 2
 
 Assert-SourceMatchCount `
     -Boundary 'Process List owns one resource sampling call' `
     -Pattern 'sample_process_resources\(' `
-    -Paths @('src/ui/process_list.rs', 'src/application/process_list_values.rs') `
+    -Paths ($processList + @('src/application/process_list_values.rs')) `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
-    -Boundary 'WinderustApp owns one Process Catalog candidate collection' `
-    -Pattern '^\s*candidates:\s*Arc<Vec<super::app_picker::Candidate>>,' `
-    -Paths @('src/ui/app.rs') `
+    -Boundary 'the executable picker owns one Process Catalog candidate collection' `
+    -Pattern '^\s*candidates:\s*Option<Result<Vec<Candidate>, String>>,' `
+    -Paths @('src/cpui_preview/watchdog/path_field.rs') `
     -ExpectedCount 1
-
-Assert-SourceMatchCount `
-    -Boundary 'WinderustApp owns one Process List read model' `
-    -Pattern '^\s*processes:\s*process_list::ProcessList,' `
-    -Paths @('src/ui/app.rs') `
-    -ExpectedCount 1
-
-Assert-NoSourceMatch `
-    -Boundary 'WinderustApp does not mirror Process List resources selection or sorting' `
-    -Pattern '^\s*(?:process_resource_samples|process_resource_usage|hide_inaccessible|expanded_groups|selected_process_id|process_details)\s*:' `
-    -Paths @('src/ui/app.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'runtime and control layers do not depend on front-end models or UI frameworks' `
-    -Pattern 'crate::(?:ui|cpui_preview)|\b(?:iced|cpui|gpui)::|ProcessCatalogModel|ProcessListModel|DashboardModel|UpdateModel|ShellModel' `
+    -Pattern 'crate::cpui_preview|\bcpui::|ProcessCatalogModel|ProcessListModel|DashboardModel|UpdateModel|ShellModel' `
     -Paths @('src/backend/automation.rs', 'src/backend/automation', 'src/control', 'src/runtime')
-
-Assert-SourceMatchCount `
-    -Boundary 'WinderustApp owns one Dashboard metrics read model' `
-    -Pattern '^\s*dashboard:\s*dashboard::Model,' `
-    -Paths @('src/ui/app.rs') `
-    -ExpectedCount 1
-
-Assert-NoSourceMatch `
-    -Boundary 'WinderustApp does not mirror individual dashboard histories' `
-    -Pattern '^\s*(?:cpu_usage|cpu_usage_history|memory_usage|memory_usage_history|io_usage|io_usage_history|network_usage|network_usage_history)\s*:' `
-    -Paths @('src/ui/app.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Dashboard keeps native sampling handles on its worker' `
-    -Pattern '^\s*\w+:\s*(?:CpuUsageMonitor|IoUsageMonitor|NetworkUsageMonitor)|unsafe impl Send|Mutex<(?:CpuUsageMonitor|IoUsageMonitor|NetworkUsageMonitor)' `
-    -Paths @('src/ui/dashboard.rs')
+    -Pattern '\b(?:CpuUsageMonitor|DiskUsageMonitor|IoUsageMonitor|NetworkUsageMonitor)\b|unsafe impl Send' `
+    -Paths @('src/cpui_preview/dashboard.rs', 'src/cpui_preview/workspace.rs')
 
 Assert-SourceMatchCount `
-    -Boundary 'WinderustApp owns one settings and update UI editor' `
-    -Pattern '^\s*preferences:\s*settings_pages::Editor,' `
-    -Paths @('src/ui/app.rs') `
-    -ExpectedCount 1
-
-Assert-NoSourceMatch `
-    -Boundary 'WinderustApp does not mirror update response fields' `
-    -Pattern '^\s*(?:available_update|latest_version|update_check_in_progress|update_check_message|startup_update_modal_visible|startup_update_modal_closing)\s*:' `
-    -Paths @('src/ui/app.rs')
-
-Assert-SourceMatchCount `
-    -Boundary 'Iced application owns one current navigation page' `
-    -Pattern '^\s*page:\s*Page,' `
-    -Paths @('src/ui/app.rs') `
+    -Boundary 'one telemetry worker creates the native Dashboard sampler' `
+    -Pattern 'DashboardMetrics::default\(\)' `
+    -Paths $frontEnd `
     -ExpectedCount 1
 
 Assert-NoSourceMatch `
     -Boundary 'navigation remains a UI projection without Windows mutation or runtime lifecycle' `
     -Pattern 'RuntimeHandle|RuntimeCore|windows_sys|unsafe|crate::control|crate::platform' `
-    -Paths @('src/ui/navigation.rs')
-
-Assert-SourceMatchCount `
-    -Boundary 'WinderustApp retains one segmented runtime status snapshot' `
-    -Pattern '^\s*status:\s*RuntimeStatusSnapshot,' `
-    -Paths @('src/ui/app.rs') `
-    -ExpectedCount 1
+    -Paths @('src/application/navigation.rs', 'src/cpui_preview/search.rs')
 
 Assert-SourceMatchCount `
     -Boundary 'runtime snapshot retains one shared feature-status segment' `
@@ -822,15 +779,9 @@ Assert-SourceMatchCount `
     -Paths @('src/backend/automation.rs') `
     -ExpectedCount 1
 
-$icedApplication = Get-Content -LiteralPath 'src/ui/app.rs' -Encoding utf8 -Raw
-if ($icedApplication -notmatch '(?s)struct WinderustApp\s*\{[^}]*\bsettings:\s*SettingsEditor,') {
-    throw 'WinderustApp must retain SettingsEditor as its settings composition boundary.'
-}
-Write-Host 'Architecture ownership gate passed: WinderustApp owns SettingsEditor'
-
 $workspaceSource = Get-Content -LiteralPath 'src/cpui_preview/workspace.rs' -Encoding utf8 -Raw
 $workspaceFields = [regex]::Match($workspaceSource, '(?ms)^struct Workspace\s*\{(.*?)^\}').Groups[1].Value
-foreach ($fieldType in @('SettingsEditor', 'Page')) {
+foreach ($fieldType in @('SettingsEditor', 'Page', 'RuntimeStatusSnapshot', 'process_list::ProcessList', 'dashboard::Dashboard', 'settings_pages::Editor')) {
     if ([regex]::Matches($workspaceFields, "(?m)^\s*\w+:\s*$fieldType,").Count -ne 1) {
         throw "CPUI Workspace must own exactly one $fieldType field."
     }
@@ -838,25 +789,24 @@ foreach ($fieldType in @('SettingsEditor', 'Page')) {
 }
 
 Assert-NoSourceMatch `
-    -Boundary 'WinderustApp does not mirror individual runtime feature snapshots' `
-    -Pattern '^\s*(?:efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
-    -Paths @('src/ui/app.rs')
+    -Boundary 'Workspace does not mirror Process List or Dashboard state' `
+    -Pattern '^\s*(?:process_resource_samples|process_resource_usage|hide_inaccessible|expanded_groups|selected_process_id|process_details|cpu_usage|cpu_usage_history|memory_usage|memory_usage_history|io_usage|io_usage_history|network_usage|network_usage_history)\s*:' `
+    -Paths @('src/cpui_preview/workspace.rs')
 
 Assert-NoSourceMatch `
-    -Boundary 'production Iced renderer contains no GPUI entities or framework dependencies' `
-    -Pattern '\bgpui(?:_component)?\b|\bEntity<|\bContext<Self>' `
-    -Paths @('src/ui')
+    -Boundary 'Workspace does not mirror update responses or individual runtime feature snapshots' `
+    -Pattern '^\s*(?:pending_check|release|update_failed|startup_checked|show_update_notice|efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
+    -Paths @('src/cpui_preview/workspace.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'front-end process and power controls do not bypass shared runtime and controllers' `
     -Pattern 'SetPriorityClass|SetThreadPriority|SetProcessInformation|SetProcessAffinityMask|SetProcessDefaultCpuSets|SetInformationJobObject|SuspendThread|ResumeThread|TerminateProcess|PowerSetActiveScheme|PowerWrite(?:AC|DC)ValueIndex|unsafe' `
-    -Paths @(
-        'src/ui/process_list.rs', 'src/ui/process_details.rs', 'src/ui/cpu_allocation.rs', 'src/ui/adaptive_engine.rs',
-        'src/cpui_preview/workspace.rs', 'src/cpui_preview/process_list.rs', 'src/cpui_preview/process_list',
+    -Paths (@(
+        'src/cpui_preview/workspace.rs',
         'src/cpui_preview/watchdog.rs', 'src/cpui_preview/watchdog', 'src/cpui_preview/cpu_pages.rs', 'src/cpui_preview/cpu_pages',
         'src/cpui_preview/priority_pages.rs', 'src/cpui_preview/power_pages.rs',
         'src/cpui_preview/advanced_controls.rs', 'src/cpui_preview/advanced_power_plan.rs'
-    )
+    ) + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single RuntimeHandle lifecycle facade' `
@@ -878,21 +828,21 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Process List restoration closures are deleted' `
     -Pattern 'process_quick_action_restore|process_efficiency_mode_overrides|quick_apply_(?:process|thread|io|gpu|memory)_priority' `
-    -Paths @('src/ui')
+    -Paths $frontEnd
 
 Assert-NoSourceMatch `
     -Boundary 'feature and UI layers do not own crash-recovery protocol state' `
     -Pattern 'RecoveryEntry|RecoveryCommand|RecoveryIntent|record_(?:process|thread_priority|power_plan|suspended_job)_change' `
-    -Paths @('src/features', 'src/ui', 'src/cpui_preview')
+    -Paths (@('src/features') + $frontEnd)
 
 Assert-NoSourceMatch `
     -Boundary 'Instance Limits remains observational without process mutation or launch' `
     -Pattern 'TerminateProcess|CreateProcessW|ResumeThread|SuspendThread|AdjustTokenPrivileges|SetProcessInformation|RecoveryIntent|record_process_change' `
-    -Paths @('src/platform/windows/instance_limits.rs', 'src/control/instance_limits.rs', 'src/features/watchdog/instance_limits.rs', 'src/backend/automation/instance_limits.rs', 'src/ui/instance_limits.rs')
+    -Paths @('src/platform/windows/instance_limits.rs', 'src/control/instance_limits.rs', 'src/features/watchdog/instance_limits.rs', 'src/backend/automation/instance_limits.rs', 'src/cpui_preview/watchdog.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Instance Limits Windows adapter imports no policy layer' `
-    -Pattern 'crate::(?:control|features|config|foreground|rules|ui)' `
+    -Pattern 'crate::(?:control|features|config|foreground|rules|cpui_preview)' `
     -Paths @('src/platform/windows/instance_limits.rs')
 
 Assert-NoSourceMatch `

@@ -1002,7 +1002,7 @@ impl Workspace {
             crate::backend::power_source::is_plugged_in(),
         );
         if matches!(action, Some(feature_status::Action::RelaunchAdmin))
-            && crate::privilege::relaunch_as_admin(true)
+            && crate::privilege::relaunch_as_admin()
         {
             self.request_exit = true;
         }

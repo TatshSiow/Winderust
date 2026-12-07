@@ -24,8 +24,8 @@ Use byte rates such as KB/s and MB/s for both disk and network throughput;
 network threshold selectors also offer only byte units.
 Present CPU Sets (Soft) as recommended and Processor Affinity (Hard) as strict.
 Preserve keyboard reachability, focus, contrast, semantic labels, icon tooltips,
-and reduced-motion behavior. Use the shared `widgets::tooltip` helper for opaque
-tooltips matching dropdown menus: themed fill/text/border, 6px control corners,
+and reduced-motion behavior. Use CPUI's `.tooltip(...)` on controls. Match
+dropdown menus with an opaque themed fill, text and border, 6px control corners,
 8px padding, and 13px secondary text. Chart tooltips use the same surface while
 retaining their inset layout and timestamp/series text hierarchy.
 
@@ -53,7 +53,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## App Shell
 
 - Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Follow the active Light, Dark, AMOLED, and accent palette. The workspace row and work area follow the custom title bar.
-- The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling. In Iced, keep window controls available above dialogs.
+- The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
 - CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
 - Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
 - The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs, compact workspace selector, and Side panel toggle vertically within that row.
@@ -160,15 +160,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## Icons
 
-- Iced uses Lucide icons through `src/ui/assets.rs` and maps page icons in
-  `src/ui/navigation.rs`.
 - CPUI uses stock icons for navigation, controls, and status indicators. Page
   icons are mapped in `src/cpui_preview/icons.rs`.
 - Draw bundled icons as centered vector paths so their origins follow the same
   fractional layout coordinates as the surrounding controls.
-- Both frontends use bundled GitHub and Discord marks for their About links.
-- Trace all asset consumers before changing Lucide generation or dependencies.
-- Verify consumers before trimming `icondata_core` or `icondata_lu`.
+- About links use bundled GitHub and Discord marks.
 - Keep action icons at existing sizes, usually 12-18 px depending on row density.
 
 Accent fills, checkbox marks, and switch thumbs use white in Light. In dark themes,
@@ -227,11 +223,10 @@ hover/press; background shading supplies feedback.
   into view. Press the key again to act on the visible row.
 - Keep Stop process and Stop process tree consistent from their initiating action through the confirmation title and button. Tree confirmations name child processes, and both warnings retain the unsaved-work consequence.
 - Report `Efficiency mode` only when the process has both EcoQoS and `IDLE_PRIORITY_CLASS`, matching Task Manager rather than treating EcoQoS alone as full Efficiency mode.
-- In CPUI, Process List Settings puts filtering and grouping under Display
+- Process List Settings puts filtering and grouping under Display
   options. Columns groups related controls under Process and CPU and Memory and
   GPU. Working Set units offers MB and %. Changes take effect immediately.
-  Open process rule details from the row's context menu. Iced keeps display
-  controls in its Settings side panel.
+  Open process rule details from the row's context menu.
 - The default Working Set column shows resident RAM in decimal MB or as a percentage of physical RAM. The optional Private Commit column is available under Columns and shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
 - The optional CPU Time column shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
 - GPU Usage is an optional column under Columns. It starts hidden and samples
@@ -584,14 +579,13 @@ hover/press; background shading supplies feedback.
 
 - No marketing landing pages, hero sections, decorative illustrations, or oversized cards. Keep existing feature-section landing pages.
 - No new design framework.
-- Use the existing icon set for each frontend and share bundled brand artwork.
+- Use the existing icon set and bundled brand artwork.
 - Reuse the existing shared rule-table helpers instead of introducing another table design.
 - No UI-only refactor that moves many unrelated pages at once.
 
 ## Panels, rules, and dialogs
 
-- Use the shared executable picker in each frontend (`src/ui/app_picker.rs` in
-  Iced and `src/cpui_preview/watchdog/path_field.rs` in CPUI). Put the compact
+- Use the shared executable picker in `src/cpui_preview/watchdog/path_field.rs`. Put the compact
   search field beside Add rule and anchor results to the field. Show each result
   with its name, path, and icon, with Browse local executable inside the menu.
   Keep keyboard selection and outside-click dismissal within the viewport. Each
@@ -689,17 +683,15 @@ hover/press; background shading supplies feedback.
   background clear so both curves stay readable with the same Windows color.
 - While a sample is overdue, show Collecting and continue aging the history
   while Dashboard is visible.
-- In CPUI, put the current power source and plan, the Enabled Features count,
+- Put the current power source and plan, the Enabled Features count,
   and the latest recorded action with a View Log button in a compact strip
   between the charts and Process List. Open enabled feature details from the
   count. Wrap the strip on compact windows. Use Process List Settings for
   filters, grouping, columns, and units.
-- In Iced, show the power source, current power plan, Enabled Features, and
-  up to five Recent Logs under Status in the Side panel.
-- Recent Logs shows compact INFO (Applied/Restored), WARN (Skipped), and ERROR
-  (Failed) levels from recorded Action Log entries. The Log table keeps Level
-  and Result separate. Its level filters, capture thresholds, and CSV level
-  field share the same mapping and short labels in both languages.
+- Action Log uses compact INFO (Applied/Restored), WARN (Skipped), and ERROR
+  (Failed) levels. Keep Level and Result separate. Level filters, capture
+  thresholds, and the CSV level field share the same mapping and short labels
+  in both languages.
 - In the focused Log table, Left and Right reveal offscreen columns. Page Up,
   Page Down, Home, and End move through the rows.
 - In Log, search by process name or exact PID. Search combines with level
@@ -720,12 +712,12 @@ hover/press; background shading supplies feedback.
 
 ## Verification
 
-Use the [render harness](development.md#rendering-and-performance) for both locales,
-light/dark themes, AMOLED, minimum-size and desktop windows, empty/populated rules,
-collapsed/expanded groups, live/editable/read-only presets, workspace navigation,
-Side panels, and search. Check header controls independently from expansion; each
-must retain its own hit target. Preserve live/preset navigation and collapse-state
-isolation.
+Check the interactive Windows build in both locales, with Light, Dark, and
+AMOLED themes, at minimum and desktop window sizes. Exercise empty and
+populated rules, collapsed and expanded groups, live and editable or read-only
+presets, workspace navigation, Side panels, and search. Check that header
+controls and expansion each retain their own hit target. Preserve navigation
+and collapse state independently in live and preset views.
 
 Follow the [PStack verification workflow](development.md#pstack-verification) for
 changed workflows. Review the captures and check the relevant Windows interactions

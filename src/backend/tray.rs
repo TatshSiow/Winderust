@@ -295,28 +295,6 @@ impl TrayIcon {
         }
     }
 
-    #[cfg(feature = "iced-ui")]
-    pub(crate) fn show_shortcut_error(&self) -> Option<ShortcutError> {
-        if !self.has_live_owner() {
-            return Some(ShortcutError::Unavailable);
-        }
-        self.shortcut_attempt.and_then(|(_, result)| result.err())
-    }
-
-    #[cfg(feature = "render-smoke")]
-    pub(crate) fn post_show_shortcut_for_smoke(&self, key: u16, modifiers: u32) -> bool {
-        let chord = (u32::from(key) << 16) | modifiers;
-        // SAFETY: this fixture's tray HWND is live. WM_HOTKEY carries only numbers.
-        unsafe {
-            PostMessageW(
-                self.hwnd,
-                WM_HOTKEY,
-                show_winderust_shortcut::FIRST_REGISTRATION_ID as WPARAM,
-                chord as LPARAM,
-            ) != 0
-        }
-    }
-
     pub fn register(&mut self) -> Result<(), String> {
         NOTIFICATION_WINDOW.store(0, Ordering::Release);
         self.registered = false;

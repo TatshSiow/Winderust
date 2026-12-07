@@ -22,16 +22,12 @@ mod platform;
 mod power;
 mod rules;
 mod runtime;
-#[cfg(feature = "iced-ui")]
-mod ui;
 
 use application::SettingsEditor;
 use backend::{
     audio_activity, automation, crash_recovery, dashboard_metrics, power_source, privilege,
     process_icon, self_power, tray, win_util, windows_events,
 };
-#[cfg(feature = "iced-ui")]
-use backend::{file_dialog, update_checker};
 use features::{
     advanced_controls::timer_resolution,
     cpu_control::{adaptive_engine_process, cpu_allocation, cpu_limiter},
@@ -44,24 +40,12 @@ use features::{
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-const ICED_ARGUMENT: &str = "--iced";
-
 fn main() {
     if backend::interrupt_timing::run_worker_if_requested() {
         return;
     }
     #[cfg(feature = "recovery-smoke")]
     if crash_recovery::smoke::run_if_requested() {
-        return;
-    }
-    #[cfg(feature = "render-smoke")]
-    if std::env::args().any(|argument| argument == "--window-lifecycle-smoke") {
-        ui::app::window_lifecycle_smoke::run_check();
-        return;
-    }
-    #[cfg(feature = "render-smoke")]
-    if std::env::args().any(|argument| argument == "--render-smoke") {
-        ui::app::smoke::render_all_pages();
         return;
     }
     if crash_recovery::run_watchdog_if_requested() {
@@ -82,8 +66,6 @@ fn main() {
         return;
     }
 
-    let use_iced =
-        cfg!(feature = "iced-ui") && std::env::args_os().any(|argument| argument == ICED_ARGUMENT);
     let wait_for_previous_instance = privilege::elevated_relaunch_requested();
     let wait_ms = if wait_for_previous_instance {
         windows_sys::Win32::System::Threading::INFINITE
@@ -97,7 +79,7 @@ fn main() {
         return;
     };
     if !privilege::is_running_as_admin() {
-        privilege::relaunch_as_admin(use_iced);
+        privilege::relaunch_as_admin();
         return;
     }
     let restore_event = SingleInstanceRestoreEvent::create();
@@ -152,34 +134,19 @@ fn main() {
     }
     startup_warnings.extend(crash_recovery::startup_error());
     let runtime_settings = settings.runtime_settings_snapshot();
-    let runtime_handle = automation::RuntimeHandle::start(&runtime_settings);
+    let runtime = std::sync::Arc::new(automation::RuntimeHandle::start(&runtime_settings));
 
-    if use_iced {
-        #[cfg(feature = "iced-ui")]
-        if let Err(error) = ui::app::run(
-            settings,
-            startup_warnings,
-            runtime_handle,
-            restore_event,
-            recovery_client.clone(),
-        ) {
-            backend::diagnostics::error(&error.to_string());
-            eprintln!("{error}");
-        }
-    } else {
-        let runtime = std::sync::Arc::new(runtime_handle);
-        if let Err(error) = cpui_preview::run_workspace(
-            settings,
-            startup_warnings,
-            runtime.clone(),
-            restore_event,
-            recovery_client.clone(),
-        ) {
-            backend::diagnostics::error(&error.to_string());
-        }
-        if let Err(error) = runtime.shutdown() {
-            backend::diagnostics::error(&error);
-        }
+    if let Err(error) = cpui_preview::run_workspace(
+        settings,
+        startup_warnings,
+        runtime.clone(),
+        restore_event,
+        recovery_client.clone(),
+    ) {
+        backend::diagnostics::error(&error.to_string());
+    }
+    if let Err(error) = runtime.shutdown() {
+        backend::diagnostics::error(&error);
     }
 
     if let Err(error) = recovery_client
@@ -469,6 +436,9 @@ mod tests {
         let runtime = main_body
             .find("RuntimeHandle::start")
             .expect("runtime startup");
+        let restoration = main_body
+            .find("runtime.shutdown()")
+            .expect("managed restoration");
         let finish = main_body.find(".finish()").expect("RecoveryClient finish");
 
         assert!(helper_mode < elevated_relaunch);
@@ -483,27 +453,24 @@ mod tests {
         assert!(release_handoff < recovery);
         assert!(recovery < runtime);
         assert!(runtime < application);
-        assert!(application < finish);
+        assert!(application < restoration);
+        assert!(restoration < finish);
 
-        let ui_source = include_str!("ui/app.rs");
+        let ui_source = include_str!("cpui_preview/workspace.rs");
         let shutdown = ui_source
-            .split_once("fn shutdown(&mut self)")
+            .split_once("fn begin_shutdown(&mut self")
             .expect("UI shutdown")
             .1
-            .split_once("fn finish_exit")
+            .split_once("impl Drop for Workspace")
             .expect("UI exit completion")
             .0;
-        let exiting = shutdown.find("self.exiting = true").expect("exiting modal");
         let restoration = shutdown
             .find("runtime.shutdown()")
             .expect("managed restoration");
         let helper = shutdown
             .find(".finish()")
             .expect("recovery helper completion");
-        let completion = shutdown
-            .find(".map(Message::ShutdownFinished)")
-            .expect("UI completion");
-        assert!(exiting < restoration);
+        let completion = shutdown.find("done.send(())").expect("UI completion");
         assert!(restoration < helper);
         assert!(helper < completion);
     }

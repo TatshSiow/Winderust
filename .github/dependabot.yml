@@ -7,9 +7,6 @@ updates:
       prefix: "chore(deps)"
     schedule:
       interval: weekly
-    groups:
-      iced:
-        patterns: ["iced", "iced_tiny_skia"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: dev

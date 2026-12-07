@@ -246,10 +246,6 @@ pub(crate) enum Message {
     Plan(String),
     Refresh,
     ReviewRestore,
-    #[cfg(feature = "iced-ui")]
-    ConfirmApply,
-    #[cfg(any(test, feature = "iced-ui"))]
-    CancelApply,
     ValueText(Source, Field, String),
     Boost(Source, ProcessorBoostMode),
     Scheduling(Source, SchedulingField, ProcessorSchedulingPolicy),
@@ -825,12 +821,6 @@ impl Editor {
                     self.status = error.into();
                 }
             }
-            #[cfg(feature = "iced-ui")]
-            Message::ConfirmApply => {
-                self.confirm_apply(plans);
-            }
-            #[cfg(any(test, feature = "iced-ui"))]
-            Message::CancelApply => self.cancel_apply_review(),
             Message::ValueText(source, field, raw) => {
                 let Some(values) = self.values.as_mut() else {
                     return;
@@ -1875,7 +1865,7 @@ mod tests {
         };
 
         editor.review = Some(review());
-        editor.update(&mut test_settings(), &[], Message::CancelApply);
+        editor.cancel_apply_review();
         assert!(!editor.confirm_apply(&[]));
         assert_eq!(editor.values, Some(draft));
         assert!(editor.dirty);

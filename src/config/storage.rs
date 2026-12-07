@@ -15,11 +15,6 @@ pub fn config_path() -> PathBuf {
     config_dir().join(CONFIG_FILE)
 }
 
-#[cfg(feature = "iced-ui")]
-pub(crate) fn default_export_toml_path() -> PathBuf {
-    config_dir().join(default_export_toml_filename())
-}
-
 pub(crate) fn default_export_toml_filename() -> String {
     format!(
         "winderust_{}_{}.toml",
