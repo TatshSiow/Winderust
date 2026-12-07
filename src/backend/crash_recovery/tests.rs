@@ -36,6 +36,46 @@ use windows_sys::Win32::{
 };
 
 #[test]
+fn watchdog_handoff_reserves_the_mutex_through_the_operation() -> std::io::Result<()> {
+    use std::{io::ErrorKind, process, thread};
+
+    let name = format!(r"Local\Winderust.RecoveryHandoff.Test.{}", process::id());
+    thread::scope(|scope| {
+        let prior_owner =
+            NamedMutexGuard::acquire(&name, 0)?.expect("test owns its recovery handoff mutex");
+        let blocked: std::io::Result<()> = scope
+            .spawn(|| {
+                with_named_watchdog_handoff(&name, 0, || {
+                    panic!("startup work ran while previous recovery owned the handoff");
+                })
+            })
+            .join()
+            .expect("previous recovery check completes");
+        assert_eq!(
+            blocked
+                .expect_err("work waits for previous recovery")
+                .kind(),
+            ErrorKind::TimedOut
+        );
+        drop(prior_owner);
+
+        let can_acquire = || {
+            scope
+                .spawn(|| NamedMutexGuard::acquire(&name, 0).map(|guard| guard.is_some()))
+                .join()
+                .expect("competing recovery probe completes")
+        };
+        let entered_during_work = with_named_watchdog_handoff(&name, 0, can_acquire)??;
+        assert!(
+            !entered_during_work,
+            "handoff must remain owned during work"
+        );
+        assert!(can_acquire()?, "handoff must release after work");
+        Ok(())
+    })
+}
+
+#[test]
 fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
     use crate::control::process::{self, ProcessControlError, ProcessControlTarget};
     // Holding the journal lock also verifies protection never tries to re-lock it.

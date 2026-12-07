@@ -97,8 +97,27 @@ fn main() {
     }
     let restore_event = SingleInstanceRestoreEvent::create();
     backend::diagnostics::initialize("winderust-diagnostics");
-    let previous_recovery = match crash_recovery::acquire_watchdog_handoff() {
-        Ok(guard) => guard,
+    let startup = crash_recovery::with_watchdog_handoff(|| {
+        if let Err(error) = backend::interrupt_timing::recover_at_startup() {
+            backend::diagnostics::error(
+                "interrupt_timing.startup.cleanup_failed",
+                format_args!("Interrupt Timing startup cleanup failed: {error}"),
+            );
+        }
+
+        let (settings, outcome) = SettingsEditor::load();
+        let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
+            outcome
+                .startup_registration_error()
+                .map(|error| format!("Startup registration reconciliation failed: {error}"))
+        });
+        let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
+            .err()
+            .map(|error| format!("Adaptive power plan recovery failed: {error}"));
+        (settings, [settings_warning, adaptive_plan_recovery_error])
+    });
+    let (mut settings, recovered_warnings) = match startup {
+        Ok(recovered) => recovered,
         Err(error) => {
             let locale = SettingsEditor::saved_language().locale();
             let message = if error.kind() == std::io::ErrorKind::TimedOut {
@@ -120,31 +139,11 @@ fn main() {
             return;
         }
     };
-    if let Err(error) = backend::interrupt_timing::recover_at_startup() {
-        backend::diagnostics::error(
-            "interrupt_timing.startup.cleanup_failed",
-            format_args!("Interrupt Timing startup cleanup failed: {error}"),
-        );
-    }
-
-    let (mut settings, outcome) = SettingsEditor::load();
-    let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
-        outcome
-            .startup_registration_error()
-            .map(|error| format!("Startup registration reconciliation failed: {error}"))
-    });
-    let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
-        .err()
-        .map(|error| format!("Adaptive power plan recovery failed: {error}"));
-    drop(previous_recovery);
     let recovery_client = std::sync::Arc::new(std::sync::Mutex::new(
         crash_recovery::RecoveryClient::start(),
     ));
     let mut startup_warnings = Vec::new();
-    for warning in [settings_warning, adaptive_plan_recovery_error]
-        .into_iter()
-        .flatten()
-    {
+    for warning in recovered_warnings.into_iter().flatten() {
         backend::diagnostics::error("application.startup.warning", &warning);
         startup_warnings.push(warning);
     }
@@ -441,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn application_startup_orders_settings_recovery_and_runtime() {
+    fn application_startup_orders_helper_instance_and_runtime() {
         let source = include_str!("main.rs");
         let main_body = source
             .split_once("fn main()")
@@ -469,20 +468,11 @@ mod tests {
             .find("SingleInstanceRestoreEvent::create")
             .expect("duplicate launch restore event");
         let handoff = main_body
-            .find("acquire_watchdog_handoff")
-            .expect("previous recovery handoff");
-        let release_handoff = main_body
-            .find("drop(previous_recovery)")
-            .expect("release previous recovery handoff");
-        let settings = main_body
-            .find("SettingsEditor::load")
-            .expect("settings load");
+            .find("with_watchdog_handoff")
+            .expect("startup recovery handoff");
         let recovery = main_body
             .find("RecoveryClient::start")
             .expect("RecoveryClient startup");
-        let stale_plan_recovery = main_body
-            .find("restore_stale_adaptive_plans")
-            .expect("stale adaptive-plan recovery");
         let application = main_body
             .find("cpui_preview::run_workspace(")
             .expect("CPUI startup");
@@ -495,10 +485,7 @@ mod tests {
         assert!(admin_check < admin_relaunch);
         assert!(admin_relaunch < restore_event);
         assert!(restore_event < handoff);
-        assert!(handoff < settings);
-        assert!(settings < stale_plan_recovery);
-        assert!(stale_plan_recovery < release_handoff);
-        assert!(release_handoff < recovery);
+        assert!(handoff < recovery);
         assert!(recovery < runtime);
         assert!(runtime < application);
     }

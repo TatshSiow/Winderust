@@ -426,9 +426,17 @@ fn thread_suspension_recovery_key(
     )
 }
 
-pub(crate) fn acquire_watchdog_handoff() -> std::io::Result<NamedMutexGuard> {
-    NamedMutexGuard::acquire(WATCHDOG_HANDOFF_MUTEX, 5_000)?
-        .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+pub(crate) fn with_watchdog_handoff<T>(work: impl FnOnce() -> T) -> std::io::Result<T> {
+    with_named_watchdog_handoff(WATCHDOG_HANDOFF_MUTEX, 5_000, work)
+}
+
+fn with_named_watchdog_handoff<T>(
+    name: &str,
+    wait_ms: u32,
+    work: impl FnOnce() -> T,
+) -> std::io::Result<T> {
+    let _handoff = NamedMutexGuard::acquire(name, wait_ms)?.ok_or(std::io::ErrorKind::TimedOut)?;
+    Ok(work())
 }
 
 pub(crate) fn run_watchdog_if_requested() -> bool {
@@ -440,16 +448,17 @@ pub(crate) fn run_watchdog_if_requested() -> bool {
     }
     super::diagnostics::initialize("winderust-recovery");
     // Take ownership before acknowledging any mutation, and hold it through recovery.
-    let recovery = acquire_watchdog_handoff()
-        .map_err(|error| format!("Could not acquire the recovery handoff: {error}"))
-        .and_then(|_handoff| {
-            run_watchdog_loop(
-                BufReader::new(std::io::stdin()),
-                std::io::stdout(),
-                |_| Ok(()),
-                restore_stale_adaptive_plans,
-            )
-        });
+    let recovery = match with_watchdog_handoff(|| {
+        run_watchdog_loop(
+            BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+            |_| Ok(()),
+            restore_stale_adaptive_plans,
+        )
+    }) {
+        Ok(outcome) => outcome,
+        Err(error) => Err(format!("Could not acquire the recovery handoff: {error}")),
+    };
     if let Err(error) = recovery {
         super::diagnostics::error(
             "recovery.watchdog.failed",

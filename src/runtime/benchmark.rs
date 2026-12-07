@@ -239,7 +239,7 @@ fn acquire_benchmark_session() -> Result<NamedMutexGuard, String> {
         .ok_or_else(|| {
             "Close Winderust before benchmarking; another instance owns the runtime".to_owned()
         })?;
-    crash_recovery::acquire_watchdog_handoff()
+    crash_recovery::with_watchdog_handoff(|| ())
         .map_err(|error| format!("Could not wait for previous Winderust recovery: {error}"))?;
     Ok(guard)
 }
