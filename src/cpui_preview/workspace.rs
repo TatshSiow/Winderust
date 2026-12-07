@@ -237,7 +237,7 @@ impl Workspace {
             (ui.window_size().0 - 2.0 * TITLE_SIDE_SPACE).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
         let input = ui.column().w_fill().h_fill().children(|ui| {
             let input = self.title_bar(ui, title_height, search_width, custom_title_bar);
-            self.workspace_body(ui);
+            self.workspace_body(ui, title_height);
             input
         });
         if let Some(page) = self.search.panel(
@@ -351,24 +351,30 @@ impl Workspace {
         }
     }
 
-    fn workspace_body(&mut self, ui: &mut Ui<'_>) {
+    fn workspace_body(&mut self, ui: &mut Ui<'_>, navbar_height: f32) {
         let gap = if self.page == Page::Dashboard { 8 } else { 12 };
         ui.column()
             .w_fill()
             .h_fill()
-            .p(16)
+            .px(16)
+            .pb(16)
             .gap(gap)
             .disabled(self.search.is_open())
             .children(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    self.navigation(ui);
-                    if ui.window_size().0 >= WORKSPACE_TABS_MIN_WIDTH {
-                        ui.spacer();
-                    }
-                    if self.has_side_panel() {
-                        self.side_panel_toggle(ui);
-                    }
-                });
+                ui.row()
+                    .w_fill()
+                    .h(navbar_height)
+                    .gap(8)
+                    .items_center()
+                    .children(|ui| {
+                        self.navigation(ui);
+                        if ui.window_size().0 >= WORKSPACE_TABS_MIN_WIDTH {
+                            ui.spacer();
+                        }
+                        if self.has_side_panel() {
+                            self.side_panel_toggle(ui);
+                        }
+                    });
                 if !self.page_list_visible(ui) {
                     self.compact_section_links(ui);
                 }
@@ -2005,7 +2011,7 @@ mod tests {
                     }
                     if page == Page::Dashboard {
                         let tree = context.accessibility();
-                        if width >= WORKSPACE_TABS_MIN_WIDTH {
+                        let navigation = if width >= WORKSPACE_TABS_MIN_WIDTH {
                             let about = t!("nav.about");
                             let tab = tree
                                 .nodes
@@ -2017,7 +2023,19 @@ mod tests {
                                 })
                                 .expect("About is reachable from the workspace tabs");
                             assert!(tab.x1 <= f64::from(width) - 16.0);
-                        }
+                            tab
+                        } else {
+                            let workspace = t!("nav.workspace");
+                            tree.nodes
+                                .iter()
+                                .find(|(_, node)| {
+                                    node.role() == Role::ComboBox
+                                        && node.label() == Some(&workspace)
+                                })
+                                .and_then(|(_, node)| node.bounds())
+                                .expect("compact workspace selector")
+                        };
+                        assert_eq!((navigation.y0, navigation.y1), (44.0, 76.0));
                         let search = tree
                             .nodes
                             .iter()
