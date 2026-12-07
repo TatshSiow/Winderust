@@ -1503,7 +1503,7 @@ impl RuntimeCore {
             let summary = self
                 .io_priority_controller
                 .reconcile_adaptive_restraint_targets(eligible, &episodes);
-            Self::record_adaptive_io_releases(&mut self.action_log, summary);
+            record_adaptive_io_releases(&mut self.action_log, summary);
         }
         let mut pending = self.io_priority_controller.policy_release_failures(owner);
         let mut last_error = pending.next().map(|(_, error)| error.to_string());
@@ -1590,7 +1590,7 @@ impl RuntimeCore {
             let summary = self
                 .priority_efficiency_controller
                 .release_adaptive_restraint_power_except(&power_targets);
-            Self::record_adaptive_power_releases(&mut self.action_log, summary);
+            record_adaptive_power_releases(&mut self.action_log, summary);
             for failure in self
                 .priority_efficiency_controller
                 .adaptive_restraint_power_release_failures()
@@ -1600,60 +1600,6 @@ impl RuntimeCore {
             }
         }
         (failed, last_error)
-    }
-
-    fn record_adaptive_power_releases(
-        action_log: &mut ActionLog,
-        summary: PriorityEfficiencyReleaseSummary,
-    ) {
-        if summary.restored_processes > 0 {
-            action_log.record(
-                ActionLogFeature::AdaptiveEngine,
-                None,
-                "",
-                ActionLogResult::Restored,
-                format!(
-                    "Restored energy-efficient scheduling for {}.",
-                    process_count_label(summary.restored_processes)
-                ),
-            );
-        }
-        for failure in summary.failures {
-            action_log.record(
-                ActionLogFeature::AdaptiveEngine,
-                Some(failure.process_id),
-                failure.process_name,
-                ActionLogResult::Failed,
-                format!(
-                    "Could not restore energy-efficient scheduling: {}",
-                    failure.error
-                ),
-            );
-        }
-    }
-
-    fn record_adaptive_io_releases(action_log: &mut ActionLog, summary: IoPriorityReleaseSummary) {
-        if summary.restored_processes > 0 {
-            action_log.record(
-                ActionLogFeature::AdaptiveEngine,
-                None,
-                "",
-                ActionLogResult::Restored,
-                format!(
-                    "Restored I/O priority for {}.",
-                    process_count_label(summary.restored_processes)
-                ),
-            );
-        }
-        for failure in summary.failures {
-            action_log.record(
-                ActionLogFeature::AdaptiveEngine,
-                Some(failure.process_id),
-                failure.process_name,
-                ActionLogResult::Failed,
-                format!("Could not restore I/O priority: {}", failure.error),
-            );
-        }
     }
 
     pub(super) fn reset_bottleneck_classifier(&mut self) -> BottleneckSnapshot {
@@ -2287,7 +2233,7 @@ impl RuntimeCore {
             );
         }
         if let Some(summary) = retries.adaptive_restraint_power {
-            Self::record_adaptive_power_releases(&mut self.action_log, summary);
+            record_adaptive_power_releases(&mut self.action_log, summary);
         }
         let mut errors = retries
             .other
@@ -2317,7 +2263,7 @@ impl RuntimeCore {
         }
         if self.io_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
             let retries = self.io_priority_controller.retry_pending_releases(now);
-            Self::record_adaptive_io_releases(&mut self.action_log, retries.adaptive_engine);
+            record_adaptive_io_releases(&mut self.action_log, retries.adaptive_engine);
             let status = current_feature_status(shared, |features| &features.io_priority);
             update_io_priority_status(
                 shared,
@@ -3109,6 +3055,60 @@ pub(super) fn power_plan_action_log_feature(state: DecisionState) -> Option<Acti
         | DecisionState::PausedWhilePluggedIn
         | DecisionState::WaitingForObservation
         | DecisionState::NoPowerPlanSelected => None,
+    }
+}
+
+fn record_adaptive_power_releases(
+    action_log: &mut ActionLog,
+    summary: PriorityEfficiencyReleaseSummary,
+) {
+    if summary.restored_processes > 0 {
+        action_log.record(
+            ActionLogFeature::AdaptiveEngine,
+            None,
+            "",
+            ActionLogResult::Restored,
+            format!(
+                "Restored energy-efficient scheduling for {}.",
+                process_count_label(summary.restored_processes)
+            ),
+        );
+    }
+    for failure in summary.failures {
+        action_log.record(
+            ActionLogFeature::AdaptiveEngine,
+            Some(failure.process_id),
+            failure.process_name,
+            ActionLogResult::Failed,
+            format!(
+                "Could not restore energy-efficient scheduling: {}",
+                failure.error
+            ),
+        );
+    }
+}
+
+fn record_adaptive_io_releases(action_log: &mut ActionLog, summary: IoPriorityReleaseSummary) {
+    if summary.restored_processes > 0 {
+        action_log.record(
+            ActionLogFeature::AdaptiveEngine,
+            None,
+            "",
+            ActionLogResult::Restored,
+            format!(
+                "Restored I/O priority for {}.",
+                process_count_label(summary.restored_processes)
+            ),
+        );
+    }
+    for failure in summary.failures {
+        action_log.record(
+            ActionLogFeature::AdaptiveEngine,
+            Some(failure.process_id),
+            failure.process_name,
+            ActionLogResult::Failed,
+            format!("Could not restore I/O priority: {}", failure.error),
+        );
     }
 }
 
