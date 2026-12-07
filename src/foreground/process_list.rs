@@ -137,7 +137,7 @@ pub struct ProcessInfo {
     pub creation_time: Option<u64>,
     pub parent_id: Option<u32>,
     pub session_id: Option<u32>,
-    pub user_name: Option<String>,
+    pub user_name: Option<Arc<str>>,
     pub is_service_account: Option<bool>,
     pub is_critical: Option<bool>,
     pub can_set_information: bool,
@@ -1293,8 +1293,8 @@ fn process_critical_from_handle(process: &WinHandle) -> Option<bool> {
 
 fn process_identity_from_handle(
     process: &WinHandle,
-    account_names: &mut BTreeMap<Vec<u8>, String>,
-) -> (Option<String>, Option<bool>) {
+    account_names: &mut BTreeMap<Vec<u8>, Arc<str>>,
+) -> (Option<Arc<str>>, Option<bool>) {
     let mut storage = TokenUserStorage::default();
     let Some(sid) = process_token_user_sid(process, &mut storage) else {
         return (None, None);
@@ -1307,15 +1307,15 @@ fn process_identity_from_handle(
 }
 
 fn cached_account_name(
-    account_names: &mut BTreeMap<Vec<u8>, String>,
+    account_names: &mut BTreeMap<Vec<u8>, Arc<str>>,
     sid: &[u8],
     lookup: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+) -> Option<Arc<str>> {
     if let Some(name) = account_names.get(sid) {
-        return Some(name.clone());
+        return Some(Arc::clone(name));
     }
-    let name = lookup()?;
-    account_names.insert(sid.to_vec(), name.clone());
+    let name: Arc<str> = lookup()?.into();
+    account_names.insert(sid.to_vec(), Arc::clone(&name));
     Some(name)
 }
 
@@ -1794,19 +1794,36 @@ mod tests {
     fn account_name_cache_reuses_successes_by_sid_and_retries_failures() {
         let mut names = BTreeMap::new();
         assert_eq!(cached_account_name(&mut names, &[1], || None), None);
-        assert_eq!(
-            cached_account_name(&mut names, &[1], || Some("Alice".to_owned())).as_deref(),
-            Some("Alice")
-        );
-        assert_eq!(
-            cached_account_name(&mut names, &[1], || panic!("SID is already cached")).as_deref(),
-            Some("Alice")
-        );
-        assert_eq!(
-            cached_account_name(&mut names, &[2], || Some("Bob".to_owned())).as_deref(),
-            Some("Bob")
-        );
+        let first = cached_account_name(&mut names, &[1], || Some("Alice".to_owned()))
+            .expect("name after retry");
+        let same_sid = cached_account_name(&mut names, &[1], || panic!("SID is already cached"))
+            .expect("name already cached");
+        let other_sid = cached_account_name(&mut names, &[2], || Some("Bob".to_owned()))
+            .expect("name for the second SID");
+        assert!(Arc::ptr_eq(&first, &same_sid));
+        assert_eq!(&*first, "Alice");
+        assert_eq!(&*other_sid, "Bob");
         assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn account_names_are_independent_for_new_process_generations() {
+        let mut names = BTreeMap::new();
+        let mut previous = ProcessInfo::from_entry(42, 0, "example.exe".into());
+        previous.creation_time = Some(100);
+        previous.user_name = cached_account_name(&mut names, &[1], || Some("Alice".to_owned()));
+
+        let mut names = BTreeMap::new();
+        let mut replacement = ProcessInfo::from_entry(42, 0, "example.exe".into());
+        replacement.creation_time = Some(101);
+        replacement.user_name = cached_account_name(&mut names, &[2], || Some("Bob".to_owned()));
+        let after_rename = cached_account_name(&mut names, &[1], || Some("Alice2".to_owned()));
+
+        assert_eq!(previous.id, replacement.id);
+        assert_ne!(previous.creation_time, replacement.creation_time);
+        assert_eq!(previous.user_name.as_deref(), Some("Alice"));
+        assert_eq!(replacement.user_name.as_deref(), Some("Bob"));
+        assert_eq!(after_rename.as_deref(), Some("Alice2"));
     }
 
     #[test]
@@ -2061,7 +2078,7 @@ mod tests {
             creation_time: Some(1),
             parent_id: None,
             session_id: Some(1),
-            user_name: Some("User".to_owned()),
+            user_name: Some("User".into()),
             is_service_account: Some(false),
             is_critical: Some(false),
             can_set_information: true,
