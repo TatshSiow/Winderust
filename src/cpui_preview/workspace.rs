@@ -1001,10 +1001,16 @@ impl Workspace {
             plans,
             crate::backend::power_source::is_plugged_in(),
         );
-        if matches!(action, Some(feature_status::Action::RelaunchAdmin))
-            && crate::privilege::relaunch_as_admin()
-        {
-            self.request_exit = true;
+        if let Some(feature_status::Action::RelaunchAdmin) = action {
+            use crate::privilege::{relaunch_as_admin, RelaunchOutcome};
+
+            match relaunch_as_admin() {
+                Ok(RelaunchOutcome::Started) => self.request_exit = true,
+                Ok(RelaunchOutcome::Cancelled) => {}
+                Err(error) => {
+                    self.add_warning(t!("admin_rights.relaunch_failed", error = error).into_owned())
+                }
+            }
         }
     }
 

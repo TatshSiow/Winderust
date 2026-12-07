@@ -317,7 +317,10 @@ standard process exits, and `SEE_MASK_NOCLOSEPROCESS` confirms that Windows retu
 replacement-process handle. If an instance already owns the mutex, an ordinary duplicate instead
 signals the session-local auto-reset event that restores the existing window through
 `src/backend/tray.rs`; it does not open another UAC prompt or elevated waiter. The primary waits on
-that event from a blocked listener thread, so the handoff adds no polling wake source.
+that event from a blocked listener thread, so the handoff adds no polling wake source. A failed
+mutex wait is reported separately from an occupied mutex. The relaunch code treats
+`ERROR_CANCELLED` from `ShellExecuteExW` as the user's response to the elevation prompt and
+reports other launch failures.
 
 | API | Used for | Reference |
 | --- | --- | --- |

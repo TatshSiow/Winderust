@@ -57,11 +57,7 @@ fn main() {
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
         if let Err(error) = cpui_preview::run() {
-            let _ = rfd::MessageDialog::new()
-                .set_title("Winderust")
-                .set_description(error.to_string())
-                .set_level(rfd::MessageLevel::Error)
-                .show();
+            show_workspace_start_error(&error);
         }
         return;
     }
@@ -72,14 +68,32 @@ fn main() {
     } else {
         0
     };
-    let Ok(Some(_single_instance_guard)) = acquire_single_instance(wait_ms) else {
-        if !wait_for_previous_instance {
-            SingleInstanceRestoreEvent::signal_existing();
+    let single_instance_guard = match acquire_single_instance(wait_ms) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            if !wait_for_previous_instance {
+                SingleInstanceRestoreEvent::signal_existing();
+            }
+            return;
         }
-        return;
+        Err(error) => {
+            show_startup_error(&rust_i18n::t!(
+                "status.single_instance_failed",
+                locale = SettingsEditor::saved_language().locale(),
+                error = error
+            ));
+            return;
+        }
     };
     if !privilege::is_running_as_admin() {
-        privilege::relaunch_as_admin();
+        if let Err(error) = privilege::relaunch_as_admin() {
+            drop(single_instance_guard);
+            show_startup_error(&rust_i18n::t!(
+                "admin_rights.relaunch_failed",
+                locale = SettingsEditor::saved_language().locale(),
+                error = error
+            ));
+        }
         return;
     }
     let restore_event = SingleInstanceRestoreEvent::create();
@@ -136,13 +150,15 @@ fn main() {
     let runtime_settings = settings.runtime_settings_snapshot();
     let runtime = std::sync::Arc::new(automation::RuntimeHandle::start(&runtime_settings));
 
-    if let Err(error) = cpui_preview::run_workspace(
+    let workspace_error = cpui_preview::run_workspace(
         settings,
         startup_warnings,
         runtime.clone(),
         restore_event,
         recovery_client.clone(),
-    ) {
+    )
+    .err();
+    if let Some(error) = &workspace_error {
         backend::diagnostics::error(&error.to_string());
     }
     if let Err(error) = runtime.shutdown() {
@@ -159,6 +175,25 @@ fn main() {
     }
     backend::diagnostics::event("Application exit completed.");
     backend::diagnostics::finish();
+    if let Some(error) = workspace_error {
+        show_workspace_start_error(&error);
+    }
+}
+
+fn show_workspace_start_error(error: &cpui::Error) {
+    show_startup_error(&rust_i18n::t!(
+        "status.workspace_start_failed",
+        locale = SettingsEditor::saved_language().locale(),
+        error = error
+    ));
+}
+
+fn show_startup_error(message: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_title("Winderust")
+        .set_description(message)
+        .set_level(rfd::MessageLevel::Error)
+        .show();
 }
 
 struct SingleInstanceRestoreEvent {

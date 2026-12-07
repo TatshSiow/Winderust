@@ -247,6 +247,8 @@ accent:
   invalid_hex: "Enter a six-digit hex color for the custom accent, such as #3366FF."
 
 status:
+  single_instance_failed: "Winderust could not check whether it is already running. %{error}"
+  workspace_start_failed: "Winderust could not open its window. %{error}"
   previous_recovery_running: "Winderust is still restoring changes from its previous session. Try opening it again when recovery finishes."
   previous_recovery_wait_failed: "Winderust could not check whether its previous session finished restoring changes. %{error}"
 
@@ -255,6 +257,7 @@ unsaved:
 
 admin_rights:
   relaunch: "Relaunch"
+  relaunch_failed: "Winderust could not restart as administrator. %{error}"
 
 dashboard:
   master_switch_enabled: "Master switch enabled"
