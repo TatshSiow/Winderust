@@ -1,5 +1,6 @@
 use cpui::{IconName, Ui};
 use rust_i18n::t;
+use std::ops::RangeInclusive;
 
 use crate::{
     application::{adaptive_processor_power_presets::BuiltInPreset, SettingsEditor},
@@ -473,8 +474,7 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     "processor_power.core_parking_min",
                     Some("adaptive_processor_power.core_parking_min_help"),
                     &mut base.core_parking_min,
-                    0,
-                    100,
+                    0..=100,
                 );
                 ui.separator();
                 percent(
@@ -482,8 +482,7 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     "adaptive_processor_power.restraint_core_parking_min",
                     None,
                     &mut restraint,
-                    0,
-                    100,
+                    0..=100,
                 );
                 ui.separator();
                 percent(
@@ -491,8 +490,7 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     "adaptive_processor_power.restraint_core_parking_min_class1",
                     None,
                     &mut class_1,
-                    0,
-                    100,
+                    0..=100,
                 );
             });
         },
@@ -509,8 +507,7 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     "processor_power.processor_min",
                     Some("adaptive_processor_power.processor_min_help"),
                     &mut base.performance_min,
-                    0,
-                    base.performance_max,
+                    0..=base.performance_max,
                 );
                 ui.separator();
                 percent(
@@ -518,8 +515,7 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     "processor_power.processor_max",
                     Some("adaptive_processor_power.processor_max_help"),
                     &mut base.performance_max,
-                    base.performance_min,
-                    100,
+                    base.performance_min..=100,
                 );
             });
         },
@@ -573,8 +569,7 @@ fn boost_card(
             "processor_power.boost_policy",
             Some(policy_help),
             policy,
-            0,
-            100,
+            0..=100,
         );
         ui.separator();
         let label = t!("processor_power.boost_mode");
@@ -589,7 +584,13 @@ fn boost_card(
     });
 }
 
-fn percent(ui: &mut Ui<'_>, key: &str, help: Option<&str>, value: &mut u32, min: u32, max: u32) {
+fn percent(
+    ui: &mut Ui<'_>,
+    key: &str,
+    help: Option<&str>,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+) {
     let label = format!("{} (%)", t!(key));
     let help = help.map(|key| t!(key));
     setting_row(ui, &label, help.as_deref(), |ui| {
@@ -599,8 +600,8 @@ fn percent(ui: &mut Ui<'_>, key: &str, help: Option<&str>, value: &mut u32, min:
             .gap(8)
             .items_center()
             .children(|ui| {
-                ui.slider(value, min..=max).aria_label(&label);
-                ui.number_input(value, min..=max)
+                ui.slider(value, range.clone()).aria_label(&label);
+                ui.number_input(value, range)
                     .steppers_around()
                     .w(112)
                     .aria_label(&label);
