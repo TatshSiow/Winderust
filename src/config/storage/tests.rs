@@ -601,11 +601,12 @@ fn invalid_by_time_clock_values_fail_load_and_import_without_rewriting() {
     fs::remove_file(path).unwrap();
 }
 
+use crate::config::settings::{AdvancedSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX};
 use crate::config::{
     AccentSettings, ActionLogMode, AdaptiveEngineExclusionRule, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,
     AdaptiveRestraintIoPriority, AdaptiveRestraintPriority, AdvancedPowerPlanTuningPreset,
-    AdvancedSettings, AppLanguage, AppSuspensionRule, AppSuspensionSettings, AppThemeMode,
+    AppLanguage, AppSuspensionRule, AppSuspensionSettings, AppThemeMode,
     BackgroundProcessorSelection, ByActivitySettings, ByCpuLoadRule, ByCpuLoadSettings,
     ByFocusRule, ByFocusSettings, ByRunningAppRule, ByRunningAppSettings, ByTimeRule,
     ByTimeSettings, CpuAllocationMethod, CpuAllocationPreset, CpuAllocationRule,
@@ -1735,7 +1736,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_custom_affinity: true,
             restore_child_affinity: true,
             restore_affinity_before_managed_restart: true,
-            processors_to_remove: crate::config::ADAPTIVE_AFFINITY_REMOVAL_MAX,
+            processors_to_remove: ADAPTIVE_AFFINITY_REMOVAL_MAX,
             background_processor_selection: BackgroundProcessorSelection::Custom,
             processor_limit_percent: 50,
             specific_processors: crate::cpu_topology::test_selection(0b101),
