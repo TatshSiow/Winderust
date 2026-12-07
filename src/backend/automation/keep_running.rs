@@ -272,23 +272,28 @@ impl<P: Platform> Default for Coordinator<P> {
 impl<P: Platform> Coordinator<P> {
     pub(super) fn sync_settings(&mut self, settings: &KeepRunningSettings, general_enabled: bool) {
         let enabled = general_enabled && settings.enabled;
-        if enabled
-            && self.owners.len() == settings.rules.len()
+        let flight_owner = self.flight.as_ref().map(|flight| &flight.owner);
+        if self.owners.len() == settings.rules.len()
             && self
                 .owners
                 .iter()
                 .zip(&settings.rules)
                 .all(|(owner, rule)| {
                     owner.active
-                        && rule.enabled
                         && owner.rule.as_ref() == rule
-                        && owner.policy.state() != KeepRunningState::Disabled
+                        && if enabled && rule.enabled {
+                            owner.policy.state() != KeepRunningState::Disabled
+                        } else {
+                            // Accepted launches can still publish a member after disable.
+                            owner.policy.state() == KeepRunningState::Disabled
+                                && owner.members.is_empty()
+                                && flight_owner.is_none_or(|id| !Arc::ptr_eq(id, &owner.id))
+                        }
                 })
         {
             return;
         }
 
-        let flight_owner = self.flight.as_ref().map(|flight| &flight.owner);
         for owner in &mut self.owners {
             owner.active = false;
         }

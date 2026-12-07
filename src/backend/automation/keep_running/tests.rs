@@ -637,6 +637,34 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
 }
 
 #[test]
+fn disabled_rule_sync_releases_a_late_accepted_member() {
+    let path = r"C:\Apps\app.exe";
+    let mut settings = KeepRunningSettings {
+        enabled: true,
+        rules: vec![KeepRunningRule::new(path.into())],
+    };
+    let mut coordinator = Coordinator::<Fake>::default();
+    coordinator.sync_settings(&settings, true);
+    let owner_id = Arc::clone(&coordinator.owners[0].id);
+
+    settings.rules[0].enabled = false;
+    coordinator.sync_settings(&settings, true);
+    let owner = &mut coordinator.owners[0];
+    assert_eq!(owner.policy.state(), KeepRunningState::Disabled);
+    // A native launch accepted before disable can deliver its member afterward.
+    let member = key(1, path);
+    owner.members.insert(member.clone(), member);
+
+    coordinator.sync_settings(&settings, true);
+    assert!(coordinator.owners[0].members.is_empty());
+    settings.rules[0].enabled = true;
+    coordinator.sync_settings(&settings, true);
+    let owner = &coordinator.owners[0];
+    assert!(Arc::ptr_eq(&owner_id, &owner.id));
+    assert_eq!(owner.policy.state(), KeepRunningState::WaitingForApp);
+}
+
+#[test]
 fn path_resets_preserve_the_other_rules_pending_retry() {
     let settings = KeepRunningSettings {
         enabled: true,
