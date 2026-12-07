@@ -22,17 +22,17 @@ use windows_sys::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 EnumThreadWindows, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-                GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW,
-                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HTMAXBUTTON, HTTOP, LWA_ALPHA,
-                SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, STYLESTRUCT, SWP_FRAMECHANGED,
+                GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
+                SendMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HTMAXBUTTON, HTTOP,
+                LWA_ALPHA, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, STYLESTRUCT, SWP_FRAMECHANGED,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-                SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_KEYUP, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-                WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-                WM_NCMOUSEMOVE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_XBUTTONUP, WS_CAPTION,
-                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
+                SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_KEYUP,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
+                WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+                WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
+                WM_WINDOWPOSCHANGING, WM_XBUTTONUP, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
             },
         },
     },
@@ -495,6 +495,18 @@ unsafe extern "system" fn window_proc(
     _data: usize,
 ) -> LRESULT {
     match message {
+        WM_WINDOWPOSCHANGING
+            if lparam != 0 && WINDOW_INPUT.with_borrow(|input| input.custom_title_bar) =>
+        {
+            // SAFETY: forward the live message so the native window can apply its constraints.
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            // SAFETY: this reads the live window's native size state.
+            if unsafe { IsZoomed(hwnd) } != 0 {
+                // SAFETY: this message allows changing the proposed WINDOWPOS before returning.
+                fit_maximized_frame(hwnd, unsafe { &mut *(lparam as *mut WINDOWPOS) });
+            }
+            return result;
+        }
         WM_NCCALCSIZE
             if lparam != 0 && WINDOW_INPUT.with_borrow(|input| input.custom_title_bar) =>
         {
@@ -519,17 +531,11 @@ unsafe extern "system" fn window_proc(
             }
             WINDOW_INPUT.with_borrow_mut(|input| input.top_resize_height = 0);
             if maximized {
-                // SAFETY: WM_NCCALCSIZE begins with the proposed screen rectangle, so this
-                // selects the destination monitor even when the window is still moving to it.
-                let monitor = unsafe { MonitorFromRect(client, MONITOR_DEFAULTTONULL) };
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                // SAFETY: the monitor handle came from Windows and info is sized and writable.
-                if !monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+                // SAFETY: the message starts with the proposed window rectangle.
+                let proposed = unsafe { client.read() };
+                if let Some(work_area) = monitor_work_area(&proposed) {
                     // SAFETY: the first RECT is writable for the duration of WM_NCCALCSIZE.
-                    unsafe { client.write(info.rcWork) };
+                    unsafe { client.write(work_area) };
                     return 0;
                 }
             }
@@ -603,6 +609,62 @@ unsafe extern "system" fn window_proc(
     }
     // SAFETY: preserve native key handling and mouse capture by forwarding original arguments.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+fn fit_maximized_frame(hwnd: HWND, position: &mut WINDOWPOS) {
+    let geometry_flags = position.flags & (SWP_NOMOVE | SWP_NOSIZE);
+    if geometry_flags == (SWP_NOMOVE | SWP_NOSIZE) && position.flags & SWP_FRAMECHANGED == 0 {
+        return;
+    }
+
+    let mut current = RECT::default();
+    // SAFETY: hwnd belongs to the subclass and current is writable during the query.
+    if geometry_flags != 0 && unsafe { GetWindowRect(hwnd, &mut current) } == 0 {
+        return;
+    }
+    let (left, top) = if position.flags & SWP_NOMOVE == 0 {
+        (position.x, position.y)
+    } else {
+        (current.left, current.top)
+    };
+    let (width, height) = if position.flags & SWP_NOSIZE == 0 {
+        (position.cx, position.cy)
+    } else {
+        (current.right - current.left, current.bottom - current.top)
+    };
+    let proposed = RECT {
+        left,
+        top,
+        right: left.saturating_add(width),
+        bottom: top.saturating_add(height),
+    };
+    let Some(work_area) = monitor_work_area(&proposed) else {
+        return;
+    };
+    if (left, top) != (work_area.left, work_area.top) {
+        position.x = work_area.left;
+        position.y = work_area.top;
+        position.flags &= !SWP_NOMOVE;
+    }
+    let work_width = work_area.right - work_area.left;
+    let work_height = work_area.bottom - work_area.top;
+    if (width, height) != (work_width, work_height) {
+        position.cx = work_width;
+        position.cy = work_height;
+        position.flags &= !SWP_NOSIZE;
+    }
+}
+
+fn monitor_work_area(proposed: &RECT) -> Option<RECT> {
+    // SAFETY: a proposed screen rectangle selects the destination monitor during a move.
+    let monitor = unsafe { MonitorFromRect(proposed, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the monitor handle came from Windows and info is sized and writable.
+    (!monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0)
+        .then_some(info.rcWork)
 }
 
 fn caption_hit_test(hwnd: HWND, native: LRESULT, lparam: LPARAM) -> LRESULT {
@@ -823,9 +885,9 @@ mod tests {
             Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW,
-                NCCALCSIZE_PARAMS, WINDOWPOS, WNDCLASSW, WS_MAXIMIZE, WS_MAXIMIZEBOX,
-                WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_THICKFRAME,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW,
+                WNDCLASSW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
+                WS_THICKFRAME,
             },
         };
 
@@ -859,12 +921,12 @@ mod tests {
         // SAFETY: the class belongs to the current process and the fixture owns its hidden window.
         let hwnd = unsafe {
             CreateWindowExW(
-                0,
+                WS_EX_NOACTIVATE,
                 name.as_ptr(),
                 std::ptr::null(),
                 WS_OVERLAPPEDWINDOW,
-                -320,
-                -240,
+                80,
+                80,
                 320,
                 240,
                 std::ptr::null_mut(),
@@ -924,11 +986,6 @@ mod tests {
         unsafe { SendMessageW(hwnd, WM_SIZE, 0, 0) };
         assert_eq!(hit_test(175, resize_height), HTCLIENT as LRESULT);
 
-        set_window_style(hwnd, GWL_STYLE, (native_style | WS_MAXIMIZE) as isize)
-            .expect("simulate maximized style");
-        refresh_window_frame(hwnd).expect("recalculate maximized frame");
-        assert_eq!(WINDOW_INPUT.with_borrow(|input| input.top_resize_height), 0);
-
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -938,30 +995,50 @@ mod tests {
             let display = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
             assert_ne!(GetMonitorInfoW(display, &mut monitor), 0);
         }
-        let mut position = WINDOWPOS {
-            hwnd,
-            ..Default::default()
-        };
-        let mut sizing = NCCALCSIZE_PARAMS {
-            rgrc: [monitor.rcMonitor; 3],
-            lppos: &mut position,
-        };
-        // SAFETY: the message borrows both structures synchronously on the fixture's thread.
-        unsafe { SendMessageW(hwnd, WM_NCCALCSIZE, 1, &mut sizing as *mut _ as LPARAM) };
-        let edges = |RECT {
-                         left,
-                         top,
-                         right,
-                         bottom,
-                     }| [left, top, right, bottom];
+        let mut frame = RECT::default();
+        let mut resized_frame = RECT::default();
+        let mut client = RECT::default();
+        let mut client_origin = POINT::default();
+        // SAFETY: the test owns this non-activating window and the output buffers.
+        unsafe {
+            SendMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as WPARAM, 0);
+            assert_ne!(IsZoomed(hwnd), 0);
+            assert_ne!(GetWindowRect(hwnd, &mut frame), 0);
+            assert_ne!(GetClientRect(hwnd, &mut client), 0);
+            assert_ne!(ClientToScreen(hwnd, &mut client_origin), 0);
+            assert_ne!(
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    frame.right - frame.left,
+                    frame.bottom - frame.top + 48,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ),
+                0
+            );
+            assert_ne!(GetWindowRect(hwnd, &mut resized_frame), 0);
+            SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE as WPARAM, 0);
+            assert_eq!(IsZoomed(hwnd), 0);
+        }
+        let edges = |rect: RECT| [rect.left, rect.top, rect.right, rect.bottom];
+        assert_eq!(edges(frame), edges(monitor.rcWork), "maximized outer frame");
+        assert_eq!(edges(resized_frame), edges(frame), "maximized resize");
         assert_eq!(
-            edges(sizing.rgrc[0]),
+            [
+                client_origin.x,
+                client_origin.y,
+                client_origin.x + client.right,
+                client_origin.y + client.bottom,
+            ],
             edges(monitor.rcWork),
             "maximized content fills only the monitor work area"
         );
 
-        set_window_style(hwnd, GWL_STYLE, native_style as isize).expect("simulate restored style");
-        refresh_window_frame(hwnd).expect("recalculate restored frame");
+        // SAFETY: the test owns hwnd and frame is writable.
+        assert_ne!(unsafe { GetWindowRect(hwnd, &mut frame) }, 0);
+        assert_eq!(edges(frame), edges(outer), "restored outer frame");
         assert_eq!(hit_test(175, 0), HTTOP as LRESULT);
     }
 
