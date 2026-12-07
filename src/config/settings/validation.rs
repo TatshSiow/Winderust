@@ -22,6 +22,9 @@ impl Settings {
         self.memory_trim.validate()?;
         self.sleep_prevention.validate()?;
         for profile in self.profiles() {
+            if profile.by_activity.idle_timeout_seconds == 0 {
+                return Err(rust_i18n::t!("by_activity.zero_idle_timeout").into_owned());
+            }
             profile.timer_resolution.validate()?;
             let processor_power = &profile.adaptive_engine;
             if processor_power.restraint_core_parking_min > 100

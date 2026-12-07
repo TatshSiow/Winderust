@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn by_activity_requires_a_positive_saved_idle_timeout_in_both_profiles() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-by-activity-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.by_activity.idle_timeout_seconds = 1;
+    settings
+        .battery_profile_mut()
+        .by_activity
+        .idle_timeout_seconds = 3_601;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    let mut invalid = settings.clone();
+    invalid.by_activity.idle_timeout_seconds = 0;
+    assert_rejected_without_rewriting_settings(&path, &invalid);
+    settings
+        .battery_profile_mut()
+        .by_activity
+        .idle_timeout_seconds = 0;
+    assert_rejected_without_rewriting_settings(&path, &settings);
+
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn memory_trim_zero_thresholds_fail_persistence_preflight() {
     let path = std::env::temp_dir().join(format!(
         "winderust-settings-memory-trim-{}.toml",

@@ -569,6 +569,7 @@ by_activity:
   input_detection: "輸入偵測"
   input_detection_help: "至少保留一種輸入來源，讓 Winderust 能偵測操作活動。"
   invalid_idle_timeout: "請輸入 1 至 3600 秒的閒置逾時。"
+  zero_idle_timeout: "操作狀態排程的閒置逾時必須大於零。"
   enable: "啟用操作狀態排程"
   enable_help: "依輸入活動與閒置時間，在活動電源計畫與閒置電源計畫之間切換。"
   idle_plan: "閒置電源計畫"
