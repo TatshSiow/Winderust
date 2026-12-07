@@ -305,6 +305,65 @@ fn exit_retirement_preserves_live_suppression_and_unknown_or_replacement_guards(
 }
 
 #[test]
+fn lower_precedence_claims_keep_the_active_cpu_allocation() {
+    let hard = |owner, mask| {
+        claim(
+            owner,
+            CpuAllocationRequest::HardAffinity {
+                selection: test_selection(mask),
+            },
+            7,
+        )
+    };
+    let limiter = claim(
+        ControlOwner::CpuLimiter,
+        CpuAllocationRequest::AffinityLimit {
+            selection: test_selection(0b0001),
+        },
+        7,
+    );
+    let cases = [
+        (
+            hard(ControlOwner::ProcessorAffinityHard, 0b1010),
+            balancing(0b1100, 1, 7),
+            0b1010,
+            &[][..],
+        ),
+        (
+            balancing(0b1100, 1, 7),
+            limiter.clone(),
+            0b1111,
+            &[102, 103],
+        ),
+        (
+            limiter,
+            hard(ControlOwner::AdaptiveEngine, 0b1100),
+            0b0001,
+            &[],
+        ),
+    ];
+
+    for (winner, challenger, affinity, cpu_sets) in cases {
+        let mut coordinator = coordinator();
+        let owner = winner.owner;
+        let challenger_owner = challenger.owner;
+        assert_eq!(
+            apply(&mut coordinator, winner),
+            Ok(CpuAllocationApplyOutcome::Applied),
+            "{owner:?} should set the allocation"
+        );
+        assert_eq!(
+            apply(&mut coordinator, challenger),
+            Ok(CpuAllocationApplyOutcome::Shadowed),
+            "{challenger_owner:?} should yield to {owner:?}"
+        );
+        let process = process_state(&coordinator);
+        assert_eq!(process.affinity, affinity);
+        assert_eq!(process.cpu_sets.as_slice(), cpu_sets);
+    }
+}
+
+#[test]
 fn verified_originals_allow_balancing_beyond_a_prior_adaptive_share() {
     for hard in [false, true] {
         let mut coordinator = coordinator();

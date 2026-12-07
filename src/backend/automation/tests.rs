@@ -2941,7 +2941,7 @@ fn cpu_allocation_handoffs_bypass_release_retry_deadlines() {
 }
 
 #[test]
-fn shared_property_precedence_inputs_are_characterized() {
+fn shared_control_inputs_are_characterized() {
     let source = include_str!("runner.rs");
     let workload = source_scope(
         source,
@@ -2969,20 +2969,6 @@ fn shared_property_precedence_inputs_are_characterized() {
     assert!(cpu_limiter.contains("affinity_limiter.update"));
     assert!(cpu_limiter.contains("cpu_limiter_controller"));
     assert!(cpu_limiter.contains("app_suspension_controller"));
-
-    let cpu_allocation = include_str!("../../control/cpu_allocation.rs");
-    assert_source_call_order(
-        cpu_allocation,
-        "fn cpu_allocation_owner_precedence()",
-        "fn validate_owner(",
-        &[
-            "ControlOwner::CpuSetsSoft",
-            "ControlOwner::ProcessorAffinityHard",
-            "ControlOwner::InstanceBalancing",
-            "ControlOwner::CpuLimiter",
-            "ControlOwner::AdaptiveEngine",
-        ],
-    );
 }
 
 #[test]
