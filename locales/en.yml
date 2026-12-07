@@ -27,6 +27,7 @@ cpui_preview:
   label: "Read-only preview"
   settings_unavailable: "Portable settings could not be read. The preview is using defaults."
   readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."
+  diagnostic_log_unavailable: "Winderust couldn't write its diagnostic log."
 
 tray:
   notification_icon_unavailable: "Windows notification tray icon is unavailable."

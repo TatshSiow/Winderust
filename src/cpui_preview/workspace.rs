@@ -503,6 +503,9 @@ impl Workspace {
         if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
             return;
         }
+        if crate::backend::diagnostics::take_write_warning() {
+            self.add_warning(t!("cpui_preview.diagnostic_log_unavailable").into_owned());
+        }
         if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
             self.record_runtime_status(snapshot);
         }

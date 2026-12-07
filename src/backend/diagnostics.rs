@@ -5,6 +5,7 @@ use std::{
     io::{self, Write},
     path::Path,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
         OnceLock,
     },
@@ -20,6 +21,7 @@ const MAX_RECORD_BYTES: usize = 64 * 1024;
 const QUEUE_CAPACITY: usize = 32;
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
 static LOG: OnceLock<SyncSender<Command>> = OnceLock::new();
+static WRITE_WARNING: AtomicBool = AtomicBool::new(false);
 
 enum Command {
     Record(Record),
@@ -65,19 +67,17 @@ impl fmt::Write for BoundedMessage {
 }
 
 pub(crate) fn initialize(name: &str) {
-    let path = match std::env::current_exe() {
-        Ok(path) => path.with_file_name(format!("{name}.log")),
-        Err(error) => {
-            eprintln!("Cannot locate diagnostic log: {error}");
-            return;
-        }
+    let Ok(executable) = std::env::current_exe() else {
+        flag_write_failure();
+        return;
     };
-    let writer = match start_writer(move |record| append_record(&path, record)) {
-        Ok(writer) => writer,
-        Err(error) => {
-            eprintln!("Cannot start diagnostic writer: {error}");
-            return;
-        }
+    let path = executable.with_file_name(format!("{name}.log"));
+    let Ok(writer) = start_writer(
+        move |record| append_record(&path, record),
+        flag_write_failure,
+    ) else {
+        flag_write_failure();
+        return;
     };
     if LOG.set(writer).is_err() {
         return;
@@ -107,19 +107,31 @@ pub(crate) fn initialize(name: &str) {
     );
 }
 
+fn flag_write_failure() {
+    WRITE_WARNING.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn take_write_warning() -> bool {
+    WRITE_WARNING.load(Ordering::Relaxed) && WRITE_WARNING.swap(false, Ordering::Relaxed)
+}
+
 fn start_writer(
     mut write: impl FnMut(&Record) -> io::Result<()> + Send + 'static,
+    mut report_failure: impl FnMut() + Send + 'static,
 ) -> io::Result<SyncSender<Command>> {
     let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
     std::thread::Builder::new()
         .name("winderust-diagnostics".into())
         .spawn(move || {
+            let mut failed = false;
             while let Ok(command) = receiver.recv() {
                 match command {
                     Command::Record(record) => {
-                        if let Err(error) = write(&record) {
-                            eprintln!("Cannot write diagnostic log: {error}");
+                        let write_failed = write(&record).is_err();
+                        if write_failed && !failed {
+                            report_failure();
                         }
+                        failed = write_failed;
                     }
                     Command::Flush(done) => {
                         let _ = done.try_send(());
@@ -213,11 +225,14 @@ mod tests {
     fn stalled_writer_keeps_submission_bounded_and_flush_has_a_deadline() {
         let (started, observed) = mpsc::sync_channel(1);
         let (release, blocked) = mpsc::sync_channel(1);
-        let writer = start_writer(move |_| {
-            let _ = started.try_send(());
-            let _ = blocked.recv_timeout(Duration::from_secs(5));
-            Ok(())
-        })
+        let writer = start_writer(
+            move |_| {
+                let _ = started.try_send(());
+                let _ = blocked.recv_timeout(Duration::from_secs(5));
+                Ok(())
+            },
+            || {},
+        )
         .unwrap();
         writer
             .try_send(Command::Record(Record::new("INFO", "test.queued", "first")))
@@ -251,27 +266,32 @@ mod tests {
     }
 
     #[test]
-    fn write_failures_do_not_prevent_later_records_or_flush() {
+    fn write_failure_episodes_report_once_and_allow_recovery() {
         let (seen, records) = mpsc::channel();
-        let writer = start_writer(move |record| {
-            seen.send(record.message.clone()).unwrap();
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture"))
-        })
+        let (reported, warnings) = mpsc::channel();
+        let writer = start_writer(
+            move |record| {
+                seen.send(record.message.clone()).unwrap();
+                if record.message == "recovered" {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }
+            },
+            move || reported.send(()).unwrap(),
+        )
         .unwrap();
-        for message in ["first", "second"] {
+        let messages = ["first", "second", "recovered", "third", "fourth"];
+        for message in messages {
             writer
                 .try_send(Command::Record(Record::new("INFO", "test.write", message)))
                 .unwrap();
         }
-        flush(&writer);
-        assert_eq!(
-            records.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "first"
-        );
-        assert_eq!(
-            records.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "second"
-        );
+        let (done, flushed) = mpsc::sync_channel(1);
+        writer.send(Command::Flush(done)).unwrap();
+        flushed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(records.try_iter().collect::<Vec<_>>(), messages);
+        assert_eq!(warnings.try_iter().count(), 2);
     }
 
     #[test]

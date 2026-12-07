@@ -27,6 +27,7 @@ cpui_preview:
   label: "唯讀預覽"
   settings_unavailable: "無法讀取可攜式設定。預覽目前使用預設值。"
   readings_unavailable: "無法取得 Windows 監測資料。請重新啟動 Winderust 再試一次。"
+  diagnostic_log_unavailable: "Winderust 無法寫入診斷記錄。"
 
 tray:
   notification_icon_unavailable: "無法使用 Windows 通知區域圖示。"
