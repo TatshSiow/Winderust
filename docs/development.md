@@ -29,6 +29,18 @@ graphify update .
 When reviewing or committing an existing index, also run
 `git diff --cached --check`.
 
+Run Miri on pure Rust checks when changing unsafe-adjacent data handling or
+runtime scheduling. Install Miri on a separate nightly toolchain and keep the
+native Windows suite on stable.
+
+```powershell
+rustup toolchain install nightly --component miri --component rust-src
+cargo +nightly miri test --locked --bin winderust -- runtime::scheduler::tests config::rule_time::tests
+```
+
+Select the tests that exercise the changed logic. Use the native Windows
+fixtures for Win32 calls.
+
 Keep large unit-test modules in adjacent `<module>/tests.rs` files so production
 ownership and failure paths remain easy to read. Preserve module names when
 moving tests. Settings load, import, Save, and export share `Settings::validate`;
