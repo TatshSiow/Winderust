@@ -141,6 +141,8 @@ pub(crate) struct CycleObservations {
     processes: Observation<Arc<[ProcessInfo]>>,
     // Remember the first metadata attempt per PID until the full catalog is filled.
     partial_process_metadata: Option<BTreeSet<u32>>,
+    // Keep scoped path results separate from the metadata-only catalog until full enrichment.
+    sparse_process_paths: BTreeMap<usize, ProcessInfo>,
     process_paths_enriched: bool,
     foreground_ancestry: Observation<Arc<[ProcessInfo]>>,
     adaptive_workload: Option<AdaptiveWorkload>,
@@ -184,6 +186,7 @@ impl CycleObservations {
             sources,
             processes: Observation::NotRequested,
             partial_process_metadata: Some(BTreeSet::new()),
+            sparse_process_paths: BTreeMap::new(),
             process_paths_enriched: false,
             foreground_ancestry: Observation::NotRequested,
             adaptive_workload: None,
@@ -355,14 +358,18 @@ impl CycleObservations {
         let observed = self.partial_process_metadata.take();
         let read_paths = with_paths && !self.process_paths_enriched;
         if observed.is_some() || read_paths {
-            for process in Arc::make_mut(processes) {
+            for (index, process) in Arc::make_mut(processes).iter_mut().enumerate() {
                 if observed
                     .as_ref()
                     .is_some_and(|rows| !rows.contains(&process.id))
                 {
                     (self.sources.process_metadata)(process, read_paths);
                 } else if read_paths {
-                    enrich_observed_path(process, self.sources.enrich_process_path);
+                    if let Some(cached) = self.sparse_process_paths.remove(&index) {
+                        *process = cached;
+                    } else {
+                        enrich_observed_path(process, self.sources.enrich_process_path);
+                    }
                 }
             }
         }
@@ -383,27 +390,35 @@ impl CycleObservations {
             return Ok(Cow::Borrowed(processes));
         }
 
-        let mut candidates: Vec<_> = if let Some(observed) = &mut self.partial_process_metadata {
+        let mut candidate_with_path = |index, process: &ProcessInfo| {
+            self.sparse_process_paths
+                .entry(index)
+                .or_insert_with(|| {
+                    let mut candidate = process.clone();
+                    enrich_observed_path(&mut candidate, self.sources.enrich_process_path);
+                    candidate
+                })
+                .clone()
+        };
+        let candidates = if let Some(observed) = &mut self.partial_process_metadata {
             let mut candidates = Vec::new();
-            for process in Arc::make_mut(processes) {
+            for (index, process) in Arc::make_mut(processes).iter_mut().enumerate() {
                 if is_candidate(process) {
                     if observed.insert(process.id) {
                         (self.sources.process_metadata)(process, false);
                     }
-                    candidates.push(process.clone());
+                    candidates.push(candidate_with_path(index, process));
                 }
             }
             candidates
         } else {
             processes
                 .iter()
-                .filter(|process| is_candidate(process))
-                .cloned()
+                .enumerate()
+                .filter(|(_, process)| is_candidate(process))
+                .map(|(index, process)| candidate_with_path(index, process))
                 .collect()
         };
-        for candidate in &mut candidates {
-            enrich_observed_path(candidate, self.sources.enrich_process_path);
-        }
         Ok(Cow::Owned(candidates))
     }
 
@@ -1190,10 +1205,10 @@ mod tests {
         PROCESS_CALLS.store(0, Ordering::Relaxed);
         METADATA_CALLS.store(0, Ordering::Relaxed);
         PATH_ONLY_CALLS.store(0, Ordering::Relaxed);
-        let mut observations = CycleObservations::with_sources(ObservationSources {
+        let sources = ObservationSources {
             process_entries: || {
                 let row = processes()?.remove(0);
-                Ok((1..=3)
+                Ok((1..=4)
                     .map(|id| ProcessInfo {
                         id,
                         creation_time: None,
@@ -1213,29 +1228,37 @@ mod tests {
             enrich_process_path: |process| {
                 PATH_ONLY_CALLS.fetch_add(1, Ordering::Relaxed);
                 assert_ne!(process.id, 3);
-                process.creation_time = Some(u64::from(process.id));
-                process.image_path = Some(PathBuf::from(r"C:\Apps\test.exe"));
+                if process.id != 4 {
+                    process.creation_time = Some(u64::from(process.id));
+                    process.image_path = Some(PathBuf::from(r"C:\Apps\test.exe"));
+                }
             },
             ..ObservationSources::default()
-        });
+        };
 
+        let mut observations = CycleObservations::with_sources(sources);
         for _ in 0..2 {
             let selected = observations
-                .processes_for_path_matching(|process| process.id <= 2)
+                .processes_for_path_matching(|process| process.id != 3)
                 .unwrap();
-            assert_eq!(selected.len(), 2);
+            assert_eq!(selected.len(), 3);
             assert_eq!(selected[0].creation_time, Some(1));
             assert!(selected[0].image_path.is_some());
             assert!(selected[1].creation_time.is_none());
             assert!(selected[1].image_path.is_none());
-            assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 2);
+            assert_eq!(selected[2].creation_time, Some(4));
+            assert!(selected[2].image_path.is_none());
+            assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 3);
+            assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 3);
         }
 
         let full = observations.processes_with_paths().unwrap();
+        assert!(full[0].image_path.is_some());
         assert_eq!(full[2].creation_time, Some(3));
         assert!(full[2].image_path.is_some());
         assert!(full[1].creation_time.is_none());
         assert!(full[1].image_path.is_none());
+        assert!(full[3].image_path.is_none());
         assert!(Arc::ptr_eq(
             &full,
             &observations.foreground_process_ancestry(1).unwrap()
@@ -1245,9 +1268,20 @@ mod tests {
             &full,
             &observations.processes_with_paths().unwrap()
         ));
-        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 3);
-        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 6);
+        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 4);
+        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 3);
         assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 1);
+
+        let mut next = CycleObservations::with_sources(sources);
+        assert_eq!(
+            next.processes_for_path_matching(|process| process.id != 3)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 7);
+        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 6);
+        assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1302,6 +1336,7 @@ mod tests {
         assert_eq!((selected.len(), selected[0].id), (1, 102));
         assert_eq!(selected[0].creation_time, Some(2));
         assert!(selected[0].image_path.is_none());
+        assert!(Arc::ptr_eq(&before, &observations.processes().unwrap()));
         let after = observations.processes_with_paths().unwrap();
         let reused = observations
             .processes_for_path_matching(|_| panic!("full enrichment already available"))
