@@ -9,7 +9,9 @@ use windows_sys::{
     core::BOOL,
     Win32::{
         Foundation::{GetLastError, SetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::ScreenToClient,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromRect, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONULL,
+        },
         System::{SystemServices::MK_LBUTTON, Threading::GetCurrentThreadId},
         UI::{
             Controls::WM_MOUSELEAVE,
@@ -496,9 +498,11 @@ unsafe extern "system" fn window_proc(
         WM_NCCALCSIZE
             if lparam != 0 && WINDOW_INPUT.with_borrow(|input| input.custom_title_bar) =>
         {
+            let client = lparam as *mut RECT;
+            // SAFETY: this reads the live window's native size state.
+            let maximized = unsafe { IsZoomed(hwnd) } != 0;
             // SAFETY: these checks read the live window's native size state.
-            if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
-                let client = lparam as *mut RECT;
+            if !maximized && unsafe { IsIconic(hwnd) } == 0 {
                 // SAFETY: WM_NCCALCSIZE provides a writable RECT or NCCALCSIZE_PARAMS,
                 // which starts with the proposed window RECT.
                 let top = unsafe { (*client).top };
@@ -514,6 +518,21 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             WINDOW_INPUT.with_borrow_mut(|input| input.top_resize_height = 0);
+            if maximized {
+                // SAFETY: WM_NCCALCSIZE begins with the proposed screen rectangle, so this
+                // selects the destination monitor even when the window is still moving to it.
+                let monitor = unsafe { MonitorFromRect(client, MONITOR_DEFAULTTONULL) };
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: the monitor handle came from Windows and info is sized and writable.
+                if !monitor.is_null() && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+                    // SAFETY: the first RECT is writable for the duration of WM_NCCALCSIZE.
+                    unsafe { client.write(info.rcWork) };
+                    return 0;
+                }
+            }
         }
         WM_NCHITTEST => {
             // SAFETY: preserve the original hit test for borders and other non-client areas.
@@ -801,12 +820,12 @@ mod tests {
     #[test]
     fn native_frame_retains_resize_borders_and_maps_maximize_hit_testing() {
         use windows_sys::Win32::{
-            Graphics::Gdi::ClientToScreen,
+            Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW,
-                WNDCLASSW, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
-                WS_SYSMENU, WS_THICKFRAME,
+                NCCALCSIZE_PARAMS, WINDOWPOS, WNDCLASSW, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+                WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_THICKFRAME,
             },
         };
 
@@ -909,6 +928,38 @@ mod tests {
             .expect("simulate maximized style");
         refresh_window_frame(hwnd).expect("recalculate maximized frame");
         assert_eq!(WINDOW_INPUT.with_borrow(|input| input.top_resize_height), 0);
+
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: these synchronous calls query the primary monitor into sized, writable storage.
+        unsafe {
+            let display = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            assert_ne!(GetMonitorInfoW(display, &mut monitor), 0);
+        }
+        let mut position = WINDOWPOS {
+            hwnd,
+            ..Default::default()
+        };
+        let mut sizing = NCCALCSIZE_PARAMS {
+            rgrc: [monitor.rcMonitor; 3],
+            lppos: &mut position,
+        };
+        // SAFETY: the message borrows both structures synchronously on the fixture's thread.
+        unsafe { SendMessageW(hwnd, WM_NCCALCSIZE, 1, &mut sizing as *mut _ as LPARAM) };
+        let edges = |RECT {
+                         left,
+                         top,
+                         right,
+                         bottom,
+                     }| [left, top, right, bottom];
+        assert_eq!(
+            edges(sizing.rgrc[0]),
+            edges(monitor.rcWork),
+            "maximized content fills only the monitor work area"
+        );
+
         set_window_style(hwnd, GWL_STYLE, native_style as isize).expect("simulate restored style");
         refresh_window_frame(hwnd).expect("recalculate restored frame");
         assert_eq!(hit_test(175, 0), HTTOP as LRESULT);

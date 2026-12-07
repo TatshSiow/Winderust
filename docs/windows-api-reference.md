@@ -1516,7 +1516,14 @@ style bits. For restored windows,
 extends the client area to the top edge after Windows calculates the other
 insets. The subclass records the original top inset in physical pixels and
 returns `HTTOP` there when Windows would report `HTCLIENT`. Native side and
-corner resize targets and maximized work-area sizing take precedence.
+corner resize targets take precedence. When maximized, the same message sets the
+client rectangle to the destination monitor's work area. It selects the monitor
+from the proposed window rectangle with
+[MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect)
+and reads `rcWork` through
+[GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
+This follows [Winit 0.30.13's undecorated window handling](https://github.com/rust-windowing/winit/blob/v0.30.13/src/platform_impl/windows/event_loop.rs#L1162-L1178)
+and leaves Windows to calculate the frame if the monitor lookup fails.
 The existing subclass handles
 [WM_STYLECHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-stylechanging)
 because Winit 0.30.13 rebuilds regular style bits. It removes `WS_CAPTION` from the
