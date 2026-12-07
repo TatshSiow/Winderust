@@ -9,10 +9,7 @@ use std::{
     time::Instant,
 };
 #[cfg(test)]
-use windows_sys::Win32::{
-    Security::{GetTokenInformation, TokenUser, TOKEN_USER},
-    System::Threading::GetCurrentProcessId,
-};
+use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
 
 use crate::{
     cpu::ProcessCpuSample,
@@ -349,8 +346,7 @@ fn capture_process_action_target_inner(
     allow_cross_session: bool,
     enforce_acquisition_safety: bool,
 ) -> Result<ProcessActionTarget, ProcessActionTargetError> {
-    // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-    let current_process_id = unsafe { GetCurrentProcessId() };
+    let current_process_id = std::process::id();
     if process_id == 0 || process_id == current_process_id {
         return Err(ProcessActionTargetError::ProtectedProcess);
     }
@@ -1887,8 +1883,7 @@ mod tests {
 
     #[test]
     fn process_snapshot_captures_the_current_process_creation_time() {
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let process_id = unsafe { GetCurrentProcessId() };
+        let process_id = std::process::id();
         let processes = list_processes_with(|_, _, _| {}).expect("process snapshot is available");
         let current = processes
             .iter()
@@ -2047,8 +2042,7 @@ mod tests {
             ensure_process_action_target_access(&target, ProcessActionAccess::SafetyOnly).is_err()
         );
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let target = ProcessActionTarget {
             id: current_process_id,
             name: "editor.exe".to_owned(),

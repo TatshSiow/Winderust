@@ -6,8 +6,8 @@ use windows_sys::Win32::{
         ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::Threading::{
-        GetCurrentProcessId, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
-        WaitForSingleObject, PROCESS_CREATE_PROCESS, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_CREATE_PROCESS, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
         PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     },
@@ -91,11 +91,6 @@ pub(crate) fn image_path_from_handle(process: HANDLE) -> Result<OsString, Proces
         extended.resize(next_capacity, 0);
         buffer = &mut extended;
     }
-}
-
-pub(crate) fn current_process_id() -> u32 {
-    // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-    unsafe { GetCurrentProcessId() }
 }
 
 pub(crate) fn exit_confirmed(process: &WinHandle) -> Result<bool, ProcessOperationError> {

@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{ProcessThreadPrioritySetting, ThreadPrioritySettings},
@@ -88,8 +86,7 @@ impl ThreadPriorityManager {
             return self.paused_snapshot(controller, action_log, "foreground app is unknown", None);
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let current_session_id = if allow_cross_session_process_control {
             None
         } else {

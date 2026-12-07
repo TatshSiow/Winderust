@@ -361,12 +361,9 @@ pub(crate) fn open_process_for_restart(
         ProcessAccess::Restart,
         ProcessActionAccess::Terminate,
     )?;
-    let current_session =
-        process_session_id(windows_process::current_process_id()).ok_or_else(|| {
-            ProcessControlError::Unavailable(
-                "Winderust's Windows session is unavailable.".to_owned(),
-            )
-        })?;
+    let current_session = process_session_id(std::process::id()).ok_or_else(|| {
+        ProcessControlError::Unavailable("Winderust's Windows session is unavailable.".to_owned())
+    })?;
     if identity.session_id != Some(current_session)
         || crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false)
     {
@@ -395,7 +392,7 @@ fn open_process_with_access(
     desired_access: ProcessAccess,
     action_access: ProcessActionAccess,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    let current_process_id = windows_process::current_process_id();
+    let current_process_id = std::process::id();
     if target.id == 0
         || target.id == current_process_id
         || crate::backend::is_helper_process(target.id)

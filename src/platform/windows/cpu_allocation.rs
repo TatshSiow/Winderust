@@ -297,7 +297,7 @@ mod tests {
         use super::super::process::{self, ProcessAccess};
         use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 
-        let process = process::open(process::current_process_id(), ProcessAccess::SetInformation)
+        let process = process::open(std::process::id(), ProcessAccess::SetInformation)
             .expect("current process should open for an invalid-argument probe");
         assert!(matches!(
             set_affinity(&process, 0),

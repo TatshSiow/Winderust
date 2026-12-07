@@ -26,7 +26,6 @@ use crate::{
         },
         process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
     },
-    platform::windows::process::current_process_id,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
@@ -119,7 +118,7 @@ impl CpuLimiterManager {
             Default::default()
         };
 
-        let current_process_id = current_process_id();
+        let current_process_id = std::process::id();
         let current_session_id = if allow_cross_session_process_control {
             None
         } else {

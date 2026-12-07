@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{ProcessGuardSettings, ProcessPrioritySettings},
@@ -97,8 +95,7 @@ impl ProcessPriorityManager {
             return self.pause_for_unknown_focus(controller, action_log);
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,

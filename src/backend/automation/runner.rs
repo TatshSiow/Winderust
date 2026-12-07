@@ -24,7 +24,6 @@ use crate::{
         DutyLimiterCycle,
     },
     foreground::{list_process_ids, process_count_label, process_session_id, ProcessInfo},
-    platform::windows::process::current_process_id,
     rules::decision_engine::{matching_by_focus_rules, ordinary_power_plan_stop},
 };
 use std::{
@@ -3027,7 +3026,7 @@ impl RuntimeCore {
 }
 
 fn adaptive_power_launch_eligible(process: &ProcessInfo, creation: u64) -> bool {
-    let self_id = current_process_id();
+    let self_id = std::process::id();
     let Some(session) = process_session_id(self_id) else {
         return false;
     };

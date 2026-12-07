@@ -1055,7 +1055,7 @@ Winderust keeps App Suspension opt-in and limited to explicitly selected apps be
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GetCurrentProcessId` | Gets Winderust's own process ID so Winderust never suspends itself. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid |
+| `std::process::id` | Gets Winderust's own process ID so Winderust never suspends itself. | https://doc.rust-lang.org/std/process/fn.id.html |
 | `ProcessIdToSessionId` | Captures the session suffix/fallback shown in the Process List User column, enforces same-session targeting when Allow cross-session process control is disabled, and keeps Session 0 outside App Suspension. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-processidtosessionid |
 | `WaitForSingleObject` | `src/platform/windows/process.rs` polls the verified process handle with `PROCESS_SYNCHRONIZE` and a zero timeout before Process List Resume accepts an already-unmanaged target. A signaled handle establishes exit even when the process returns `STILL_ACTIVE` as its exit code. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject |
 | `IsProcessCritical` | Marks Windows-critical processes as `Protected system process`, excludes them from rule candidates and automation targets, and makes unverifiable targets fail closed. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocesscritical |

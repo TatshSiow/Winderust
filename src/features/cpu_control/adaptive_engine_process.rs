@@ -7,8 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     audio_activity::active_audio_process_ids,
@@ -478,8 +476,7 @@ impl AdaptiveEngineProcessManager {
             );
         };
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             let failed = self.clear_all(
                 cpu_allocation_coordinator,

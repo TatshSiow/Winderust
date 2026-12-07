@@ -250,15 +250,10 @@ mod tests {
 
     #[test]
     fn inventory_contains_the_calling_thread_under_its_process() {
-        // SAFETY: These calls only read the current process and thread identifiers.
-        let (process_id, thread_id) = unsafe {
-            (
-                windows_sys::Win32::System::Threading::GetCurrentProcessId(),
-                windows_sys::Win32::System::Threading::GetCurrentThreadId(),
-            )
-        };
+        // SAFETY: GetCurrentThreadId reads the calling thread identifier without arguments.
+        let thread_id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
         let inventory = thread_inventory().unwrap();
-        assert!(inventory[&process_id].contains(&thread_id));
+        assert!(inventory[&std::process::id()].contains(&thread_id));
     }
 
     #[test]

@@ -21,7 +21,6 @@ use crate::{
         process_list::verified_process_executable_path, process_session_id,
         sample_process_resources, ProcessResourceSampling,
     },
-    platform::windows::process::current_process_id,
     runtime::observations::CycleObservations,
 };
 
@@ -262,7 +261,7 @@ impl AffinityLimiter {
         use CpuLimiterAffinityStatus::{Active, Qualifying, Shadowed, Unavailable};
 
         let duty_targets = cycle.duty_targets.map_err(str::to_owned)?;
-        let self_id = current_process_id();
+        let self_id = std::process::id();
         let session = if cycle.allow_cross_session_process_control {
             None
         } else {

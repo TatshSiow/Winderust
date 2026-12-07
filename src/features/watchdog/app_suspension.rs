@@ -18,7 +18,6 @@ use windows_sys::Win32::{
         MIB_TCPROW_LH, MIB_TCPROW_LH_0, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
     },
     Networking::WinSock::{AF_INET, AF_INET6, IN6_ADDR, IN6_ADDR_0},
-    System::Threading::GetCurrentProcessId,
 };
 
 use crate::audio_activity::active_audio_process_ids;
@@ -539,8 +538,7 @@ impl AppSuspensionManager {
             );
         };
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.pause_for_unknown_observations(
                 controller,

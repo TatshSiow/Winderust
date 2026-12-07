@@ -6,10 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::{
-    SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-    Threading::GetCurrentProcessId,
-};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -263,8 +260,7 @@ impl MemoryTrimManager {
             };
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
 
         let processes = match observations.processes() {
             Ok(processes) => processes,
