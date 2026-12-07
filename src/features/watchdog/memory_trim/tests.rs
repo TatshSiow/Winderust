@@ -379,9 +379,7 @@ fn temporary_visible_window_exclusion_preserves_trim_failures() {
     let process = &processes[0];
     let key = executable_grouping_key(process.image_path.as_deref().unwrap());
     let mut manager = MemoryTrimManager::default();
-    manager
-        .failure_suppression
-        .suppress_key_failure(key.as_os_str());
+    manager.failure_suppression.suppress_key_failure(&*key);
     let settings = MemoryTrimSettings {
         enabled: true,
         exclude_visible_windows: true,
@@ -528,8 +526,8 @@ fn sibling_success_and_pressure_gaps_preserve_trim_failures() {
     assert_eq!(suppressed.skipped_processes, 2);
     assert_eq!(suppressed.auto_excluded_processes.len(), 1);
     assert_eq!(
-        executable_grouping_key(Path::new(&suppressed.auto_excluded_processes[0])),
-        r"C:\Apps\worker.exe"
+        &*executable_grouping_key(Path::new(&suppressed.auto_excluded_processes[0])),
+        OsStr::new(r"C:\Apps\worker.exe")
     );
     assert!(run(&mut manager, 2, after_last_attempt + 1, 90)
         .auto_excluded_processes

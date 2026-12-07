@@ -1,6 +1,7 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt::Write,
     path::{Path, PathBuf},
     sync::Arc,
@@ -195,8 +196,29 @@ enum RowKey {
 
 struct Row {
     key: RowKey,
-    members: Vec<usize>,
+    members: RowMembers,
     nested: bool,
+}
+
+enum RowMembers {
+    One([usize; 1]),
+    Group(Vec<usize>),
+}
+
+impl RowMembers {
+    fn push(&mut self, index: usize) {
+        match self {
+            Self::One([first]) => *self = Self::Group(vec![*first, index]),
+            Self::Group(indices) => indices.push(index),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(index) => index,
+            Self::Group(indices) => indices,
+        }
+    }
 }
 
 struct Context {
@@ -414,7 +436,7 @@ impl List {
                                                 }
                                                 note_child_click(trigger, index);
                                             }
-                                            let process = &processes[row.members[0]];
+                                            let process = &processes[row.members()[0]];
                                             let icon = if let Some(Some(icon)) = process
                                                 .image_path
                                                 .as_ref()
@@ -430,8 +452,9 @@ impl List {
                                             if previous_selection == Some(index) {
                                                 selected_icon = Some(icon);
                                             }
-                                            let name = if row.members.len() > 1 {
-                                                format!("{} ({})", process.name, row.members.len())
+                                            let members = row.members().len();
+                                            let name = if members > 1 {
+                                                format!("{} ({members})", process.name)
                                             } else {
                                                 process.name.clone()
                                             };
@@ -663,7 +686,7 @@ impl List {
         let processes = &snapshot.population.processes;
         let query = self.search.trim().to_lowercase();
         let mut search_text = String::new();
-        let mut groups = BTreeMap::<OsString, Vec<usize>>::new();
+        let mut groups = BTreeMap::<Cow<'_, OsStr>, RowMembers>::new();
         let mut rows = Vec::new();
         for (index, process) in processes.iter().enumerate() {
             if self.hide_inaccessible && inaccessible(process) && !protected(process) {
@@ -695,19 +718,22 @@ impl List {
                 }
             }
             match process.image_path.as_deref().filter(|_| self.grouped) {
-                Some(path) => groups
-                    .entry(executable_grouping_key(path))
-                    .or_default()
-                    .push(index),
+                Some(path) => {
+                    groups
+                        .entry(executable_grouping_key(path))
+                        .and_modify(|members| members.push(index))
+                        .or_insert(RowMembers::One([index]));
+                }
                 None => rows.push(Row::process(index, process)),
             }
         }
+        rows.reserve(groups.len());
         for (key, members) in groups {
             if let [index] = members.as_slice() {
                 rows.push(Row::process(*index, &processes[*index]));
             } else {
                 rows.push(Row {
-                    key: RowKey::Group(key),
+                    key: RowKey::Group(key.into_owned()),
                     members,
                     nested: false,
                 });
@@ -725,29 +751,33 @@ impl List {
                 direction == SortDirection::Descending,
             )
             .then_with(|| {
-                processes[left.members[0]]
+                processes[left.members()[0]]
                     .id
-                    .cmp(&processes[right.members[0]].id)
+                    .cmp(&processes[right.members()[0]].id)
             })
         };
         rows.sort_by(compare);
+        if self.expanded.is_empty() {
+            return rows;
+        }
         let sort_children = matches!(
             column,
             Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
         );
         let mut expanded = Vec::with_capacity(rows.len());
         for row in rows {
-            let children = match &row.key {
-                RowKey::Group(key) if self.expanded.contains(key) => Some(row.members.clone()),
-                _ => None,
-            };
+            let open = matches!(&row.key, RowKey::Group(key) if self.expanded.contains(key));
+            let parent = expanded.len();
             expanded.push(row);
-            if let Some(children) = children {
+            if open {
                 let start = expanded.len();
-                expanded.extend(children.into_iter().map(|i| Row {
-                    nested: true,
-                    ..Row::process(i, &processes[i])
-                }));
+                for index in 0..expanded[parent].members().len() {
+                    let child = expanded[parent].members()[index];
+                    expanded.push(Row {
+                        nested: true,
+                        ..Row::process(child, &processes[child])
+                    });
+                }
                 if sort_children {
                     expanded[start..].sort_by(compare);
                 }
@@ -761,13 +791,17 @@ impl Row {
     fn process(index: usize, process: &ProcessInfo) -> Self {
         Self {
             key: RowKey::Process(process.id, process.creation_time),
-            members: vec![index],
+            members: RowMembers::One([index]),
             nested: false,
         }
     }
 
+    fn members(&self) -> &[usize] {
+        self.members.as_slice()
+    }
+
     fn processes<'a>(&'a self, snapshot: &'a Snapshot) -> impl Iterator<Item = &'a ProcessInfo> {
-        self.members
+        self.members()
             .iter()
             .map(|&index| &snapshot.population.processes[index])
     }
@@ -804,7 +838,7 @@ impl Row {
                 .map(|p| snapshot.cpu.get(&p.id).copied())
                 .sum(),
             Column::Gpu => {
-                let [index] = self.members.as_slice() else {
+                let [index] = self.members() else {
                     return None;
                 };
                 snapshot
@@ -819,7 +853,7 @@ impl Row {
 
     fn quantity(&self, column: Column, snapshot: &Snapshot) -> Option<u64> {
         if matches!(column, Column::DedicatedGpuMemory | Column::SharedGpuMemory) {
-            let [index] = self.members.as_slice() else {
+            let [index] = self.members() else {
                 return None;
             };
             let sample = snapshot
@@ -845,7 +879,7 @@ impl Row {
     }
 
     fn user(&self, snapshot: &Snapshot) -> String {
-        let first = &snapshot.population.processes[self.members[0]];
+        let first = &snapshot.population.processes[self.members()[0]];
         if self
             .processes(snapshot)
             .any(|p| p.user_name != first.user_name || p.session_id != first.session_id)
@@ -866,7 +900,7 @@ impl Row {
                 unreachable!("cells with icons are rendered separately")
             }
             Column::Pid => {
-                return if let [index] = self.members.as_slice() {
+                return if let [index] = self.members() {
                     snapshot.population.processes[*index].id.to_string()
                 } else {
                     "—".to_owned()
@@ -907,12 +941,12 @@ impl Row {
         let processes = &snapshot.population.processes;
         let order = match column {
             Column::Name => compare_process_names(
-                &processes[self.members[0]].name,
-                &processes[other.members[0]].name,
+                &processes[self.members()[0]].name,
+                &processes[other.members()[0]].name,
             ),
-            Column::Pid => processes[self.members[0]]
+            Column::Pid => processes[self.members()[0]]
                 .id
-                .cmp(&processes[other.members[0]].id),
+                .cmp(&processes[other.members()[0]].id),
             Column::User => self.user(snapshot).cmp(&other.user(snapshot)),
             Column::Status => self
                 .status(snapshot, status)
@@ -1088,6 +1122,29 @@ mod interaction_tests {
     }
 
     #[test]
+    fn live_grouping_keys_borrow_unchanged_windows_paths() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let native_path = Path::new(r"C:\Apps\Winderust.exe");
+        let alternate_slashes = Path::new("C:/Apps/Winderust.exe");
+        let non_unicode = PathBuf::from(OsString::from_wide(&[
+            u16::from(b'C'),
+            u16::from(b':'),
+            u16::from(b'\\'),
+            0xd800,
+        ]));
+
+        let unchanged = executable_grouping_key(native_path);
+        assert!(matches!(unchanged, Cow::Borrowed(_)));
+        let normalized = executable_grouping_key(alternate_slashes);
+        assert!(matches!(normalized, Cow::Owned(_)));
+        assert_eq!(&*normalized, native_path.as_os_str());
+        let raw_path = executable_grouping_key(&non_unicode);
+        assert!(matches!(raw_path, Cow::Borrowed(_)));
+        assert_eq!(&*raw_path, non_unicode.as_os_str());
+    }
+
+    #[test]
     fn live_search_matches_across_fields_with_unicode_and_ascii_case() {
         let mut snapshot = grouped_fixture().expect("process fixture");
         let processes = &mut snapshot.population.processes;
@@ -1099,7 +1156,7 @@ mod interaction_tests {
             list.search = query.into();
             let rows = list.rows(&snapshot, &status);
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].members, [expected]);
+            assert_eq!(rows[0].members(), [expected]);
         }
     }
 
@@ -1109,7 +1166,8 @@ mod interaction_tests {
         let [first, second] = snapshot.population.processes.as_slice() else {
             panic!("expected two processes in the same group");
         };
-        let key = executable_grouping_key(first.image_path.as_deref().expect("fixture path"));
+        let key = executable_grouping_key(first.image_path.as_deref().expect("fixture path"))
+            .into_owned();
         snapshot.population.gpu_usage = HashMap::from([(first.id, 10.0), (second.id, 1.0)]);
         snapshot.population.gpu_memory = BTreeMap::from([
             (
@@ -1138,9 +1196,9 @@ mod interaction_tests {
         ] {
             list.sort = Some((column, direction));
             let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
-            assert_eq!(rows[0].members, [0, 1]);
-            assert_eq!(rows[1].members, [1]);
-            assert_eq!(rows[2].members, [0]);
+            assert_eq!(rows[0].members(), [0, 1]);
+            assert_eq!(rows[1].members(), [1]);
+            assert_eq!(rows[2].members(), [0]);
         }
         let first_row = Row::process(0, first);
         assert_eq!(

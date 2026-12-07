@@ -340,7 +340,7 @@ impl MemoryTrimManager {
                 continue;
             }
             // Window state can change between passes. Preserve failures for running apps.
-            active_target_paths.insert(executable_grouping_key(&executable_path));
+            active_target_paths.insert(executable_grouping_key(&executable_path).into_owned());
             if is_foreground_process(
                 process.id,
                 &executable_path,
@@ -457,7 +457,7 @@ impl MemoryTrimManager {
                 }
                 Err(ProcessControlError::AccessDenied(_)) => {
                     skipped_processes += 1;
-                    self.failure_suppression.suppress_key_failure(&path_key);
+                    self.failure_suppression.suppress_key_failure(&*path_key);
                     unresolved_trim_paths.insert(path_key);
                     action_log.record(
                         ActionLogFeature::MemoryTrim,
@@ -468,7 +468,7 @@ impl MemoryTrimManager {
                     );
                 }
                 Err(err) => {
-                    self.failure_suppression.record_key_failure(&path_key);
+                    self.failure_suppression.record_key_failure(&*path_key);
                     unresolved_trim_paths.insert(path_key);
                     failures.record(process_id, process_name, err, action_log);
                 }
@@ -476,7 +476,7 @@ impl MemoryTrimManager {
         }
         // A successful trim cannot clear an unresolved attempt from a same-path sibling.
         for key in successful_trim_paths.difference(&unresolved_trim_paths) {
-            self.failure_suppression.clear_key_failure(key);
+            self.failure_suppression.clear_key_failure(&**key);
         }
 
         MemoryTrimSnapshot {

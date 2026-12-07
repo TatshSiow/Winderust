@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
@@ -685,7 +685,7 @@ pub fn list_process_candidates(
                     let image_path = directory.join(name);
                     if image_path.is_file() {
                         candidates
-                            .entry(executable_grouping_key(&image_path))
+                            .entry(executable_grouping_key(&image_path).into_owned())
                             .or_insert_with(|| ProcessCandidateInfo {
                                 name: (*name).to_owned(),
                                 image_path,
@@ -729,7 +729,7 @@ fn process_candidates_from_processes(
             && process.session_id.is_some_and(|session_id| session_id != 0)
             && process.is_service_account == Some(false);
         candidates
-            .entry(executable_grouping_key(image_path))
+            .entry(executable_grouping_key(image_path).into_owned())
             .and_modify(|candidate| {
                 candidate.has_control_access |= has_control_access;
                 candidate.has_suspendable_instance |= has_suspendable_instance;
@@ -1021,10 +1021,10 @@ pub fn executable_path_key(path: &Path) -> String {
     normalize_path_slashes(path.trim()).into_owned()
 }
 
-pub(crate) fn executable_grouping_key(path: &Path) -> OsString {
-    match path.to_str() {
-        Some(path) => normalize_path_slashes(path).into_owned().into(),
-        None => path.as_os_str().to_owned(),
+pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
+    match path.to_str().map(normalize_path_slashes) {
+        Some(Cow::Owned(path)) => Cow::Owned(path.into()),
+        _ => Cow::Borrowed(path.as_os_str()),
     }
 }
 
