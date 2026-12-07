@@ -61,14 +61,16 @@ impl Dashboard {
                     .truncate()
                     .tooltip(&power);
 
-                let count = match &status.enabled_features {
-                    Some(features) => {
-                        t!("dashboard.enabled_features_count", count = features.len())
-                    }
+                let count = status
+                    .enabled_features
+                    .as_ref()
+                    .map(|features| features.count());
+                let label = match count {
+                    Some(count) => t!("dashboard.enabled_features_count", count = count),
                     None => t!("dashboard.enabled_features"),
                 };
                 let trigger = ui
-                    .button(count)
+                    .button(label)
                     .outline()
                     .small()
                     .icon_end(IconName::ChevronDown)
@@ -87,16 +89,16 @@ impl Dashboard {
                             .clicked()
                             .then_some(Page::WinderustBehaviour);
                         match &status.enabled_features {
-                            Some(features) if !features.is_empty() => {
+                            Some(features) if count != Some(0) => {
                                 ui.scroll().max_h(160).w_fill().children(|ui| {
-                                    for (page, detail) in features {
+                                    for (page, detail) in features.rows() {
                                         ui.key(page, |ui| {
                                             if ui
                                                 .menu_item(page.label())
-                                                .description(detail)
+                                                .description(&detail)
                                                 .clicked()
                                             {
-                                                destination = Some(*page);
+                                                destination = Some(page);
                                             }
                                         });
                                     }

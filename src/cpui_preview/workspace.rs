@@ -2366,7 +2366,7 @@ mod tests {
             );
             let features = t!(
                 "dashboard.enabled_features_count",
-                count = status.enabled_features.expect("known power source").len()
+                count = status.enabled_features.expect("known power source").count()
             );
             assert!(!contains_label(&context, &t!("nav.show_side_panel")));
             for label in [

@@ -1,5 +1,5 @@
 use super::dashboard_values::usage_percentage_label;
-use super::navigation::Page;
+use super::navigation::{feature_page_enabled, Page};
 use crate::activity::ActivityState;
 use crate::backend::automation::{RuntimeFeatureStatus, RuntimeStatusSnapshot};
 use crate::backend::dashboard_metrics::{PowerSourceReading, Sample, MAX_SAMPLE_GAP};
@@ -9,17 +9,57 @@ use crate::features::watchdog::memory_trim::MemoryTrimStatus;
 use rust_i18n::t;
 use std::time::Instant;
 
-pub(crate) struct DashboardStatus {
+pub(crate) struct DashboardStatus<'a> {
     pub source_label: &'static str,
-    pub enabled_features: Option<Vec<(Page, String)>>,
+    pub enabled_features: Option<DashboardFeatures<'a>>,
 }
 
-pub(crate) fn dashboard_status(
-    settings: &Settings,
-    runtime: &RuntimeStatusSnapshot,
+pub(crate) struct DashboardFeatures<'a> {
+    automation_enabled: bool,
+    profile: &'a Settings,
+    source: PowerSourceProfile,
+    runtime: &'a RuntimeStatusSnapshot,
     sample: Sample,
     now: Instant,
-) -> DashboardStatus {
+}
+
+impl DashboardFeatures<'_> {
+    pub(crate) fn count(&self) -> usize {
+        enabled_pages(self.profile).count()
+    }
+
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (Page, String)> + '_ {
+        let activity = if self.automation_enabled && self.profile.by_activity.enabled {
+            self.runtime
+                .by_activity_state(self.source, &self.profile.by_activity, self.now)
+        } else {
+            ActivityState::Unknown
+        };
+        let sample = if self
+            .sample
+            .captured_at
+            .is_some_and(|at| self.now.saturating_duration_since(at.instant) > MAX_SAMPLE_GAP)
+        {
+            Sample::default()
+        } else {
+            self.sample
+        };
+        enabled_features(
+            self.profile,
+            self.source,
+            &self.runtime.feature_status,
+            sample,
+            activity,
+        )
+    }
+}
+
+pub(crate) fn dashboard_status<'a>(
+    settings: &'a Settings,
+    runtime: &'a RuntimeStatusSnapshot,
+    sample: Sample,
+    now: Instant,
+) -> DashboardStatus<'a> {
     let (source, source_label, profile) = match sample.power_source {
         PowerSourceReading::Available(PowerSourceProfile::PluggedIn) => (
             PowerSourceProfile::PluggedIn,
@@ -41,28 +81,16 @@ pub(crate) fn dashboard_status(
             };
         }
     };
-    let activity = if settings.general.enabled {
-        runtime.by_activity_state(source, &profile.by_activity, now)
-    } else {
-        ActivityState::Unknown
-    };
-    let sample = if sample
-        .captured_at
-        .is_some_and(|at| now.saturating_duration_since(at.instant) > MAX_SAMPLE_GAP)
-    {
-        Sample::default()
-    } else {
-        sample
-    };
     DashboardStatus {
         source_label,
-        enabled_features: Some(enabled_features(
+        enabled_features: Some(DashboardFeatures {
+            automation_enabled: settings.general.enabled,
             profile,
             source,
-            &runtime.feature_status,
-            &sample,
-            activity,
-        )),
+            runtime,
+            sample,
+            now,
+        }),
     }
 }
 
@@ -102,307 +130,263 @@ fn priority_observation_detail(
     }
 }
 
-fn enabled_features(
-    settings: &Settings,
+fn enabled_pages(settings: &Settings) -> impl Iterator<Item = Page> + '_ {
+    [
+        Page::ByFocus,
+        Page::ByRunningApp,
+        Page::ByCpuLoad,
+        Page::ByActivity,
+        Page::ByTime,
+        Page::AdaptiveProcessorPower,
+        Page::CpuLimiter,
+        Page::CpuSetsSoft,
+        Page::ProcessorAffinityHard,
+        Page::InstanceBalancing,
+        Page::EfficiencyMode,
+        Page::AppSuspension,
+        Page::AdaptiveEngine,
+        Page::ProcessPriority,
+        Page::ThreadPriority,
+        Page::DynamicPriorityBoost,
+        Page::IoPriority,
+        Page::GpuPriority,
+        Page::MemoryPriority,
+        Page::ResourceThresholds,
+        Page::MemoryTrim,
+        Page::SleepPrevention,
+        Page::KeepRunning,
+        Page::InstanceLimits,
+        Page::TimerResolution,
+    ]
+    .into_iter()
+    .filter(|&page| feature_page_enabled(settings, page) == Some(true))
+}
+
+fn enabled_features<'a>(
+    settings: &'a Settings,
     source: PowerSourceProfile,
-    status: &RuntimeFeatureStatus,
-    sample: &Sample,
+    status: &'a RuntimeFeatureStatus,
+    sample: Sample,
     activity: ActivityState,
-) -> Vec<(Page, String)> {
-    let mut entries = Vec::new();
-    macro_rules! feature {
-        ($page:ident, $field:ident, $detail:expr) => {
-            if settings.$field.enabled {
-                entries.push((Page::$page, $detail));
+) -> impl Iterator<Item = (Page, String)> + 'a {
+    enabled_pages(settings).map(move |page| {
+        let detail = match page {
+            Page::ByFocus => {
+                t!("common.rule_count", count = settings.by_focus.rules.len()).to_string()
             }
-        };
-    }
-    feature!(
-        ByFocus,
-        by_focus,
-        t!("common.rule_count", count = settings.by_focus.rules.len()).to_string()
-    );
-    feature!(
-        ByRunningApp,
-        by_running_app,
-        status
-            .by_running_app
-            .active_process
-            .clone()
-            .unwrap_or_else(|| {
-                t!(
-                    "common.rule_count",
-                    count = settings.by_running_app.rules.len()
+            Page::ByRunningApp => {
+                status
+                    .by_running_app
+                    .active_process
+                    .clone()
+                    .unwrap_or_else(|| {
+                        t!(
+                            "common.rule_count",
+                            count = settings.by_running_app.rules.len()
+                        )
+                        .to_string()
+                    })
+            }
+            Page::ByCpuLoad => usage_percentage_label(sample.cpu.percent),
+            Page::ByActivity => t!(match activity {
+                ActivityState::Active => "dashboard.activity_active",
+                ActivityState::Idle => "dashboard.activity_idle",
+                ActivityState::Unknown => "dashboard.activity_unknown",
+            })
+            .to_string(),
+            Page::ByTime => {
+                t!("common.rule_count", count = settings.by_time.rules.len()).to_string()
+            }
+            Page::AdaptiveProcessorPower => t!("common.enabled").into_owned(),
+            Page::CpuLimiter => {
+                let cpu_limiter = &status.cpu_limiter;
+                if cpu_limiter.observation_paused {
+                    observation_pause_detail(cpu_limiter.last_error.is_some())
+                } else {
+                    t!(
+                        "dashboard.limited_count",
+                        count = cpu_limiter.limited_processes
+                    )
+                    .into_owned()
+                }
+            }
+            Page::CpuSetsSoft => cpu_allocation_detail(&status.cpu_sets_soft),
+            Page::ProcessorAffinityHard => cpu_allocation_detail(&status.processor_affinity_hard),
+            Page::InstanceBalancing => t!(
+                "dashboard.adjusted_count",
+                count = status.instance_balancing.adjusted_processes
+            )
+            .to_string(),
+            Page::EfficiencyMode => {
+                let efficiency = &status.efficiency_mode;
+                if efficiency.last_error.is_some() {
+                    t!("common.error").into_owned()
+                } else if efficiency.unsupported
+                    || (efficiency.throttled_processes == 0
+                        && efficiency.access_denied_processes > 0)
+                {
+                    t!("sidebar_status.blocked").into_owned()
+                } else if efficiency.observation_paused {
+                    t!("sidebar_status.paused").into_owned()
+                } else if efficiency.enabled {
+                    t!(
+                        "dashboard.throttled_count",
+                        count = efficiency.throttled_processes
+                    )
+                    .into_owned()
+                } else {
+                    t!("common.unknown").into_owned()
+                }
+            }
+            Page::AppSuspension => t!(
+                "dashboard.suspended_count",
+                count = status.app_suspension.suspended_processes
+            )
+            .to_string(),
+            Page::AdaptiveEngine => {
+                let adaptive = &status.adaptive_engine_process;
+                if adaptive.waiting_for_power_source {
+                    t!(if adaptive.last_error.is_some() {
+                        "common.error"
+                    } else {
+                        "dashboard.power_source_unavailable"
+                    })
+                    .into_owned()
+                } else if !settings.adaptive_engine_process.has_enabled_policies() {
+                    t!("common.enabled").into_owned()
+                } else if adaptive.source != Some(source) {
+                    t!("common.unknown").into_owned()
+                } else if adaptive.observation_paused {
+                    t!(if adaptive.last_error.is_some() {
+                        "common.error"
+                    } else {
+                        "adaptive_engine_process.process_policies_paused"
+                    })
+                    .into_owned()
+                } else if !adaptive.enabled {
+                    t!("common.unknown").into_owned()
+                } else {
+                    t!(
+                        "dashboard.adjusted_count",
+                        count = adaptive.adjusted_processes
+                    )
+                    .into_owned()
+                }
+            }
+            Page::ProcessPriority => {
+                let process_priority = &status.process_priority;
+                priority_observation_detail(
+                    process_priority.enabled,
+                    process_priority.observation_paused,
+                    process_priority.last_error.is_some(),
+                    process_priority.adjusted_processes,
                 )
-                .to_string()
-            })
-    );
-    feature!(
-        ByCpuLoad,
-        by_cpu_load,
-        usage_percentage_label(sample.cpu.percent)
-    );
-    feature!(
-        ByActivity,
-        by_activity,
-        t!(match activity {
-            ActivityState::Active => "dashboard.activity_active",
-            ActivityState::Idle => "dashboard.activity_idle",
-            ActivityState::Unknown => "dashboard.activity_unknown",
-        })
-        .to_string()
-    );
-    feature!(
-        ByTime,
-        by_time,
-        t!("common.rule_count", count = settings.by_time.rules.len()).to_string()
-    );
-    if settings.adaptive_engine.adaptive_processor_power_enabled {
-        entries.push((
-            Page::AdaptiveProcessorPower,
-            t!("common.enabled").into_owned(),
-        ));
-    }
-    let cpu_limiter = &status.cpu_limiter;
-    feature!(
-        CpuLimiter,
-        cpu_limiter,
-        if cpu_limiter.observation_paused {
-            observation_pause_detail(cpu_limiter.last_error.is_some())
-        } else {
-            t!(
-                "dashboard.limited_count",
-                count = cpu_limiter.limited_processes
-            )
-            .into_owned()
-        }
-    );
-    feature!(
-        CpuSetsSoft,
-        cpu_sets_soft,
-        cpu_allocation_detail(&status.cpu_sets_soft)
-    );
-    feature!(
-        ProcessorAffinityHard,
-        processor_affinity_hard,
-        cpu_allocation_detail(&status.processor_affinity_hard)
-    );
-    feature!(
-        InstanceBalancing,
-        instance_balancing,
-        t!(
-            "dashboard.adjusted_count",
-            count = status.instance_balancing.adjusted_processes
-        )
-        .to_string()
-    );
-    let efficiency = &status.efficiency_mode;
-    feature!(
-        EfficiencyMode,
-        efficiency_mode,
-        if efficiency.last_error.is_some() {
-            t!("common.error").into_owned()
-        } else if efficiency.unsupported
-            || (efficiency.throttled_processes == 0 && efficiency.access_denied_processes > 0)
-        {
-            t!("sidebar_status.blocked").into_owned()
-        } else if efficiency.observation_paused {
-            t!("sidebar_status.paused").into_owned()
-        } else if efficiency.enabled {
-            t!(
-                "dashboard.throttled_count",
-                count = efficiency.throttled_processes
-            )
-            .into_owned()
-        } else {
-            t!("common.unknown").into_owned()
-        }
-    );
-    feature!(
-        AppSuspension,
-        app_suspension,
-        t!(
-            "dashboard.suspended_count",
-            count = status.app_suspension.suspended_processes
-        )
-        .to_string()
-    );
-    let adaptive = &status.adaptive_engine_process;
-    feature!(
-        AdaptiveEngine,
-        adaptive_engine,
-        if adaptive.waiting_for_power_source {
-            t!(if adaptive.last_error.is_some() {
-                "common.error"
-            } else {
-                "dashboard.power_source_unavailable"
-            })
-            .into_owned()
-        } else if !settings.adaptive_engine_process.has_enabled_policies() {
-            t!("common.enabled").into_owned()
-        } else if adaptive.source != Some(source) {
-            t!("common.unknown").into_owned()
-        } else if adaptive.observation_paused {
-            t!(if adaptive.last_error.is_some() {
-                "common.error"
-            } else {
-                "adaptive_engine_process.process_policies_paused"
-            })
-            .into_owned()
-        } else if !adaptive.enabled {
-            t!("common.unknown").into_owned()
-        } else {
-            t!(
-                "dashboard.adjusted_count",
-                count = adaptive.adjusted_processes
-            )
-            .into_owned()
-        }
-    );
-    let process_priority = &status.process_priority;
-    feature!(
-        ProcessPriority,
-        process_priority,
-        priority_observation_detail(
-            process_priority.enabled,
-            process_priority.observation_paused,
-            process_priority.last_error.is_some(),
-            process_priority.adjusted_processes
-        )
-    );
-    let thread_priority = &status.thread_priority;
-    feature!(
-        ThreadPriority,
-        thread_priority,
-        priority_observation_detail(
-            thread_priority.enabled,
-            thread_priority.observation_paused,
-            thread_priority.last_error.is_some(),
-            thread_priority.adjusted_processes
-        )
-    );
-    let dynamic_priority_boost = &status.dynamic_priority_boost;
-    feature!(
-        DynamicPriorityBoost,
-        dynamic_priority_boost,
-        priority_observation_detail(
-            dynamic_priority_boost.enabled,
-            dynamic_priority_boost.observation_paused,
-            dynamic_priority_boost.last_error.is_some(),
-            dynamic_priority_boost.adjusted_processes
-        )
-    );
-    let io_priority = &status.io_priority;
-    feature!(
-        IoPriority,
-        io_priority,
-        priority_observation_detail(
-            io_priority.enabled,
-            io_priority.observation_paused,
-            io_priority.last_error.is_some(),
-            io_priority.adjusted_processes
-        )
-    );
-    let gpu_priority = &status.gpu_priority;
-    feature!(
-        GpuPriority,
-        gpu_priority,
-        if gpu_priority.observation_paused {
-            t!(if gpu_priority.last_error.is_some() {
-                "common.error"
-            } else {
-                "sidebar_status.paused"
-            })
-            .to_string()
-        } else if gpu_priority.enabled {
-            t!(
-                "dashboard.adjusted_count",
-                count = gpu_priority.adjusted_processes
-            )
-            .to_string()
-        } else {
-            t!("common.unknown").to_string()
-        }
-    );
-    let memory_priority = &status.memory_priority;
-    feature!(
-        MemoryPriority,
-        memory_priority,
-        priority_observation_detail(
-            memory_priority.enabled,
-            memory_priority.observation_paused,
-            memory_priority.last_error.is_some(),
-            memory_priority.adjusted_processes
-        )
-    );
-    feature!(
-        ResourceThresholds,
-        resource_thresholds,
-        t!(
-            "common.rule_count",
-            count = settings.resource_thresholds.rules.len()
-        )
-        .to_string()
-    );
-    let memory_trim = &status.memory_trim;
-    feature!(
-        MemoryTrim,
-        memory_trim,
-        match memory_trim.status {
-            MemoryTrimStatus::Disabled | MemoryTrimStatus::AutomationDisabled
-                if settings.general.enabled =>
-            {
-                t!("common.unknown").into_owned()
             }
-            MemoryTrimStatus::ForegroundUnknown | MemoryTrimStatus::VisibleWindowsUnknown => {
-                observation_pause_detail(false)
+            Page::ThreadPriority => {
+                let thread_priority = &status.thread_priority;
+                priority_observation_detail(
+                    thread_priority.enabled,
+                    thread_priority.observation_paused,
+                    thread_priority.last_error.is_some(),
+                    thread_priority.adjusted_processes,
+                )
             }
-            MemoryTrimStatus::WaitingForMemoryLoad { .. } => t!("common.waiting").into_owned(),
-            MemoryTrimStatus::Error(_) => observation_pause_detail(true),
-            _ => t!(
-                "dashboard.trimmed_count",
-                count = memory_trim.trimmed_processes
+            Page::DynamicPriorityBoost => {
+                let dynamic_priority_boost = &status.dynamic_priority_boost;
+                priority_observation_detail(
+                    dynamic_priority_boost.enabled,
+                    dynamic_priority_boost.observation_paused,
+                    dynamic_priority_boost.last_error.is_some(),
+                    dynamic_priority_boost.adjusted_processes,
+                )
+            }
+            Page::IoPriority => {
+                let io_priority = &status.io_priority;
+                priority_observation_detail(
+                    io_priority.enabled,
+                    io_priority.observation_paused,
+                    io_priority.last_error.is_some(),
+                    io_priority.adjusted_processes,
+                )
+            }
+            Page::GpuPriority => {
+                let gpu_priority = &status.gpu_priority;
+                if gpu_priority.observation_paused {
+                    t!(if gpu_priority.last_error.is_some() {
+                        "common.error"
+                    } else {
+                        "sidebar_status.paused"
+                    })
+                    .to_string()
+                } else if gpu_priority.enabled {
+                    t!(
+                        "dashboard.adjusted_count",
+                        count = gpu_priority.adjusted_processes
+                    )
+                    .to_string()
+                } else {
+                    t!("common.unknown").to_string()
+                }
+            }
+            Page::MemoryPriority => {
+                let memory_priority = &status.memory_priority;
+                priority_observation_detail(
+                    memory_priority.enabled,
+                    memory_priority.observation_paused,
+                    memory_priority.last_error.is_some(),
+                    memory_priority.adjusted_processes,
+                )
+            }
+            Page::ResourceThresholds => t!(
+                "common.rule_count",
+                count = settings.resource_thresholds.rules.len()
             )
-            .into_owned(),
-        }
-    );
-    feature!(
-        SleepPrevention,
-        sleep_prevention,
-        t!(
-            "common.rule_count",
-            count = settings.sleep_prevention.rules.len()
-        )
-        .to_string()
-    );
-    feature!(
-        KeepRunning,
-        keep_running,
-        t!(
-            "common.rule_count",
-            count = settings.keep_running.rules.len()
-        )
-        .to_string()
-    );
-    feature!(
-        InstanceLimits,
-        instance_limits,
-        t!(
-            "common.rule_count",
-            count = settings.instance_limits.rules.len()
-        )
-        .to_string()
-    );
-    feature!(
-        TimerResolution,
-        timer_resolution,
-        t!(
-            "common.rule_count",
-            count = settings.timer_resolution.rules.len()
-        )
-        .to_string()
-    );
-    entries
+            .to_string(),
+            Page::MemoryTrim => {
+                let memory_trim = &status.memory_trim;
+                match memory_trim.status {
+                    MemoryTrimStatus::Disabled | MemoryTrimStatus::AutomationDisabled
+                        if settings.general.enabled =>
+                    {
+                        t!("common.unknown").into_owned()
+                    }
+                    MemoryTrimStatus::ForegroundUnknown
+                    | MemoryTrimStatus::VisibleWindowsUnknown => observation_pause_detail(false),
+                    MemoryTrimStatus::WaitingForMemoryLoad { .. } => {
+                        t!("common.waiting").into_owned()
+                    }
+                    MemoryTrimStatus::Error(_) => observation_pause_detail(true),
+                    _ => t!(
+                        "dashboard.trimmed_count",
+                        count = memory_trim.trimmed_processes
+                    )
+                    .into_owned(),
+                }
+            }
+            Page::SleepPrevention => t!(
+                "common.rule_count",
+                count = settings.sleep_prevention.rules.len()
+            )
+            .to_string(),
+            Page::KeepRunning => t!(
+                "common.rule_count",
+                count = settings.keep_running.rules.len()
+            )
+            .to_string(),
+            Page::InstanceLimits => t!(
+                "common.rule_count",
+                count = settings.instance_limits.rules.len()
+            )
+            .to_string(),
+            Page::TimerResolution => t!(
+                "common.rule_count",
+                count = settings.timer_resolution.rules.len()
+            )
+            .to_string(),
+            _ => unreachable!("{page:?} is not a Dashboard feature"),
+        };
+        (page, detail)
+    })
 }
 
 #[cfg(test)]
@@ -432,9 +416,10 @@ mod tests {
                 &settings,
                 source,
                 &runtime,
-                &Sample::default(),
+                Sample::default(),
                 ActivityState::Unknown,
-            );
+            )
+            .collect::<Vec<_>>();
             assert!(cards.contains(&(Page::AdaptiveEngine, detail.into_owned())));
         }
 
@@ -449,10 +434,44 @@ mod tests {
                 &settings,
                 PowerSourceProfile::PluggedIn,
                 &runtime,
-                &Sample::default(),
+                Sample::default(),
                 ActivityState::Unknown,
-            );
+            )
+            .collect::<Vec<_>>();
             assert!(cards.contains(&(Page::AdaptiveEngine, t!(detail).into_owned())));
+        }
+    }
+
+    #[test]
+    fn dashboard_counts_match_rows_for_the_observed_profile() {
+        let mut settings = Settings::default();
+        settings.cpu_limiter.enabled = true;
+        settings.by_focus.enabled = true;
+        let battery = settings.battery_profile_mut();
+        battery.cpu_limiter.enabled = false;
+        battery.by_focus.enabled = false;
+
+        let runtime = RuntimeStatusSnapshot::default();
+        let now = Instant::now();
+        let observed = |power_source| {
+            let sample = Sample {
+                power_source,
+                ..Sample::default()
+            };
+            dashboard_status(&settings, &runtime, sample, now)
+        };
+        assert!(observed(PowerSourceReading::Unavailable)
+            .enabled_features
+            .is_none());
+        let plugged_in = observed(PowerSourceReading::Available(PowerSourceProfile::PluggedIn))
+            .enabled_features
+            .unwrap();
+        let on_battery = observed(PowerSourceReading::Available(PowerSourceProfile::OnBattery))
+            .enabled_features
+            .unwrap();
+        assert_eq!(plugged_in.count(), on_battery.count() + 2);
+        for features in [plugged_in, on_battery] {
+            assert_eq!(features.count(), features.rows().count());
         }
     }
 
@@ -512,9 +531,10 @@ mod tests {
                 settings,
                 PowerSourceProfile::PluggedIn,
                 &status,
-                &sample,
+                sample,
                 ActivityState::Active,
             )
+            .collect::<Vec<_>>()
         };
         let expected = visible(&settings);
         assert_eq!(
