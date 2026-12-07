@@ -84,9 +84,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Use Iced rows and columns with explicit `Fill`, `Shrink`, and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
 - Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
-- CPUI rule tables grow with the space below their controls up to the height of
-  their rows. Long lists scroll under a fixed header. At short window heights,
-  the page can scroll to a table that shows at least one full rule row.
+- CPUI rule tables fill the space below their controls. Long lists scroll under
+  a fixed header. At short window heights, the page can scroll to a table that
+  shows at least one full rule row.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus
@@ -94,9 +94,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Keep the last rule reachable with the dock open at the minimum window size,
   including when both scrollbars are needed. Float the two-row Save card at
   the bottom right with standard-height actions. It can overlap the editor
-  within its own bounds. Keep the same editor height and scroll range during
-  edits. Process List hides the card while its context menu or dialog is open
-  and keeps the draft.
+  within its own bounds. Keep the same editor height during edits. On CPUI
+  editors, allow the page to scroll above the notice while it is visible. End
+  on a focused rule table also reveals its last row above the notice. Process
+  List hides the card while its context menu or dialog is open and keeps the
+  draft.
 - Constrain long process names, labels, and status values so they do not resize adjacent columns.
 - Group related settings in one card with shared internal dividers between complete rows. The main toggle card uses its own title. Use Settings for basic behavior and task-specific headings for distinct controls. Keep a heading visually attached to its own group. A tab may serve as the heading for its rule editor. Independent collapsible groups use their own headers. Keep each label, description, and control together.
 - Avoid nested cards. Cards are for repeated rows, setting groups, status blocks, popovers, and tool surfaces.

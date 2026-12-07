@@ -1,8 +1,8 @@
 use cpui::{Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
 
-const SCROLLBAR_GUTTER: i32 = 10;
-// Reserve room for the floating Save card without resizing the table during edits.
-const SAVE_NOTICE_CLEARANCE: i32 = 96;
+use super::workspace::SETTINGS_NOTICE_CLEARANCE;
+
+pub(super) const SCROLLBAR_GUTTER: i32 = 10;
 
 pub(super) fn scroll_table<'a>(
     ui: &mut Ui<'a>,
@@ -82,15 +82,12 @@ pub(super) fn rule_table<'a>(
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
     // CPUI uses one header row and 3 px for the frame and separator.
-    let frame = row_height + 3 + SCROLLBAR_GUTTER + SAVE_NOTICE_CLEARANCE;
     ui.column()
         .w_fill()
         .h_fill()
-        .min_h(frame + row_height)
-        .max_h(frame as f32 + rows.max(1) as f32 * row_height as f32)
-        .pb(SAVE_NOTICE_CLEARANCE)
+        .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
         .children(|ui| {
-            selected_table(
+            let table = selected_table(
                 ui,
                 columns,
                 rows,
@@ -98,7 +95,16 @@ pub(super) fn rule_table<'a>(
                 row_height,
                 Sizing::FILL,
                 render,
-            );
+            )
+            .response();
+            if ui.key_pressed_on(&table, Key::End) {
+                // Reveal the last row above the floating notice, even with keyboard-only input.
+                let (_, end) = ui
+                    .row()
+                    .style(Style::row().w(0).h(0).offset(0, SETTINGS_NOTICE_CLEARANCE))
+                    .children_with_response(|_| ());
+                ui.scroll_into_view(&end);
+            }
         });
 }
 
@@ -110,7 +116,7 @@ fn selected_table<'a>(
     row_height: i32,
     height: Sizing,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
-) {
+) -> TableResponse {
     scroll_table(ui, min_width as f32, height, true, |ui| {
         let mut selected = ui.local("selected-row", || None::<usize>);
         selected = selected.filter(|&index| index < rows);
@@ -124,7 +130,8 @@ fn selected_table<'a>(
         let result = table.show(render);
         ui.local_mut("selected-row", || None, |row| *row = selected);
         result
-    });
+    })
+    .0
 }
 
 #[cfg(test)]
@@ -189,13 +196,13 @@ mod tests {
             .and_then(|(_, node)| node.bounds())
             .expect("last rule is visible");
         assert!(last.y0 >= large.y0 && last.y1 <= large.y1);
-        assert!(last.y1 <= 830.0 - f64::from(SAVE_NOTICE_CLEARANCE));
+        assert_eq!(large.y1, 830.0 - f64::from(SCROLLBAR_GUTTER));
 
         app.0 = 1;
         tall.invalidate();
         context.frame(&mut tall, &mut app);
         let (_, single) = table(&context);
-        assert_eq!(single.y1 - single.y0, 99.0);
+        assert_eq!(single, large);
     }
 
     #[test]

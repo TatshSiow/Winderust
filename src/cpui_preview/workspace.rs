@@ -1,6 +1,7 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::settings_pages::{settings_heading, CARD_RADIUS};
+use super::table::SCROLLBAR_GUTTER;
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -39,6 +40,7 @@ const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
 const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
 const DESTINATION_CARD_HEIGHT: i32 = 72;
+pub(super) const SETTINGS_NOTICE_CLEARANCE: i32 = 96;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PowerPlanTab {
@@ -672,7 +674,29 @@ impl Workspace {
                 );
             }
             Page::ActionLog => self.action_log.view(ui, &self.status),
-            _ => ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+            _ => ui
+                .scroll()
+                .w_fill()
+                .h_fill()
+                .pr(SCROLLBAR_GUTTER)
+                .children(|ui| {
+                    self.editor_content(ui);
+                    if self.navigation_available(ui)
+                        && (self.pending_changes() || self.settings_pages.has_update_notice())
+                    {
+                        // Keep the editor at viewport height and let it scroll above the notice.
+                        ui.column().h(SETTINGS_NOTICE_CLEARANCE);
+                    }
+                }),
+        }
+    }
+
+    fn editor_content(&mut self, ui: &mut Ui<'_>) {
+        ui.scroll()
+            .w_fill()
+            .h(Sizing::Percent(1.0))
+            .gap(12)
+            .children(|ui| {
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
                         ui,
@@ -746,8 +770,7 @@ impl Workspace {
                 {
                     self.links(ui);
                 }
-            }),
-        }
+            });
     }
 
     fn links(&mut self, ui: &mut Ui<'_>) {
@@ -1773,6 +1796,122 @@ mod tests {
             assert!(app.0.advanced_power_plan.has_pending_changes());
             assert!(app.0.shutdown.is_none());
         }
+    }
+
+    #[test]
+    fn app_suspension_rules_fill_the_editor_and_scroll_above_save() {
+        use crate::application::process_rules::new_app_suspension_rule;
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        struct Content(Workspace);
+
+        impl App for Content {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.workspace(ui, true);
+                if self.0.navigation_available(ui) {
+                    self.0.settings_notice(ui);
+                }
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.app_suspension.suspendable_apps = (0..32)
+            .map(|index| new_app_suspension_rule(&format!(r"C:\Apps\Fixture{index}.exe")))
+            .collect();
+        let mut editor = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new("Test".into(), editor, runtime, Vec::new(), None);
+        workspace.reader = None;
+        workspace.navigate(Page::AppSuspension);
+        let mut app = Content(workspace);
+
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(1400.0, 800.0, 1.0).expect("rules editor surface");
+        let find = |context: &cpui::Context, role, label: Option<&str>| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == role && label.is_none_or(|s| node.label() == Some(s))
+                })
+                .expect("rules editor element")
+        };
+        let act = |context: &mut cpui::Context, action, target_node| {
+            assert!(context.accessibility_action(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            }));
+        };
+
+        context.frame(&mut surface, &mut app);
+        let rules = find(&context, Role::Tab, Some(&t!("common.rules"))).0;
+        act(&mut context, Action::Click, rules);
+        context.frame(&mut surface, &mut app);
+        let (table_id, table) = find(&context, Role::Table, None);
+        let initial = table.bounds().expect("table bounds");
+        assert_eq!(initial.y1, 774.0, "workspace inset and scrollbar gutter");
+
+        const LAST_RULE: &str = "UnsavedFixture.exe";
+        app.0.settings.edit_global(|settings| {
+            settings
+                .app_suspension
+                .suspendable_apps
+                .push(new_app_suspension_rule(r"C:\Apps\UnsavedFixture.exe"));
+        });
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        let (_, table) = find(&context, Role::Table, None);
+        assert_eq!(
+            table.bounds(),
+            Some(initial),
+            "Save must not shrink the table"
+        );
+
+        context.input.pointer = Some((1379.0, initial.y0 as f32 + 20.0));
+        context.input.scroll = SETTINGS_NOTICE_CLEARANCE as f32;
+        context.frame(&mut surface, &mut app);
+        let scrolled = find(&context, Role::Table, None)
+            .1
+            .bounds()
+            .expect("table bounds");
+        assert_eq!(scrolled.height(), initial.height());
+        assert!(scrolled.y1 < initial.y1, "outer scroll clears Save");
+        context.input.scroll = -(SETTINGS_NOTICE_CLEARANCE as f32);
+        context.frame(&mut surface, &mut app);
+
+        let notice_title = t!("unsaved.title");
+        let notice_top = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.value() == Some(notice_title.as_ref()))
+            .and_then(|(_, node)| node.bounds())
+            .expect("floating Save title bounds")
+            .y0
+            - 16.0;
+
+        act(&mut context, Action::Focus, table_id);
+        context.frame(&mut surface, &mut app);
+        context.input.push_key(Key::End);
+        context.frame(&mut surface, &mut app);
+        context.frame(&mut surface, &mut app);
+        let last = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.value() == Some(LAST_RULE))
+            .and_then(|(_, node)| node.bounds())
+            .expect("last rule visible after pressing End");
+        assert!(
+            last.y1 <= notice_top,
+            "{last:?} overlaps Save at {notice_top}"
+        );
     }
 
     #[test]
