@@ -26,11 +26,11 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
-            CreateEventW, CreateProcessW, GetCurrentProcess, OpenProcessToken, ResumeThread,
-            WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED,
-            IDLE_PRIORITY_CLASS, PROCESS_INFORMATION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            PROCESS_QUERY_INFORMATION, STARTUPINFOW, THREAD_PRIORITY_BELOW_NORMAL,
-            THREAD_PRIORITY_LOWEST,
+            CreateEventW, CreateProcessW, GetCurrentProcess, GetProcessIdOfThread,
+            OpenProcessToken, ResumeThread, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
+            CREATE_SUSPENDED, IDLE_PRIORITY_CLASS, PROCESS_INFORMATION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_QUERY_INFORMATION, STARTUPINFOW,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
         },
     },
 };
@@ -256,7 +256,11 @@ fn test_thread_handle(process_id: u32) -> Result<WinHandle, String> {
                 )
             };
             if !thread.is_null() {
-                return Ok(WinHandle::new(thread));
+                let thread = WinHandle::new(thread);
+                // SAFETY: the test owns this query-capable thread handle.
+                if unsafe { GetProcessIdOfThread(thread.raw()) } == process_id {
+                    return Ok(thread);
+                }
             }
         }
         // SAFETY: snapshot remains live and entry remains writable for the next record.
