@@ -3,8 +3,9 @@
 #![warn(unsafe_op_in_unsafe_fn)]
 
 use std::{
+    ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::{ffi::OsStringExt, io::AsRawHandle, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
@@ -178,6 +179,24 @@ fn unapplied_pending_intent_preserves_older_baseline_after_parent_death() -> Res
 #[test]
 fn cleared_cpu_set_restores_its_exact_baseline_after_parent_death() -> Result<(), String> {
     exercise(CPU_SETS_PENDING_APPLIED, true)
+}
+
+#[test]
+fn smoke_mode_rejects_non_unicode_arguments_without_panicking() -> Result<(), String> {
+    let invalid = OsString::from_wide(&[0xd800]);
+    let mut child = OwnedChild(
+        Command::new(env!("CARGO_BIN_EXE_winderust"))
+            .args(["--recovery-smoke-parent", "committed"])
+            .arg(invalid)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|error| format!("Could not start fixture: {error}"))?,
+    );
+    assert_eq!(wait_child(&mut child.0)?.code(), Some(2));
+    Ok(())
 }
 
 fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {

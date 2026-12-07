@@ -432,7 +432,10 @@ pub(crate) fn acquire_watchdog_handoff() -> std::io::Result<NamedMutexGuard> {
 }
 
 pub(crate) fn run_watchdog_if_requested() -> bool {
-    if std::env::args().nth(1).as_deref() != Some(WATCHDOG_ARGUMENT) {
+    if !std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == WATCHDOG_ARGUMENT)
+    {
         return false;
     }
     super::diagnostics::initialize("winderust-recovery");

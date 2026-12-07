@@ -1,6 +1,6 @@
 //! Opt-in subprocess fixtures. These modes never enter application startup or plan cleanup.
 
-use std::{io::Read, os::windows::io::AsRawHandle};
+use std::{ffi::OsStr, io::Read, os::windows::io::AsRawHandle};
 
 use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
@@ -14,18 +14,25 @@ const PARENT_ARGUMENT: &str = "--recovery-smoke-parent";
 const CPU_SETS_SCENARIO: &str = "cpu-sets-pending-applied";
 
 pub(crate) fn run_if_requested() -> bool {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    let Some(mode) = arguments.first() else {
+    let mut arguments = std::env::args_os().skip(1);
+    let Some(mode) = arguments.next() else {
         return false;
     };
-    if !mode.starts_with("--recovery-smoke") {
+    if !mode.as_encoded_bytes().starts_with(b"--recovery-smoke") {
         return false;
     }
-    let result = match (mode.as_str(), arguments.as_slice()) {
-        (HELPER_ARGUMENT, [_, scenario, target]) => {
+    let scenario = arguments.next();
+    let target = arguments.next();
+    let result = match (
+        mode.to_str(),
+        scenario.as_deref().and_then(OsStr::to_str),
+        target.as_deref().and_then(OsStr::to_str),
+        arguments.next(),
+    ) {
+        (Some(HELPER_ARGUMENT), Some(scenario), Some(target), None) => {
             parse_target(target).and_then(|target| run_helper(scenario, target))
         }
-        (PARENT_ARGUMENT, [_, scenario, target]) => {
+        (Some(PARENT_ARGUMENT), Some(scenario), Some(target), None) => {
             parse_target(target).and_then(|target| run_parent(scenario, target))
         }
         _ => Err("Invalid recovery-smoke mode or arguments.".to_owned()),
