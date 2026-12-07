@@ -26,7 +26,7 @@ app:
 cpui_preview:
   label: "唯讀預覽"
   settings_unavailable: "無法讀取可攜式設定。預覽目前使用預設值。"
-  readings_unavailable: "無法取得 Windows 監測資料。請重新開啟預覽再試一次。"
+  readings_unavailable: "無法取得 Windows 監測資料。請重新啟動 Winderust 再試一次。"
 
 tray:
   notification_icon_unavailable: "無法使用 Windows 通知區域圖示。"
@@ -248,6 +248,7 @@ accent:
 
 status:
   single_instance_failed: "Winderust 無法確認是否已在執行中。%{error}"
+  restore_listener_failed: "Winderust 無法在再次啟動時還原視窗。%{error}"
   workspace_start_failed: "Winderust 無法開啟視窗。%{error}"
   previous_recovery_running: "Winderust 仍在還原上次工作階段的變更。請在還原完成後重新開啟。"
   previous_recovery_wait_failed: "Winderust 無法確認上次工作階段的變更是否已還原。%{error}"

@@ -25,7 +25,10 @@ use cpui::{
     Response, Shortcut, Sizing, Ui, Window,
 };
 use rust_i18n::t;
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::{
+    io,
+    sync::{mpsc, Arc, Mutex, PoisonError},
+};
 
 const EXIT_DIALOG: &str = "workspace-exit";
 const SETTINGS_IMPORT: &str = "workspace-settings-import";
@@ -58,9 +61,9 @@ enum PanelTab {
 
 pub(crate) fn run_workspace(
     settings: SettingsEditor,
-    startup_warnings: Vec<String>,
+    mut startup_warnings: Vec<String>,
     runtime: Arc<RuntimeHandle>,
-    restore_event: Option<SingleInstanceRestoreEvent>,
+    restore_event: io::Result<SingleInstanceRestoreEvent>,
     recovery_client: Arc<Mutex<RecoveryClient>>,
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
@@ -71,8 +74,10 @@ pub(crate) fn run_workspace(
         .min_size(560, 470)
         .locale(locale(general.language))
         .appearance(appearance(general.theme_mode));
-    if let Some(event) = restore_event {
-        event.listen();
+    if let Err(error) = restore_event.and_then(SingleInstanceRestoreEvent::listen) {
+        let warning = t!("status.restore_listener_failed", error = error).into_owned();
+        crate::backend::diagnostics::error(&warning);
+        startup_warnings.push(warning);
     }
     cpui::run(
         options,
@@ -91,10 +96,17 @@ impl Workspace {
         title: String,
         settings: SettingsEditor,
         runtime: Arc<RuntimeHandle>,
-        warnings: Vec<String>,
+        mut warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
-        let reader = Reader::start(Some(Arc::downgrade(&runtime))).ok();
+        let reader = Reader::start(Some(Arc::downgrade(&runtime)))
+            .inspect_err(|error| {
+                crate::backend::diagnostics::error(&format!(
+                    "Could not start Windows readings. {error}"
+                ));
+                warnings.push(t!("cpui_preview.readings_unavailable").into_owned());
+            })
+            .ok();
         Self {
             title,
             settings,

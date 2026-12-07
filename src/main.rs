@@ -203,18 +203,21 @@ struct SingleInstanceRestoreEvent {
 unsafe impl Send for SingleInstanceRestoreEvent {}
 
 impl SingleInstanceRestoreEvent {
-    fn create() -> Option<Self> {
+    fn create() -> std::io::Result<Self> {
         Self::create_named(&single_instance_object_name("RestoreWindow"))
     }
 
-    fn create_named(name: &str) -> Option<Self> {
+    fn create_named(name: &str) -> std::io::Result<Self> {
         use windows_sys::Win32::System::Threading::CreateEventW;
 
         let name = win_util::wide_null(name);
         // SAFETY: name is terminated UTF-16 and the returned auto-reset event handle is owned by
         // this process.
         let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
-        (!handle.is_null()).then(|| Self {
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
             handle: win_util::WinHandle::new(handle),
         })
     }
@@ -237,26 +240,39 @@ impl SingleInstanceRestoreEvent {
         unsafe { SetEvent(handle.raw()) != 0 }
     }
 
-    fn wait(&self, wait_milliseconds: u32) -> bool {
+    fn wait(&self, wait_milliseconds: u32) -> std::io::Result<bool> {
         use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
         };
 
         // SAFETY: handle owns a live event and the wait does not retain pointers.
-        unsafe { WaitForSingleObject(self.handle.raw(), wait_milliseconds) == WAIT_OBJECT_0 }
+        match unsafe { WaitForSingleObject(self.handle.raw(), wait_milliseconds) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            WAIT_FAILED => Err(std::io::Error::last_os_error()),
+            status => Err(std::io::Error::other(format!(
+                "Unexpected restore event wait status {status}."
+            ))),
+        }
     }
 
-    fn listen(self) {
-        if let Err(error) = std::thread::Builder::new()
+    fn listen(self) -> std::io::Result<()> {
+        std::thread::Builder::new()
             .name("single-instance-restore".to_owned())
-            .spawn(move || {
-                while self.wait(windows_sys::Win32::System::Threading::INFINITE) {
-                    tray::request_restore();
+            .spawn(move || loop {
+                match self.wait(windows_sys::Win32::System::Threading::INFINITE) {
+                    Ok(true) => tray::request_restore(),
+                    Ok(false) => break,
+                    Err(error) => {
+                        backend::diagnostics::error(&format!(
+                            "Single-instance restore listener stopped. {error}"
+                        ));
+                        break;
+                    }
                 }
             })
-        {
-            eprintln!("Failed to start the single-instance restore listener: {error}");
-        }
+            .map(drop)
     }
 }
 
@@ -417,8 +433,14 @@ mod tests {
         let event = SingleInstanceRestoreEvent::create_named(&name).expect("create restore event");
 
         assert!(SingleInstanceRestoreEvent::signal_named(&name));
-        assert!(event.wait(0));
-        assert!(!event.wait(0));
+        assert!(event.wait(0).expect("wait for restore event"));
+        assert!(!event.wait(0).expect("wait for auto-reset event"));
+
+        let Err(error) = SingleInstanceRestoreEvent::create_named(r"Local\Winderust\InvalidEvent")
+        else {
+            panic!("Windows should reject a nested event name");
+        };
+        assert!(error.raw_os_error().is_some());
     }
 
     #[test]
