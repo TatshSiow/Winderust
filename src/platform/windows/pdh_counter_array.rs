@@ -6,12 +6,11 @@ use windows_sys::Win32::System::Performance::{
 };
 
 const _: () = assert!(align_of::<u64>() >= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
+const _: () = assert!(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>().is_multiple_of(align_of::<u16>()));
 
 pub(super) struct FormattedCounterArray<'a> {
     items: &'a [PDH_FMT_COUNTERVALUE_ITEM_W],
-    buffer: &'a [u64],
-    array_bytes: usize,
-    byte_count: usize,
+    names: &'a [u16],
 }
 
 impl<'a> FormattedCounterArray<'a> {
@@ -67,20 +66,21 @@ impl<'a> FormattedCounterArray<'a> {
         if array_bytes > byte_count || byte_count > size_of_val(buffer) {
             return None;
         }
+        let base = buffer.as_ptr();
         // SAFETY: The initialized, aligned storage contains the checked item prefix.
         // The integer, union and raw pointer fields accept all bit patterns.
         let items = unsafe {
+            std::slice::from_raw_parts(base.cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(), item_count)
+        };
+        // SAFETY: The name region starts at the end of the aligned item prefix and contains
+        // only complete UTF-16 units within the initialized bytes returned by PDH.
+        let names = unsafe {
             std::slice::from_raw_parts(
-                buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-                item_count,
+                base.cast::<u8>().add(array_bytes).cast::<u16>(),
+                (byte_count - array_bytes) / size_of::<u16>(),
             )
         };
-        Some(Self {
-            items,
-            buffer,
-            array_bytes,
-            byte_count,
-        })
+        Some(Self { items, names })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -89,29 +89,18 @@ impl<'a> FormattedCounterArray<'a> {
 
     pub(super) fn rows(&self) -> impl Iterator<Item = (&[u16], &PDH_FMT_COUNTERVALUE)> {
         self.items.iter().filter_map(|item| {
-            let name = bounded_name(item.szName, self.buffer, self.array_bytes, self.byte_count)?;
+            let name = bounded_name(item.szName, self.names)?;
             Some((name, &item.FmtValue))
         })
     }
 }
 
-fn bounded_name(
-    pointer: *const u16,
-    buffer: &[u64],
-    array_bytes: usize,
-    byte_count: usize,
-) -> Option<&[u16]> {
-    let offset = pointer.addr().checked_sub(buffer.as_ptr().addr())?;
-    if offset < array_bytes || offset >= byte_count || !offset.is_multiple_of(align_of::<u16>()) {
+fn bounded_name(pointer: *const u16, names: &[u16]) -> Option<&[u16]> {
+    let offset = pointer.addr().checked_sub(names.as_ptr().addr())?;
+    if !offset.is_multiple_of(size_of::<u16>()) {
         return None;
     }
-    // SAFETY: The aligned string range lies past the item array inside initialized storage.
-    let wide = unsafe {
-        std::slice::from_raw_parts(
-            buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
-            (byte_count - offset) / size_of::<u16>(),
-        )
-    };
+    let wide = names.get(offset / size_of::<u16>()..)?;
     let len = wide.iter().position(|unit| *unit == 0)?;
     Some(&wide[..len])
 }
@@ -146,22 +135,23 @@ mod tests {
 
     #[test]
     fn formatted_names_are_borrowed_only_from_the_returned_string_region() {
-        let [a, b] = u16::from(b'x').to_ne_bytes();
-        let buffer = [0u64, u64::from_ne_bytes([a, b, 0, 0, 0, 0, 0, 0])];
-        let array_bytes = size_of::<u64>();
-        let byte_count = size_of_val(&buffer);
-        let name = buffer[1..].as_ptr().cast::<u16>();
+        let storage = [0, u16::from(b'x'), 0, 7];
+        let names = &storage[1..3];
+        let name = names.as_ptr();
         assert_eq!(
-            bounded_name(name, &buffer, array_bytes, byte_count),
+            bounded_name(name, names),
             Some([u16::from(b'x')].as_slice())
         );
-        let in_table = buffer.as_ptr().cast::<u16>();
+        let before_names = storage.as_ptr();
         let unaligned = name.cast::<u8>().wrapping_add(1).cast::<u16>();
-        let end = name.wrapping_add(4);
-        for invalid in [in_table, unaligned, end] {
-            assert!(bounded_name(invalid, &buffer, array_bytes, byte_count).is_none());
+        let end = name.wrapping_add(names.len());
+        for invalid in [before_names, unaligned, end] {
+            assert!(bounded_name(invalid, names).is_none());
         }
-        assert!(bounded_name(name, &buffer, array_bytes, array_bytes + 2).is_none());
+        assert!(bounded_name(name, &names[..1]).is_none());
+
+        let buffer = [0u64; 2];
+        let byte_count = size_of_val(&buffer);
         assert!(FormattedCounterArray::new(&buffer, byte_count as u32, 1).is_none());
         assert!(FormattedCounterArray::new(&buffer, byte_count as u32 + 1, 0).is_none());
     }
