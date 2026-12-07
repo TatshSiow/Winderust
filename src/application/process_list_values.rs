@@ -134,21 +134,28 @@ pub(crate) fn load_population(
     sample_gpu_memory: bool,
     gpu_usage_query: Option<&mut Option<GpuUsageQuery>>,
 ) -> Result<Population, String> {
-    let processes = foreground::list_processes_with_paths()?;
-    let gpu_usage = gpu_usage_query
-        .and_then(sample_gpu_usage)
-        .unwrap_or_default();
-    let mut gpu_memory = if sample_gpu_memory {
-        gpu_memory::sample().unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
-    let samples = foreground::sample_process_resources(
-        &processes,
-        foreground::ProcessResourceSampling::WithEfficiencyMode,
-    );
-    // Verify that the catalog process still owns its PID after the GPU counter snapshot.
-    gpu_memory.retain(|pid, _| samples.contains_key(pid));
+    let (processes, samples, gpu_memory, gpu_usage) =
+        if sample_gpu_memory || gpu_usage_query.is_some() {
+            let processes = foreground::list_processes_with_paths()?;
+            let gpu_usage = gpu_usage_query
+                .and_then(sample_gpu_usage)
+                .unwrap_or_default();
+            let mut gpu_memory = if sample_gpu_memory {
+                gpu_memory::sample().unwrap_or_default()
+            } else {
+                BTreeMap::new()
+            };
+            let samples = foreground::sample_process_resources(
+                &processes,
+                foreground::ProcessResourceSampling::WithEfficiencyMode,
+            );
+            // Verify that the catalog process still owns its PID after the GPU counter snapshot.
+            gpu_memory.retain(|pid, _| samples.contains_key(pid));
+            (processes, samples, gpu_memory, gpu_usage)
+        } else {
+            let (processes, samples) = foreground::process_list::list_processes_with_resources()?;
+            (processes, samples, BTreeMap::new(), HashMap::new())
+        };
     Ok(Population {
         total_memory_bytes: crate::dashboard_metrics::sample_memory_usage().total_physical_bytes,
         processes,

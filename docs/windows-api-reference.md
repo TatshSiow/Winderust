@@ -1162,6 +1162,10 @@ tree capture and `src/control/process_termination.rs` for the sole mutation
 adapter. Sampling runs on
 the existing Process List background refresh and treats inaccessible or exited
 processes as unavailable rather than failing the complete refresh.
+With GPU columns off, `list_processes_with_resources` samples CPU, memory,
+and Efficiency Mode on the same limited-query handle as the catalog entry.
+One `GetProcessTimes` call supplies creation time and CPU counters. GPU sampling
+still checks the captured process generation after collecting the GPU counters.
 
 | API | Used for | Reference |
 | --- | --- | --- |

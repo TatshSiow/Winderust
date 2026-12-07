@@ -11,16 +11,12 @@ use std::{
 #[cfg(test)]
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
-use crate::{
-    cpu::ProcessCpuSample,
-    platform::windows::sid_bytes,
-    win_util::{filetime_to_u64, WinHandle},
-};
+use crate::{cpu::ProcessCpuSample, platform::windows::sid_bytes, win_util::WinHandle};
 
 use windows_sys::Win32::{
     Foundation::{
-        GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME, HANDLE,
-        INVALID_HANDLE_VALUE, NTSTATUS,
+        GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+        NTSTATUS,
     },
     Security::{
         GetTokenInformation, IsWellKnownSid, LookupAccountSidW, TokenUser, WinLocalServiceSid,
@@ -35,8 +31,8 @@ use windows_sys::Win32::{
         RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemWindowsDirectoryW,
         Threading::{
-            GetPriorityClass, GetProcessInformation, GetProcessTimes, IsProcessCritical,
-            OpenProcess, OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
+            GetPriorityClass, GetProcessInformation, IsProcessCritical, OpenProcess,
+            OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
             QueryFullProcessImageNameW, IDLE_PRIORITY_CLASS, PROCESS_NAME_WIN32,
             PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
             PROCESS_POWER_THROTTLING_STATE, PROCESS_PROTECTION_LEVEL_INFORMATION,
@@ -202,38 +198,20 @@ pub fn sample_process_resources(
     processes
         .iter()
         .filter_map(|process| {
-            let creation_time = process.creation_time?;
-            let sample = sample_process_resource(process.id, sampling)?;
-            (sample.creation_time == creation_time).then_some((process.id, sample))
+            let (handle, creation_time, cpu_time_100ns) = query_observed_process_times(process)?;
+            let sample = sample_process_resource(&handle, creation_time, cpu_time_100ns, sampling);
+            Some((process.id, sample))
         })
         .collect()
 }
 
 fn sample_process_resource(
-    process_id: u32,
+    handle: &WinHandle,
+    creation_time: u64,
+    cpu_time_100ns: u64,
     sampling: ProcessResourceSampling,
-) -> Option<ProcessResourceSample> {
-    // SAFETY: process_id came from the current process snapshot and the handle is not inherited.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    let handle = (!handle.is_null()).then(|| WinHandle::new(handle))?;
-    let mut creation = FILETIME::default();
-    let mut exit = FILETIME::default();
-    let mut kernel = FILETIME::default();
-    let mut user = FILETIME::default();
-    // SAFETY: handle is live and all FILETIME outputs are writable for the call.
-    if unsafe {
-        GetProcessTimes(
-            handle.raw(),
-            &mut creation,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
-    } == 0
-    {
-        return None;
-    }
-
+) -> ProcessResourceSample {
+    let sampled_at = Instant::now();
     let memory_size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     let mut memory = PROCESS_MEMORY_COUNTERS_EX {
         cb: memory_size,
@@ -279,16 +257,16 @@ fn sample_process_resource(
         },
     );
 
-    Some(ProcessResourceSample {
+    ProcessResourceSample {
         cpu: ProcessCpuSample {
-            cpu_time_100ns: filetime_to_u64(kernel).saturating_add(filetime_to_u64(user)),
-            sampled_at: Instant::now(),
+            cpu_time_100ns,
+            sampled_at,
         },
-        creation_time: filetime_to_u64(creation),
+        creation_time,
         working_set_bytes: memory_available.then_some(memory.WorkingSetSize as u64),
         private_commit_bytes: memory_available.then_some(memory.PrivateUsage as u64),
         efficiency_mode,
-    })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -678,7 +656,7 @@ pub struct ProcessCandidateInfo {
 pub fn list_process_candidates(
     allow_guard_path: impl Fn(&str) -> bool,
 ) -> Result<Vec<ProcessCandidateInfo>, String> {
-    let processes = list_processes_with(|process, handle| {
+    let processes = list_processes_with(|process, handle, _| {
         let has_control_access = has_candidate_access(process);
         if has_control_access || allow_guard_path(&process.name) {
             process.image_path = process_image_path_from_handle(handle);
@@ -764,31 +742,32 @@ fn process_candidates_from_processes(
 }
 
 fn list_processes_with(
-    mut enrich: impl FnMut(&mut ProcessInfo, &WinHandle),
+    mut enrich: impl FnMut(&mut ProcessInfo, &WinHandle, Option<(u64, u64)>),
 ) -> Result<Vec<ProcessInfo>, String> {
     let mut processes = list_process_entries()?;
     for process in &mut processes {
-        if let Some(handle) = observe_process_metadata(process) {
-            enrich(process, &handle);
+        if let Some((handle, times)) = observe_process_metadata(process) {
+            enrich(process, &handle, times);
         }
     }
     Ok(processes)
 }
 
-fn observe_process_metadata(process: &mut ProcessInfo) -> Option<WinHandle> {
+fn observe_process_metadata(process: &mut ProcessInfo) -> Option<(WinHandle, Option<(u64, u64)>)> {
     let handle = open_process_for_query(process.id);
     process.session_id = process_session_id(process.id);
     let handle = handle?;
-    process.creation_time = handle.process_creation_time();
     process.is_critical = process_critical_from_handle(&handle);
     process.can_set_information = process_protection_from_handle(&handle) == Some(false)
         && process_has_access(process.id, PROCESS_SET_INFORMATION);
-    Some(handle)
+    let times = handle.process_times().ok();
+    process.creation_time = times.map(|(creation, _)| creation);
+    Some((handle, times))
 }
 
 pub(crate) fn observe_policy_process_metadata(process: &mut ProcessInfo, with_path: bool) {
     let handle = observe_process_metadata(process);
-    if let Some(handle) = handle.filter(|_| with_path) {
+    if let Some((handle, _)) = handle.filter(|_| with_path) {
         read_policy_process_path(process, &handle);
     }
 }
@@ -856,8 +835,31 @@ pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
 }
 
 pub fn list_processes_with_paths() -> Result<Vec<ProcessInfo>, String> {
+    list_display_processes(None)
+}
+
+pub(crate) fn list_processes_with_resources(
+) -> Result<(Vec<ProcessInfo>, BTreeMap<u32, ProcessResourceSample>), String> {
+    let mut samples = BTreeMap::new();
+    let processes = list_display_processes(Some(&mut samples))?;
+    Ok((processes, samples))
+}
+
+fn list_display_processes(
+    mut samples: Option<&mut BTreeMap<u32, ProcessResourceSample>>,
+) -> Result<Vec<ProcessInfo>, String> {
     let mut account_names = BTreeMap::new();
-    list_processes_with(|process, handle| {
+    list_processes_with(|process, handle, times| {
+        if let Some((samples, (creation_time, cpu_time_100ns))) = samples.as_deref_mut().zip(times)
+        {
+            let sample = sample_process_resource(
+                handle,
+                creation_time,
+                cpu_time_100ns,
+                ProcessResourceSampling::WithEfficiencyMode,
+            );
+            samples.insert(process.id, sample);
+        }
         process.image_path = process_image_path_from_handle(handle);
         (process.user_name, process.is_service_account) =
             process_identity_from_handle(handle, &mut account_names);
@@ -1512,13 +1514,23 @@ mod tests {
     #[test]
     fn resource_sampling_keeps_identity_and_cpu_and_reads_selected_counters() {
         let process_id = std::process::id();
-        let cpu = sample_process_resource(process_id, ProcessResourceSampling::CpuOnly)
-            .expect("current-process CPU time should be readable");
-        let usage = sample_process_resource(process_id, ProcessResourceSampling::CpuAndMemory)
-            .expect("current-process usage should be readable");
-        let full = sample_process_resource(process_id, ProcessResourceSampling::WithEfficiencyMode)
-            .expect("current-process resources should be readable");
+        let mut process = ProcessInfo::from_entry(process_id, 0, String::from("current.exe"));
+        observe_process_metadata(&mut process)
+            .expect("current-process metadata should be readable");
+        let sample = |sampling| {
+            sample_process_resources(std::slice::from_ref(&process), sampling)[&process_id]
+        };
+        let cpu = sample(ProcessResourceSampling::CpuOnly);
+        let usage = sample(ProcessResourceSampling::CpuAndMemory);
+        let (processes, full) =
+            list_processes_with_resources().expect("process snapshot is available");
+        let full = full[&process_id];
+        let catalog = processes
+            .iter()
+            .find(|entry| entry.id == process_id)
+            .unwrap();
 
+        assert_eq!(catalog.creation_time, Some(full.creation_time));
         assert_eq!(cpu.creation_time, usage.creation_time);
         assert_eq!(usage.creation_time, full.creation_time);
         assert_eq!(cpu.working_set_bytes, None);
@@ -1855,7 +1867,7 @@ mod tests {
     fn process_snapshot_captures_the_current_process_creation_time() {
         // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
         let process_id = unsafe { GetCurrentProcessId() };
-        let processes = list_processes_with(|_, _| {}).expect("process snapshot is available");
+        let processes = list_processes_with(|_, _, _| {}).expect("process snapshot is available");
         let current = processes
             .iter()
             .find(|process| process.id == process_id)
