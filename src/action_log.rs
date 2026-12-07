@@ -145,17 +145,23 @@ impl ActionLog {
         let process_name = process_name.into();
         let reason = reason.into();
         let now = Instant::now();
-        if result == ActionLogResult::Skipped
-            && self.entries.iter().rev().any(|(recorded_at, entry)| {
-                entry.feature == feature
-                    && entry.process_id == process_id
-                    && entry.process_name == process_name
-                    && entry.result == result
-                    && entry.reason == reason
-                    && now.duration_since(*recorded_at) < SKIPPED_ENTRY_DEDUPLICATION_WINDOW
-            })
-        {
-            return;
+        if result == ActionLogResult::Skipped {
+            let cutoff = now.checked_sub(SKIPPED_ENTRY_DEDUPLICATION_WINDOW);
+            if self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|(recorded_at, _)| cutoff.is_none_or(|cutoff| *recorded_at > cutoff))
+                .any(|(_, entry)| {
+                    entry.feature == feature
+                        && entry.process_id == process_id
+                        && entry.process_name == process_name
+                        && entry.result == result
+                        && entry.reason == reason
+                })
+            {
+                return;
+            }
         }
 
         let entry = ActionLogEntry {
@@ -499,5 +505,27 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].reason, "Access denied.");
         assert_eq!(entries[1].reason, "Stopped retrying.");
+    }
+
+    #[test]
+    fn action_log_records_a_skip_again_after_its_deduplication_window() {
+        let mut log = ActionLog::new(8);
+        let record_skip = |log: &mut ActionLog| {
+            log.record(
+                ActionLogFeature::ProcessPriority,
+                Some(42),
+                "service.exe",
+                ActionLogResult::Skipped,
+                "Access denied.",
+            );
+        };
+        record_skip(&mut log);
+        log.entries[0].0 -= SKIPPED_ENTRY_DEDUPLICATION_WINDOW;
+        record_skip(&mut log);
+        record_skip(&mut log);
+
+        let entries = log.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].sequence, entries[0].sequence + 1);
     }
 }
