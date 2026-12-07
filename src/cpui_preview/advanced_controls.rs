@@ -183,7 +183,7 @@ struct PrioritySeparation {
 }
 
 impl PrioritySeparation {
-    fn refresh(&mut self) {
+    fn read_values(&mut self) -> Vec<String> {
         let snapshot = self.service.snapshot();
         let mut errors = Vec::new();
         self.current = snapshot.current.unwrap_or_else(|error| {
@@ -195,6 +195,11 @@ impl PrioritySeparation {
             None
         });
         self.loaded = true;
+        errors
+    }
+
+    fn refresh(&mut self) {
+        let errors = self.read_values();
         if let Some(current) = self.current {
             self.value = normalize(current);
         }
@@ -209,6 +214,16 @@ impl PrioritySeparation {
         } else {
             Err(t!("settings.win32_priority_separation_load_failed").into_owned())
         });
+    }
+
+    fn mutation_failure(
+        &mut self,
+        key: &'static str,
+        error: &Win32PrioritySeparationError,
+    ) -> Result<String, String> {
+        let mut errors = self.read_values();
+        errors.insert(0, t!(key, error = error).into_owned());
+        Err(errors.join("\n"))
     }
 
     fn view(&mut self, ui: &mut Ui<'_>, available: bool) {
@@ -318,11 +333,9 @@ impl PrioritySeparation {
                 )
                 .into_owned())
             }
-            Err(error) => Err(t!(
-                "settings.win32_priority_separation_backup_failed",
-                error = error
-            )
-            .into_owned()),
+            Err(error) => {
+                self.mutation_failure("settings.win32_priority_separation_backup_failed", &error)
+            }
         });
     }
 
@@ -341,11 +354,9 @@ impl PrioritySeparation {
                 self.backup = None;
                 Err(t!("settings.win32_priority_separation_no_backup").into_owned())
             }
-            Err(error) => Err(t!(
-                "settings.win32_priority_separation_restore_failed",
-                error = error
-            )
-            .into_owned()),
+            Err(error) => {
+                self.mutation_failure("settings.win32_priority_separation_restore_failed", &error)
+            }
         });
     }
 
@@ -361,11 +372,9 @@ impl PrioritySeparation {
                 )
                 .into_owned())
             }
-            Err(error) => Err(t!(
-                "settings.win32_priority_separation_save_failed",
-                error = error
-            )
-            .into_owned()),
+            Err(error) => {
+                self.mutation_failure("settings.win32_priority_separation_save_failed", &error)
+            }
         });
     }
 }

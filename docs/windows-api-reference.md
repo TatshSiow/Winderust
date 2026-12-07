@@ -1138,21 +1138,23 @@ Implementation entry points:
 
 Winderust reads and writes the machine-wide `Win32PrioritySeparation` DWORD
 under the Windows PriorityControl key and stores the original value as a
-Winderust-owned per-user backup before the first change. The typed application
-service owns current/backup reads, never overwrites an existing automatic
-backup, blocks the machine write when backup creation fails, and reports the
-exact read/backup/machine-write stage. The UI owns only edit values, localized
-messages, and rendering. Missing registry values remain distinct from access or
-type errors.
+Winderust-owned per-user backup before the first change. Apply keeps an existing
+backup and verifies a new one before changing the machine value. Apply and
+Restore Backup verify the written DWORD with a fresh read. Restore compares
+the complete backed-up value, including bits outside the editor's supported
+fields. Missing values, access or type errors, and mismatched readback remain
+distinct. After a failed verification, the editor refreshes current and backup
+values and keeps the user's pending selection for review.
 
 | API / Contract | Used for | Reference |
 | --- | --- | --- |
 | Windows Registry functions | Defines registry key/value access, access rights, and Win32 error handling. The Rust `winreg` wrapper is isolated in `src/backend/win_registry.rs`; persistent transaction ordering is in `src/application/win32_priority_separation.rs`. | https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-functions |
+| `RegSetValueExW` and `RegQueryValueExW` | `winreg` writes each DWORD and queries the stored value for separate readback verification. | [Value writes](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexw), [value reads](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw) |
 | `Win32PrioritySeparation` value and bit layout | Decodes quantum duration, quantum behavior, and foreground boost for the Advanced page. | The compatibility-sensitive project contract and its tests live in `src/application/win32_priority_separation.rs`. |
 
 Treat the value layout as compatibility-sensitive. Keep reading, backup,
-writing, bit decoding, and tests aligned, and fail visibly if the machine value
-cannot be read or written.
+writing, bit decoding, and tests aligned. Registry verification confirms stored
+data. Windows may require a restart to apply the scheduler settings.
 
 ## Process List Resource Usage
 
