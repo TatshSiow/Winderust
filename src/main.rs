@@ -167,7 +167,6 @@ fn main() {
         crash_recovery::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
     {
         backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
-        eprintln!("{error}");
     }
     backend::diagnostics::event("application.exit.completed", "Application exit completed.");
     backend::diagnostics::finish();

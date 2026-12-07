@@ -455,7 +455,6 @@ pub(crate) fn run_watchdog_if_requested() -> bool {
             "recovery.watchdog.failed",
             format_args!("Crash recovery failed: {error}"),
         );
-        eprintln!("Winderust crash recovery failed: {error}");
         super::diagnostics::finish();
         std::process::exit(2);
     }
