@@ -190,6 +190,7 @@ pub(super) struct RuntimeCore {
     pub(super) keep_running: keep_running::KeepRunningCoordinator,
     pub(super) instance_limits: InstanceLimitsManager,
     pub(super) known_process_ids: Vec<u32>,
+    process_ids_scratch: Vec<u32>,
     published_action_log_revision: u64,
 }
 
@@ -873,8 +874,9 @@ impl RuntimeCore {
     }
 
     pub(super) fn detect_process_appearance(&mut self) -> bool {
-        list_process_ids()
-            .is_ok_and(|ids| process_ids_have_new_entries(&mut self.known_process_ids, ids))
+        list_process_ids(&mut self.process_ids_scratch).is_ok_and(|()| {
+            process_ids_have_new_entries(&mut self.known_process_ids, &mut self.process_ids_scratch)
+        })
     }
 
     pub(super) fn poll_controller_activity(&mut self, now: Instant) -> bool {

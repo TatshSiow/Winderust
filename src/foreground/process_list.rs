@@ -198,12 +198,12 @@ impl ProcessResourceSampling {
     }
 }
 
-pub fn sample_process_resources(
-    processes: &[ProcessInfo],
+pub fn sample_process_resources<'a>(
+    processes: impl IntoIterator<Item = &'a ProcessInfo>,
     sampling: ProcessResourceSampling,
 ) -> BTreeMap<u32, ProcessResourceSample> {
     processes
-        .iter()
+        .into_iter()
         .filter_map(|process| {
             let (handle, creation_time, cpu_time_100ns) = query_observed_process_times(process)?;
             let sample = sample_process_resource(&handle, creation_time, cpu_time_100ns, sampling);
@@ -889,8 +889,8 @@ pub(crate) fn enrich_policy_process_path(process: &mut ProcessInfo) {
     read_policy_process_path(process, &handle);
 }
 
-pub fn list_process_ids() -> Result<Vec<u32>, String> {
-    read_process_ids(|ids, bytes| {
+pub fn list_process_ids(ids: &mut Vec<u32>) -> Result<(), String> {
+    read_process_ids(ids, |ids, bytes| {
         let mut returned = 0;
         // SAFETY: ids is writable for bytes and returned receives the initialized byte count.
         if unsafe { K32EnumProcesses(ids.as_mut_ptr(), bytes, &mut returned) } == 0 {
@@ -901,23 +901,26 @@ pub fn list_process_ids() -> Result<Vec<u32>, String> {
 }
 
 fn read_process_ids(
+    ids: &mut Vec<u32>,
     mut read: impl FnMut(&mut [u32], u32) -> Result<u32, String>,
-) -> Result<Vec<u32>, String> {
+) -> Result<(), String> {
     const PID_BYTES: u32 = std::mem::size_of::<u32>() as u32;
-    let mut bytes = 512 * PID_BYTES;
-    let mut ids = Vec::new();
+    let mut bytes = u32::try_from(ids.capacity().max(512))
+        .ok()
+        .and_then(|slots| slots.checked_mul(PID_BYTES))
+        .ok_or("The process ID list is too large.")?;
     loop {
         let slots = (bytes / PID_BYTES) as usize;
         ids.try_reserve_exact(slots - ids.len())
             .map_err(|error| error.to_string())?;
         ids.resize(slots, 0);
-        let returned = read(&mut ids, bytes)?;
+        let returned = read(ids, bytes)?;
         if returned > bytes || !returned.is_multiple_of(PID_BYTES) {
             return Err("Windows returned an invalid process ID count.".to_owned());
         }
         if returned < bytes {
             ids.truncate((returned / PID_BYTES) as usize);
-            return Ok(ids);
+            return Ok(());
         }
         // Windows reports a full buffer even when it did not fit the complete list.
         bytes = bytes
@@ -1811,9 +1814,10 @@ mod tests {
     }
 
     #[test]
-    fn process_id_capture_retries_a_full_buffer_before_returning_any_ids() {
+    fn process_id_capture_retries_then_reuses_the_grown_buffer() {
+        let mut ids = Vec::new();
         let mut attempts = 0;
-        let ids = read_process_ids(|ids, bytes| {
+        read_process_ids(&mut ids, |ids, bytes| {
             attempts += 1;
             if attempts == 1 {
                 assert_eq!(ids.len(), 512);
@@ -1827,12 +1831,25 @@ mod tests {
         .expect("the second scan fits");
         assert_eq!(attempts, 2);
         assert_eq!(ids, [0, 20, 40]);
+
+        let buffer = ids.as_ptr();
+        read_process_ids(&mut ids, |ids, _| {
+            attempts += 1;
+            assert_eq!(ids.len(), 1024);
+            assert_eq!(ids.as_ptr(), buffer);
+            ids[0] = 50;
+            Ok(4)
+        })
+        .expect("the reused buffer fits");
+        assert_eq!(attempts, 3);
+        assert_eq!(ids, [50]);
     }
 
     #[test]
     fn process_id_capture_rejects_failed_or_malformed_results() {
+        let mut ids = Vec::new();
         let mut attempts = 0;
-        let result = read_process_ids(|_, bytes| {
+        let result = read_process_ids(&mut ids, |_, bytes| {
             attempts += 1;
             if attempts == 1 {
                 Ok(bytes)
@@ -1842,8 +1859,18 @@ mod tests {
         });
         assert_eq!(result, Err("read failed".to_owned()));
         for offset in [-1, 4] {
-            assert!(read_process_ids(|_, bytes| Ok(bytes.saturating_add_signed(offset))).is_err());
+            assert!(
+                read_process_ids(&mut ids, |_, bytes| Ok(bytes.saturating_add_signed(offset)))
+                    .is_err()
+            );
         }
+    }
+
+    #[test]
+    fn process_id_capture_reads_the_current_process_from_windows() {
+        let mut ids = Vec::new();
+        list_process_ids(&mut ids).expect("the Windows process ID scan succeeds");
+        assert!(ids.contains(&std::process::id()));
     }
 
     #[test]

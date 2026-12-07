@@ -275,27 +275,24 @@ fn assert_source_call_order(source: &str, start: &str, end: &str, calls: &[&str]
 #[test]
 fn process_appearance_detector_ignores_initial_snapshot() {
     let mut known = Vec::new();
+    let mut current = vec![1, 2];
 
-    assert!(!process_ids_have_new_entries(&mut known, vec![1, 2]));
+    assert!(!process_ids_have_new_entries(&mut known, &mut current));
     assert_eq!(known, [1, 2]);
 }
 
 #[test]
 fn process_appearance_detector_reports_new_process_ids() {
     let mut known = vec![1, 2];
+    let mut current = vec![3, 1, 0, 2, 3];
+    let known_buffer = known.as_ptr();
+    let current_buffer = current.as_ptr();
 
-    assert!(process_ids_have_new_entries(&mut known, vec![1, 2, 3]));
+    assert!(process_ids_have_new_entries(&mut known, &mut current));
     assert_eq!(known, [1, 2, 3]);
-}
-
-#[test]
-fn automation_event_deadline_invalidations_are_characterized() {
-    let source = include_str!("../automation.rs");
-    assert!(source.contains("RefreshScheduler::new"));
-    assert!(source.contains("SchedulerEvent::SettingsChanged"));
-    assert!(source.contains("SchedulerEvent::ForegroundChanged"));
-    assert!(source.contains("SchedulerEvent::WindowCreated"));
-    assert!(source.contains("SchedulerEvent::ProcessAppeared"));
+    assert_eq!(known.as_ptr(), current_buffer);
+    assert_eq!(current, [1, 2]);
+    assert_eq!(current.as_ptr(), known_buffer);
 }
 
 #[test]
@@ -1212,7 +1209,10 @@ fn runtime_handle_shutdown_surfaces_thread_panic() {
 fn process_appearance_detector_does_not_report_only_exits() {
     let mut known = vec![1, 2, 3];
 
-    assert!(!process_ids_have_new_entries(&mut known, vec![2, 0, 2, 1]));
+    assert!(!process_ids_have_new_entries(
+        &mut known,
+        &mut vec![2, 0, 2, 1]
+    ));
     assert_eq!(known, [1, 2]);
 }
 

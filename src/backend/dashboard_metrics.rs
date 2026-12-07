@@ -127,6 +127,7 @@ pub struct NetworkUsageSnapshot {
 pub struct IoUsageMonitor {
     previous: Option<IoCounterSample>,
     handles: BTreeMap<u32, IoProcess>,
+    process_ids: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -191,8 +192,8 @@ fn memory_usage_from_performance(status: PERFORMANCE_INFORMATION) -> MemoryUsage
 
 impl IoUsageMonitor {
     pub fn sample(&mut self) -> IoUsageSnapshot {
-        let current = match list_process_ids() {
-            Ok(ids) => read_system_io_counters(&mut self.handles, ids),
+        let current = match list_process_ids(&mut self.process_ids) {
+            Ok(()) => read_system_io_counters(&mut self.handles, &self.process_ids),
             Err(_) => {
                 self.release_handles();
                 None
@@ -377,10 +378,10 @@ fn counter_rates<K: Ord>(
 
 fn read_system_io_counters(
     handles: &mut BTreeMap<u32, IoProcess>,
-    process_ids: Vec<u32>,
+    process_ids: &[u32],
 ) -> Option<IoCounterSample> {
     let mut processes = BTreeMap::new();
-    for process_id in process_ids {
+    for &process_id in process_ids {
         let process = match handles.entry(process_id) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -555,18 +556,18 @@ mod tests {
     fn io_sampler_keeps_only_handles_for_current_processes() {
         let pid = std::process::id();
         let mut monitor = IoUsageMonitor::default();
-        let first = read_system_io_counters(&mut monitor.handles, vec![pid]).unwrap();
+        let first = read_system_io_counters(&mut monitor.handles, &[pid]).unwrap();
         let tracked = &monitor.handles[&pid];
         let creation_time = tracked.creation_time;
         let handle = tracked.handle.raw();
         assert!(first.processes.contains_key(&(pid, creation_time)));
 
-        let second = read_system_io_counters(&mut monitor.handles, vec![pid, pid]).unwrap();
+        let second = read_system_io_counters(&mut monitor.handles, &[pid, pid]).unwrap();
         assert_eq!(second.processes.len(), 1);
         assert!(second.processes.contains_key(&(pid, creation_time)));
         assert_eq!(monitor.handles[&pid].handle.raw(), handle);
 
-        assert!(read_system_io_counters(&mut monitor.handles, vec![0]).is_none());
+        assert!(read_system_io_counters(&mut monitor.handles, &[0]).is_none());
         assert!(monitor.handles.is_empty());
     }
 

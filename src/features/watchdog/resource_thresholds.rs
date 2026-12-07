@@ -276,10 +276,9 @@ impl ResourceThresholdsManager {
                 }
                 path.is_some()
             })
-            .cloned()
             .collect();
         let sampling = sampling_mode(settings);
-        let samples = sample_process_resources(&matched, sampling);
+        let samples = sample_process_resources(matched.iter().copied(), sampling);
         // Treat fallback evidence as current only when this pass also sampled
         // the exact process generation.
         for (&(pid, time), path) in &mut path_gaps {
@@ -303,7 +302,7 @@ impl ResourceThresholdsManager {
             .flatten();
         self.evaluate_catalog(
             settings,
-            &matched,
+            matched.iter().copied(),
             &path_gaps,
             &samples,
             total_memory,
@@ -318,10 +317,10 @@ impl ResourceThresholdsManager {
         }
     }
 
-    fn evaluate_catalog(
+    fn evaluate_catalog<'a>(
         &mut self,
-        settings: &ResourceThresholdsSettings,
-        processes: &[ProcessInfo],
+        settings: &'a ResourceThresholdsSettings,
+        processes: impl IntoIterator<Item = &'a ProcessInfo> + Clone,
         path_gaps: &BTreeMap<ProcessIdentity, Option<&Path>>,
         samples: &BTreeMap<u32, ProcessResourceSample>,
         total_memory: Option<u64>,
@@ -349,7 +348,7 @@ impl ResourceThresholdsManager {
             .enumerate()
             .filter(|(_, rule)| rule.enabled)
             .flat_map(|(index, rule)| {
-                group_matches(&rule.selector, processes)
+                group_matches(&rule.selector, processes.clone())
                     .into_iter()
                     .map(move |(path, group)| ((index, path.to_owned()), rule, group))
             });

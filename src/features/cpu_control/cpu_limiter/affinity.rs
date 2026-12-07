@@ -274,7 +274,6 @@ impl AffinityLimiter {
         let processes = cycle.observations.processes_with_paths()?;
         snapshot.scanned_processes = snapshot.scanned_processes.max(processes.len());
         let mut candidates = Vec::new();
-        let mut sampled_processes = Vec::new();
         for process in processes.iter() {
             let (Some(created), Some(path)) = (
                 process.creation_time,
@@ -301,7 +300,6 @@ impl AffinityLimiter {
                 statuses.push((rule.executable_path.clone(), Unavailable));
                 snapshot.skipped_processes += 1;
             } else {
-                sampled_processes.push(process.clone());
                 candidates.push((process, target, rule, limit));
             }
         }
@@ -317,8 +315,10 @@ impl AffinityLimiter {
             return topology.map(|_| ());
         };
         let logical_processors = topology.processors().len();
-        let samples =
-            sample_process_resources(&sampled_processes, ProcessResourceSampling::CpuOnly);
+        let samples = sample_process_resources(
+            candidates.iter().map(|(process, _, _, _)| *process),
+            ProcessResourceSampling::CpuOnly,
+        );
         let mut previous = std::mem::take(&mut self.processes);
         let mut inventory = CpuSetInventory::default();
         for (process, target, rule, limit) in candidates {
