@@ -552,7 +552,14 @@ impl AppSuspensionManager {
             );
         };
 
-        let processes = match observations.processes_with_paths() {
+        let matches_enabled_name = |name: &str| {
+            enabled_process_names
+                .iter()
+                .any(|basename| executable_basename_may_match(name, basename))
+        };
+        let processes = match observations.processes_for_path_matching(|process| {
+            process.id == foreground_process_id || matches_enabled_name(&process.name)
+        }) {
             Ok(processes) => processes,
             Err(err) => {
                 failed_actions += 1;
@@ -604,10 +611,7 @@ impl AppSuspensionManager {
             }
 
             let name = process.name.as_str();
-            if !enabled_process_names
-                .iter()
-                .any(|basename| executable_basename_may_match(name, basename))
-            {
+            if !matches_enabled_name(name) {
                 continue;
             }
             if process.is_critical.is_none()
@@ -2523,40 +2527,62 @@ mod tests {
     }
 
     #[test]
-    fn unicode_basename_case_does_not_hide_a_verified_image() {
+    fn suspension_observes_paths_only_for_foreground_and_possible_rule_matches() {
+        const FOREGROUND: u32 = u32::MAX;
+        const MATCHED: u32 = FOREGROUND - 1;
+        const UNRESOLVED: u32 = FOREGROUND - 2;
+        const UNRELATED: u32 = FOREGROUND - 3;
+        const VERIFIED_PATH: &str = r"C:\Apps\éditeur.exe";
+        const UNRESOLVED_PATH: &str = r"C:\Apps\unresolved.exe";
         let settings = AppSuspensionSettings {
             enabled: true,
             background_delay_seconds: 60,
-            suspendable_apps: vec![suspension_rule(r"C:\Apps\éditeur.exe")],
+            suspendable_apps: vec![
+                suspension_rule(VERIFIED_PATH),
+                suspension_rule(UNRESOLVED_PATH),
+            ],
             ..Default::default()
         };
-        let foreground_id = u32::MAX;
-        let process = |id, name: &str, image_path: &str| crate::foreground::ProcessInfo {
+        let process = |id, name: &str| crate::foreground::ProcessInfo {
             id,
             name: name.into(),
-            image_path: Some(image_path.into()),
-            creation_time: Some(u64::from(id) + 1),
+            image_path: None,
+            creation_time: (id != UNRESOLVED).then_some(u64::from(id) + 1),
             parent_id: None,
             session_id: Some(1),
             user_name: None,
             is_service_account: Some(false),
-            is_critical: Some(false),
+            is_critical: (id != UNRESOLVED).then_some(false),
             can_set_information: true,
         };
         let mut observations = CycleObservations::with_processes(vec![
-            process(foreground_id, "foreground.exe", r"C:\Apps\foreground.exe"),
-            process(foreground_id - 1, "Éditeur.exe", r"C:\Apps\éditeur.exe"),
-        ]);
+            process(FOREGROUND, "foreground.exe"),
+            process(MATCHED, "Éditeur.exe"),
+            process(UNRESOLVED, "unresolved.exe"),
+            process(UNRELATED, "unrelated.exe"),
+        ])
+        .with_process_path_source(|process| {
+            process.image_path = match process.id {
+                FOREGROUND => Some(r"C:\Apps\foreground.exe".into()),
+                MATCHED => Some(VERIFIED_PATH.into()),
+                UNRESOLVED => None,
+                _ => panic!("an unrelated executable must not require a path"),
+            };
+        });
         let mut log = ActionLog::default();
         let status = AppSuspensionManager::default().update(
             &mut SuspensionController::default(),
             &settings,
             true,
             true,
-            Some(foreground_id),
+            Some(FOREGROUND),
             &[],
             &mut observations,
             &mut log,
+        );
+        assert_eq!(
+            status.observed_rule_paths.as_deref().unwrap(),
+            [VERIFIED_PATH]
         );
         assert_eq!(status.running_apps.len(), 1);
         assert_eq!(status.grace_apps, 1);
