@@ -326,10 +326,7 @@ fn is_app_switch_key_event(wparam: WPARAM, event: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
 
-    let alt_down = virtual_key_pressed(VK_MENU);
-    let win_down = virtual_key_pressed(VK_LWIN) || virtual_key_pressed(VK_RWIN);
-    let ctrl_down = virtual_key_pressed(VK_CONTROL);
-    is_app_switch_virtual_key(event.vkCode, alt_down, win_down, ctrl_down)
+    is_app_switch_virtual_key(event.vkCode, virtual_key_pressed)
 }
 
 fn is_mouse_button_down(wparam: WPARAM) -> bool {
@@ -341,24 +338,18 @@ fn is_mouse_button_down(wparam: WPARAM) -> bool {
     )
 }
 
-fn is_app_switch_virtual_key(
-    vk_code: u32,
-    alt_down: bool,
-    win_down: bool,
-    ctrl_down: bool,
-) -> bool {
-    (vk_code == u32::from(VK_TAB) && (alt_down || win_down))
-        || (vk_code == u32::from(VK_ESCAPE) && alt_down)
-        || (vk_code == u32::from(VK_T) && win_down)
-        || (win_down && is_taskbar_number_key(vk_code))
-        || (win_down
-            && ctrl_down
-            && (vk_code == u32::from(VK_LEFT) || vk_code == u32::from(VK_RIGHT)))
-}
-
-fn is_taskbar_number_key(vk_code: u32) -> bool {
-    (u32::from(VK_0)..=u32::from(VK_9)).contains(&vk_code)
-        || (u32::from(VK_NUMPAD0)..=u32::from(VK_NUMPAD9)).contains(&vk_code)
+fn is_app_switch_virtual_key(vk_code: u32, pressed: impl Fn(u16) -> bool) -> bool {
+    let Ok(key) = u16::try_from(vk_code) else {
+        return false;
+    };
+    let windows_pressed = || pressed(VK_LWIN) || pressed(VK_RWIN);
+    match key {
+        VK_TAB => pressed(VK_MENU) || windows_pressed(),
+        VK_ESCAPE => pressed(VK_MENU),
+        VK_T | VK_0..=VK_9 | VK_NUMPAD0..=VK_NUMPAD9 => windows_pressed(),
+        VK_LEFT | VK_RIGHT => windows_pressed() && pressed(VK_CONTROL),
+        _ => false,
+    }
 }
 
 fn virtual_key_pressed(key: u16) -> bool {
@@ -370,7 +361,6 @@ fn virtual_key_pressed(key: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_1, VK_NUMPAD1};
 
     #[cfg(not(miri))]
     #[test]
@@ -411,122 +401,52 @@ mod tests {
     }
 
     #[test]
-    fn app_switch_virtual_key_matches_alt_or_win_tab() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            true,
-            false,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            false,
-            true,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            false,
-            false,
-            false
-        ));
-    }
+    fn app_switch_checks_only_modifiers_relevant_to_each_key() {
+        use std::cell::RefCell;
 
-    #[test]
-    fn app_switch_virtual_key_matches_alt_escape() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_ESCAPE),
-            true,
-            false,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_ESCAPE),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_taskbar_navigation() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_T),
-            false,
-            true,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_T),
-            false,
-            false,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_ctrl_virtual_desktop_switching() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_LEFT),
-            false,
-            true,
-            true
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_RIGHT),
-            false,
-            true,
-            true
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_LEFT),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_number_shortcuts() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_1),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_0),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD1),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD0),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_ignores_numbers_without_windows_key() {
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_1),
-            true,
-            false,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD1),
-            false,
-            false,
-            false
-        ));
+        type Case = (u32, &'static [u16], &'static [u16], bool);
+        let cases: &[Case] = &[
+            (b'A'.into(), &[], &[], false),
+            (u32::MAX, &[], &[], false),
+            (VK_TAB.into(), &[VK_MENU], &[VK_MENU], true),
+            (
+                VK_TAB.into(),
+                &[VK_RWIN],
+                &[VK_MENU, VK_LWIN, VK_RWIN],
+                true,
+            ),
+            (VK_TAB.into(), &[], &[VK_MENU, VK_LWIN, VK_RWIN], false),
+            (VK_ESCAPE.into(), &[VK_MENU], &[VK_MENU], true),
+            (VK_ESCAPE.into(), &[VK_LWIN], &[VK_MENU], false),
+            (VK_T.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_T.into(), &[], &[VK_LWIN, VK_RWIN], false),
+            (VK_0.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_9.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD0.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD9.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD9.into(), &[VK_CONTROL], &[VK_LWIN, VK_RWIN], false),
+            (
+                VK_LEFT.into(),
+                &[VK_CONTROL, VK_RWIN],
+                &[VK_LWIN, VK_RWIN, VK_CONTROL],
+                true,
+            ),
+            (
+                VK_RIGHT.into(),
+                &[VK_CONTROL, VK_LWIN],
+                &[VK_LWIN, VK_CONTROL],
+                true,
+            ),
+            (VK_RIGHT.into(), &[VK_LWIN], &[VK_LWIN, VK_CONTROL], false),
+        ];
+        for &(key, down, expected_queries, expected_switch) in cases {
+            let queried = RefCell::new(Vec::new());
+            let app_switch = is_app_switch_virtual_key(key, |modifier| {
+                queried.borrow_mut().push(modifier);
+                down.contains(&modifier)
+            });
+            assert_eq!(app_switch, expected_switch, "key={key}, modifiers={down:?}");
+            assert_eq!(queried.into_inner(), expected_queries, "key={key}");
+        }
     }
 }
