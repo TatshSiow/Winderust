@@ -3,7 +3,7 @@ use std::{
     io,
     path::Path,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc, Condvar, Mutex, MutexGuard,
     },
@@ -455,6 +455,7 @@ struct AutomationWorkerState {
     pending_instance_balancing_resets: instance_balancing::PendingResets,
     pending_sleep_prevention_settings: PendingSleepPreventionSettings,
     input_activity: InputActivityTracker,
+    input_hook_source: Option<Arc<AtomicBool>>,
     windows_event_watcher_active: bool,
     worker_accepting_work: bool,
     stop_requested: bool,
@@ -554,6 +555,7 @@ impl RuntimeHandle {
                 pending_instance_balancing_resets: instance_balancing::PendingResets::default(),
                 pending_sleep_prevention_settings: Default::default(),
                 input_activity: InputActivityTracker::default(),
+                input_hook_source: None,
                 windows_event_watcher_active: false,
                 worker_accepting_work: false,
                 stop_requested: false,
@@ -1190,28 +1192,34 @@ impl RuntimeHandle {
         }
         let mut input_hook = lock_unpoisoned(&self.input_hook);
         let config = input_hook_config(&settings.value);
-        if config == InputHookConfig::default() {
-            input_hook.take();
-            configure_input_activity(&self.shared, config);
-            return;
-        }
-
         if input_hook
             .as_ref()
             .is_some_and(|input_hook| input_hook.config() == config)
+            && lock_unpoisoned(&self.shared.state)
+                .input_hook_source
+                .is_some()
         {
             return;
         }
+        configure_input_activity(&self.shared, None);
         input_hook.take();
-        configure_input_activity(&self.shared, InputHookConfig::default());
+        if config == InputHookConfig::default() {
+            return;
+        }
+
+        let source = Arc::new(AtomicBool::new(false));
+        let event_source = Arc::clone(&source);
+        let stopped_source = Arc::clone(&source);
         let shared = Arc::clone(&self.shared);
+        let stopped_shared = Arc::clone(&self.shared);
         match InputHook::install(
             config,
-            Arc::new(move |events| notify_input_event(&shared, events)),
+            Box::new(move |events| notify_input_event(&shared, &event_source, events)),
+            move || input_hook_stopped(&stopped_shared, &stopped_source),
         ) {
             Ok(installed) => {
                 *input_hook = Some(installed);
-                configure_input_activity(&self.shared, config);
+                configure_input_activity(&self.shared, Some((source, config)));
             }
             Err(error) => update_worker_error(&self.shared, Some(error)),
         }
@@ -2850,6 +2858,7 @@ mod keep_running_intake_tests {
                 pending_instance_balancing_resets: instance_balancing::PendingResets::default(),
                 pending_sleep_prevention_settings: Default::default(),
                 input_activity: InputActivityTracker::default(),
+                input_hook_source: None,
                 windows_event_watcher_active: true,
                 worker_accepting_work: true,
                 stop_requested: false,

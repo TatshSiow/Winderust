@@ -262,10 +262,17 @@ held state through the controller's active-GUID observation.
 
 By Activity uses per-source physical keyboard/mouse timestamps from `src/activity/input_tracker.rs` and controller polling in `src/backend/automation/runner.rs`. Classification and idle deadlines use only selected sources. Observation starts with a full idle grace period and unavailable selected sources remain Unknown. Home uses the runtime observation for the matching power source, enabled input devices, and idle timeout.
 
+If the subscriber panics, the hook retires it and requests shutdown of its own
+message loop. Events still pass to the next native hook. The runtime clears the
+retired generation's input timestamps and pending app-switch events, then
+rechecks By Activity. Selected devices with no observation remain Unknown.
+Late notifications from a previous generation cannot change a replacement.
+
 By Activity requests the selected physical input hooks only from enabled power
 profiles with a configured plan that can run. App Suspension requests both hooks
 while enabled so switch and click events can release manually suspended apps.
 
+| `CallNextHookEx`, `PostQuitMessage` | Forwards native event arguments unchanged, including when a failed subscriber has been retired. Low-level callbacks run on their installing thread, whose message loop exits on the quit request. | [CallNextHookEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callnexthookex), [PostQuitMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage), [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [LowLevelMouseProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc) |
 ### CPU Pressure Restraint Idle Detection
 
 `src/platform/windows/input_idle.rs` samples [GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)
@@ -273,6 +280,9 @@ for the session Winderust is running in. The runtime reads it at the existing
 Adaptive Engine cadence while CPU Pressure Restraint and Pause when idle are
 enabled. It computes elapsed input time with the wrapping 32-bit
 [GetTickCount](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount)
+Windows can silently remove a low-level hook after a callback timeout. The
+documented API provides no removal notification. Worker liveness and generation
+tracking cover exits observed by Winderust.
 clock. Failed reads, future ticks, and deltas outside the unambiguous half-range
 produce an unavailable observation. Windows can report non-incrementing ticks
 and can include input submitted through SendInput.

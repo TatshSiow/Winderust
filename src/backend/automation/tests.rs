@@ -3176,6 +3176,7 @@ fn shared_automation_state(settings: Settings) -> SharedAutomationState {
             pending_instance_balancing_resets: instance_balancing::PendingResets::default(),
             pending_sleep_prevention_settings: Default::default(),
             input_activity: InputActivityTracker::default(),
+            input_hook_source: None,
             windows_event_watcher_active: true,
             worker_accepting_work: false,
             stop_requested: false,
@@ -3607,6 +3608,18 @@ fn foreground_changes_skip_power_plan_rules_that_do_not_use_focus() {
 #[test]
 fn callbacks_deliver_events_for_either_profile_without_polling() {
     let shared = shared_automation_state(Settings::default());
+    let source = Arc::new(AtomicBool::new(false));
+    configure_input_activity(
+        &shared,
+        Some((
+            Arc::clone(&source),
+            InputHookConfig {
+                keyboard: true,
+                mouse: true,
+            },
+        )),
+    );
+    let _ = automation_snapshot(&shared);
     for battery_only in [true, false] {
         let mut settings = Settings::default();
         settings.battery_profile_mut();
@@ -3686,6 +3699,7 @@ fn callbacks_deliver_events_for_either_profile_without_polling() {
         let before = lock_unpoisoned(&shared.state).change_generation;
         notify_input_event(
             &shared,
+            &source,
             InputHookEvents {
                 keyboard: true,
                 ..Default::default()
@@ -3702,6 +3716,7 @@ fn callbacks_deliver_events_for_either_profile_without_polling() {
         lock_unpoisoned(&shared.state).settings = Arc::new(settings.clone());
         notify_input_event(
             &shared,
+            &source,
             InputHookEvents {
                 mouse: true,
                 ..Default::default()
@@ -3713,6 +3728,7 @@ fn callbacks_deliver_events_for_either_profile_without_polling() {
         );
         notify_input_event(
             &shared,
+            &source,
             InputHookEvents {
                 keyboard: true,
                 app_switch: true,
@@ -3730,6 +3746,7 @@ fn callbacks_deliver_events_for_either_profile_without_polling() {
         notify_windows_event(&shared, WindowsAutomationEvent::ForegroundChanged);
         notify_input_event(
             &shared,
+            &source,
             InputHookEvents {
                 keyboard: true,
                 app_switch: true,
@@ -3743,6 +3760,61 @@ fn callbacks_deliver_events_for_either_profile_without_polling() {
     let before = lock_unpoisoned(&shared.state).change_generation;
     notify_windows_event(&shared, WindowsAutomationEvent::AppearanceChanged);
     assert_eq!(lock_unpoisoned(&shared.state).change_generation, before);
+}
+
+#[test]
+fn input_hook_loss_clears_activity_without_displacing_a_replacement() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.app_suspension.enabled = true;
+    let shared = shared_automation_state(settings);
+    let config = InputHookConfig {
+        keyboard: true,
+        mouse: true,
+    };
+    let selected = InputDetectionSettings {
+        keyboard: true,
+        mouse: true,
+        controller: false,
+    };
+    let idle_for = |snapshot: &AutomationSnapshot| {
+        snapshot
+            .input_activity
+            .idle_for(&selected, None, Instant::now())
+    };
+    let switch = InputHookEvents {
+        keyboard: true,
+        app_switch: true,
+        ..InputHookEvents::default()
+    };
+
+    let first = Arc::new(AtomicBool::new(false));
+    configure_input_activity(&shared, Some((Arc::clone(&first), config)));
+    assert!(idle_for(&automation_snapshot(&shared).unwrap()).is_some());
+    notify_input_event(&shared, &first, switch);
+    input_hook_stopped(&shared, &first);
+    let stopped = automation_snapshot(&shared).unwrap();
+    assert_eq!(idle_for(&stopped), None);
+    assert!(stopped.wake_events.input_activity);
+    assert!(!stopped.wake_events.app_switch);
+
+    let replacement = Arc::new(AtomicBool::new(false));
+    configure_input_activity(&shared, Some((Arc::clone(&replacement), config)));
+    let installed = automation_snapshot(&shared).unwrap();
+    assert!(idle_for(&installed).is_some());
+
+    notify_input_event(&shared, &first, switch);
+    input_hook_stopped(&shared, &first);
+    let failed_start = Arc::new(AtomicBool::new(false));
+    input_hook_stopped(&shared, &failed_start);
+    configure_input_activity(&shared, Some((failed_start, config)));
+    let unchanged = automation_snapshot(&shared).unwrap();
+    assert_eq!(unchanged.change_generation, installed.change_generation);
+    assert!(idle_for(&unchanged).is_some());
+    assert!(!unchanged.wake_events.app_switch);
+
+    notify_input_event(&shared, &replacement, switch);
+    assert!(automation_snapshot(&shared).unwrap().wake_events.app_switch);
 }
 
 #[test]

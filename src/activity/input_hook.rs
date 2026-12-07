@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::Cell,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null,
     sync::{mpsc, Arc},
@@ -15,9 +15,9 @@ use windows_sys::Win32::{
             VK_NUMPAD0, VK_NUMPAD9, VK_RIGHT, VK_RWIN, VK_T, VK_TAB,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK,
-            KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            CallNextHookEx, PeekMessageW, PostQuitMessage, SetWindowsHookExW, UnhookWindowsHookEx,
+            HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
         },
     },
 };
@@ -35,10 +35,10 @@ const LLKHF_INJECTED_LOWER_IL: u32 = 0x0000_0002;
 const LLMHF_INJECTED: u32 = 0x0000_0001;
 const LLMHF_INJECTED_LOWER_IL: u32 = 0x0000_0002;
 
-type EventCallback = Arc<dyn Fn(InputHookEvents) + Send + Sync>;
+type EventCallback = Box<dyn Fn(InputHookEvents) + Send>;
 
 thread_local! {
-    static INPUT_EVENT_CALLBACK: RefCell<Option<EventCallback>> = RefCell::new(None);
+    static INPUT_EVENT_CALLBACK: Cell<Option<EventCallback>> = const { Cell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,7 +62,11 @@ pub struct InputHook {
 }
 
 impl InputHook {
-    pub fn install(config: InputHookConfig, callback: EventCallback) -> Result<Self, String> {
+    pub fn install(
+        config: InputHookConfig,
+        callback: EventCallback,
+        on_stopped: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
         if !config.keyboard && !config.mouse {
             return Err("No input hooks are enabled.".to_owned());
         }
@@ -75,7 +79,15 @@ impl InputHook {
         let worker_loop = Arc::clone(&message_loop);
         let thread = thread::Builder::new()
             .name("winderust-input-hooks".into())
-            .spawn(move || hook_thread(config, callback, sender, &worker_loop))
+            .spawn(move || {
+                hook_thread(
+                    config,
+                    callback,
+                    sender,
+                    &worker_loop,
+                    InputHookExit(Some(on_stopped)),
+                );
+            })
             .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
 
         match receiver.recv() {
@@ -100,6 +112,16 @@ impl InputHook {
     }
 }
 
+struct InputHookExit<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for InputHookExit<F> {
+    fn drop(&mut self) {
+        if let Some(notify) = self.0.take() {
+            notify();
+        }
+    }
+}
+
 impl Drop for InputHook {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
@@ -115,6 +137,7 @@ fn hook_thread(
     callback: EventCallback,
     sender: mpsc::Sender<Result<(), String>>,
     message_loop: &MessageLoop,
+    on_exit: InputHookExit<impl FnOnce()>,
 ) {
     // SAFETY: A null module name asks Windows for the current process module.
     let module = unsafe { GetModuleHandleW(null()) };
@@ -126,9 +149,7 @@ fn hook_thread(
         return;
     }
 
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = Some(callback);
-    });
+    INPUT_EVENT_CALLBACK.set(Some(callback));
 
     let mut msg = MSG::default();
     // SAFETY: msg is writable. PM_NOREMOVE creates the queue before a hook can receive input.
@@ -144,9 +165,7 @@ fn hook_thread(
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
         if keyboard_hook.is_null() {
             let error = last_error();
-            INPUT_EVENT_CALLBACK.with(|slot| {
-                *slot.borrow_mut() = None;
-            });
+            INPUT_EVENT_CALLBACK.set(None);
             let _ = sender.send(Err(format!(
                 "Failed to install keyboard input hook (Windows error {error})."
             )));
@@ -168,9 +187,7 @@ fn hook_thread(
                     UnhookWindowsHookEx(keyboard_hook);
                 }
             }
-            INPUT_EVENT_CALLBACK.with(|slot| {
-                *slot.borrow_mut() = None;
-            });
+            INPUT_EVENT_CALLBACK.set(None);
             let _ = sender.send(Err(format!(
                 "Failed to install mouse input hook (Windows error {error})."
             )));
@@ -184,6 +201,11 @@ fn hook_thread(
         }
     }
 
+    let callback_panicked = INPUT_EVENT_CALLBACK.take().is_none();
+    drop(on_exit);
+    if callback_panicked {
+        diagnostics::error("Input hook callback panicked. The hook was stopped.");
+    }
     // SAFETY: each non-null hook belongs to this thread and is unhooked at most once.
     unsafe {
         if !keyboard_hook.is_null() {
@@ -193,10 +215,6 @@ fn hook_thread(
             UnhookWindowsHookEx(mouse_hook);
         }
     }
-
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = None;
-    });
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -272,14 +290,17 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 fn record_input_event(event: u8) {
+    let Some(callback) = INPUT_EVENT_CALLBACK.take() else {
+        return;
+    };
     let events = input_events_from_bits(event);
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        if let Some(callback) = slot.borrow().as_ref() {
-            if catch_unwind(AssertUnwindSafe(|| callback(events))).is_err() {
-                diagnostics::error("Input hook callback panicked.");
-            }
-        }
-    });
+    if catch_unwind(AssertUnwindSafe(|| callback(events))).is_ok() {
+        INPUT_EVENT_CALLBACK.set(Some(callback));
+    } else {
+        // SAFETY: Windows dispatches low-level hooks on the thread that installed them.
+        // This requests exit from that thread's message loop after forwarding the event.
+        unsafe { PostQuitMessage(0) };
+    }
 }
 
 fn input_events_from_bits(events: u8) -> InputHookEvents {
@@ -342,17 +363,42 @@ mod tests {
     use super::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_1, VK_NUMPAD1};
 
+    #[cfg(not(miri))]
     #[test]
-    fn callback_panic_does_not_escape_input_dispatch() {
-        INPUT_EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = Some(Arc::new(|_| panic!("callback failed")));
-        });
+    fn callback_panic_retires_the_subscriber_and_posts_quit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, WM_QUIT};
 
-        record_input_event(KEYBOARD_EVENT);
+        thread::spawn(|| {
+            let mut message = MSG::default();
+            // SAFETY: The output is writable and this creates the private fixture queue.
+            unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&calls);
+            INPUT_EVENT_CALLBACK.set(Some(Box::new(move |_| {
+                observed.fetch_add(1, Ordering::Relaxed);
+                panic!("simulated input hook callback failure");
+            })));
 
-        INPUT_EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = None;
-        });
+            record_input_event(KEYBOARD_EVENT);
+            record_input_event(MOUSE_EVENT);
+
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            // SAFETY: The output is writable and a null window selects this thread's queue.
+            let quit = unsafe {
+                PeekMessageW(
+                    &mut message,
+                    std::ptr::null_mut(),
+                    WM_QUIT,
+                    WM_QUIT,
+                    PM_REMOVE,
+                )
+            };
+            assert_ne!(quit, 0);
+            assert_eq!(message.message, WM_QUIT);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

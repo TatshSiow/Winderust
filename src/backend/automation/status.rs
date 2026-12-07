@@ -103,9 +103,18 @@ pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: Window
     shared.changed.notify_one();
 }
 
-pub(super) fn notify_input_event(shared: &SharedAutomationState, events: InputHookEvents) {
+pub(super) fn notify_input_event(
+    shared: &SharedAutomationState,
+    source: &Arc<AtomicBool>,
+    events: InputHookEvents,
+) {
     let mut state = lock_unpoisoned(&shared.state);
-    if state.stop_requested {
+    if state.stop_requested
+        || !state
+            .input_hook_source
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, source))
+    {
         return;
     }
     state.input_activity.record(events, Instant::now());
@@ -533,10 +542,47 @@ pub(super) fn bump_status_generation(
         .store(state.status.generation, Ordering::Release);
 }
 
-pub(super) fn configure_input_activity(shared: &SharedAutomationState, config: InputHookConfig) {
+pub(super) fn configure_input_activity(
+    shared: &SharedAutomationState,
+    source: Option<(Arc<AtomicBool>, InputHookConfig)>,
+) {
     let mut state = lock_unpoisoned(&shared.state);
+    // The same state lock orders readiness publication and worker exit for this generation.
+    if source
+        .as_ref()
+        .is_some_and(|(stopped, _)| stopped.load(Ordering::Relaxed))
+    {
+        return;
+    }
+    set_input_activity(shared, &mut state, source);
+}
+
+pub(super) fn input_hook_stopped(shared: &SharedAutomationState, source: &Arc<AtomicBool>) {
+    let mut state = lock_unpoisoned(&shared.state);
+    source.store(true, Ordering::Relaxed);
+    if state
+        .input_hook_source
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, source))
+    {
+        set_input_activity(shared, &mut state, None);
+    }
+}
+
+fn set_input_activity(
+    shared: &SharedAutomationState,
+    state: &mut AutomationWorkerState,
+    source: Option<(Arc<AtomicBool>, InputHookConfig)>,
+) {
+    let (source, config) = source.map_or_else(
+        || (None, InputHookConfig::default()),
+        |(source, config)| (Some(source), config),
+    );
+    state.input_hook_source = source;
     state.input_activity.configure(config, Instant::now());
     state.pending_events.input_activity = true;
+    state.pending_events.app_switch = false;
+    state.pending_events.app_switch_mouse_click = false;
     state.change_generation = state.change_generation.wrapping_add(1);
     shared.changed.notify_one();
 }
