@@ -22,7 +22,7 @@ resvg = { version = "=0.45.1", default-features = false }
 rfd = { version = "0.17.2", default-features = false }
 rust-i18n = "4"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 semver = "1.0.27"
 thiserror = "2.0.18"
 toml = "0.8.23"
