@@ -1593,12 +1593,15 @@ mod tests {
 
     #[test]
     fn process_name_from_entry_keeps_normal_processes_lowercase() {
-        let entry = process_entry("Explorer.EXE");
-
-        assert_eq!(
-            process_name_from_entry(&entry).as_deref(),
-            Some("explorer.exe")
-        );
+        for (name, expected) in [
+            ("Explorer.EXE", "explorer.exe"),
+            ("ÉDITEUR.EXE", "Éditeur.exe"),
+        ] {
+            assert_eq!(
+                process_name_from_entry(&process_entry(name)).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

@@ -1315,7 +1315,8 @@ fn process_name_may_match(
     unicode_names: &[&str],
     process_name: &str,
 ) -> bool {
-    if names.contains(&process_name.to_ascii_lowercase()) {
+    // Catalog names already have lowercase ASCII characters.
+    if names.contains(process_name) {
         return true;
     }
     if process_name.is_ascii() {
