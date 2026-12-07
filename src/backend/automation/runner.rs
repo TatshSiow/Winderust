@@ -1739,6 +1739,7 @@ impl RuntimeCore {
     pub(super) fn wait_for_adaptive_power_plan_source(
         &mut self,
     ) -> Result<(), ActivePlanCheckError> {
+        self.io_monitor.release_handles();
         self.power_plan_controller
             .clear_adaptive_restraint_core_parking(Instant::now())?;
         self.refresh_active_plan(false)

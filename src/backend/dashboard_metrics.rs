@@ -164,9 +164,10 @@ pub struct NetworkUsageSnapshot {
     pub upload_bytes_per_second: Option<f64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct IoUsageMonitor {
     previous: Option<IoCounterSample>,
+    handles: BTreeMap<u32, IoProcess>,
 }
 
 #[derive(Debug, Default)]
@@ -178,6 +179,11 @@ pub struct NetworkUsageMonitor {
 struct IoCounterSample {
     processes: BTreeMap<(u32, u64), (u64, u64)>,
     sampled_at: Instant,
+}
+
+struct IoProcess {
+    handle: WinHandle,
+    creation_time: u64,
 }
 
 #[derive(Debug)]
@@ -225,7 +231,18 @@ fn memory_usage_from_performance(status: PERFORMANCE_INFORMATION) -> MemoryUsage
 
 impl IoUsageMonitor {
     pub fn sample(&mut self) -> IoUsageSnapshot {
-        self.update(read_system_io_counters())
+        let current = match list_process_ids() {
+            Ok(ids) => read_system_io_counters(&mut self.handles, ids),
+            Err(_) => {
+                self.release_handles();
+                None
+            }
+        };
+        self.update(current)
+    }
+
+    pub(crate) fn release_handles(&mut self) {
+        self.handles.clear();
     }
 
     fn update(&mut self, current: Option<IoCounterSample>) -> IoUsageSnapshot {
@@ -398,15 +415,28 @@ fn counter_rates<K: Ord>(
     totals.map(|(first, second)| (first as f64 / elapsed, second as f64 / elapsed))
 }
 
-fn read_system_io_counters() -> Option<IoCounterSample> {
+fn read_system_io_counters(
+    handles: &mut BTreeMap<u32, IoProcess>,
+    process_ids: Vec<u32>,
+) -> Option<IoCounterSample> {
+    let mut previous_handles = std::mem::take(handles);
     let mut processes = BTreeMap::new();
-    for process_id in list_process_ids().ok()? {
-        if let Some((creation_time, counters)) = process_io_counters(process_id) {
-            processes.insert(
-                (process_id, creation_time),
-                (counters.ReadTransferCount, counters.WriteTransferCount),
-            );
-        }
+    for process_id in process_ids {
+        let Some(process) = previous_handles
+            .remove(&process_id)
+            .or_else(|| IoProcess::open(process_id))
+        else {
+            continue;
+        };
+        let Some(counters) = process.counters() else {
+            continue;
+        };
+        processes.insert(
+            (process_id, process.creation_time),
+            (counters.ReadTransferCount, counters.WriteTransferCount),
+        );
+        // Keeping the handle open pins this PID to the sampled process generation.
+        handles.insert(process_id, process);
     }
     (!processes.is_empty()).then_some(IoCounterSample {
         processes,
@@ -414,23 +444,30 @@ fn read_system_io_counters() -> Option<IoCounterSample> {
     })
 }
 
-fn process_io_counters(process_id: u32) -> Option<(u64, IO_COUNTERS)> {
-    if process_id == 0 {
-        return None;
+impl IoProcess {
+    fn open(process_id: u32) -> Option<Self> {
+        if process_id == 0 {
+            return None;
+        }
+        // SAFETY: process_id came from the system snapshot and the handle is not inheritable.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return None;
+        }
+        let handle = WinHandle::new(handle);
+        let creation_time = handle.process_creation_time()?;
+        Some(Self {
+            handle,
+            creation_time,
+        })
     }
 
-    // SAFETY: process_id came from the system snapshot and no inherited handle is requested.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    if process.is_null() {
-        return None;
+    fn counters(&self) -> Option<IO_COUNTERS> {
+        let mut counters = IO_COUNTERS::default();
+        // SAFETY: the owned handle is still open and counters is writable for the call.
+        let ok = unsafe { GetProcessIoCounters(self.handle.raw(), &mut counters) };
+        (ok != 0).then_some(counters)
     }
-
-    let process = WinHandle::new(process);
-    let creation_time = process.process_creation_time()?;
-    let mut counters = IO_COUNTERS::default();
-    // SAFETY: process remains open through its owned handle and counters is writable for the call.
-    let ok = unsafe { GetProcessIoCounters(process.raw(), &mut counters) };
-    (ok != 0).then_some((creation_time, counters))
 }
 
 fn read_system_network_counters() -> Option<NetworkCounterSample> {
@@ -537,6 +574,24 @@ mod tests {
         assert!(read.is_finite() && read >= 0.0);
         assert!(write.is_finite() && write >= 0.0);
         assert_eq!(sample.bytes_per_second, Some(read + write));
+    }
+
+    #[test]
+    fn io_sampler_keeps_only_handles_for_current_processes() {
+        let pid = std::process::id();
+        let mut monitor = IoUsageMonitor::default();
+        let first = read_system_io_counters(&mut monitor.handles, vec![pid]).unwrap();
+        let tracked = &monitor.handles[&pid];
+        let creation_time = tracked.creation_time;
+        let handle = tracked.handle.raw();
+        assert!(first.processes.contains_key(&(pid, creation_time)));
+
+        let second = read_system_io_counters(&mut monitor.handles, vec![pid]).unwrap();
+        assert!(second.processes.contains_key(&(pid, creation_time)));
+        assert_eq!(monitor.handles[&pid].handle.raw(), handle);
+
+        assert!(read_system_io_counters(&mut monitor.handles, Vec::new()).is_none());
+        assert!(monitor.handles.is_empty());
     }
 
     #[test]
