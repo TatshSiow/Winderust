@@ -1,24 +1,19 @@
-use std::{collections::BTreeMap, mem::size_of};
+use std::collections::BTreeMap;
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
-    System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-        },
-        Threading::{
-            GetProcessIdOfThread, GetThreadPriority, GetThreadTimes, OpenThread, SetThreadPriority,
-            WaitForSingleObject, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL,
-            THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST,
-            THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, THREAD_QUERY_INFORMATION,
-            THREAD_SET_INFORMATION, THREAD_SYNCHRONIZE,
-        },
+    System::Threading::{
+        GetProcessIdOfThread, GetThreadPriority, GetThreadTimes, OpenThread, SetThreadPriority,
+        WaitForSingleObject, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL,
+        THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST,
+        THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, THREAD_QUERY_INFORMATION,
+        THREAD_SET_INFORMATION, THREAD_SYNCHRONIZE,
     },
 };
 
+use super::thread_inventory::visit_threads;
 use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 
 pub(crate) const PRIORITY_TIME_CRITICAL: i32 = THREAD_PRIORITY_TIME_CRITICAL;
@@ -54,40 +49,18 @@ impl ThreadHandle {
 }
 
 pub(crate) fn thread_inventory() -> Result<BTreeMap<u32, Vec<u32>>, ThreadPriorityError> {
-    // SAFETY: TH32CS_SNAPTHREAD ignores the process id argument and returns an owned handle.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(ThreadPriorityError::Failed {
-            operation: "CreateToolhelp32Snapshot",
-            thread_id: None,
-            code: last_error(),
-        });
-    }
-    let snapshot = WinHandle::new(snapshot);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..THREADENTRY32::default()
-    };
     let mut inventory = BTreeMap::<u32, Vec<u32>>::new();
-    // SAFETY: snapshot is live and entry declares its size and remains writable.
-    let mut present = unsafe { Thread32First(snapshot.raw(), &mut entry) };
-    while present != 0 {
+    visit_threads(|ids| {
         inventory
-            .entry(entry.th32OwnerProcessID)
+            .entry(ids.process_id)
             .or_default()
-            .push(entry.th32ThreadID);
-        entry.dwSize = size_of::<THREADENTRY32>() as u32;
-        // SAFETY: snapshot remains live and entry remains writable for the next record.
-        present = unsafe { Thread32Next(snapshot.raw(), &mut entry) };
-    }
-    let error = last_error();
-    if error != windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES {
-        return Err(ThreadPriorityError::Failed {
-            operation: "Thread enumeration",
-            thread_id: None,
-            code: error,
-        });
-    }
+            .push(ids.thread_id);
+    })
+    .map_err(|error| ThreadPriorityError::Failed {
+        operation: error.operation,
+        thread_id: None,
+        code: error.code,
+    })?;
     Ok(inventory)
 }
 

@@ -6,20 +6,14 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS,
-        FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, FILETIME, HANDLE,
+        WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::{
-        Diagnostics::{
-            ProcessSnapshotting::{
-                PssCaptureSnapshot, PssFreeSnapshot, PssWalkMarkerCreate, PssWalkMarkerFree,
-                PssWalkSnapshot, HPSS, HPSSWALK, PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY,
-                PSS_WALK_THREADS,
-            },
-            ToolHelp::{
-                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
-                THREADENTRY32,
-            },
+        Diagnostics::ProcessSnapshotting::{
+            PssCaptureSnapshot, PssFreeSnapshot, PssWalkMarkerCreate, PssWalkMarkerFree,
+            PssWalkSnapshot, HPSS, HPSSWALK, PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY,
+            PSS_WALK_THREADS,
         },
         Threading::{
             GetCurrentProcess, GetProcessIdOfThread, GetThreadTimes, OpenThread, ResumeThread,
@@ -29,6 +23,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::thread_inventory::visit_threads;
 use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,37 +134,17 @@ pub(crate) fn exact_suspend_count(
 pub(crate) fn thread_ids_by_process(
     process_ids: &BTreeSet<u32>,
 ) -> Result<BTreeMap<u32, BTreeSet<u32>>, ThreadSuspensionError> {
-    // SAFETY: TH32CS_SNAPTHREAD ignores the process id argument and returns an owned handle.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(capture_error("CreateToolhelp32Snapshot", None));
-    }
-    let snapshot = WinHandle::new(snapshot);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..THREADENTRY32::default()
-    };
     let mut result = BTreeMap::<u32, BTreeSet<u32>>::new();
-
-    // SAFETY: snapshot is live and entry declares its size and remains writable.
-    let mut present = unsafe { Thread32First(snapshot.raw(), &mut entry) };
-    while present != 0 {
-        if process_ids.contains(&entry.th32OwnerProcessID) {
+    visit_threads(|ids| {
+        if process_ids.contains(&ids.process_id) {
             result
-                .entry(entry.th32OwnerProcessID)
+                .entry(ids.process_id)
                 .or_default()
-                .insert(entry.th32ThreadID);
+                .insert(ids.thread_id);
         }
-        entry.dwSize = size_of::<THREADENTRY32>() as u32;
-        // SAFETY: snapshot remains live and entry remains writable for the next record.
-        present = unsafe { Thread32Next(snapshot.raw(), &mut entry) };
-    }
-    let code = last_error();
-    if code == ERROR_NO_MORE_FILES {
-        Ok(result)
-    } else {
-        Err(error_from_code("Thread enumeration", None, code))
-    }
+    })
+    .map_err(|error| error_from_code(error.operation, None, error.code))?;
+    Ok(result)
 }
 
 pub(crate) fn open_exact_thread(
