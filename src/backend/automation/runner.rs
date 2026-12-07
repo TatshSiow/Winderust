@@ -3155,7 +3155,6 @@ mod settings_tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)] // Keep this status-only fixture free of native shutdown.
     fn inactive_adaptive_power_clears_errors_after_the_managed_plan_is_released() {
         const CLEANUP_ERROR: &str = "Access is denied. (0x00000005)";
         const APPLY_ERROR: &str = "Adaptive plan apply failed";
@@ -3292,7 +3291,6 @@ mod settings_tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)] // RuntimeCore implements Drop.
     fn equal_settings_replacement_updates_identity_without_invalidation() {
         let mut runner = RuntimeCore::default();
         runner.shutdown_started = true;
@@ -3308,7 +3306,6 @@ mod settings_tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)] // RuntimeCore implements Drop, preventing struct update.
     fn coalesced_settings_cancel_restoration_even_while_adaptive_checks_are_paused() {
         let mut runner = RuntimeCore::default();
         // The fixture contains synthetic plan IDs and must never run native shutdown.
@@ -3379,7 +3376,6 @@ mod settings_tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)] // Keep this context-only fixture free of native shutdown.
     fn power_plan_rule_context_tracks_logical_source_and_decision_release() {
         let mut runner = RuntimeCore::default();
         runner.shutdown_started = true;
@@ -3405,7 +3401,6 @@ mod settings_tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)] // Keep this context-only fixture free of native shutdown.
     fn battery_only_power_plan_rules_wait_for_a_verified_source() {
         let mut settings = Settings::default();
         let battery = settings.battery_profile_mut();

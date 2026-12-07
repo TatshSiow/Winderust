@@ -1511,7 +1511,6 @@ fn dynamic_priority_boost_recovery_restores_a_disposable_process() -> Result<(),
 }
 
 #[test]
-#[allow(unknown_lints, clippy::manual_isolate_lowest_one)]
 fn affinity_recovery_restores_a_disposable_process() -> Result<(), String> {
     let child = DisposableChild::spawn()?;
     let process = child.process_handle()?;
@@ -1523,7 +1522,7 @@ fn affinity_recovery_restores_a_disposable_process() -> Result<(), String> {
     if original_mask.count_ones() <= 1 {
         return Ok(());
     }
-    let expected = ProcessValue::Affinity(original_mask & original_mask.wrapping_neg());
+    let expected = ProcessValue::Affinity(1 << original_mask.trailing_zeros());
     let original = ProcessValue::Affinity(original_mask);
     let entry = RecoveryEntry::Process {
         identity: process_identity(process.raw())?,

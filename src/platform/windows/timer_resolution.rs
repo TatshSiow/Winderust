@@ -19,7 +19,10 @@ impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
         // SAFETY: caps is writable for exactly the supplied TimeCaps size and the FFI declaration
         // matches timeGetDevCaps.
         let result = unsafe {
-            time_get_dev_caps(&mut caps as *mut _, std::mem::size_of::<TimeCaps>() as u32)
+            time_get_dev_caps(
+                std::ptr::from_mut(&mut caps),
+                std::mem::size_of::<TimeCaps>() as u32,
+            )
         };
         mm_result("timeGetDevCaps", result)?;
 

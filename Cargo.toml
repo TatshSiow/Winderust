@@ -79,6 +79,19 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 winreg = "0.56.0"
 
+[lints.rust]
+ambiguous_negative_literals = "warn"
+redundant_lifetimes = "warn"
+unused_lifetimes = "warn"
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+empty_drop = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+
 # Optimize the rendering stack while keeping application code debuggable.
 [profile.dev.package."*"]
 opt-level = 2

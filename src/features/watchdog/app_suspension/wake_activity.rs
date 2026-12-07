@@ -265,7 +265,7 @@ pub(super) fn enable_tcp4_data_stats(row: &MIB_TCPROW_LH) {
         SetPerTcpConnectionEStats(
             row,
             TcpConnectionEstatsData,
-            &rw as *const _ as *const u8,
+            ptr::from_ref(&rw).cast(),
             0,
             mem::size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
             0,
@@ -283,7 +283,7 @@ pub(super) fn enable_tcp6_data_stats(row: &MIB_TCP6ROW) {
         SetPerTcp6ConnectionEStats(
             row,
             TcpConnectionEstatsData,
-            &rw as *const _ as *const u8,
+            ptr::from_ref(&rw).cast(),
             0,
             mem::size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
             0,

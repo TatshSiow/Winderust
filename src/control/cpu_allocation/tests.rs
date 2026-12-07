@@ -3007,7 +3007,6 @@ fn target_affinity_mask_preserves_group_zero() {
 
 #[test]
 #[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
-#[allow(unknown_lints, clippy::manual_isolate_lowest_one)]
 fn cpu_allocation_live_apply_and_clean_release() -> Result<(), String> {
     struct DisposableProcess(Child);
 
@@ -3059,7 +3058,7 @@ fn cpu_allocation_live_apply_and_clean_release() -> Result<(), String> {
         && topology.groups()[0].number == 0
         && available_affinity.count_ones() > 1
     {
-        let expected_affinity = available_affinity & available_affinity.wrapping_neg();
+        let expected_affinity = 1_usize << available_affinity.trailing_zeros();
         coordinator
             .apply_policy_claim(
                 &mut CpuSetInventory::default(),
