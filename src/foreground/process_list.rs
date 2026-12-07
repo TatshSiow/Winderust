@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
+    mem::{align_of, size_of, size_of_val},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
@@ -30,6 +31,7 @@ use windows_sys::Win32::{
         ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemWindowsDirectoryW,
+        SystemServices::SE_TOKEN_USER,
         Threading::{
             GetPriorityClass, GetProcessInformation, IsProcessCritical, OpenProcess,
             OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
@@ -56,6 +58,7 @@ unsafe extern "system" {
 }
 
 const OBJECT_BASIC_INFORMATION_CLASS: i32 = 0;
+// Keep typical executable paths on the stack and grow only for longer paths.
 const PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN: usize = 512;
 const PROCESS_IMAGE_PATH_MAX_BUFFER_LEN: usize = 32_768;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
@@ -1289,13 +1292,8 @@ fn process_identity_from_handle(
     process: &WinHandle,
     account_names: &mut BTreeMap<Vec<u8>, String>,
 ) -> (Option<String>, Option<bool>) {
-    let Some(token_buffer) = process_token_user_buffer(process) else {
-        return (None, None);
-    };
-    // SAFETY: successful TokenUser output starts with a valid aligned TOKEN_USER whose SID remains
-    // valid while token_buffer is alive.
-    let token_user = unsafe { &*token_buffer.as_ptr().cast::<TOKEN_USER>() };
-    let Ok(sid) = sid_bytes(token_user.User.Sid, &token_buffer) else {
+    let mut storage = TokenUserStorage::default();
+    let Some(sid) = process_token_user_sid(process, &mut storage) else {
         return (None, None);
     };
     let native_sid = sid.as_ptr().cast_mut().cast();
@@ -1366,11 +1364,9 @@ fn process_user_name_from_sid(sid: PSID) -> Option<String> {
 }
 
 pub(crate) fn process_runs_as_service_account_from_handle(process: &WinHandle) -> Option<bool> {
-    let token_buffer = process_token_user_buffer(process)?;
-    // SAFETY: successful TokenUser output starts with a valid aligned TOKEN_USER whose SID remains
-    // valid while token_buffer is alive.
-    let token_user = unsafe { &*token_buffer.as_ptr().cast::<TOKEN_USER>() };
-    Some(sid_is_service_account(token_user.User.Sid))
+    let mut storage = TokenUserStorage::default();
+    let sid = process_token_user_sid(process, &mut storage)?;
+    Some(sid_is_service_account(sid.as_ptr().cast_mut().cast()))
 }
 
 fn sid_is_service_account(sid: PSID) -> bool {
@@ -1383,7 +1379,13 @@ fn sid_is_service_account(sid: PSID) -> bool {
         })
 }
 
-fn process_token_user_buffer(process: &WinHandle) -> Option<Vec<usize>> {
+type TokenUserStorage = [usize; size_of::<SE_TOKEN_USER>().div_ceil(size_of::<usize>())];
+const _: () = assert!(align_of::<TokenUserStorage>() >= align_of::<SE_TOKEN_USER>());
+
+fn process_token_user_sid<'a>(
+    process: &WinHandle,
+    storage: &'a mut TokenUserStorage,
+) -> Option<&'a [u8]> {
     let mut token = std::ptr::null_mut();
     // SAFETY: process is live, token is writable, and the requested token access is query-only.
     if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) } == 0 {
@@ -1391,40 +1393,34 @@ fn process_token_user_buffer(process: &WinHandle) -> Option<Vec<usize>> {
     }
     let token = WinHandle::new(token);
 
-    let mut required_bytes = 0;
-    // SAFETY: token is live; a null output with zero length requests the required buffer size.
-    let first_result = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            std::ptr::null_mut(),
-            0,
-            &mut required_bytes,
-        )
-    };
-    // SAFETY: GetLastError reads thread-local state immediately after GetTokenInformation.
-    let first_error = unsafe { GetLastError() };
-    if first_result != 0 || required_bytes == 0 || first_error != ERROR_INSUFFICIENT_BUFFER {
-        return None;
-    }
-
-    let word_size = std::mem::size_of::<usize>();
-    let mut token_buffer = vec![0usize; (required_bytes as usize).div_ceil(word_size)];
-    // SAFETY: token is live; token_buffer is aligned and writable for required_bytes.
+    let capacity = size_of_val(storage);
+    let mut bytes = 0;
+    // SAFETY: token is live; storage is aligned and writable for the SDK's maximum
+    // TokenUser response. The caller retains the buffer containing the returned SID.
     if unsafe {
         GetTokenInformation(
             token.raw(),
             TokenUser,
-            token_buffer.as_mut_ptr().cast(),
-            required_bytes,
-            &mut required_bytes,
+            storage.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut bytes,
         )
     } == 0
     {
         return None;
     }
 
-    Some(token_buffer)
+    let bytes = bytes as usize;
+    let header_bytes = size_of::<TOKEN_USER>();
+    if !(header_bytes..=capacity).contains(&bytes) {
+        return None;
+    }
+    let storage = &storage[..bytes.div_ceil(size_of::<usize>())];
+    // SAFETY: the successful response starts with a complete, aligned TOKEN_USER header.
+    let native_sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let sid = sid_bytes(native_sid, storage).ok()?;
+    let offset = sid.as_ptr().addr() - storage.as_ptr().addr();
+    (offset >= header_bytes && offset + sid.len() <= bytes).then_some(sid)
 }
 
 fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
@@ -1432,7 +1428,9 @@ fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
 }
 
 pub(crate) fn query_process_image_path(process: &WinHandle) -> Result<PathBuf, u32> {
-    let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN];
+    let mut initial = [0u16; PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN];
+    let mut extended = Vec::new();
+    let mut buffer = &mut initial[..];
     loop {
         let mut len = buffer.len() as u32;
         // SAFETY: process is live, buffer supplies its full writable capacity, and len is both the
@@ -1447,7 +1445,7 @@ pub(crate) fn query_process_image_path(process: &WinHandle) -> Result<PathBuf, u
         };
 
         if ok != 0 {
-            return if len != 0 {
+            return if len != 0 && (len as usize) < buffer.len() {
                 Ok(PathBuf::from(OsString::from_wide(&buffer[..len as usize])))
             } else {
                 Err(windows_sys::Win32::Foundation::ERROR_INVALID_DATA)
@@ -1460,7 +1458,9 @@ pub(crate) fn query_process_image_path(process: &WinHandle) -> Result<PathBuf, u
             return Err(error);
         }
 
-        buffer.resize((buffer.len() * 2).min(PROCESS_IMAGE_PATH_MAX_BUFFER_LEN), 0);
+        let next_capacity = (buffer.len() * 2).min(PROCESS_IMAGE_PATH_MAX_BUFFER_LEN);
+        extended.resize(next_capacity, 0);
+        buffer = &mut extended;
     }
 }
 
@@ -1797,6 +1797,49 @@ mod tests {
     }
 
     #[test]
+    fn stack_token_user_query_matches_the_size_probed_current_process_sid() {
+        let process = open_process_for_query(std::process::id()).expect("query current process");
+        let mut storage = TokenUserStorage::default();
+        let observed =
+            process_token_user_sid(&process, &mut storage).expect("read stack token SID");
+
+        let mut token = std::ptr::null_mut();
+        // SAFETY: process is live, the output is writable, and token access is query-only.
+        let opened = unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) };
+        assert_ne!(opened, 0);
+        let token = WinHandle::new(token);
+        let mut bytes = 0;
+        // SAFETY: a null output and zero capacity request the required TokenUser size.
+        let result = unsafe {
+            GetTokenInformation(token.raw(), TokenUser, std::ptr::null_mut(), 0, &mut bytes)
+        };
+        // SAFETY: GetLastError reads the size probe's thread-local error.
+        let error = unsafe { GetLastError() };
+        assert_eq!(result, 0);
+        assert_eq!(error, ERROR_INSUFFICIENT_BUFFER);
+        assert!(bytes as usize >= size_of::<TOKEN_USER>());
+        let mut reference = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+        // SAFETY: reference is aligned and has the requested writable capacity.
+        let result = unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenUser,
+                reference.as_mut_ptr().cast(),
+                bytes,
+                &mut bytes,
+            )
+        };
+        assert_ne!(result, 0);
+        // SAFETY: the successful size-probed response contains the aligned TOKEN_USER header.
+        let reference_sid = unsafe { (*reference.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        assert_eq!(observed, sid_bytes(reference_sid, &reference).unwrap());
+        assert_eq!(
+            process_runs_as_service_account_from_handle(&process),
+            Some(sid_is_service_account(reference_sid))
+        );
+    }
+
+    #[test]
     fn account_name_cache_reuses_successes_by_sid_and_retries_failures() {
         let mut names = BTreeMap::new();
         assert_eq!(cached_account_name(&mut names, &[1], || None), None);
@@ -1885,6 +1928,10 @@ mod tests {
             .expect("current process times should be readable");
         let path =
             query_process_image_path(&handle).expect("current image path should be readable");
+        assert_eq!(
+            std::fs::canonicalize(&path).unwrap(),
+            std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+        );
         let path_text = path.to_str().expect("current image path should be Unicode");
         let mut observed = ProcessInfo {
             id,
