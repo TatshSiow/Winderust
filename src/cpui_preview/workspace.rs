@@ -1,0 +1,2285 @@
+//! CPUI composition root for the interactive Windows application.
+
+use super::settings_pages::{settings_heading, CARD_RADIUS};
+use super::{
+    action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
+    dashboard, feature_status,
+    icons::{page_icon, APP_LOGO},
+    lifecycle, power_pages, priority_pages, process_list, search, settings_pages, watchdog,
+};
+use super::{ReadRequest, Reader, Reading};
+use crate::application::navigation::{
+    feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
+    History, Page,
+};
+use crate::application::SettingsEditor;
+use crate::backend::automation::{RuntimeHandle, RuntimeStatusSnapshot};
+use crate::backend::crash_recovery::RecoveryClient;
+use crate::backend::tray::MenuAction;
+use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
+use crate::SingleInstanceRestoreEvent;
+use cpui::accesskit::Role;
+use cpui::{
+    App, Appearance, Color, CursorIcon, FileDialog, IconName, Key, KeyCode, Locale, Mods, Options,
+    Response, Shortcut, Sizing, Ui, Window,
+};
+use rust_i18n::t;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+
+const EXIT_DIALOG: &str = "workspace-exit";
+const SETTINGS_IMPORT: &str = "workspace-settings-import";
+const SETTINGS_EXPORT: &str = "workspace-settings-export";
+const LOG_EXPORT: &str = "workspace-action-log-export";
+const SIDE_PANEL: &str = "workspace-side-panel";
+const PAGE_LIST_WIDTH: i32 = 232;
+const PANEL_WIDTH: i32 = 280;
+const WIDE_PANEL_WIDTH: i32 = 320;
+const PANEL_DOCK_MIN_WIDTH: f32 = 1024.0;
+const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
+const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
+const TITLE_SIDE_SPACE: f32 = 148.0;
+const DESTINATION_CARD_HEIGHT: i32 = 72;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PowerPlanTab {
+    #[default]
+    Setup,
+    Automation,
+    Advanced,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum PanelTab {
+    Status,
+    Presets,
+}
+
+pub(crate) fn run_workspace(
+    settings: SettingsEditor,
+    startup_warnings: Vec<String>,
+    runtime: Arc<RuntimeHandle>,
+    restore_event: Option<SingleInstanceRestoreEvent>,
+    recovery_client: Arc<Mutex<RecoveryClient>>,
+) -> Result<(), cpui::Error> {
+    let general = &settings.persisted().general;
+    let title = t!("app.name", locale = general.language.locale()).into_owned();
+    rust_i18n::set_locale(general.language.locale());
+    let options = Options::new(&title)
+        .size(1120, 760)
+        .min_size(560, 470)
+        .locale(locale(general.language))
+        .appearance(appearance(general.theme_mode));
+    if let Some(event) = restore_event {
+        event.listen();
+    }
+    cpui::run(
+        options,
+        Workspace::new(
+            title,
+            settings,
+            runtime,
+            startup_warnings,
+            Some(recovery_client),
+        ),
+    )
+}
+
+impl Workspace {
+    fn new(
+        title: String,
+        settings: SettingsEditor,
+        runtime: Arc<RuntimeHandle>,
+        warnings: Vec<String>,
+        recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
+    ) -> Self {
+        Self {
+            title,
+            settings,
+            runtime,
+            warnings,
+            recovery_client,
+            shutdown: None,
+            lifecycle: lifecycle::Lifecycle::default(),
+            reader: Reader::start().ok(),
+            dashboard: dashboard::Dashboard::default(),
+            processes: process_list::ProcessList::default(),
+            settings_pages: settings_pages::Editor::default(),
+            watchdog: watchdog::Editor::default(),
+            action_log: action_log::Editor::default(),
+            advanced_controls: advanced_controls::Editor::default(),
+            advanced_power_plan: advanced_power_plan::Editor::default(),
+            adaptive_processor_power: adaptive_processor_power::Editor::default(),
+            cpu: cpu_pages::Editor::default(),
+            power_pages: power_pages::Editor::default(),
+            priority: priority_pages::Editor::default(),
+            status: RuntimeStatusSnapshot::default(),
+            auto_exclusion_generation: 0,
+            auto_exclusion_waker_installed: false,
+            page: Page::Dashboard,
+            power_plan_tab: PowerPlanTab::Setup,
+            panel_open: false,
+            panel_is_sheet: false,
+            panel_tab: PanelTab::Status,
+            focus_panel_toggle: false,
+            request_exit: false,
+            exit_after_tuning_review: false,
+            exit_error: None,
+            log_export: None,
+            search: search::Editor::default(),
+            history: History::default(),
+        }
+    }
+}
+
+struct Workspace {
+    title: String,
+    settings: SettingsEditor,
+    runtime: Arc<RuntimeHandle>,
+    warnings: Vec<String>,
+    recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
+    shutdown: Option<mpsc::Receiver<()>>,
+    lifecycle: lifecycle::Lifecycle,
+    reader: Option<Reader>,
+    dashboard: dashboard::Dashboard,
+    processes: process_list::ProcessList,
+    settings_pages: settings_pages::Editor,
+    watchdog: watchdog::Editor,
+    action_log: action_log::Editor,
+    advanced_controls: advanced_controls::Editor,
+    advanced_power_plan: advanced_power_plan::Editor,
+    adaptive_processor_power: adaptive_processor_power::Editor,
+    cpu: cpu_pages::Editor,
+    power_pages: power_pages::Editor,
+    priority: priority_pages::Editor,
+    status: RuntimeStatusSnapshot,
+    auto_exclusion_generation: u64,
+    auto_exclusion_waker_installed: bool,
+    page: Page,
+    power_plan_tab: PowerPlanTab,
+    panel_open: bool,
+    panel_is_sheet: bool,
+    panel_tab: PanelTab,
+    focus_panel_toggle: bool,
+    request_exit: bool,
+    exit_after_tuning_review: bool,
+    exit_error: Option<String>,
+    log_export: Option<String>,
+    search: search::Editor,
+    history: History,
+}
+
+impl App for Workspace {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if let Some(shutdown) = &self.shutdown {
+            self.lifecycle
+                .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
+            if shutdown.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                if !ui.is_dialog_open(EXIT_DIALOG) {
+                    ui.open_dialog(EXIT_DIALOG);
+                }
+                ui.dialog(EXIT_DIALOG)
+                    .title(t!("exit_prompt.exiting"))
+                    .children(|_| {});
+            } else {
+                ui.quit();
+            }
+            return;
+        }
+        self.refresh(ui);
+        self.settings_pages.startup_update_check(ui, &self.settings);
+        if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
+            self.lifecycle
+                .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
+            return;
+        }
+        self.settings_pages.update(ui, &mut self.settings);
+        self.power_pages.poll_switch(ui);
+        self.cpu.poll_interrupt_timing(ui);
+        if self.navigation_available(ui) {
+            let keys = &self.settings.global().general.search_hotkeys;
+            if [&keys.primary, &keys.secondary]
+                .into_iter()
+                .filter_map(search_shortcut)
+                .any(|shortcut| ui.shortcut_pressed(shortcut))
+            {
+                self.search.open();
+            }
+        }
+        self.file_results(ui);
+        self.workspace(ui, self.lifecycle.custom_title_bar());
+        if self.navigation_available(ui) {
+            self.settings_notice(ui);
+        }
+        self.exit_dialog(ui);
+        self.tuning_review(ui);
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        if self.shutdown.is_some() {
+            return false;
+        }
+        if self.settings.global().general.hide_to_tray && self.lifecycle.hide() {
+            return false;
+        }
+        self.request_exit = true;
+        crate::backend::tray::request_restore();
+        false
+    }
+}
+
+impl Workspace {
+    fn workspace(&mut self, ui: &mut Ui<'_>, custom_title_bar: bool) {
+        self.sync_panel_layout(ui);
+        let title_height = ui.theme().control_height_lg;
+        let search_width =
+            (ui.window_size().0 - 2.0 * TITLE_SIDE_SPACE).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
+        let input = ui.column().w_fill().h_fill().children(|ui| {
+            let input = self.title_bar(ui, title_height, search_width, custom_title_bar);
+            self.workspace_body(ui);
+            input
+        });
+        if let Some(page) = self.search.panel(
+            ui,
+            &input,
+            search_width,
+            title_height,
+            self.settings.global().advanced.show_advanced_controls,
+        ) {
+            self.navigate(page);
+        }
+    }
+
+    fn title_bar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        height: f32,
+        search_width: f32,
+        custom: bool,
+    ) -> Response {
+        let search_available = self.title_search_available(ui);
+        let side_width = (ui.window_size().0 - search_width) / 2.0;
+        let ((input, field), title) = ui
+            .row()
+            .w_fill()
+            .h(height)
+            .items_center()
+            .bg_surface()
+            .when(custom, |row| row.drag_window())
+            .children_with_response(|ui| {
+                ui.row()
+                    .w(side_width)
+                    .pl(12)
+                    .pr(16)
+                    .gap(8)
+                    .items_center()
+                    .children(|ui| {
+                        if let Some(logo) = APP_LOGO.as_ref() {
+                            ui.image(logo).size(18, 18);
+                        }
+                        ui.text(t!("app.name")).text_sm();
+                    });
+                let search = self.search.field(ui, search_width, search_available);
+                ui.row()
+                    .w(side_width)
+                    .pl(16)
+                    .justify_end()
+                    .items_center()
+                    .children(|ui| {
+                        if custom {
+                            self.caption_controls(ui, search_available);
+                        }
+                    });
+                search
+            });
+        if self.search.is_open() && ui.input().pressed && title.hovered() && !field.hovered() {
+            self.search.close(ui);
+        }
+        input
+    }
+
+    fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) {
+        let maximized = self.lifecycle.is_maximized();
+        let control = |ui: &mut Ui<'_>, key, icon| {
+            let label = t!(key);
+            ui.button(&label)
+                .ghost()
+                .large()
+                .icon(icon)
+                .icon_only()
+                .tooltip(&label)
+                .response()
+        };
+        let minimize = control(ui, "window.minimize", IconName::Minus);
+        let maximize = control(
+            ui,
+            if maximized {
+                "window.restore"
+            } else {
+                "window.maximize"
+            },
+            if maximized {
+                IconName::Copy
+            } else {
+                IconName::Expand
+            },
+        );
+        let close = if self.settings_pages.contrast_theme_active {
+            control(ui, "common.close", IconName::Close)
+        } else {
+            close_caption_button(ui, &t!("common.close"))
+        };
+        let maximize_target = if native_hit_test {
+            maximize.rect()
+        } else {
+            cpui::Rect::default()
+        };
+        self.lifecycle
+            .set_maximize_button(maximize_target, ui.scale_factor());
+        let outcome = if minimize.clicked() {
+            self.lifecycle.minimize()
+        } else if maximize.clicked() {
+            self.lifecycle.toggle_maximize()
+        } else if close.clicked() {
+            self.lifecycle.request_close()
+        } else {
+            return;
+        };
+        if let Err(error) = outcome {
+            self.add_warning(error);
+        }
+    }
+
+    fn workspace_body(&mut self, ui: &mut Ui<'_>) {
+        let gap = if self.page == Page::Dashboard { 8 } else { 12 };
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .p(16)
+            .gap(gap)
+            .disabled(self.search.is_open())
+            .children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    self.navigation(ui);
+                    if ui.window_size().0 >= WORKSPACE_TABS_MIN_WIDTH {
+                        ui.spacer();
+                    }
+                    if self.has_side_panel() {
+                        self.side_panel_toggle(ui);
+                    }
+                });
+                if !self.page_list_visible(ui) {
+                    self.compact_section_links(ui);
+                }
+                for warning in &self.warnings {
+                    ui.alert(warning).warning();
+                }
+                if !self.warnings.is_empty() && ui.button(t!("common.close")).ghost().clicked() {
+                    self.warnings.clear();
+                }
+                let page_list = self.page_list_visible(ui);
+                let dock_width = self.dock_width(ui);
+                let editor_width = ui.window_size().0
+                    - 32.0
+                    - if page_list {
+                        PAGE_LIST_WIDTH as f32 + 16.0
+                    } else {
+                        0.0
+                    }
+                    - dock_width.map_or(0.0, |width| width as f32 + 16.0);
+                ui.row().w_fill().h_fill().gap(16).children(|ui| {
+                    if page_list {
+                        self.section_links(ui);
+                    }
+                    ui.column().w_fill().h_fill().items_center().children(|ui| {
+                        ui.column()
+                            .w_fill()
+                            .max_w(1440)
+                            .h_fill()
+                            .gap(gap)
+                            .children(|ui| {
+                                if self.page != Page::Dashboard {
+                                    self.page_header(ui, editor_width < 720.0);
+                                }
+                                let tuning_profile = (self.page == Page::AdvancedPowerPlanTuning)
+                                    .then_some(self.advanced_power_plan.profile as u8);
+                                ui.key((self.page, tuning_profile), |ui| self.content(ui));
+                            });
+                    });
+                    if let Some(width) = dock_width {
+                        ui.column()
+                            .w(width)
+                            .h_fill()
+                            .gap(8)
+                            .p(12)
+                            .bg_surface()
+                            .bordered()
+                            .children(|ui| self.side_panel(ui));
+                    }
+                });
+            });
+        if self.panel_is_sheet && self.has_side_panel() {
+            ui.sheet(SIDE_PANEL)
+                .size(PANEL_WIDTH)
+                .title(t!("nav.side_panel"))
+                .children(|ui| self.side_panel(ui));
+        }
+        match self.page {
+            Page::AdaptiveProcessorPower => self
+                .adaptive_processor_power
+                .dialogs(ui, &mut self.settings),
+            Page::AdvancedPowerPlanTuning => self
+                .advanced_power_plan
+                .preset_dialog(ui, &mut self.settings),
+            _ => {}
+        }
+    }
+
+    fn refresh(&mut self, ui: &mut Ui<'_>) {
+        if !self.auto_exclusion_waker_installed {
+            let waker = ui.waker();
+            self.runtime
+                .set_auto_exclusion_wake(Arc::new(move || waker.wake()));
+            self.auto_exclusion_waker_installed = true;
+        }
+        let events = self.lifecycle.frame(ui, &self.title, &self.settings);
+        self.request_exit |= events.exit;
+        if let Some(error) = events.error {
+            self.add_warning(error);
+        }
+        for action in events.menu_actions {
+            self.tray_action(action);
+        }
+        if self.navigation_available(ui) && !crate::backend::tray::is_hidden_to_tray() {
+            if let Some(forward) = events.history {
+                self.navigate_history(forward);
+            }
+            if events.process_menu && self.page == Page::Dashboard {
+                self.processes.request_context_menu();
+            }
+        }
+        if let Some(patch) = self
+            .runtime
+            .take_auto_exclusion_patch_since(&mut self.auto_exclusion_generation)
+        {
+            match self.settings.apply_auto_exclusion_patch(&patch) {
+                Ok(true) => self.publish_settings(),
+                Ok(false) => {}
+                Err(error) => {
+                    self.runtime.requeue_auto_exclusion_patch(patch);
+                    self.add_warning(error.to_string());
+                }
+            }
+        }
+        if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
+            return;
+        }
+        let request = if self.page == Page::Dashboard {
+            ReadRequest::Dashboard {
+                gpu_usage: self.processes.gpu_usage_visible(),
+                gpu_memory: self.processes.gpu_memory_visible(),
+            }
+        } else {
+            ReadRequest::Status
+        };
+        if let Some(reader) = &mut self.reader {
+            match reader.refresh(request, ui.waker()) {
+                Ok(Some(Reading::Dashboard { metrics, processes })) => {
+                    self.dashboard.record(metrics);
+                    self.processes.record_live(processes);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    self.reader = None;
+                    self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
+                }
+            }
+        }
+        if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
+            if snapshot.appearance_change_generation != self.status.appearance_change_generation {
+                self.settings_pages.invalidate_appearance();
+            }
+            self.status = snapshot;
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut Ui<'_>) {
+        let settings = self.settings.global();
+        let advanced = settings.advanced.show_advanced_controls;
+        let sections: Vec<_> = workspace_sections(advanced)
+            .map(|section| section.landing_page)
+            .map(|page| {
+                let label = page.label();
+                let count = settings
+                    .general
+                    .show_enabled_feature_counts
+                    .then(|| section_enabled_feature_count(settings, page))
+                    .flatten()
+                    .filter(|count| *count > 0);
+                let label = match count {
+                    Some(count) => format!("{label} ({count})"),
+                    None => label,
+                };
+                (page, label)
+            })
+            .collect();
+        let mut section = self.page.section_landing_page();
+        if section == Page::AdvancedControls && !advanced {
+            self.navigate(Page::Dashboard);
+            section = Page::Dashboard;
+        }
+        if ui.window_size().0 < WORKSPACE_TABS_MIN_WIDTH {
+            ui.select(&mut section, &sections)
+                .w_fill()
+                .aria_label(t!("nav.workspace"));
+        } else {
+            ui.tabs(&mut section, &sections).line();
+        }
+        if section != self.page.section_landing_page() {
+            self.navigate(section);
+        }
+    }
+
+    fn page_list_visible(&self, ui: &Ui<'_>) -> bool {
+        self.page
+            .section_landing_page()
+            .child_pages()
+            .is_some_and(|pages| pages.len() > 1)
+            && ui.window_size().0 >= 820.0
+    }
+
+    fn section_links(&mut self, ui: &mut Ui<'_>) {
+        let section = self.page.section_landing_page();
+        let Some(pages) = section.child_pages().filter(|pages| pages.len() > 1) else {
+            return;
+        };
+        ui.scroll()
+            .w(PAGE_LIST_WIDTH)
+            .h_fill()
+            .gap(4)
+            .children(|ui| {
+                let mut selected = self.page;
+                for page in std::iter::once(section).chain(pages.iter().copied()) {
+                    let label = page.label();
+                    let item = ui
+                        .sidebar_item(&mut selected, page, &label)
+                        .icon(page_icon(page))
+                        .tooltip(&label);
+                    if feature_page_enabled(self.settings.global(), page) == Some(true) {
+                        item.badge("●");
+                    }
+                }
+                self.navigate(selected);
+            });
+    }
+
+    fn compact_section_links(&mut self, ui: &mut Ui<'_>) {
+        let section = self.page.section_landing_page();
+        let Some(pages) = section.child_pages().filter(|pages| pages.len() > 1) else {
+            return;
+        };
+        let destinations: Vec<_> = std::iter::once(section)
+            .chain(pages.iter().copied())
+            .map(|page| (page, page.label()))
+            .collect();
+        let mut page = self.page;
+        ui.select(&mut page, &destinations)
+            .w_fill()
+            .aria_label(t!("nav.feature_page"));
+        self.navigate(page);
+    }
+
+    fn page_header(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        ui.row()
+            .w_fill()
+            .h(48)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let label = self.page.label();
+                ui.text(&label)
+                    .text_size(18)
+                    .font_semibold()
+                    .aria_role(Role::Heading)
+                    .aria_label(&label)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&label);
+                match self.page.section_landing_page() {
+                    Page::Watchdog if self.page != Page::Watchdog => {
+                        self.watchdog.tabs(ui, self.page, compact)
+                    }
+                    Page::CpuControl if self.page != Page::CpuControl => {
+                        self.cpu.tabs(ui, self.page, compact)
+                    }
+                    Page::PriorityControl if self.page != Page::PriorityControl => {
+                        self.priority.tabs(ui, self.page, compact)
+                    }
+                    _ => match self.page {
+                        Page::AdaptiveProcessorPower => {
+                            self.adaptive_processor_power.tabs(ui, compact)
+                        }
+                        Page::PowerPlanControl => super::editor_tabs(
+                            ui,
+                            &mut self.power_plan_tab,
+                            &[
+                                (PowerPlanTab::Setup, t!("common.setup")),
+                                (
+                                    PowerPlanTab::Automation,
+                                    t!("power_plan_control.automation"),
+                                ),
+                                (PowerPlanTab::Advanced, t!("settings.advanced")),
+                            ],
+                            compact,
+                        ),
+                        _ => {}
+                    },
+                }
+                self.profile_selector(ui, compact);
+            });
+    }
+
+    fn profile_selector(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        if self.page == Page::AdvancedPowerPlanTuning {
+            power_profile_control(ui, &mut self.advanced_power_plan.profile, false);
+            return;
+        }
+        if !self.page.supports_power_source_profiles() {
+            return;
+        }
+        let mut profile = self.settings.selected_power_source();
+        power_profile_control(ui, &mut profile, compact);
+        self.settings.select_power_source(profile);
+    }
+
+    fn content(&mut self, ui: &mut Ui<'_>) {
+        match self.page {
+            Page::Dashboard => {
+                self.dashboard.view(ui);
+                let plan = self
+                    .power_pages
+                    .current_plan_label(ui, &self.status.power_plan_status);
+                if let Some(page) =
+                    self.dashboard
+                        .status_strip(ui, self.settings.persisted(), &self.status, &plan)
+                {
+                    self.navigate(page);
+                }
+                self.processes.view_interactive(
+                    ui,
+                    &self.runtime,
+                    &self.status.feature_status,
+                    &mut self.settings,
+                );
+            }
+            Page::ActionLog => self.action_log.view(ui, &self.status),
+            _ => ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                match self.page.section_landing_page() {
+                    Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
+                        ui,
+                        self.page,
+                        &mut self.settings,
+                        Some(&self.runtime),
+                        &self.status.feature_status,
+                    ),
+                    Page::SettingsHome | Page::About if self.page != Page::SettingsHome => {
+                        if let Some(action) =
+                            self.settings_pages.view(ui, self.page, &mut self.settings)
+                        {
+                            self.settings_action(ui, action);
+                        }
+                    }
+                    Page::PriorityControl if self.page != Page::PriorityControl => {
+                        self.priority.view(ui, self.page, &mut self.settings)
+                    }
+                    Page::PowerPlanControl => match self.page {
+                        Page::AdaptiveProcessorPower => {
+                            self.adaptive_processor_power.view(ui, &mut self.settings)
+                        }
+                        Page::AdvancedPowerPlanTuning => {
+                            self.advanced_power_plan
+                                .view(ui, &mut self.settings, &self.status)
+                        }
+                        Page::PowerPlanControl if self.power_plan_tab != PowerPlanTab::Setup => {}
+                        _ => {
+                            if let Some(power_pages::Action::OpenAdaptiveProcessorPower) =
+                                self.power_pages.view(
+                                    ui,
+                                    self.page,
+                                    &mut self.settings,
+                                    &self.runtime,
+                                    &self.status,
+                                )
+                            {
+                                let source = if crate::backend::power_source::is_plugged_in()
+                                    == Some(false)
+                                {
+                                    PowerSourceProfile::OnBattery
+                                } else {
+                                    PowerSourceProfile::PluggedIn
+                                };
+                                self.settings.select_power_source(source);
+                                self.navigate(Page::AdaptiveProcessorPower);
+                            }
+                        }
+                    },
+                    Page::CpuControl if self.page != Page::CpuControl => self.cpu.view(
+                        ui,
+                        self.page,
+                        &mut self.settings,
+                        &self.runtime,
+                        &self.status,
+                    ),
+                    Page::AdvancedControls if self.page != Page::AdvancedControls => {
+                        self.advanced_controls.view(
+                            ui,
+                            self.page,
+                            &mut self.settings,
+                            Some(&self.runtime),
+                            &self.status.feature_status,
+                        )
+                    }
+                    _ => {}
+                }
+                if self.page == self.page.section_landing_page()
+                    && (self.page != Page::PowerPlanControl
+                        || self.power_plan_tab != PowerPlanTab::Setup)
+                {
+                    self.links(ui);
+                }
+            }),
+        }
+    }
+
+    fn links(&mut self, ui: &mut Ui<'_>) {
+        let current = self.page;
+        let Some(pages) = current.child_pages() else {
+            return;
+        };
+        if current == Page::PowerPlanControl && self.power_plan_tab == PowerPlanTab::Automation {
+            ui.text(t!("power_plan_control.rule_priority")).muted();
+        }
+        let theme = ui.theme();
+        let show_status = self.settings.global().general.show_feature_status_on_cards;
+        for &page in pages.iter().filter(|&&page| page != current) {
+            if current == Page::PowerPlanControl
+                && (self.power_plan_tab == PowerPlanTab::Advanced)
+                    != matches!(
+                        page,
+                        Page::AdaptiveProcessorPower | Page::AdvancedPowerPlanTuning
+                    )
+            {
+                continue;
+            }
+            let label = page.label();
+            let status = if show_status {
+                feature_page_enabled(self.settings.global(), page).map(|enabled| {
+                    if enabled {
+                        t!("common.enabled")
+                    } else {
+                        t!("common.disabled")
+                    }
+                })
+            } else {
+                None
+            };
+            let clicked = ui.key(page, |ui| {
+                ui.stack()
+                    .w_fill()
+                    .h(DESTINATION_CARD_HEIGHT)
+                    .rounded(CARD_RADIUS)
+                    .bg_surface()
+                    .border(1, theme.border)
+                    .hover(|style| style.bg(theme.muted))
+                    .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
+                    .children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .h_fill()
+                            .px(16)
+                            .gap(16)
+                            .items_center()
+                            .children(|ui| {
+                                ui.icon(page_icon(page)).size(18);
+                                ui.text(&label)
+                                    .w_fill()
+                                    .truncate()
+                                    .font_semibold()
+                                    .aria_role(Role::GenericContainer);
+                                if let Some(status) = &status {
+                                    ui.text(status).text_sm().aria_role(Role::GenericContainer);
+                                }
+                                ui.icon(IconName::ChevronRight).size(18);
+                            });
+                        let accessible_label = match status {
+                            Some(status) => format!("{label}, {status}"),
+                            None => label,
+                        };
+                        // Give the entire card one focus and click target.
+                        let hit = ui
+                            .canvas(Sizing::FILL, Sizing::FILL)
+                            .rounded(CARD_RADIUS)
+                            .keys(&[Key::Enter, Key::Space])
+                            .aria_role(Role::Button)
+                            .aria_label(accessible_label)
+                            .paint(|_| {});
+                        if hit.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        hit.clicked()
+                            || ui.key_pressed_on(&hit, Key::Enter)
+                            || ui.key_pressed_on(&hit, Key::Space)
+                    })
+            });
+            if clicked {
+                self.navigate(page);
+            }
+        }
+    }
+
+    fn has_side_panel(&self) -> bool {
+        matches!(self.page, Page::ActionLog | Page::AdvancedPowerPlanTuning)
+            || crate::application::feature_status::supports(self.page)
+    }
+
+    fn dock_width(&self, ui: &Ui<'_>) -> Option<i32> {
+        let width = ui.window_size().0;
+        (self.has_side_panel() && self.panel_open && width >= PANEL_DOCK_MIN_WIDTH).then(|| {
+            if width >= 1280.0 || !self.page_list_visible(ui) {
+                WIDE_PANEL_WIDTH
+            } else {
+                PANEL_WIDTH
+            }
+        })
+    }
+
+    fn sync_panel_layout(&mut self, ui: &mut Ui<'_>) {
+        let as_sheet = self.has_side_panel() && ui.window_size().0 < PANEL_DOCK_MIN_WIDTH;
+        if self.panel_is_sheet {
+            let open = ui.is_dialog_open(SIDE_PANEL);
+            self.focus_panel_toggle |= self.panel_open && !open;
+            self.panel_open = open;
+        }
+        match (self.panel_is_sheet, as_sheet) {
+            (true, false) => ui.close_dialog(SIDE_PANEL),
+            (false, true) if self.panel_open => ui.open_dialog(SIDE_PANEL),
+            _ => {}
+        }
+        self.panel_is_sheet = as_sheet;
+    }
+
+    fn side_panel_toggle(&mut self, ui: &mut Ui<'_>) {
+        let action = if self.panel_open {
+            "nav.hide_side_panel"
+        } else {
+            "nav.show_side_panel"
+        };
+        let toggle = ui
+            .button(t!("nav.side_panel"))
+            .outline()
+            .aria_label(t!(action))
+            .response();
+        if std::mem::take(&mut self.focus_panel_toggle) {
+            ui.focus(&toggle);
+        }
+        if toggle.clicked() {
+            if !self.panel_is_sheet {
+                self.panel_open = !self.panel_open;
+            } else if self.panel_open {
+                self.panel_open = false;
+                ui.close_dialog(SIDE_PANEL);
+            } else {
+                self.panel_open = true;
+                ui.open_dialog(SIDE_PANEL);
+            }
+        }
+    }
+
+    fn side_panel(&mut self, ui: &mut Ui<'_>) {
+        let close = ui
+            .row()
+            .w_fill()
+            .justify_between()
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                match self.page {
+                    Page::ActionLog => {
+                        settings_heading(ui, &t!("nav.settings"));
+                    }
+                    Page::AdvancedPowerPlanTuning => {
+                        settings_heading(ui, &t!("common.presets"));
+                    }
+                    page if has_presets(page) => {
+                        ui.tabs(
+                            &mut self.panel_tab,
+                            &[
+                                (PanelTab::Status, t!("common.status")),
+                                (PanelTab::Presets, t!("common.presets")),
+                            ],
+                        );
+                    }
+                    _ => {
+                        settings_heading(ui, &t!("common.status"));
+                    }
+                }
+                ui.button(t!("common.close")).ghost().small().clicked()
+            });
+        if close {
+            self.panel_open = false;
+            self.focus_panel_toggle = true;
+            ui.close_dialog(SIDE_PANEL);
+        }
+        if self.page == Page::ActionLog {
+            let action = self
+                .action_log
+                .side_panel(ui, &self.status, &mut self.settings);
+            self.handle_log_action(ui, action);
+            return;
+        }
+        ui.key((self.page, self.panel_tab), |ui| {
+            ui.scroll()
+                .w_fill()
+                .h_fill()
+                .gap(8)
+                .children(|ui| match self.page {
+                    Page::AdvancedPowerPlanTuning => {
+                        self.advanced_power_plan
+                            .preset_panel(ui, &mut self.settings);
+                    }
+                    Page::AdaptiveProcessorPower if self.panel_tab == PanelTab::Presets => {
+                        self.adaptive_processor_power
+                            .presets(ui, &mut self.settings);
+                    }
+                    page if has_presets(page) && self.panel_tab == PanelTab::Presets => {
+                        self.cpu.presets(ui, self.page, &mut self.settings);
+                    }
+                    _ => self.feature_status(ui),
+                });
+        });
+    }
+
+    fn feature_status(&mut self, ui: &mut Ui<'_>) {
+        let plans = if self.page.section_landing_page() == Page::PowerPlanControl {
+            self.power_pages.catalog(ui, &self.status.power_plan_status)
+        } else {
+            &[]
+        };
+        let action = feature_status::view(
+            ui,
+            self.page,
+            &self.settings,
+            &self.status,
+            plans,
+            crate::backend::power_source::is_plugged_in(),
+        );
+        if matches!(action, Some(feature_status::Action::RelaunchAdmin))
+            && crate::privilege::relaunch_as_admin(true)
+        {
+            self.request_exit = true;
+        }
+    }
+
+    fn navigation_available(&self, ui: &Ui<'_>) -> bool {
+        !self.search.is_open() && self.title_search_available(ui)
+    }
+
+    fn title_search_available(&self, ui: &Ui<'_>) -> bool {
+        !self.request_exit
+            && !self.settings_pages.recording_shortcut()
+            && !self.cpu.editor_open()
+            && !ui.is_dialog_open(EXIT_DIALOG)
+            && !ui.is_dialog_open(SIDE_PANEL)
+            && !settings_pages::modal_open(ui)
+            && !advanced_power_plan::modal_open(ui)
+            && !match self.page {
+                Page::Dashboard => self.processes.overlay_open(ui),
+                Page::ActionLog => action_log::modal_open(ui),
+                Page::AdaptiveEngine | Page::InstanceBalancing => cpu_pages::modal_open(ui),
+                Page::AdaptiveProcessorPower => adaptive_processor_power::modal_open(ui),
+                page if page.section_landing_page() == Page::Watchdog => watchdog::modal_open(ui),
+                page if page.section_landing_page() == Page::PowerPlanControl => {
+                    power_pages::modal_open(ui)
+                }
+                _ => false,
+            }
+    }
+
+    fn navigate_history(&mut self, forward: bool) {
+        let advanced = self.settings.global().advanced.show_advanced_controls;
+        if let Some(page) = self.history.travel(forward, |page| {
+            advanced || page.section_landing_page() != Page::AdvancedControls
+        }) {
+            self.navigate(page);
+        }
+    }
+
+    fn navigate(&mut self, page: Page) {
+        if self.cpu.editor_open() {
+            return;
+        }
+        self.history.visit(page);
+        if self.page != page {
+            self.settings_pages.cancel_shortcut_capture();
+            self.panel_tab = PanelTab::Status;
+            self.page = page;
+        }
+    }
+
+    fn add_warning(&mut self, warning: String) {
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
+    fn tray_action(&mut self, action: MenuAction) {
+        let changed = match action {
+            MenuAction::MasterSwitch(enabled) => self.settings.set_master_enabled(enabled),
+            MenuAction::Feature {
+                id,
+                profile,
+                enabled,
+            } => {
+                let Some(page) = lifecycle::feature_page_for_id(id) else {
+                    return;
+                };
+                let Some(field) = feature_toggle(page) else {
+                    return;
+                };
+                if page == Page::AdaptiveEngine {
+                    self.settings.patch_feature_profile(profile, |settings| {
+                        crate::application::adaptive_presets::set_enabled(settings, enabled)
+                    })
+                } else if page.supports_power_source_profiles() {
+                    self.settings.set_feature_enabled(profile, field, enabled)
+                } else {
+                    self.settings.set_shared_feature_enabled(field, enabled)
+                }
+            }
+        };
+        match changed {
+            Ok(true) => self.publish_settings(),
+            Ok(false) => {}
+            Err(error) => {
+                self.add_warning(error.to_string());
+                crate::backend::tray::request_restore();
+            }
+        }
+    }
+
+    fn settings_notice(&mut self, ui: &mut Ui<'_>) {
+        let unsaved = self.pending_changes();
+        if !unsaved && !self.settings_pages.has_update_notice() {
+            return;
+        }
+        let (width, height) = ui.window_size();
+        let panel_inset = self.dock_width(ui).map_or(0.0, |width| width as f32 + 16.0);
+        let corner = cpui::Rect::new(width - panel_inset - 16.0, height - 16.0, 0.0, 0.0);
+        ui.overlay(cpui::Place::Anchored {
+            anchor: corner,
+            side: cpui::Side::Top,
+            align: cpui::Align::End,
+        })
+        .w(320)
+        .p(16)
+        .gap(12)
+        .bg_surface()
+        .bordered()
+        .rounded(CARD_RADIUS)
+        .children(|ui| {
+            if !unsaved {
+                self.settings_pages.update_notice(ui);
+                return;
+            }
+            ui.text(t!("unsaved.title")).font_semibold();
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button(t!("common.discard")).outline().clicked() {
+                    self.discard();
+                }
+                if ui
+                    .button(t!("common.save"))
+                    .primary()
+                    .disabled(!self.can_save())
+                    .clicked()
+                {
+                    self.request_save(ui, false);
+                }
+            });
+        });
+    }
+
+    fn pending_changes(&self) -> bool {
+        self.settings.has_unsaved_changes()
+            || self.has_invalid_inputs()
+            || self.advanced_power_plan.has_pending_changes()
+    }
+
+    fn has_invalid_inputs(&self) -> bool {
+        self.settings_pages.has_invalid_inputs()
+            || self.watchdog.has_invalid_inputs()
+            || self.advanced_controls.has_invalid_inputs()
+            || self.cpu.editor_open()
+            || self.cpu.has_invalid_inputs()
+            || self.power_pages.has_invalid_inputs()
+    }
+
+    fn can_save(&self) -> bool {
+        !self.has_invalid_inputs()
+            && !self.advanced_power_plan.blocks_save()
+            && !self.power_pages.switch_pending()
+    }
+
+    fn reset_editors(&mut self) {
+        self.settings_pages.reset_drafts();
+        self.watchdog.reset_drafts();
+        self.advanced_controls.reset_drafts();
+        self.power_pages.reset_drafts();
+        self.adaptive_processor_power.reset_drafts();
+        self.cpu.reset();
+        self.priority.reset_drafts();
+    }
+
+    fn discard(&mut self) {
+        self.settings.cancel();
+        self.advanced_power_plan.discard();
+        self.reset_editors();
+    }
+
+    fn publish_settings(&mut self) {
+        self.runtime
+            .replace_settings(&self.settings.runtime_settings_snapshot());
+        self.lifecycle.settings_changed();
+    }
+
+    fn request_save(&mut self, ui: &mut Ui<'_>, exit: bool) {
+        if !self.can_save() {
+            return;
+        }
+        self.exit_error = None;
+        match self.advanced_power_plan.review_save(ui) {
+            Ok(true) => {
+                self.exit_after_tuning_review = exit;
+                if exit {
+                    ui.close_dialog(EXIT_DIALOG);
+                }
+            }
+            Ok(false) => self.finish_save(ui, exit, false),
+            Err(error) => self.report_save_error(ui, exit, error),
+        }
+    }
+
+    fn finish_save(&mut self, ui: &mut Ui<'_>, exit: bool, apply_tuning: bool) {
+        match self.save_settings(apply_tuning) {
+            Ok(()) if exit => self.begin_shutdown(ui),
+            Ok(()) => {}
+            Err(error) => {
+                self.advanced_power_plan.cancel_review(ui);
+                self.report_save_error(ui, exit, error);
+            }
+        }
+    }
+
+    fn report_save_error(&mut self, ui: &mut Ui<'_>, exit: bool, error: String) {
+        if exit {
+            self.exit_error = Some(error);
+            if !ui.is_dialog_open(EXIT_DIALOG) {
+                ui.open_dialog(EXIT_DIALOG);
+            }
+        } else {
+            self.add_warning(error);
+        }
+        ui.request_repaint();
+    }
+
+    fn save_settings(&mut self, apply_tuning: bool) -> Result<(), String> {
+        if apply_tuning {
+            self.advanced_power_plan.preflight_save()?;
+        }
+        let settings_changed = self.settings.has_unsaved_changes();
+        let prepared = self
+            .lifecycle
+            .prepare_shortcut(
+                self.settings.persisted().general.show_winderust_shortcut,
+                self.settings.global().general.show_winderust_shortcut,
+            )
+            .map_err(|error| error.localized())?;
+        let outcome = self.settings.save().map_err(|error| error.to_string())?;
+        self.lifecycle.commit_shortcut(prepared);
+        self.publish_settings();
+        let startup_warning = outcome
+            .startup_registration_error()
+            .map(|error| t!("settings.saved_startup_failed", error = error).into_owned());
+        if apply_tuning {
+            if let Err(error) = self.advanced_power_plan.apply_review() {
+                return Err(if let Some(warning) = startup_warning {
+                    let tuning_error = t!("processor_power.apply_failed", error = &error);
+                    format!("{warning}\n{tuning_error}")
+                } else if settings_changed {
+                    t!(
+                        "processor_power.settings_saved_tuning_failed",
+                        error = &error
+                    )
+                    .into_owned()
+                } else {
+                    error
+                });
+            }
+        }
+        self.reset_editors();
+        startup_warning.map_or(Ok(()), Err)
+    }
+
+    fn settings_action(&mut self, ui: &mut Ui<'_>, action: settings_pages::Action) {
+        use settings_pages::Action;
+        let (key, dialog) = match action {
+            Action::ReplaceSettings => {
+                if !self.advanced_power_plan.has_pending_changes() {
+                    self.request_save(ui, false);
+                }
+                return;
+            }
+            Action::Import => (
+                SETTINGS_IMPORT,
+                FileDialog::open_file().title(t!("settings.import_settings")),
+            ),
+            Action::Export => (
+                SETTINGS_EXPORT,
+                FileDialog::save_file()
+                    .title(t!("settings.export_settings"))
+                    .file_name(format!(
+                        "winderust_{}_{}.toml",
+                        env!("CARGO_PKG_VERSION"),
+                        chrono::Local::now().format("%Y-%m-%d")
+                    )),
+            ),
+        };
+        ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));
+    }
+
+    fn file_results(&mut self, ui: &Ui<'_>) {
+        if let Some([path]) = ui.file_dialog_result(SETTINGS_IMPORT) {
+            let saved = self.settings.persisted().general.show_winderust_shortcut;
+            let lifecycle = &mut self.lifecycle;
+            match self.settings.import_toml_from(path, |next: &Settings| {
+                lifecycle
+                    .prepare_shortcut(saved, next.general.show_winderust_shortcut)
+                    .map_err(|error| error.localized())
+            }) {
+                Ok((outcome, prepared)) => {
+                    self.lifecycle.commit_shortcut(prepared);
+                    self.publish_settings();
+                    self.reset_editors();
+                    if let Some(error) = outcome.startup_registration_error() {
+                        self.add_warning(
+                            t!("settings.saved_startup_failed", error = error).into_owned(),
+                        );
+                    }
+                }
+                Err(error) => self.add_warning(error.to_string()),
+            }
+        }
+        if let Some([path]) = ui.file_dialog_result(SETTINGS_EXPORT) {
+            if let Err(error) = self.settings.export_toml_to(path) {
+                self.add_warning(error.to_string());
+            }
+        }
+        if let Some(paths) = ui.file_dialog_result(LOG_EXPORT) {
+            if let (Some(csv), [path]) = (self.log_export.take(), paths) {
+                if let Err(error) = std::fs::write(path, csv) {
+                    self.add_warning(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn handle_log_action(&mut self, ui: &mut Ui<'_>, action: Option<action_log::Action>) {
+        match action {
+            Some(action_log::Action::Clear) => self.runtime.clear_action_log(),
+            Some(action_log::Action::Export(entries)) => {
+                let csv =
+                    crate::application::action_log_values::action_log_entries_to_csv(&entries);
+                self.log_export = Some(csv);
+                ui.show_file_dialog(
+                    LOG_EXPORT,
+                    FileDialog::save_file()
+                        .title(t!("action_log.export_csv"))
+                        .file_name("winderust-action-log.csv")
+                        .filter("CSV", &["csv"]),
+                );
+            }
+            None => {}
+        }
+    }
+
+    fn exit_dialog(&mut self, ui: &mut Ui<'_>) {
+        if std::mem::take(&mut self.request_exit) {
+            self.advanced_power_plan.cancel_review(ui);
+            self.exit_after_tuning_review = false;
+            self.exit_error = None;
+            ui.open_dialog(EXIT_DIALOG);
+        }
+        let pending = self.pending_changes();
+        let blocking = if self.cpu.interrupt_export_pending() {
+            Some("interrupt_timing.export_saving")
+        } else {
+            self.power_pages
+                .switch_pending()
+                .then_some("power_plan_control.switching")
+        };
+        ui.dialog(EXIT_DIALOG)
+            .title(t!("exit_prompt.title"))
+            .children(|ui| {
+                ui.text(t!(blocking.unwrap_or(if pending {
+                    "exit_prompt.unsaved"
+                } else {
+                    "exit_prompt.message"
+                })));
+                if let Some(error) = self.cpu.interrupt_export_error() {
+                    ui.alert(error).danger();
+                }
+                if let Some(error) = &self.exit_error {
+                    ui.alert(error).danger();
+                }
+                ui.row().gap(8).children(|ui| {
+                    if ui.button(t!("common.cancel")).clicked() {
+                        ui.close_dialog(EXIT_DIALOG);
+                    }
+                    if pending
+                        && ui
+                            .button(t!("exit_prompt.save_and_exit"))
+                            .primary()
+                            .disabled(blocking.is_some() || !self.can_save())
+                            .clicked()
+                    {
+                        self.request_save(ui, true);
+                    }
+                    if ui
+                        .button(if pending {
+                            t!("exit_prompt.without_saving")
+                        } else {
+                            t!("tray.exit")
+                        })
+                        .danger()
+                        .disabled(blocking.is_some())
+                        .clicked()
+                    {
+                        self.begin_shutdown(ui);
+                    }
+                });
+            });
+    }
+
+    fn tuning_review(&mut self, ui: &mut Ui<'_>) {
+        if self.advanced_power_plan.review_dialog(ui, &self.status) {
+            let exit = std::mem::take(&mut self.exit_after_tuning_review);
+            self.finish_save(ui, exit, true);
+        } else if !advanced_power_plan::review_open(ui)
+            && std::mem::take(&mut self.exit_after_tuning_review)
+        {
+            ui.open_dialog(EXIT_DIALOG);
+            ui.request_repaint();
+        }
+    }
+
+    fn begin_shutdown(&mut self, ui: &mut Ui<'_>) {
+        crate::backend::diagnostics::event("Exit requested; restoring managed state.");
+        let runtime = Arc::clone(&self.runtime);
+        let recovery = self.recovery_client.clone();
+        let capture = self.cpu.take_interrupt_capture();
+        let (done, shutdown) = mpsc::channel();
+        let wake = ui.waker();
+        match std::thread::Builder::new()
+            .name("winderust-shutdown".into())
+            .spawn(move || {
+                if let Err(error) = runtime.shutdown() {
+                    crate::backend::diagnostics::error(&error);
+                }
+                if let Some(recovery) = recovery {
+                    if let Err(error) = recovery
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .finish()
+                    {
+                        crate::backend::diagnostics::error(&error);
+                    }
+                }
+                if let Some(capture) = capture {
+                    if let Err(error) = capture.finish() {
+                        crate::backend::diagnostics::error(&error.to_string());
+                    }
+                }
+                let _ = done.send(());
+                wake.wake();
+            }) {
+            Ok(_) => {
+                self.shutdown = Some(shutdown);
+                ui.request_repaint();
+            }
+            Err(error) => {
+                crate::backend::diagnostics::error(&error.to_string());
+                ui.quit();
+            }
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if let Err(error) = self.cpu.finish_capture() {
+            crate::backend::diagnostics::error(&error);
+        }
+    }
+}
+
+fn power_profile_control(ui: &mut Ui<'_>, profile: &mut PowerSourceProfile, compact: bool) {
+    let profiles = power_profile_options(crate::backend::power_source::is_plugged_in());
+    if compact {
+        ui.select(profile, &profiles)
+            .w(124)
+            .aria_label(t!("power_source.editing_profile"))
+            .tooltip(t!("power_source.live_marker"));
+    } else {
+        ui.tabs(profile, &profiles)
+            .aria_label(t!("power_source.editing_profile"))
+            .tooltip(t!("power_source.live_marker"));
+    }
+}
+
+fn power_profile_options(plugged_in: Option<bool>) -> [(PowerSourceProfile, String); 2] {
+    [
+        (
+            PowerSourceProfile::PluggedIn,
+            t!("power_source.plugged_in"),
+            true,
+        ),
+        (
+            PowerSourceProfile::OnBattery,
+            t!("power_source.on_battery"),
+            false,
+        ),
+    ]
+    .map(|(profile, label, source)| {
+        let indicator = if plugged_in == Some(source) {
+            " •"
+        } else {
+            ""
+        };
+        (profile, format!("{label}{indicator}"))
+    })
+}
+
+fn has_presets(page: Page) -> bool {
+    matches!(
+        page,
+        Page::AdaptiveEngine
+            | Page::AdaptiveProcessorPower
+            | Page::CpuSetsSoft
+            | Page::ProcessorAffinityHard
+    )
+}
+
+fn close_caption_button(ui: &mut Ui<'_>, label: &str) -> Response {
+    let theme = ui.theme();
+    let size = theme.control_height_lg;
+    ui.stack()
+        .size(size, size)
+        .items_center()
+        .justify_center()
+        .hover(|style| style.bg(Color::hex(0xe81123)))
+        .active(|style| style.bg(Color::hex(0xcf181f)))
+        .children(|ui| {
+            // Place the button over the icon so the center receives the same input as the edges.
+            ui.icon(IconName::Close).size(theme.font_size + 3.0);
+            ui.button("")
+                .link()
+                .large()
+                .w(size)
+                .aria_label(label)
+                .tooltip(label)
+                .response()
+        })
+}
+
+fn locale(language: AppLanguage) -> Locale {
+    match language {
+        AppLanguage::English => Locale::en(),
+        AppLanguage::ZhTw => Locale::zh_tw(),
+    }
+}
+
+fn appearance(theme: AppThemeMode) -> Appearance {
+    match theme {
+        AppThemeMode::System => Appearance::System,
+        AppThemeMode::Light => Appearance::Light,
+        AppThemeMode::Dark | AppThemeMode::Amoled => Appearance::Dark,
+    }
+}
+
+fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
+    const FUNCTION_KEYS: [Key; 12] = [
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+        Key::F9,
+        Key::F10,
+        Key::F11,
+        Key::F12,
+    ];
+    if !binding.enabled {
+        return None;
+    }
+    let key = if let Some(number) = binding
+        .key
+        .strip_prefix(['f', 'F'])
+        .filter(|key| !key.is_empty())
+    {
+        let index = number.parse::<usize>().ok()?.checked_sub(1)?;
+        KeyCode::Named(*FUNCTION_KEYS.get(index)?)
+    } else {
+        let mut chars = binding.key.chars();
+        let character = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        KeyCode::Char(character.to_ascii_lowercase())
+    };
+    Some(Shortcut {
+        key,
+        mods: Mods {
+            cmd: false,
+            ctrl: binding.ctrl,
+            alt: binding.alt,
+            shift: binding.shift,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_caption_fills_its_target_on_hover_and_press() {
+        #[derive(Default)]
+        struct Fixture(bool);
+
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0 |= close_caption_button(ui, "Close").clicked();
+            }
+        }
+
+        let mut theme = cpui::Theme::light();
+        theme.motion = 0.0;
+        let mut fixture = Fixture::default();
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(80.0, 48.0, 1.0).expect("caption button surface");
+        let corner = |surface: &cpui::Offscreen| surface.snapshot().pixels[81] & 0xffffff;
+        context.frame(&mut surface, &mut fixture);
+        let idle = corner(&surface);
+        context.input.pointer = Some((20.0, 20.0));
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(corner(&surface), 0xe81123);
+
+        (context.input.pressed, context.input.down) = (true, true);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(corner(&surface), 0xcf181f);
+        assert!(!fixture.0);
+        (context.input.released, context.input.down) = (true, false);
+        context.frame(&mut surface, &mut fixture);
+        assert!(fixture.0);
+        context.input.pointer = None;
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(corner(&surface), idle);
+    }
+
+    #[test]
+    fn live_power_source_marks_only_the_matching_profile() {
+        for (source, expected) in [
+            (Some(true), [true, false]),
+            (Some(false), [false, true]),
+            (None, [false, false]),
+        ] {
+            assert_eq!(
+                power_profile_options(source).map(|(_, label)| label.ends_with('•')),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn destination_cards_navigate_from_the_full_card_and_keyboard() {
+        struct Links(Workspace);
+
+        impl App for Links {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.links(ui);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.general.show_feature_status_on_cards = true;
+        saved.resource_thresholds.enabled = true;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut app = Links(Workspace::new(
+            "Test".into(),
+            settings,
+            runtime,
+            Vec::new(),
+            None,
+        ));
+        app.0.reader = None;
+        let target = Page::ResourceThresholds;
+        let label = format!("{}, {}", target.label(), t!("common.enabled"));
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut surface = cpui::Offscreen::new(560.0, 540.0, 1.0).expect("destination cards");
+        let mut context = cpui::Context::new(theme);
+        app.0.navigate(Page::Watchdog);
+        context.frame(&mut surface, &mut app);
+        let tree = context.accessibility();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&label))
+            .expect("resource thresholds card with feature status");
+        let bounds = node.bounds().expect("full card bounds");
+        assert_eq!(bounds.y1 - bounds.y0, f64::from(DESTINATION_CARD_HEIGHT));
+        let middle_y = (bounds.y0 + bounds.y1) / 2.0;
+        for (x, y) in [
+            (bounds.x0 + 5.0, middle_y),
+            (bounds.x1 - 25.0, middle_y),
+            ((bounds.x0 + bounds.x1) / 2.0, bounds.y1 - 3.0),
+        ] {
+            app.0.navigate(Page::Watchdog);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            context.input.pointer = Some((x as f32, y as f32));
+            (context.input.pressed, context.input.down) = (true, true);
+            assert_eq!(
+                context.frame(&mut surface, &mut app).cursor,
+                CursorIcon::Pointer
+            );
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.0.page, target, "card click at ({x}, {y})");
+        }
+
+        app.0.navigate(Page::Watchdog);
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert!(
+            context.accessibility_action(cpui::accesskit::ActionRequest {
+                action: cpui::accesskit::Action::Click,
+                target_tree: cpui::accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            })
+        );
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0.page, target);
+
+        for key in [Key::Enter, Key::Space] {
+            let mut context = cpui::Context::new(theme);
+            app.0.navigate(Page::Watchdog);
+            context.frame(&mut surface, &mut app);
+            context.input.push_key(Key::Tab);
+            context.frame(&mut surface, &mut app);
+            context.input.push_key(key);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.0.page, target);
+        }
+    }
+
+    #[test]
+    fn save_and_exit_review_pending_tuning_before_writing_settings() {
+        struct ReviewFlow(Workspace);
+
+        impl App for ReviewFlow {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if self.0.navigation_available(ui) {
+                    self.0.settings_notice(ui);
+                }
+                self.0.exit_dialog(ui);
+                self.0.tuning_review(ui);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+        let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
+        let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
+        workspace.reader = None;
+        workspace.advanced_power_plan = tuning;
+        let mut app = ReviewFlow(workspace);
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(840.0, 620.0, 1.0).expect("review test surface");
+
+        let button = |context: &cpui::Context, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.role() == cpui::accesskit::Role::Button
+                        && node.label() == Some(label)
+                        && !node.is_disabled())
+                    .then(|| node.bounds())
+                    .flatten()
+                })
+        };
+        for (exit, label) in [
+            (false, t!("common.save")),
+            (true, t!("exit_prompt.save_and_exit")),
+        ] {
+            app.0.request_exit = exit;
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            let bounds = button(&context, &label).expect("enabled save button");
+            context.input.pointer = Some((
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            ));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut app);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+
+            assert!(button(&context, &t!("settings.apply")).is_some());
+            assert_eq!(app.0.exit_after_tuning_review, exit);
+            assert!(app.0.settings.has_unsaved_changes());
+
+            context.input.push_key(Key::Escape);
+            context.frame(&mut surface, &mut app);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+
+            assert!(button(&context, &t!("settings.apply")).is_none());
+            assert!(button(&context, &label).is_some());
+            assert!(app.0.settings.has_unsaved_changes());
+            assert!(app.0.advanced_power_plan.has_pending_changes());
+            assert!(app.0.shutdown.is_none());
+        }
+    }
+
+    #[test]
+    fn every_workspace_route_renders_with_stock_cpui_widgets() {
+        use crate::action_log::{ActionLogEntry, ActionLogFeature, ActionLogResult};
+        use cpui::accesskit::Role;
+
+        struct Content(Workspace);
+
+        impl App for Content {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.workspace(ui, true);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.general.check_for_updates = false;
+        saved.general.show_enabled_feature_counts = true;
+        saved.advanced.show_advanced_controls = true;
+        saved.keep_running.enabled = true;
+        let mut editor = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new(
+            "Winderust CPUI render test".into(),
+            editor,
+            runtime.clone(),
+            Vec::new(),
+            None,
+        );
+        workspace.reader = None;
+        let latest_entry = ActionLogEntry {
+            sequence: 2,
+            batch_id: 1,
+            timestamp_epoch_ms: 1_700_000_000_000,
+            feature: ActionLogFeature::ProcessPriority,
+            process_id: Some(1234),
+            process_name: "example.exe".into(),
+            result: ActionLogResult::Applied,
+            reason: "Applied fixture rule".into(),
+        };
+        workspace.status.action_log_entries = Arc::new(vec![
+            ActionLogEntry {
+                sequence: 1,
+                reason: "Older fixture rule".into(),
+                ..latest_entry.clone()
+            },
+            latest_entry,
+        ]);
+        let plan_status = Arc::make_mut(&mut workspace.status.power_plan_status);
+        plan_status.current_guid = Some("adaptive-fixture".into());
+        plan_status.target_guid = Some("adaptive-fixture".into());
+        plan_status.owner =
+            Some(crate::control::power_plan::PowerPlanOwner::AdaptiveProcessorPower);
+        workspace
+            .processes
+            .record_live(process_list::grouped_fixture());
+        let mut content = Content(workspace);
+        for (width, height, mut theme) in [
+            (560.0, 470.0, cpui::Theme::dark()),
+            (1120.0, 680.0, cpui::Theme::light()),
+            (1400.0, 620.0, cpui::Theme::light()),
+        ] {
+            content.0.panel_open = false;
+            theme.motion = 0.0;
+            let mut surface =
+                cpui::Offscreen::new(width, height, 1.0).expect("create CPUI test surface");
+            let mut context = cpui::Context::new(theme);
+            for section in Page::sections() {
+                let child_pages = section
+                    .pages
+                    .iter()
+                    .copied()
+                    .filter(|&page| page != section.landing_page);
+                for page in std::iter::once(section.landing_page).chain(child_pages) {
+                    content.0.navigate(page);
+                    surface.invalidate();
+                    assert!(
+                        context.frame(&mut surface, &mut content).drawn,
+                        "{} at {width}px",
+                        page.label()
+                    );
+                    if page != Page::Dashboard {
+                        let title = page.label();
+                        assert!(
+                            context.accessibility().nodes.iter().any(|(_, node)| {
+                                node.role() == Role::Heading && node.label() == Some(title.as_str())
+                            }),
+                            "page heading for {title} at {width}px"
+                        );
+                    }
+                    if page == Page::Dashboard {
+                        let tree = context.accessibility();
+                        if width >= WORKSPACE_TABS_MIN_WIDTH {
+                            let about = t!("nav.about");
+                            let tab = tree
+                                .nodes
+                                .iter()
+                                .find_map(|(_, node)| {
+                                    (node.role() == Role::Tab && node.label() == Some(&about))
+                                        .then(|| node.bounds())
+                                        .flatten()
+                                })
+                                .expect("About is reachable from the workspace tabs");
+                            assert!(tab.x1 <= f64::from(width) - 16.0);
+                        }
+                        let search = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, node)| {
+                                node.role() == Role::TextInput
+                                    && node.label()
+                                        == Some(t!("dashboard.search_placeholder").as_ref())
+                            })
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("title-bar Search input");
+                        assert!((search.y0 - 4.0).abs() <= 0.5);
+                        assert!((search.y1 - 36.0).abs() <= 0.5);
+                        // CPUI exposes the editable area without the leading icon and its gap.
+                        let icon_and_gap = f64::from(theme.font_size + 2.0 + theme.spacing * 0.75);
+                        let centered = (search.x0 + search.x1 - icon_and_gap) * 0.5;
+                        assert!(
+                            (centered - f64::from(width) * 0.5).abs() <= 1.0,
+                            "Search center at {centered}px in a {width}px window"
+                        );
+                        let mut left = search.x1;
+                        for caption in [
+                            t!("window.minimize"),
+                            t!("window.maximize"),
+                            t!("common.close"),
+                        ] {
+                            let bounds = tree
+                                .nodes
+                                .iter()
+                                .find_map(|(_, node)| {
+                                    (node.role() == Role::Button && node.label() == Some(&caption))
+                                        .then(|| node.bounds())
+                                        .flatten()
+                                })
+                                .expect("named caption button");
+                            assert!(bounds.x0 >= left && bounds.x1 <= f64::from(width));
+                            assert_eq!(bounds.x1 - bounds.x0, 40.0);
+                            assert_eq!((bounds.y0, bounds.y1), (0.0, 40.0));
+                            left = bounds.x1;
+                        }
+                        assert_eq!(left, f64::from(width), "Close reaches the right edge");
+                        let chart_labels = [
+                            t!("dashboard.by_cpu_load"),
+                            t!("dashboard.memory_usage"),
+                            t!("dashboard.io_usage"),
+                            t!("dashboard.network_usage"),
+                        ];
+                        let mut charts: Vec<_> = tree
+                            .nodes
+                            .iter()
+                            .map(|(_, node)| node)
+                            .filter(|node| {
+                                node.role() == Role::Image
+                                    && chart_labels.iter().any(|label| node.label() == Some(label))
+                            })
+                            .filter_map(|node| node.bounds())
+                            .collect();
+                        let table = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, node)| node.role() == Role::Table)
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("Process List table below Dashboard charts");
+                        assert_eq!(charts.len(), 4);
+                        let plot_height = if width < 888.0 { 42.0 } else { 80.0 };
+                        for chart in &charts {
+                            assert_eq!(chart.y1 - chart.y0, plot_height, "{chart:?} at {width}px");
+                            assert!(
+                                chart.x1 <= f64::from(width) - 12.0,
+                                "{chart:?} at {width}px"
+                            );
+                        }
+                        charts.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                        for pair in charts.windows(2) {
+                            assert!((pair[0].y0 - pair[1].y0).abs() < 1.0);
+                            assert!(pair[0].x1 <= pair[1].x0);
+                        }
+                        assert!(charts[0].y1 <= table.y0);
+                        let min_table_height = if width == 560.0 { 108.0 } else { 144.0 };
+                        assert!(
+                            table.y1 - table.y0 >= min_table_height,
+                            "{table:?} at {width}px"
+                        );
+                        for (x, open, release) in [
+                            (width / 2.0, true, false),
+                            (40.0, false, false),
+                            (width / 2.0, true, false),
+                            (width - 128.0, false, true),
+                        ] {
+                            context.input.pointer = Some((x, 20.0));
+                            (
+                                context.input.pressed,
+                                context.input.released,
+                                context.input.down,
+                            ) = (true, release, !release);
+                            context.frame(&mut surface, &mut content);
+                            assert_eq!(content.0.search.is_open(), open, "title press at {x}px");
+                            let tree = context.accessibility();
+                            let search_focused = tree.nodes.iter().any(|(id, node)| {
+                                *id == tree.focus
+                                    && node.label()
+                                        == Some(t!("dashboard.search_placeholder").as_ref())
+                            });
+                            assert_eq!(
+                                search_focused, open,
+                                "Search focus after title press at {x}px"
+                            );
+                            if !release {
+                                (context.input.released, context.input.down) = (true, false);
+                                context.frame(&mut surface, &mut content);
+                            }
+                        }
+                        context.input.pointer = None;
+                        if width == 560.0 {
+                            context.input.pointer =
+                                Some((width * 0.5, ((table.y0 + table.y1) * 0.5) as f32));
+                            context.input.scroll_x = 320.0;
+                            assert!(context.frame(&mut surface, &mut content).drawn);
+                            let scrolled_table = context
+                                .accessibility()
+                                .nodes
+                                .into_iter()
+                                .find(|(_, node)| node.role() == Role::Table)
+                                .and_then(|(_, node)| node.bounds())
+                                .expect("Process List table after horizontal scroll");
+                            assert!(scrolled_table.x0 < table.x0);
+                            context.input.pointer = None;
+                        }
+                    }
+                    if page == Page::LanguageAndAppearance {
+                        let language = t!("common.language");
+                        let bounds = context
+                            .accessibility()
+                            .nodes
+                            .into_iter()
+                            .find(|(_, node)| {
+                                node.role() == Role::ComboBox && node.label() == Some(&language)
+                            })
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("Language selector");
+                        assert!(
+                            bounds.x1 >= f64::from(width) - 48.0,
+                            "{bounds:?} at {width}px"
+                        );
+                    }
+                    if width == 560.0 && matches!(page, Page::Dashboard | Page::ActionLog) {
+                        let table = |context: &cpui::Context| {
+                            context
+                                .accessibility()
+                                .nodes
+                                .into_iter()
+                                .find(|(_, node)| node.role() == Role::Table)
+                                .expect("Workspace table")
+                        };
+                        assert!(
+                            context.accessibility_action(cpui::accesskit::ActionRequest {
+                                action: cpui::accesskit::Action::Focus,
+                                target_tree: cpui::accesskit::TreeId::ROOT,
+                                target_node: table(&context).0,
+                                data: None,
+                            })
+                        );
+                        context.frame(&mut surface, &mut content);
+                        let before = table(&context).1.bounds().expect("Focused table bounds");
+                        context.input.push_key(Key::Right);
+                        context.frame(&mut surface, &mut content);
+                        let after = table(&context).1.bounds().expect("Scrolled table bounds");
+                        assert!(after.x0 < before.x0, "{} at {width}px", page.label());
+                    }
+                }
+            }
+            let contains_label = |context: &cpui::Context, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            };
+            let activate = |context: &mut cpui::Context,
+                            surface: &mut cpui::Offscreen,
+                            content: &mut Content,
+                            label: &str| {
+                let bounds = context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .rev()
+                    .find_map(|(_, node)| {
+                        (matches!(node.role(), Role::Button | Role::Tab | Role::MenuItem)
+                            && node.label() == Some(label))
+                        .then(|| node.bounds())
+                        .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("{label} at {width}px"));
+                context.input.pointer = Some((
+                    ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                ));
+                (context.input.pressed, context.input.down) = (true, true);
+                context.frame(surface, content);
+                (context.input.released, context.input.down) = (true, false);
+                context.frame(surface, content);
+                surface.invalidate();
+                context.frame(surface, content);
+            };
+            content.0.navigate(Page::AdvancedPowerPlanTuning);
+            let settings_profile = content.0.settings.selected_power_source();
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            for (profile, label) in [
+                (PowerSourceProfile::OnBattery, t!("power_source.on_battery")),
+                (PowerSourceProfile::PluggedIn, t!("power_source.plugged_in")),
+            ] {
+                let tree = context.accessibility();
+                let tab = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.role() == Role::Tab
+                            && node
+                                .label()
+                                .is_some_and(|text| text.starts_with(label.as_ref()))
+                    })
+                    .expect("Power source tab");
+                let bounds = tab.bounds().expect("Visible power source tab");
+                assert!(
+                    bounds.x1 <= f64::from(width) - 16.0,
+                    "{bounds:?} at {width}px"
+                );
+                activate(
+                    &mut context,
+                    &mut surface,
+                    &mut content,
+                    tab.label().expect("Named power source tab"),
+                );
+                assert_eq!(content.0.advanced_power_plan.profile, profile);
+                assert_eq!(content.0.settings.selected_power_source(), settings_profile);
+            }
+            content.0.navigate(Page::Dashboard);
+            let sample = crate::backend::dashboard_metrics::Sample {
+                power_source: crate::backend::dashboard_metrics::PowerSourceReading::Available(
+                    PowerSourceProfile::PluggedIn,
+                ),
+                ..Default::default()
+            };
+            content.0.dashboard.record(sample);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            if width >= WORKSPACE_TABS_MIN_WIDTH {
+                let count =
+                    section_enabled_feature_count(content.0.settings.global(), Page::Watchdog)
+                        .expect("Watchdog navigation shows its enabled count");
+                assert!(contains_label(
+                    &context,
+                    &format!("{} ({count})", Page::Watchdog.label())
+                ));
+            }
+            let status = crate::application::dashboard_status::dashboard_status(
+                content.0.settings.persisted(),
+                &content.0.status,
+                sample,
+                std::time::Instant::now(),
+            );
+            let features = t!(
+                "dashboard.enabled_features_count",
+                count = status.enabled_features.expect("known power source").len()
+            );
+            assert!(!contains_label(&context, &t!("nav.show_side_panel")));
+            for label in [
+                t!("common.status"),
+                t!("dashboard.recent_activity"),
+                t!("dashboard.view_log"),
+            ] {
+                assert!(contains_label(&context, &label), "{label} at {width}px");
+            }
+            let contains_text = |text: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
+            };
+            assert!(contains_text(&t!("power_source.plugged_in")));
+            assert!(contains_text(crate::power::ADAPTIVE_PLAN_NAME));
+            assert!(contains_text("Applied fixture rule"));
+            assert!(!contains_text("Older fixture rule"));
+            activate(&mut context, &mut surface, &mut content, &features);
+            assert!(contains_label(&context, &Page::KeepRunning.label()));
+            context.input.push_key(Key::Escape);
+            context.frame(&mut surface, &mut content);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            assert!(!contains_label(&context, &Page::KeepRunning.label()));
+            activate(&mut context, &mut surface, &mut content, &features);
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &Page::KeepRunning.label(),
+            );
+            assert_eq!(content.0.page, Page::KeepRunning);
+            content.0.navigate(Page::Dashboard);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            assert!(!contains_label(&context, &Page::KeepRunning.label()));
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("dashboard.view_log"),
+            );
+            assert_eq!(content.0.page, Page::ActionLog);
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("nav.show_side_panel"),
+            );
+            content.0.navigate(Page::Dashboard);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            assert!(content.0.panel_open && !content.0.panel_is_sheet);
+            assert!(!contains_label(&context, &t!("nav.hide_side_panel")));
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("dashboard.view_log"),
+            );
+            assert_eq!(content.0.page, Page::ActionLog);
+            assert!(contains_label(&context, &t!("settings.action_log_mode")));
+            if width >= PANEL_DOCK_MIN_WIDTH {
+                let mut compact =
+                    cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create compact surface");
+                context.frame(&mut compact, &mut content);
+                assert!(content.0.panel_is_sheet && content.0.panel_open);
+                assert!(contains_label(&context, &t!("settings.action_log_mode")));
+                surface.invalidate();
+                context.frame(&mut surface, &mut content);
+                assert!(!content.0.panel_is_sheet && content.0.panel_open);
+
+                compact.invalidate();
+                context.frame(&mut compact, &mut content);
+                context.input.push_key(Key::Escape);
+                context.frame(&mut compact, &mut content);
+                compact.invalidate();
+                context.frame(&mut compact, &mut content);
+                assert!(!content.0.panel_open);
+                surface.invalidate();
+                context.frame(&mut surface, &mut content);
+                assert!(!content.0.panel_open);
+                activate(
+                    &mut context,
+                    &mut surface,
+                    &mut content,
+                    &t!("nav.show_side_panel"),
+                );
+            }
+            assert!(contains_label(&context, &t!("action_log.level_filter")));
+            content.0.panel_open = false;
+            if width < PANEL_DOCK_MIN_WIDTH {
+                context.input.push_key(Key::Escape);
+                context.frame(&mut surface, &mut content);
+            }
+            content.0.navigate(Page::PowerPlanControl);
+            for (tab, label) in [
+                (PowerPlanTab::Setup, t!("common.current_power_plan")),
+                (
+                    PowerPlanTab::Automation,
+                    t!("power_plan_control.rule_priority"),
+                ),
+                (PowerPlanTab::Advanced, t!("nav.advanced_power_plan_tuning")),
+            ] {
+                content.0.power_plan_tab = tab;
+                surface.invalidate();
+                assert!(context.frame(&mut surface, &mut content).drawn);
+                assert!(contains_label(&context, &label), "{label} at {width}px");
+            }
+            content.0.power_plan_tab = PowerPlanTab::Setup;
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            assert!(contains_label(&context, crate::power::ADAPTIVE_PLAN_NAME));
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &Page::AdaptiveProcessorPower.label(),
+            );
+            assert_eq!(content.0.page, Page::AdaptiveProcessorPower);
+            if width >= PANEL_DOCK_MIN_WIDTH {
+                content.0.panel_open = true;
+                content.0.panel_tab = PanelTab::Presets;
+                surface.invalidate();
+                assert!(context.frame(&mut surface, &mut content).drawn);
+                assert!(contains_label(&context, &t!("common.built_in_presets")));
+                assert!(contains_label(
+                    &context,
+                    &t!("adaptive_processor_power.enable")
+                ));
+            }
+        }
+        runtime.shutdown().expect("stop isolated runtime");
+    }
+}

@@ -89,11 +89,13 @@ trait StartupRegistration: Send + Sync {
 }
 
 #[derive(Debug, Default)]
-struct WindowsStartupRegistration;
+struct WindowsStartupRegistration {
+    use_cpui: bool,
+}
 
 impl StartupRegistration for WindowsStartupRegistration {
     fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
-        startup::set_startup_with_windows(enabled)
+        startup::set_startup_with_windows(enabled, self.use_cpui)
     }
 }
 
@@ -359,18 +361,21 @@ impl SettingsEditor {
         (editor, outcome)
     }
 
-    pub(crate) fn load() -> (Self, PersistentSettingsOutcome) {
+    pub(crate) fn load(use_cpui: bool) -> (Self, PersistentSettingsOutcome) {
         Self::load_from(
             Box::new(ConfigStorage),
-            Box::<WindowsStartupRegistration>::default(),
+            Box::new(WindowsStartupRegistration { use_cpui }),
         )
     }
 
     pub(crate) fn saved_language() -> config::AppLanguage {
-        ConfigStorage
-            .load()
-            .map(|settings| settings.general.language)
+        Self::saved_general()
+            .map(|settings| settings.language)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn saved_general() -> Result<config::GeneralSettings, String> {
+        ConfigStorage.load().map(|settings| settings.general)
     }
 
     #[cfg(any(test, feature = "render-smoke"))]

@@ -1,10 +1,17 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+use crate::CPUI_ARGUMENT;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE_NAME: &str = "Winderust";
 const STARTUP_ALLOWED_EXTENSIONS: &[&str] = &["exe", "com"];
+const MAX_RUN_COMMAND_LENGTH: usize = 260;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum StartupRegistrationError {
@@ -18,6 +25,8 @@ pub(crate) enum StartupRegistrationError {
     ExecutableHasNoExtension,
     #[error("Winderust executable path has unexpected extension ({0:?}).")]
     UnexpectedExecutableExtension(String),
+    #[error("The startup command exceeds the Windows Run key limit of {MAX_RUN_COMMAND_LENGTH} characters.")]
+    CommandTooLong,
     #[error("Failed to create startup registry key: {0}")]
     CreateRegistryKey(String),
     #[error("Failed to write startup registry value: {0}")]
@@ -28,19 +37,31 @@ pub(crate) enum StartupRegistrationError {
     DeleteRegistryValue(String),
 }
 
-pub(crate) fn set_startup_with_windows(enabled: bool) -> Result<(), StartupRegistrationError> {
+pub(crate) fn set_startup_with_windows(
+    enabled: bool,
+    use_cpui: bool,
+) -> Result<(), StartupRegistrationError> {
     if enabled {
-        enable_startup()
+        enable_startup(use_cpui)
     } else {
         disable_startup()
     }
 }
 
-fn enable_startup() -> Result<(), StartupRegistrationError> {
-    let command = startup_command()?;
+fn enable_startup(use_cpui: bool) -> Result<(), StartupRegistrationError> {
+    let exe = std::env::current_exe()
+        .map_err(|error| StartupRegistrationError::ReadExecutablePath(error.to_string()))?;
+    let exe = sanitize_startup_executable(exe)?;
+    let command = startup_command(&exe, use_cpui)?;
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(RUN_KEY)
         .map_err(|error| StartupRegistrationError::CreateRegistryKey(error.to_string()))?;
+    if key
+        .get_value::<OsString, _>(VALUE_NAME)
+        .is_ok_and(|registered| registered == command)
+    {
+        return Ok(());
+    }
     key.set_value(VALUE_NAME, &command)
         .map_err(|error| StartupRegistrationError::WriteRegistryValue(error.to_string()))
 }
@@ -63,13 +84,17 @@ fn disable_startup() -> Result<(), StartupRegistrationError> {
     }
 }
 
-fn startup_command() -> Result<OsString, StartupRegistrationError> {
-    let exe = std::env::current_exe()
-        .map_err(|error| StartupRegistrationError::ReadExecutablePath(error.to_string()))?;
-    let exe = sanitize_startup_executable(exe)?;
+fn startup_command(exe: &Path, use_cpui: bool) -> Result<OsString, StartupRegistrationError> {
     let mut command = OsString::from("\"");
     command.push(exe);
     command.push("\"");
+    if use_cpui {
+        command.push(" ");
+        command.push(CPUI_ARGUMENT);
+    }
+    if command.encode_wide().count() > MAX_RUN_COMMAND_LENGTH {
+        return Err(StartupRegistrationError::CommandTooLong);
+    }
     Ok(command)
 }
 
@@ -95,4 +120,33 @@ fn sanitize_startup_executable(exe: PathBuf) -> Result<PathBuf, StartupRegistrat
     }
 
     Ok(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_preserves_the_renderer_outside_the_quoted_executable() {
+        let path = Path::new(r"C:\Portable Apps\Winderust.exe");
+        assert_eq!(
+            startup_command(path, false).unwrap(),
+            r#""C:\Portable Apps\Winderust.exe""#,
+        );
+        assert_eq!(
+            startup_command(path, true).unwrap(),
+            r#""C:\Portable Apps\Winderust.exe" --cpui"#,
+        );
+    }
+
+    #[test]
+    fn startup_checks_the_run_limit_with_the_renderer_option_included() {
+        let path = format!("C:\\{}.exe", "x".repeat(MAX_RUN_COMMAND_LENGTH - 9));
+        let path = Path::new(&path);
+        assert!(startup_command(path, false).is_ok());
+        assert_eq!(
+            startup_command(path, true),
+            Err(StartupRegistrationError::CommandTooLong),
+        );
+    }
 }

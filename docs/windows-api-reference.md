@@ -22,8 +22,9 @@ window rendering and infrastructure calls are not duplicated here.
 | Power Plan Control and Advanced Power Plan Tuning | `src/rules/decision_engine.rs`, `src/control/power_plan.rs`, `src/application/advanced_power_plan_tuning.rs`, `src/power/powercfg.rs`, and `src/platform/windows/power_plan.rs` | Power policy, automatic lifecycle/recovery, typed persistent tuning, domain façade, and the sole native power-scheme boundary |
 | Automation event wake handling | `src/backend/automation.rs`, `src/activity/input_hook.rs`, and `src/backend/windows_events.rs` | Runtime-owned low-level input hooks, foreground/window WinEvent hooks, power, suspend/resume, and session notifications |
 | Winderust self-power | `src/backend/self_power.rs` and `src/platform/windows/self_power.rs` | Strict baseline/composition lifecycle plus the sole raw current-process priority and Power Throttling adapter |
-| System tray lifecycle | `src/backend/tray.rs`, `src/ui/app.rs` | Independent hidden native host, notification-area icon, popup menu, restore/quit messages, and bounded install failure |
+| System tray lifecycle | `src/backend/tray.rs`, `src/ui/app.rs`, and `src/cpui_preview/lifecycle.rs` | Independent hidden native host, notification-area icon, popup menu, restore/quit messages, and bounded install failure |
 | Administrator relaunch and single-instance handoff | `src/backend/privilege.rs` and `src/main.rs` | Synchronous UAC process creation plus an explicit mutex handoff from the closing standard instance to its elevated replacement |
+| Start with Windows | `src/backend/startup.rs` and `src/application/settings.rs` | Per-user Run key with the quoted executable and the current workspace launch argument |
 | Crash recovery watchdog | `src/backend/crash_recovery.rs` | Private inherited stdin journal, process/thread identity validation, reversible state replay, retained App Suspension and CPU Limiter freeze jobs, and automatic power-plan recovery |
 | Adaptive Engine | `src/features/cpu_control/adaptive_engine_process.rs`, `adaptive_engine_process/policy.rs`, `adaptive_engine_process/process_control.rs`, and `src/control/priority_efficiency.rs` | CPU scheduling decisions, read-only process sampling, and temporary Process Priority claims; processor placement routes through the CPU allocation coordinator |
 | Interrupt Timing | `src/platform/windows/interrupt_timing.rs` and `src/platform/windows/interrupt_timing/` | On-demand real-time ETW session, DPC and ISR timing, and kernel image attribution |
@@ -312,7 +313,7 @@ exits while the elevated replacement waits for its mutex ownership to end. `Shel
 the private elevated-relaunch argument, `SEE_MASK_NOASYNC` completes process creation before the
 standard process exits, and `SEE_MASK_NOCLOSEPROCESS` confirms that Windows returned a live
 replacement-process handle. If an instance already owns the mutex, an ordinary duplicate instead
-signals the session-local auto-reset event that restores the existing Iced window through
+signals the session-local auto-reset event that restores the existing window through
 `src/backend/tray.rs`; it does not open another UAC prompt or elevated waiter. The primary waits on
 that event from a blocked listener thread, so the handoff adds no polling wake source.
 
@@ -323,6 +324,14 @@ that event from a blocked listener thread, so the handoff adds no polling wake s
 | `SEE_MASK_NOCLOSEPROCESS` | Requests the replacement process handle used to distinguish accepted shell execution from an actual process launch. | https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow |
 | Named mutex / `WaitForSingleObject` | Keeps normal launches single-instance and protects watchdog recovery from startup cleanup. `src/backend/win_util.rs` releases ownership on the acquiring thread. | https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject |
 | `CreateEventW` / `OpenEventW` / `SetEvent` | Carries a duplicate normal launch to the existing process as a coalescing restore request without polling. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openeventw / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent |
+
+## Start with Windows
+
+`src/backend/startup.rs` registers Winderust in the
+[per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys).
+The command quotes the resolved executable path and, for the CPUI workspace,
+appends `--cpui` outside the quotes. Registration checks the full command
+against the documented 260-character limit before opening the key for writing.
 
 ## Winderust Self-Power
 
@@ -1367,6 +1376,32 @@ so duplicate launches also work before the first window opens or after one is de
 
 src/backend/tray.rs wakes the Iced daemon on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus; idle windowless operation needs no UI polling. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
 
+`src/cpui_preview/lifecycle.rs` uses [EnumThreadWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumthreadwindows)
+on CPUI's UI thread to acquire its own top-level window by exact title. It keeps
+the stock CPUI surface alive while hidden to the tray.
+[SetWindowLongPtrW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)
+sets a transparent, nonactivating [tool-window style](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles),
+and [SetLayeredWindowAttributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes)
+sets zero opacity. The shell updates its taskbar entry while
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)
+briefly hides the window during each style change. Start minimized waits for
+[IsWindowVisible](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible)
+to confirm CPUI has finished its initial show. Restore reapplies the captured
+extended styles. CPUI can receive tray redraws while the window is transparent.
+Minimized CPUI windows skip frames, so the owner-thread
+[subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+restores a natively minimized window when a tray command is queued. The subclass
+handles a private [PostMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+wake and removes itself on native window destruction.
+
+The same subclass reads [WM_XBUTTONUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-xbuttonup)
+for Back and Forward and [WM_KEYUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup)
+with [VK_APPS](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+for the focused Process List menu. It accepts these messages only while its
+window is [foreground](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow),
+wakes CPUI, and forwards them through
+[DefSubclassProc](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-defsubclassproc).
+
 While Dashboard is visible, `src/ui/dashboard.rs` uses `src/backend/power_source.rs` to read
 `ACLineStatus` for the Enabled Features profile. Enabled Features shows an
 unavailable state if Windows cannot determine the source.
@@ -1470,6 +1505,37 @@ This application workaround addresses [Winit 0.30.13 mixed-DPI growth issue #460
 ## Themed window chrome
 
 src/ui/window_frame.rs renders the themed title bar and restored-window resize targets; src/ui/app.rs disables Iced window decorations and routes its events through Iced 0.14 [drag](https://docs.rs/iced/0.14.0/iced/window/fn.drag.html), [drag_resize](https://docs.rs/iced/0.14.0/iced/window/fn.drag_resize.html), minimize, and toggle_maximize tasks. Window resize events refresh the native maximized state; no polling or new raw Windows adapter is introduced. Winit retains native size constraints and maximized work-area handling. Caption close and native close requests share the existing WindowClose lifecycle. The mixed-DPI subclass above remains unchanged.
+
+`src/cpui_preview/lifecycle.rs` clears `WS_CAPTION` with
+[SetWindowLongPtrW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)
+and applies the style with `SWP_FRAMECHANGED` through
+[SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos).
+The window retains the native sizing, minimize, maximize, and system-menu
+style bits. For restored windows,
+[WM_NCCALCSIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize)
+extends the client area to the top edge after Windows calculates the other
+insets. The subclass records the original top inset in physical pixels and
+returns `HTTOP` there when Windows would report `HTCLIENT`. Native side and
+corner resize targets and maximized work-area sizing take precedence.
+The existing subclass handles
+[WM_STYLECHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-stylechanging)
+because Winit 0.30.13 rebuilds regular style bits. It removes `WS_CAPTION` from the
+proposed `GWL_STYLE` value. CPUI 0.1.3's integrated title bar is macOS-only.
+CPUI routes dragging and caption double-click through Winit. Minimize and
+Maximize or Restore queue native system commands. Close queues
+[WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close)
+so CPUI's normal tray and exit handling receives the request.
+
+For [Windows 11 Snap Layouts](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu),
+the CPUI subclass returns `HTMAXBUTTON` from
+[WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest)
+inside the rendered Maximize or Restore button while preserving native resize borders.
+It maps signed screen coordinates with
+[ScreenToClient](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-screentoclient)
+and invalidates the stored physical bounds on resize or DPI changes.
+[TrackMouseEvent](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackmouseevent)
+and forwarded client mouse messages keep CPUI's hover, click, and capture behavior
+while Windows receives the native hover hit test. No undocumented Windows contract.
 
 ## Sleep Prevention
 

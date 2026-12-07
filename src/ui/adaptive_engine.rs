@@ -17,11 +17,10 @@ use std::collections::HashMap;
 #[cfg(feature = "runtime-benchmark")]
 #[path = "runtime_benchmark.rs"]
 pub(crate) mod benchmark;
-#[path = "adaptive_presets.rs"]
-mod presets;
+pub(super) use crate::application::adaptive_presets::set_enabled;
 #[cfg(feature = "render-smoke")]
-pub(super) use presets::BuiltInAdaptiveEnginePreset;
-use presets::*;
+pub(super) use crate::application::adaptive_presets::BuiltInAdaptiveEnginePreset;
+use crate::application::adaptive_presets::*;
 
 const FOREGROUND_THRESHOLD_FIELD: &str =
     stringify!(adaptive_engine_process.foreground_cpu_threshold_percent);
@@ -1716,21 +1715,6 @@ fn exclude_service_hosts_row(
         ),
     )
     .into()
-}
-
-fn has_default_tuning(process: &AdaptiveEngineProcessSettings) -> bool {
-    comparable_adaptive_engine_process_tuning(process) == AdaptiveEngineProcessSettings::default()
-}
-
-pub(super) fn set_enabled(settings: &mut Settings, enabled: bool) -> bool {
-    if settings.adaptive_engine.enabled == enabled {
-        return false;
-    }
-    if enabled && has_default_tuning(&settings.adaptive_engine_process) {
-        apply_built_in_adaptive_engine_preset(settings, BuiltInAdaptiveEnginePreset::Balanced);
-    }
-    settings.adaptive_engine.enabled = enabled;
-    true
 }
 
 fn edit_selected_profile(settings: &mut SettingsEditor) -> &mut Settings {

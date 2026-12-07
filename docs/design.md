@@ -1,7 +1,17 @@
 # Winderust Design Spec
 
-This is the canonical app design guide for Iced UI changes, new pages, and shared
-controls. Use [Architecture](architecture.md) for ownership and navigation,
+This is the canonical app design guide for UI changes, new pages, and shared
+controls. The interactive workspace uses a custom title bar in both Iced and
+CPUI. The read-only CPUI preview keeps its native Windows title bar.
+In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
+controls for workspace, page, editor view, and power source as space requires.
+The Side panel docks on wide windows and opens from the right edge on compact
+windows. CPUI Dashboard puts live status and recent activity under the charts.
+Action Log keeps its capture mode, filters, and log actions in the Side panel.
+CPUI Search anchors results below its centered title-bar field. Process List
+priority menus open on hover or keyboard activation and keep all three levels
+inside the window.
+Use [Architecture](architecture.md) for ownership and navigation,
 [Runtime contracts](runtime-contracts.md) for behavior, and
 [Project scope](project-scope.md) for product boundaries.
 
@@ -43,13 +53,14 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## App Shell
 
 - Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Follow the active Light, Dark, AMOLED, and accent palette. The workspace row and work area follow the custom title bar.
-- Iced owns native dragging, resizing, minimizing, and maximizing. The caption supports drag and double-click maximize/restore; restored windows expose edge/corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling. Keep window controls available above dialogs.
+- The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling. In Iced, keep window controls available above dialogs.
+- CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
 - Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
 - Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the available width beside any open right Side panel.
 - When Show enabled feature counts is on in Language and Appearance, display nonzero counts on the Watchdog, Power Plan Control, Priority Control, and CPU Control buttons in the workspace row. Mark enabled features with a dot beside their names in the left page list.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
-- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
+- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
 - Keyboard Shortcuts in Winderust Behaviour includes the optional system-wide
   Show Winderust shortcut. Use the same keyboard recording and Clear controls as
   Search. Help explains the valid combinations and that enabling the shortcut
@@ -61,6 +72,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   selector on the right. Use a Select for feature tabs below 720px of editor
   width, and for the power-source selector when both groups share that space.
   Start editor content directly below the header on every page.
+- CPUI page titles use 18px semibold in the shared header. Section headings use
+  the semibold body size across editors, side panels, and dialog contents.
 - The right Side panel docks beside the editor, reserving its own width. Use a 320px dock on wide windows and on standalone pages. When the window is narrower than 1280 logical pixels and the page list is visible, reduce the dock to 280px to leave more room for the editor. Both areas remain interactive. Start closed and retain its open state throughout navigation, search, focus changes, and settings edits. Close through the workspace-row toggle or the panel's Close button. Pages with no panel content use the available editor width and preserve the session's open preference for the next supported page. Dialogs cover the work area.
 - The Side panel toggle shows the panel's current state and is inactive while a modal is open or the page has no panel. The in-panel Close button returns keyboard focus to the toggle.
 - Navigation labels and page sections live in `src/ui.rs`; page rendering
@@ -71,6 +84,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Use Iced rows and columns with explicit `Fill`, `Shrink`, and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
 - Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
+- CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
+  horizontal overflow scrolling. With the table focused, Left and Right reveal
+  columns and Up and Down move between rows. Focused controls and open menus
+  handle their own keys.
 - Keep the last rule reachable with the dock open at the minimum window size,
   including when both scrollbars are needed. Float the two-row Save card at
   the bottom right with standard-height actions. It can overlap the editor
@@ -137,12 +154,13 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## Icons
 
-- Reuse bundled Lucide SVGs through `src/ui/assets.rs`; page icons are mapped in
+- Iced uses Lucide icons through `src/ui/assets.rs` and maps page icons in
   `src/ui/navigation.rs`.
+- CPUI uses stock icons for navigation, controls, and status indicators. Page
+  icons are mapped in `src/cpui_preview/icons.rs`.
 - Draw bundled icons as centered vector paths so their origins follow the same
   fractional layout coordinates as the surrounding controls.
-- Bundle brand marks alongside the existing assets when a link needs its service's
-  identity; About uses the official Discord symbol from its branding page.
+- Both frontends use bundled GitHub and Discord marks for their About links.
 - Trace all asset consumers before changing Lucide generation or dependencies.
 - Verify consumers before trimming `icondata_core` or `icondata_lu`.
 - Keep action icons at existing sizes, usually 12-18 px depending on row density.
@@ -165,8 +183,9 @@ hover/press; background shading supplies feedback.
 ## Process List
 
 - Dashboard's Process List uses a dense table. Refresh automatically about once
-  per second while Dashboard is visible. Its command row contains search and
-  process count.
+  per second while Dashboard is visible. In CPUI, show the running-process count
+  in the search placeholder and place the labeled Process List Settings button
+  at the end of the row.
 - Show Process List action results in a bottom-center toast over the editor,
   above any floating Save or update card. Dismiss successes after five seconds
   and leave errors visible until dismissed or replaced. Keep feedback from
@@ -176,6 +195,8 @@ hover/press; background shading supplies feedback.
 - Copy executable path is available in the context menu and details header when
   the selected path can be represented as text. Copy the path exactly as observed.
 - Keep process icon, grouped process row, PID/count, and policy columns visible and stable.
+- Reserve the chevron space for every process row so top-level icons and names
+  align. Indent expanded group members.
 - A grouped CPU or memory total is available only when every displayed member has that measurement.
 - Keep the User column at the right edge. Show the exact process token account when available. When Windows denies token access, show `Unavailable · S#` with an explanatory tooltip; identify kernel pseudo-processes as `Windows kernel`.
 - Keep Windows-critical processes visible as read-only `Protected system process` rows in Process List, omit them from every Add process picker, and fail closed when criticality cannot be verified.
@@ -186,15 +207,23 @@ hover/press; background shading supplies feedback.
 - Offer Trim memory in Process List's context menu. A stacked app row targets
   the eligible processes in that stack. An expanded member targets one process.
 - The rows share one Tab stop. Up and Down move through rows, Enter opens details, and Space expands or collapses the focused group.
+- Double-click a grouped row to expand or collapse it. In CPUI, double-clicking
+  an individual process opens its details.
 - Shift+F10 or the Menu key opens the context menu at the focused row. Tab,
   Shift+Tab, and Up and Down move between its actions, Enter activates the focused
   action, and Escape closes the menu and returns focus to the table.
+- Place submenu chevrons at the trailing edge and mark the current choice before
+  its label. Size menu panels for their localized labels within the window.
 - With the rows focused, Delete opens confirmation for the selected process or stack members without descendants. Tree termination remains an explicit context-menu action. Escape or Cancel dismisses confirmation.
 - If the focused row moves offscreen, opening its context menu, Enter, Space, or Delete first scrolls it
   into view. Press the key again to act on the visible row.
 - Keep Stop process and Stop process tree consistent from their initiating action through the confirmation title and button. Tree confirmations name child processes, and both warnings retain the unsaved-work consequence.
 - Report `Efficiency mode` only when the process has both EcoQoS and `IDLE_PRIORITY_CLASS`, matching Task Manager rather than treating EcoQoS alone as full Efficiency mode.
-- Filters, column visibility, and memory value/percentage controls belong in the Settings side panel.
+- In CPUI, Process List Settings puts filtering and grouping under Display
+  options. Columns groups related controls under Process and CPU and Memory and
+  GPU. Working Set units offers MB and %. Changes take effect immediately.
+  Open process rule details from the row's context menu. Iced keeps display
+  controls in its Settings side panel.
 - The default Working Set column shows resident RAM in decimal MB or as a percentage of physical RAM. The optional Private Commit column is available under Columns and shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
 - The optional CPU Time column shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
 - GPU Usage is an optional column under Columns. It starts hidden and samples
@@ -396,11 +425,12 @@ hover/press; background shading supplies feedback.
   active plan when the target is inactive.
   If the temporary Winderust Adaptive plan is active, show it as the active plan
   while the selected saved plan remains editable.
-- Show Plugged In and On Battery settings in consecutive sections. Each has a
-  preset selector, processor settings, and long- and short-running thread
-  policies. Offer all six scheduling choices for recognized policy values. For
-  unavailable controls, distinguish missing,
-  unreadable, and unknown values, and show the raw index for unknown values.
+- In CPUI, put Plugged In and On Battery tabs in the page header and preserve both
+  drafts when switching tabs. Each source has a preset selector, processor
+  settings, and long- and short-running thread policies. Offer all six
+  scheduling choices for recognized policy values. For unavailable controls,
+  distinguish missing, unreadable, and unknown values, and show the raw index
+  for unknown values.
   Keep the other controls editable. Percentage fields use the shared slider row.
   Give processor minimum and maximum separate rows and report invalid ranges
   beneath them. Require a valid range before opening the apply review.
@@ -546,17 +576,19 @@ hover/press; background shading supplies feedback.
 
 - No marketing landing pages, hero sections, decorative illustrations, or oversized cards. Keep existing feature-section landing pages.
 - No new design framework.
-- No new icon system while Lucide assets are active.
+- Use the existing icon set for each frontend and share bundled brand artwork.
 - Reuse the existing shared rule-table helpers instead of introducing another table design.
 - No UI-only refactor that moves many unrelated pages at once.
 
 ## Panels, rules, and dialogs
 
-- Use `src/ui/app_picker.rs` for executable rules: compact input beside Add rule,
-  two-line name/path entries with cached icons/placeholders, and Browse local
-  executable inside the menu. Keep the overlay inside the viewport with keyboard
-  selection and outside-click dismissal. Each feature owns eligibility and duplicate
-  checks; unavailable App Suspension targets stay visible and disabled.
+- Use the shared executable picker in each frontend (`src/ui/app_picker.rs` in
+  Iced and `src/cpui_preview/watchdog/path_field.rs` in CPUI). Put the compact
+  search field beside Add rule and anchor results to the field. Show each result
+  with its name, path, and icon, with Browse local executable inside the menu.
+  Keep keyboard selection and outside-click dismissal within the viewport. Each
+  feature owns eligibility and duplicate checks. Unavailable App Suspension
+  targets stay visible and disabled.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.
@@ -649,9 +681,13 @@ hover/press; background shading supplies feedback.
   background clear so both curves stay readable with the same Windows color.
 - While a sample is overdue, show Collecting and continue aging the history
   while Dashboard is visible.
-- In the Side panel, show the power source, current power plan, Enabled Features,
-  and Recent Logs under Status. List up to five recent entries and link to Action
-  Log. Use Settings for process filters, grouping, columns, and units.
+- In CPUI, put the current power source and plan, the Enabled Features count,
+  and the latest recorded action with a View Log button in a compact strip
+  between the charts and Process List. Open enabled feature details from the
+  count. Wrap the strip on compact windows. Use Process List Settings for
+  filters, grouping, columns, and units.
+- In Iced, show the power source, current power plan, Enabled Features, and
+  up to five Recent Logs under Status in the Side panel.
 - Recent Logs shows compact INFO (Applied/Restored), WARN (Skipped), and ERROR
   (Failed) levels from recorded Action Log entries. The Log table keeps Level
   and Result separate. Its level filters, capture thresholds, and CSV level

@@ -3,7 +3,9 @@
 #[path = "runtime_benchmark/cpu_limiter.rs"]
 mod cpu_limiter;
 
-use super::presets::{apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset};
+use crate::application::adaptive_presets::{
+    apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset,
+};
 use crate::{
     acquire_single_instance,
     application::settings::RuntimeSettingsSnapshot,

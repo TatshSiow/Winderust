@@ -1,6 +1,15 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant, SystemTime},
+};
 
-use crate::{foreground::list_process_ids, win_util::WinHandle};
+use crate::{
+    backend::power_source,
+    config::PowerSourceProfile,
+    cpu::{CpuUsageMonitor, CpuUsageSnapshot},
+    foreground::list_process_ids,
+    win_util::WinHandle,
+};
 use windows_sys::Win32::{
     NetworkManagement::{
         IpHelper::{FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_TABLE2},
@@ -18,6 +27,114 @@ use windows_sys::Win32::{
         },
     },
 };
+
+// Allow dispatch and worker jitter around the Dashboard's one-second sampling interval.
+pub(crate) const MAX_SAMPLE_GAP: Duration = Duration::from_millis(1_500);
+
+#[derive(Default)]
+pub(crate) struct DashboardMetrics {
+    cpu: CpuUsageMonitor,
+    disk: DiskUsageMonitor,
+    network: NetworkUsageMonitor,
+    last_sample: Option<Instant>,
+}
+
+impl DashboardMetrics {
+    pub(crate) fn sample(&mut self) -> Sample {
+        let now = Instant::now();
+        if self
+            .last_sample
+            .is_some_and(|previous| now.duration_since(previous) > MAX_SAMPLE_GAP)
+        {
+            // Rates need a fresh baseline after a pause in observations.
+            *self = Self::default();
+        }
+        self.last_sample = Some(now);
+        Sample {
+            captured_at: Some(SampleTimestamp {
+                instant: now,
+                wall: SystemTime::now(),
+            }),
+            power_source: match power_source::is_plugged_in() {
+                Some(true) => PowerSourceReading::Available(PowerSourceProfile::PluggedIn),
+                Some(false) => PowerSourceReading::Available(PowerSourceProfile::OnBattery),
+                None => PowerSourceReading::Unavailable,
+            },
+            cpu: self.cpu.sample(),
+            memory: sample_memory_usage(),
+            io: self.disk.sample(),
+            network: self.network.sample(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Sampler {
+    channels: Result<
+        (
+            std::sync::mpsc::Sender<()>,
+            std::sync::mpsc::Receiver<Sample>,
+        ),
+        String,
+    >,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        let (request, requests) = std::sync::mpsc::channel();
+        let (samples, response) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("winderust-dashboard".into())
+            .spawn(move || {
+                // PDH handles stay owned, sampled, and dropped on this worker thread.
+                let mut metrics = DashboardMetrics::default();
+                while requests.recv().is_ok() {
+                    if samples.send(metrics.sample()).is_err() {
+                        break;
+                    }
+                }
+            });
+        Self {
+            channels: worker
+                .map(|_| (request, response))
+                .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+impl Sampler {
+    // Call from an application task once per second while Dashboard sampling is enabled.
+    // Dropping Sampler disconnects requests and lets its worker drop all native monitors.
+    pub(crate) fn sample(&mut self) -> Result<Sample, String> {
+        let (request, response) = self.channels.as_ref().map_err(Clone::clone)?;
+        request.send(()).map_err(|error| error.to_string())?;
+        response.recv().map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum PowerSourceReading {
+    #[default]
+    Collecting,
+    Unavailable,
+    Available(PowerSourceProfile),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sample {
+    pub(crate) captured_at: Option<SampleTimestamp>,
+    pub(crate) power_source: PowerSourceReading,
+    pub(crate) cpu: CpuUsageSnapshot,
+    pub(crate) memory: MemoryUsageSnapshot,
+    pub(crate) io: IoUsageSnapshot,
+    pub(crate) network: NetworkUsageSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SampleTimestamp {
+    pub(crate) instant: Instant,
+    pub(crate) wall: SystemTime,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryUsageSnapshot {

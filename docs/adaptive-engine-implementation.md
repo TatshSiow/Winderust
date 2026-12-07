@@ -6,7 +6,7 @@ use the shared automation runtime and foreground demand observations.
 
 ## Components
 
-- `src/ui/adaptive_presets.rs` defines the visible Adaptive Engine presets and Adaptive Engine
+- `src/application/adaptive_presets.rs` defines the visible Adaptive Engine presets and Adaptive Engine
   preset values.
 - `src/ui/adaptive_processor_power/presets.rs` defines the built-in Adaptive Processor Power presets.
 - `src/backend/automation/runner.rs` collects demand signals, selects the active processor-power
@@ -32,7 +32,7 @@ triggers, app recovery, and the individual policies. Enabling a power source wit
 factory tuning stages Balanced. Choose a preset to replace the selected source's
 tuning, then Save to apply. Exclusions and Interrupt Timing have their own tabs.
 
-The preset definitions live in `src/ui/adaptive_presets.rs`.
+The Iced and CPUI interfaces share the preset definitions in `src/application/adaptive_presets.rs`.
 
 Power Save, Balanced, Performance, and Speed select scheduling values. Custom
 presets capture tuning, including the three policy switches, both allocation

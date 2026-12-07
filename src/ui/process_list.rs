@@ -1,14 +1,23 @@
 use super::design;
 use super::priority_control::{Kind, Value};
 use super::widgets::{action_button, button, checkbox, pick_list, text_input};
-use crate::application::SettingsEditor;
+#[cfg(test)]
+use crate::application::process_list_values::shared_value;
+use crate::application::process_list_values::{is_default, read_current, value_kind};
+use crate::application::{
+    process_list_values::{
+        compare_measurements, compare_process_names, format_cpu_time, format_megabytes,
+        format_memory_usage, inaccessible, live_action_available, load_population,
+        process_target_identity, protected, snapshot_target, Population,
+    },
+    SettingsEditor,
+};
 use crate::automation::RuntimeHandle;
 use crate::config::*;
 use crate::foreground::{
     self, ProcessActionTarget, ProcessActionTargetError, ProcessInfo, ProcessResourceSample,
 };
-use crate::platform::windows::gpu_memory::{self, GpuMemorySample};
-use crate::platform::windows::gpu_usage::GpuUsageQuery;
+use crate::platform::windows::gpu_memory::GpuMemorySample;
 use crate::ui::scrolling::scrollable;
 use iced::widget::{column, container, image, mouse_area, responsive, row, text, Space};
 use iced::{
@@ -41,14 +50,6 @@ const ACTION_TOAST_DURATION: std::time::Duration = std::time::Duration::from_sec
 type Icons = HashMap<PathBuf, Option<Arc<image::Handle>>>;
 type PopulationReply = iced::futures::channel::oneshot::Sender<Result<Population, String>>;
 type GpuPopulationWorker = std::sync::mpsc::Sender<(bool, PopulationReply)>;
-#[derive(Debug, Clone)]
-pub(super) struct Population {
-    processes: Vec<ProcessInfo>,
-    samples: BTreeMap<u32, ProcessResourceSample>,
-    gpu_memory: BTreeMap<u32, GpuMemorySample>,
-    gpu_usage: HashMap<u32, f32>,
-    total_memory_bytes: Option<u64>,
-}
 #[derive(Debug, Clone)]
 struct Entry {
     indices: Vec<usize>,
@@ -1014,76 +1015,10 @@ impl ProcessList {
         Task::none()
     }
     fn read_current(&mut self, selection: Selection, allow: bool) -> Task<Message> {
-        use crate::control::dynamic_priority_boost::{
-            current_dynamic_priority_boost_state, DynamicPriorityBoostState,
-        };
-        use crate::control::priority_efficiency::{
-            current_efficiency_mode, current_process_priority,
-        };
-
-        use crate::control::{
-            gpu_priority::current_process_gpu_priority,
-            io_priority::current_process_io_priority,
-            memory_priority::current_process_memory_priority,
-            thread_priority::{current_process_thread_priority, ThreadInventory},
-        };
-
         self.current_query_id = self.current_query_id.wrapping_add(1);
         let query_id = self.current_query_id;
         background(
-            move || {
-                let targets = selection.targets();
-                let mut threads = ThreadInventory::default();
-                let values = [
-                    shared_value(&targets, |target| {
-                        current_process_priority(target, allow)
-                            .ok()
-                            .map(Value::Process)
-                    }),
-                    shared_value(&targets, |target| {
-                        current_process_thread_priority(target, allow, &mut threads)
-                            .ok()
-                            .flatten()
-                            .map(Value::Thread)
-                    }),
-                    shared_value(&targets, |target| {
-                        current_process_io_priority(target, allow)
-                            .ok()
-                            .map(|value| Value::Io(value.into()))
-                    }),
-                    shared_value(&targets, |target| {
-                        current_process_gpu_priority(target, allow)
-                            .ok()
-                            .map(|value| Value::Gpu(value.into()))
-                    }),
-                    shared_value(&targets, |target| {
-                        current_process_memory_priority(target, allow)
-                            .ok()
-                            .map(|value| Value::Memory(value.into()))
-                    }),
-                    shared_value(&targets, |target| {
-                        current_dynamic_priority_boost_state(target, allow)
-                            .ok()
-                            .map(|value| {
-                                Value::DynamicBoost(match value {
-                                    DynamicPriorityBoostState::Enabled => {
-                                        ProcessDynamicPriorityBoostSetting::Enabled
-                                    }
-                                    DynamicPriorityBoostState::Disabled => {
-                                        ProcessDynamicPriorityBoostSetting::Disabled
-                                    }
-                                })
-                            })
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                let efficiency = shared_value(&targets, |target| {
-                    current_efficiency_mode(target, allow).ok()
-                });
-                Ok((values, efficiency))
-            },
+            move || Ok(read_current(&selection.targets(), allow)),
             move |result| Message::Current(query_id, result),
         )
     }
@@ -2635,62 +2570,6 @@ fn popup_position(position: iced::Point, bounds: iced::Size, popup: iced::Size) 
     )
 }
 
-fn shared_value<T: Eq>(
-    targets: &[Result<ProcessActionTarget, ProcessActionTargetError>],
-    mut read: impl FnMut(&ProcessActionTarget) -> Option<T>,
-) -> Option<T> {
-    let (first, remaining) = targets.split_first()?;
-    let first = read(first.as_ref().ok()?)?;
-    for target in remaining {
-        if read(target.as_ref().ok()?)? != first {
-            return None;
-        }
-    }
-    Some(first)
-}
-
-fn value_kind(v: Value) -> Kind {
-    match v {
-        Value::Process(_) => Kind::Process,
-        Value::Thread(_) => Kind::Thread,
-        Value::Io(_) => Kind::Io,
-        Value::Gpu(_) => Kind::Gpu,
-        Value::Memory(_) => Kind::Memory,
-        Value::DynamicBoost(_) => Kind::DynamicBoost,
-    }
-}
-fn is_default(v: Value) -> bool {
-    matches!(
-        v,
-        Value::Process(ProcessPrioritySetting::Default)
-            | Value::Thread(ProcessThreadPrioritySetting::Default)
-            | Value::Io(ProcessIoPrioritySetting::Default)
-            | Value::Gpu(ProcessGpuPrioritySetting::Default)
-            | Value::Memory(ProcessMemoryPrioritySetting::Default)
-            | Value::DynamicBoost(ProcessDynamicPriorityBoostSetting::Default)
-    )
-}
-fn snapshot_target(p: &ProcessInfo) -> Result<ProcessActionTarget, ProcessActionTargetError> {
-    let (path, creation_time) = process_target_identity(p)?;
-    Ok(ProcessActionTarget {
-        id: p.id,
-        name: p.name.clone(),
-        executable_path: path.to_owned(),
-        creation_time,
-        session_id: p.session_id,
-        is_service_account: p.is_service_account,
-    })
-}
-fn process_target_identity(p: &ProcessInfo) -> Result<(&Path, u64), ProcessActionTargetError> {
-    if protected(p) || p.id == std::process::id() {
-        return Err(ProcessActionTargetError::ProtectedProcess);
-    }
-    p.image_path
-        .as_deref()
-        .filter(|p| p.is_absolute())
-        .zip(p.creation_time)
-        .ok_or(ProcessActionTargetError::IdentityUnavailable)
-}
 fn status_cell(key: &'static str) -> Element<'static, Message> {
     let icon = match key {
         "process_list.status_suspended" => "icons/pause.svg",
@@ -2735,69 +2614,8 @@ fn status_cell(key: &'static str) -> Element<'static, Message> {
     .into()
 }
 
-fn protected(p: &ProcessInfo) -> bool {
-    p.is_critical == Some(true) || foreground::is_builtin_process_excluded(&p.name)
-}
-fn compare_process_names(left: &str, right: &str) -> std::cmp::Ordering {
-    if left.is_ascii() && right.is_ascii() {
-        left.bytes()
-            .map(|byte| byte.to_ascii_lowercase())
-            .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
-    } else {
-        left.to_lowercase().cmp(&right.to_lowercase())
-    }
-}
-fn inaccessible(p: &ProcessInfo) -> bool {
-    p.image_path.is_none()
-        || p.id == 0
-        || p.id == std::process::id()
-        || !p.can_set_information
-        || p.is_critical.is_none()
-        || protected(p)
-}
-fn live_action_available(p: &ProcessInfo) -> bool {
-    !inaccessible(p) && process_target_identity(p).is_ok()
-}
-fn format_memory_usage(bytes: u64, total: Option<u64>, percentage: bool) -> String {
-    if percentage {
-        match total.filter(|total| *total > 0) {
-            Some(total) => format!("{:.1}%", bytes as f64 / total as f64 * 100.0),
-            None => t!("common.unknown").to_string(),
-        }
-    } else {
-        format_megabytes(bytes)
-    }
-}
-
-fn format_megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-}
-
-fn compare_measurements<T>(
-    left: Option<T>,
-    right: Option<T>,
-    descending: bool,
-    compare: impl FnOnce(T, T) -> std::cmp::Ordering,
-) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) if descending => compare(right, left),
-        (Some(left), Some(right)) => compare(left, right),
-        (left, right) => right.is_some().cmp(&left.is_some()),
-    }
-}
-
 fn measure_column_text(content: &str) -> f32 {
     super::widgets::text_width(content, design::typography::BODY)
-}
-
-fn format_cpu_time(ticks_100ns: u64) -> String {
-    let seconds = ticks_100ns / 10_000_000;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
 }
 
 fn column_width(c: Sort) -> f32 {
@@ -2859,49 +2677,6 @@ fn start_gpu_population_worker() -> std::io::Result<GpuPopulationWorker> {
             }
         })?;
     Ok(worker)
-}
-
-fn sample_gpu_usage(query: &mut Option<GpuUsageQuery>) -> Option<HashMap<u32, f32>> {
-    let priming = query.is_none();
-    if priming {
-        *query = GpuUsageQuery::open().ok();
-    }
-    match query.as_ref()?.sample_processes() {
-        Ok(samples) if !priming => samples,
-        Ok(_) => None,
-        Err(_) => {
-            *query = None;
-            None
-        }
-    }
-}
-
-fn load_population(
-    sample_gpu_memory: bool,
-    gpu_usage_query: Option<&mut Option<GpuUsageQuery>>,
-) -> Result<Population, String> {
-    let processes = foreground::list_processes_with_paths()?;
-    let gpu_usage = gpu_usage_query
-        .and_then(sample_gpu_usage)
-        .unwrap_or_default();
-    let mut gpu_memory = if sample_gpu_memory {
-        gpu_memory::sample().unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
-    let samples = foreground::sample_process_resources(
-        &processes,
-        foreground::ProcessResourceSampling::WithEfficiencyMode,
-    );
-    // Verify that the catalog process still owns its PID after the GPU counter snapshot.
-    gpu_memory.retain(|pid, _| samples.contains_key(pid));
-    Ok(Population {
-        total_memory_bytes: crate::dashboard_metrics::sample_memory_usage().total_physical_bytes,
-        processes,
-        samples,
-        gpu_memory,
-        gpu_usage,
-    })
 }
 
 #[cfg(test)]
@@ -4460,7 +4235,7 @@ mod tests {
         assert!(foreground::process_tree_action_targets(&roots, &[replacement]).is_err());
     }
     #[test]
-    fn unknown_identity_never_becomes_an_action_target() {
+    fn action_targets_require_verified_identity_and_exclude_guarded_processes() {
         let mut p = process(10, 100, r"C:\A\app.exe");
         p.creation_time = None;
         assert!(!live_action_available(&p));
@@ -4469,6 +4244,13 @@ mod tests {
             Err(ProcessActionTargetError::IdentityUnavailable)
         );
         p.creation_time = Some(100);
+        p.name = "ApplicationFrameHost.exe".into();
+        assert!(!live_action_available(&p));
+        assert_eq!(
+            snapshot_target(&p),
+            Err(ProcessActionTargetError::ProtectedProcess)
+        );
+        p.name = "app.exe".into();
         p.is_critical = Some(true);
         assert_eq!(
             snapshot_target(&p),

@@ -120,7 +120,11 @@ remain available in Git history rather than in the active documentation set.
 
 ## Source map
 
-- `src/main.rs`: app entry, single-instance guard, and Iced startup.
+- `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
+- `src/cpui_preview.rs` and `src/cpui_preview/`: opt-in CPUI workspace and
+  read-only preview. The workspace uses the main runtime and settings editor.
+  The preview dispatches before elevation and runtime startup. Both use stock
+  CPUI components and share telemetry and display values with Iced.
 - `src/ui/app.rs`: `WinderustApp` composition, message dispatch, subscriptions,
   native window/tray lifecycle, settings publication, and teardown. Runtime work remains
   in typed commands and services; UI drafts do not belong in `RuntimeCore`.

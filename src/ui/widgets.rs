@@ -2250,13 +2250,7 @@ pub(super) fn processor_boost_mode_label(mode: ProcessorBoostMode) -> Cow<'stati
     })
 }
 
-pub(super) fn power_plan_label(plan: &PowerPlan) -> String {
-    if plan.active {
-        rust_i18n::t!("common.active_plan_name", name = plan.name.as_str()).to_string()
-    } else {
-        plan.name.clone()
-    }
-}
+pub(super) use crate::application::feature_status::power_plan::power_plan_label;
 
 pub(super) fn plan<M: Clone + 'static>(
     guid: Option<&str>,

@@ -1,3 +1,4 @@
+use rust_i18n::t;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::backend::win_registry::{
@@ -173,6 +174,90 @@ impl Win32PrioritySeparationService {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Win32PriorityField {
+    Duration,
+    Behaviour,
+    Boost,
+}
+impl Win32PriorityField {
+    pub(crate) const ALL: [Self; 3] = [Self::Duration, Self::Behaviour, Self::Boost];
+
+    pub(crate) fn descriptor(self) -> (&'static str, u32, &'static [Choice]) {
+        macro_rules! key {
+            ($suffix:literal) => {
+                concat!("settings.win32_priority_separation_", $suffix)
+            };
+        }
+        match self {
+            Self::Duration => (
+                key!("quantum_duration"),
+                0x30,
+                &[
+                    Choice(0x20, key!("quantum_duration_short")),
+                    Choice(0x10, key!("quantum_duration_long")),
+                ],
+            ),
+            Self::Behaviour => (
+                key!("quantum_behaviour"),
+                0x0c,
+                &[
+                    Choice(0x04, key!("quantum_behaviour_variable")),
+                    Choice(0x08, key!("quantum_behaviour_fixed")),
+                ],
+            ),
+            Self::Boost => (
+                key!("foreground_boost"),
+                0x03,
+                &[
+                    Choice(0, key!("foreground_boost_none")),
+                    Choice(1, key!("foreground_boost_medium")),
+                    Choice(2, key!("foreground_boost_high")),
+                ],
+            ),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice(pub(crate) u32, pub(crate) &'static str);
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!(self.1))
+    }
+}
+pub(crate) fn normalize(v: u32) -> u32 {
+    (match v & 0x30 {
+        0x10 | 0x20 => v & 0x30,
+        _ => 0x20,
+    }) | (match v & 0x0c {
+        0x04 | 0x08 => v & 0x0c,
+        _ => 0x04,
+    }) | (match v & 3 {
+        0..=2 => v & 3,
+        _ => 2,
+    })
+}
+pub(crate) fn format_value(v: u32) -> String {
+    let key = match v {
+        0x14 => "long_variable_none",
+        0x15 => "long_variable_medium",
+        0x16 => "long_variable_high",
+        0x18 => "long_fixed_none",
+        0x19 => "long_fixed_medium",
+        0x1a => "long_fixed_high",
+        0x24 => "short_variable_none",
+        0x25 => "short_variable_medium",
+        0x26 => "short_variable_high",
+        0x28 => "short_fixed_none",
+        0x29 => "short_fixed_medium",
+        0x2a => "short_fixed_high",
+        _ => "custom",
+    };
+    format!("0x{v:02X} ({v}) - {}", {
+        let locale_key = format!("settings.win32_priority_separation_desc_{key}");
+        t!(&locale_key).to_string()
+    })
+}
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

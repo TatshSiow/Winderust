@@ -1,6 +1,7 @@
 use super::{app_picker, design, widgets};
 use crate::{
     action_log::ActionLogResult,
+    application::process_rules::instance_balancing_status,
     automation::{InstanceBalancingDetail, InstanceBalancingSnapshot},
     config::{InstanceBalancingRule, InstanceBalancingSettings},
     control::instance_limits::{paths_equal, validate_path},
@@ -231,7 +232,7 @@ fn status_cell(
     enabled: bool,
     result: Option<(ActionLogResult, &InstanceBalancingDetail)>,
 ) -> Element<'_, Message> {
-    let key = rule_status_key(enabled, result);
+    let key = instance_balancing_status(enabled, result);
     let chip = container(text(t!(key).to_string()))
         .padding([4, 8])
         .style(move |theme| widgets::rule_status_chip(theme, key));
@@ -246,28 +247,6 @@ fn status_cell(
         .into()
     } else {
         chip.into()
-    }
-}
-
-fn rule_status_key(
-    enabled: bool,
-    result: Option<(ActionLogResult, &InstanceBalancingDetail)>,
-) -> &'static str {
-    use InstanceBalancingDetail::{
-        Assigned, Diagnostic, InsufficientCapacity, WaitingForInstances, WaitingForStableCohort,
-    };
-
-    if !enabled {
-        return "common.inactive";
-    }
-    match result {
-        Some((ActionLogResult::Applied, Assigned(_))) => "common.applied",
-        Some((ActionLogResult::Failed, _)) => "common.error",
-        Some((_, WaitingForInstances | WaitingForStableCohort | InsufficientCapacity)) => {
-            "common.waiting"
-        }
-        Some((_, Diagnostic(_))) => "common.unavailable",
-        _ => "common.unknown",
     }
 }
 

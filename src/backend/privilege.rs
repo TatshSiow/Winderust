@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 };
 
 use crate::win_util::{wide_null, WinHandle};
+use crate::CPUI_ARGUMENT;
 
 const ELEVATED_RELAUNCH_ARGUMENT: &str = "--winderust-elevated-relaunch";
 
@@ -21,14 +22,18 @@ pub fn is_running_as_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-pub fn relaunch_as_admin() -> bool {
+pub fn relaunch_as_admin(use_cpui: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
 
     let operation = wide_null("runas");
     let file = wide_os_null(exe.as_os_str());
-    let parameters = wide_null(ELEVATED_RELAUNCH_ARGUMENT);
+    let parameters = if use_cpui {
+        wide_null(&format!("{ELEVATED_RELAUNCH_ARGUMENT} {CPUI_ARGUMENT}"))
+    } else {
+        wide_null(ELEVATED_RELAUNCH_ARGUMENT)
+    };
     let mut execute_info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,

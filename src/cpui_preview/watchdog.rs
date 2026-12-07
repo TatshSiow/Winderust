@@ -1,0 +1,1203 @@
+mod path_field;
+mod resource_thresholds;
+mod suspension;
+
+use std::{
+    collections::BTreeMap,
+    ops::RangeInclusive,
+    path::Path,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+    time::{Instant, SystemTime},
+};
+
+use cpui::{Align, IconName, TableColumn, Ui};
+use rust_i18n::t;
+
+use super::{
+    fitted_table,
+    settings_pages::{
+        setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
+    },
+};
+use crate::{
+    application::{navigation::Page, process_rules, SettingsEditor},
+    backend::automation::{RuntimeCommandError, RuntimeFeatureStatus, RuntimeHandle},
+    config::{InstanceLimitsRule, KeepRunningRule, SleepPreventionRule},
+    control::instance_limits::{paths_equal, validate_path},
+    features::watchdog::keep_running::KeepRunningState,
+    foreground::same_executable_path,
+    memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
+    sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
+};
+pub(super) use path_field::PathField;
+
+const KEEP_RUNNING_DIALOG: &str = "cpui-keep-running-rule";
+const INSTANCE_LIMITS_DIALOG: &str = "cpui-instance-limits-rule";
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(KEEP_RUNNING_DIALOG)
+        || ui.is_dialog_open(INSTANCE_LIMITS_DIALOG)
+        || resource_thresholds::modal_open(ui)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Setup,
+    Rules,
+}
+
+fn tab_index(page: Page) -> Option<usize> {
+    match page {
+        Page::ResourceThresholds => Some(0),
+        Page::MemoryTrim => Some(1),
+        Page::SleepPrevention => Some(2),
+        Page::InstanceLimits => Some(3),
+        Page::AppSuspension => Some(4),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    tabs: [Tab; 5],
+    paths: [PathField; 4],
+    numbers: NumberFields,
+    keep_rule: Option<(Option<usize>, KeepRunningRule)>,
+    limits_rule: Option<(Option<usize>, InstanceLimitsRule)>,
+    suspension: suspension::Editor,
+    thresholds: resource_thresholds::Editor,
+    sleep_minutes: [Option<String>; 2],
+    sleep_request: Job<()>,
+    trim_request: Job<MemoryTrimSnapshot>,
+    trim_result: Option<MemoryTrimSnapshot>,
+    command_error: Option<String>,
+}
+
+impl Editor {
+    pub(super) fn reset_drafts(&mut self) {
+        self.numbers.0.clear();
+        self.keep_rule = None;
+        self.limits_rule = None;
+        self.suspension.reset_drafts();
+        self.thresholds.reset_drafts();
+        for field in &mut self.paths {
+            *field = PathField::default();
+        }
+    }
+
+    pub(super) fn has_invalid_inputs(&self) -> bool {
+        !self.numbers.0.is_empty()
+            || self.suspension.has_invalid_inputs()
+            || self.thresholds.has_invalid_inputs()
+    }
+
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
+        let Some(index) = tab_index(page) else {
+            return;
+        };
+        let tabs = [
+            (Tab::Setup, t!("common.setup")),
+            (
+                Tab::Rules,
+                t!(if page == Page::MemoryTrim {
+                    "common.exclusions"
+                } else {
+                    "common.rules"
+                }),
+            ),
+        ];
+        super::editor_tabs(ui, &mut self.tabs[index], &tabs, compact);
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        page: Page,
+        settings: &mut SettingsEditor,
+        runtime: Option<&RuntimeHandle>,
+        status: &RuntimeFeatureStatus,
+    ) {
+        if let Some(result) = self.sleep_request.take() {
+            self.command_error = result.err();
+        }
+        if let Some(result) = self.trim_request.take() {
+            match result {
+                Ok(snapshot) => {
+                    self.command_error = trim_error(&snapshot);
+                    if snapshot.status == MemoryTrimStatus::ManualCompleted {
+                        self.trim_result = Some(snapshot);
+                    }
+                }
+                Err(error) => self.command_error = Some(error),
+            }
+        }
+        if let Some(error) = &self.command_error {
+            ui.alert(error).danger();
+        }
+        let tab = tab_index(page).map_or(Tab::Setup, |index| self.tabs[index]);
+        match page {
+            Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
+            Page::MemoryTrim => self.memory_trim(ui, tab, settings, runtime),
+            Page::KeepRunning => self.keep_running(ui, settings, runtime, status),
+            Page::SleepPrevention => self.sleep_prevention(ui, tab, settings, runtime, status),
+            Page::InstanceLimits => self.instance_limits(ui, tab, settings),
+            Page::AppSuspension => self.suspension.view(ui, tab, settings, runtime, status),
+            _ => unreachable!("only Watchdog feature pages reach the editor"),
+        }
+    }
+
+    fn memory_trim(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tab: Tab,
+        settings: &mut SettingsEditor,
+        runtime: Option<&RuntimeHandle>,
+    ) {
+        let mut draft = settings.global().memory_trim.clone();
+        if tab == Tab::Setup {
+            settings_card(ui).children(|ui| {
+                setting_row(ui, &t!("memory_trim.manual_trim"), None, |ui| {
+                    let pending = self.trim_request.pending();
+                    if ui
+                        .button(t!(if pending {
+                            "memory_trim.manual_trim_running"
+                        } else {
+                            "memory_trim.trim_now"
+                        }))
+                        .outline()
+                        .disabled(runtime.is_none() || pending)
+                        .clicked()
+                    {
+                        if let Some(runtime) = runtime {
+                            let (sender, receiver) = mpsc::sync_channel(1);
+                            self.command_error = runtime
+                                .request_memory_trim_now(sender)
+                                .map_err(|error| error.to_string())
+                                .and_then(|_| self.trim_request.wait(ui, receiver))
+                                .err();
+                        }
+                    }
+                });
+                if let Some(result) = &self.trim_result {
+                    ui.text(t!("memory_trim.last_manual_trim")).font_semibold();
+                    if result.trimmed_processes == 0 {
+                        ui.text(t!("memory_trim.manual_no_trim")).muted();
+                    } else if let Some(readback) = result.readback {
+                        ui.text(t!(
+                            "memory_trim.manual_reduction",
+                            reduction = size_label(readback.reduction_bytes)
+                        ))
+                        .muted();
+                        if readback.processes < result.trimmed_processes {
+                            ui.text(t!(
+                                "memory_trim.manual_readback_coverage",
+                                measured = readback.processes,
+                                trimmed = result.trimmed_processes
+                            ))
+                            .muted();
+                        }
+                    } else {
+                        ui.text(t!("memory_trim.manual_reduction_unavailable"))
+                            .muted();
+                    }
+                }
+            });
+            enable_card(
+                ui,
+                "memory_trim.enable",
+                "memory_trim.enable_help",
+                &mut draft.enabled,
+            );
+            settings_section(ui, &t!("nav.settings"), |ui| {
+                ui.column().w_fill().gap(12).children(|ui| {
+                    for (value, label) in [
+                        (
+                            &mut draft.exclude_foreground,
+                            "memory_trim.exclude_foreground",
+                        ),
+                        (
+                            &mut draft.exclude_visible_windows,
+                            "memory_trim.exclude_visible_windows",
+                        ),
+                    ] {
+                        settings_card(ui).children(|ui| toggle(ui, value, label));
+                    }
+                    let mut load = u64::from(draft.system_memory_load_threshold_percent);
+                    settings_card(ui).children(|ui| {
+                        self.numbers.uint(
+                            ui,
+                            (
+                                "memory_trim.memory_threshold",
+                                Some("memory_trim.memory_threshold_help"),
+                            ),
+                            &mut load,
+                            1..=100,
+                            "%",
+                        );
+                    });
+                    draft.system_memory_load_threshold_percent = load as u8;
+                    settings_card(ui).children(|ui| {
+                        self.numbers.uint(
+                            ui,
+                            (
+                                "memory_trim.working_set_threshold",
+                                Some("memory_trim.working_set_threshold_help"),
+                            ),
+                            &mut draft.process_working_set_threshold_mb,
+                            1..=1_000_000,
+                            "MB",
+                        );
+                    });
+                    settings_card(ui).children(|ui| {
+                        self.numbers.uint(
+                            ui,
+                            ("memory_trim.idle_time", Some("memory_trim.idle_time_help")),
+                            &mut draft.process_idle_seconds,
+                            1..=86_400,
+                            "s",
+                        );
+                    });
+                });
+            });
+        } else {
+            let field = &mut self.paths[0];
+            let guard = &settings.global().advanced.process_guard;
+            let path = settings_card(ui).children(|ui| {
+                ui.text(t!("memory_trim.rules_help")).muted();
+                field.add_guarded(ui, "common.add_rule", guard, |path| {
+                    process_rules::can_add_memory_trim_exclusion(&draft, guard, path)
+                })
+            });
+            if let Some(path) = path {
+                draft
+                    .exclusions
+                    .push(process_rules::new_process_exclusion_rule(&path));
+                field.text.clear();
+            }
+            let mut remove = None;
+            if !draft.exclusions.is_empty() {
+                let app = t!("process_list.app_name");
+                let enable = t!("common.enable");
+                let actions = t!("common.actions");
+                let columns = [
+                    TableColumn::new(&app),
+                    TableColumn::new(&enable).w(86).align(Align::Center),
+                    TableColumn::new(&actions).w(82).align(Align::Center),
+                ];
+                fitted_table(
+                    ui,
+                    &columns,
+                    draft.exclusions.len(),
+                    400,
+                    50,
+                    |row, index| {
+                        let rule = &mut draft.exclusions[index];
+                        row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                        row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                        if row.cell(rule_remove) {
+                            remove = Some(index);
+                        }
+                    },
+                );
+            }
+            remove_rule(&mut draft.exclusions, remove, ui);
+        }
+        if draft != settings.global().memory_trim {
+            settings.edit_global(|settings| settings.memory_trim = draft);
+        }
+    }
+
+    fn sleep_prevention(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tab: Tab,
+        settings: &mut SettingsEditor,
+        runtime: Option<&RuntimeHandle>,
+        status: &RuntimeFeatureStatus,
+    ) {
+        let mut draft = settings.global().sleep_prevention.clone();
+        if tab == Tab::Setup {
+            enable_card(
+                ui,
+                "sleep_prevention.enable",
+                "sleep_prevention.enable_help",
+                &mut draft.enabled,
+            );
+            settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
+                settings_card(ui).children(|ui| {
+                    for (index, (kind, title)) in [
+                        (
+                            TemporarySleepPrevention::KeepAwake,
+                            "sleep_prevention.temporary_keep_awake",
+                        ),
+                        (
+                            TemporarySleepPrevention::KeepDisplayOn,
+                            "sleep_prevention.temporary_keep_display_on",
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if index > 0 {
+                            ui.separator();
+                        }
+                        let until = status.sleep_prevention.temporary.until(kind);
+                        let duration =
+                            self.sleep_minutes[index].get_or_insert_with(|| "15".to_owned());
+                        let mut request = None;
+                        ui.key(index, |ui| {
+                            let title = t!(title);
+                            let minutes_label = t!("sleep_prevention.timer_minutes");
+                            setting_row(ui, &title, None, |ui| {
+                                ui.row().items_center().gap(8).children(|ui| {
+                                    if let Some(until) = until {
+                                        let end = SystemTime::now()
+                                            + until.saturating_duration_since(Instant::now());
+                                        let local = chrono::DateTime::<chrono::Local>::from(end);
+                                        ui.text(t!(
+                                            "sleep_prevention.temporary_ends_at",
+                                            time = local.format("%H:%M")
+                                        ))
+                                        .muted();
+                                    } else {
+                                        stepper(
+                                            ui,
+                                            duration,
+                                            &(1..=u64::from(
+                                                TemporarySleepPreventionDuration::MAX_MINUTES,
+                                            )),
+                                            &format!("{title} ({minutes_label})"),
+                                        );
+                                        ui.text(&minutes_label).muted();
+                                    }
+                                    let minutes = duration
+                                        .parse()
+                                        .ok()
+                                        .and_then(TemporarySleepPreventionDuration::from_minutes);
+                                    let label = t!(if until.is_some() {
+                                        "sleep_prevention.temporary_stop"
+                                    } else {
+                                        "sleep_prevention.temporary_start"
+                                    });
+                                    if ui
+                                        .button(label)
+                                        .outline()
+                                        .disabled(
+                                            runtime.is_none()
+                                                || self.sleep_request.pending()
+                                                || until.is_none() && minutes.is_none(),
+                                        )
+                                        .clicked()
+                                    {
+                                        request =
+                                            Some(if until.is_some() { None } else { minutes });
+                                    }
+                                })
+                            });
+                        });
+                        if let (Some(runtime), Some(duration)) = (runtime, request) {
+                            let (sender, receiver) = mpsc::sync_channel(1);
+                            self.command_error = runtime
+                                .request_temporary_sleep_prevention(kind, duration, sender)
+                                .map_err(|error| error.to_string())
+                                .and_then(|_| self.sleep_request.wait(ui, receiver))
+                                .err();
+                        }
+                    }
+                });
+            });
+        } else {
+            let field = &mut self.paths[1];
+            let guard = &settings.global().advanced.process_guard;
+            let path = settings_card(ui).children(|ui| {
+                ui.text(t!("sleep_prevention.rules_help")).muted();
+                field.add_guarded(ui, "common.add_rule", guard, |path| {
+                    validate_path(path).is_ok()
+                        && !draft.contains_rule_for(path)
+                        && !guard.excludes(path)
+                })
+            });
+            if let Some(path) = path {
+                draft.rules.push(SleepPreventionRule {
+                    executable_path: path,
+                    enabled: true,
+                    keep_display_on: false,
+                });
+                field.text.clear();
+            }
+            let mut remove = None;
+            if !draft.rules.is_empty() {
+                let app = t!("process_list.app_name");
+                let enable = t!("common.enable");
+                let display = t!("sleep_prevention.keep_display_on");
+                let actions = t!("common.actions");
+                let columns = [
+                    TableColumn::new(&app),
+                    TableColumn::new(&enable).w(86).align(Align::Center),
+                    TableColumn::new(&display).w(140).align(Align::Center),
+                    TableColumn::new(&actions).w(82).align(Align::Center),
+                ];
+                fitted_table(ui, &columns, draft.rules.len(), 520, 50, |row, index| {
+                    let rule = &mut draft.rules[index];
+                    row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                    row.cell(|ui| {
+                        ui.checkbox(&mut rule.keep_display_on, "")
+                            .aria_label(&display)
+                            .tooltip(&display);
+                    });
+                    if row.cell(rule_remove) {
+                        remove = Some(index);
+                    }
+                });
+            }
+            remove_rule(&mut draft.rules, remove, ui);
+        }
+        if draft != settings.global().sleep_prevention {
+            settings.edit_global(|settings| settings.sleep_prevention = draft);
+        }
+    }
+
+    fn keep_running(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        runtime: Option<&RuntimeHandle>,
+        status: &RuntimeFeatureStatus,
+    ) {
+        let dialog = KEEP_RUNNING_DIALOG;
+        let mut draft = settings.global().keep_running.clone();
+        enable_card(
+            ui,
+            "keep_running.enable",
+            "keep_running.enable_help",
+            &mut draft.enabled,
+        );
+        if draft.enabled && !status.keep_running.observation_known {
+            ui.text(t!("keep_running.observation_unavailable")).muted();
+        }
+        if let Some(error) = &status.keep_running.last_error {
+            ui.alert(error).danger();
+        }
+        settings_heading(ui, &t!("common.rules"));
+        let field = &mut self.paths[2];
+        let path = settings_card(ui).children(|ui| {
+            field.add(ui, "keep_running.add_rule", |path| {
+                !file_name(path).eq_ignore_ascii_case("winderust.exe")
+                    && !draft.rules.iter().any(|rule| {
+                        same_executable_path(Path::new(&rule.executable_path), Path::new(path))
+                    })
+                    && KeepRunningRule::new(path.to_owned()).validate().is_ok()
+            })
+        });
+        if let Some(path) = path {
+            self.keep_rule = Some((None, KeepRunningRule::new(path)));
+            ui.open_dialog(dialog);
+        }
+        let mut remove = None;
+        let mut edit_rule = None;
+        if !draft.rules.is_empty() {
+            let [enable, notify, state, app, actions] = [
+                "common.enable",
+                "common.notify",
+                "common.status",
+                "process_list.app_name",
+                "common.actions",
+            ]
+            .map(|label| t!(label));
+            let columns = [
+                TableColumn::new(&enable).w(56).align(Align::Center),
+                TableColumn::new(&notify).w(56).align(Align::Center),
+                TableColumn::new(&state).w(136),
+                TableColumn::new(&app),
+                TableColumn::new(&actions).w(110).align(Align::End),
+            ];
+            let runtime_status = &status.keep_running;
+            let pending = settings.has_unsaved_changes();
+            let row_height = if runtime_status.rules.is_empty() {
+                50
+            } else {
+                84
+            };
+            fitted_table(
+                ui,
+                &columns,
+                draft.rules.len(),
+                600,
+                row_height,
+                |row, index| {
+                    let rule = &mut draft.rules[index];
+                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                    row.cell(|ui| rule_notify(ui, &mut rule.notify));
+                    let rule_status = runtime_status.rule_status(rule);
+                    let state = if !draft.enabled || !rule.enabled {
+                        Some(KeepRunningState::Disabled)
+                    } else {
+                        rule_status.map(|status| status.state)
+                    };
+                    row.cell(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            let label =
+                                t!(state.map_or("common.unknown", KeepRunningState::label_key));
+                            ui.text(&label).text_sm().truncate().tooltip(&label);
+                            if let Some(rule_status) = rule_status {
+                                ui.text(t!("keep_running.attempts", count = rule_status.attempts))
+                                    .text_sm()
+                                    .muted();
+                                if let Some(seconds) = rule_status.next_retry_seconds {
+                                    let retry = t!("keep_running.next_retry", seconds = seconds);
+                                    ui.text(&retry).text_sm().muted().truncate().tooltip(&retry);
+                                }
+                                if let Some(error) = &rule_status.last_error {
+                                    ui.text(error).text_sm().muted().truncate().tooltip(error);
+                                }
+                            }
+                        });
+                    });
+                    row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                    row.cell(|ui| {
+                        ui.row().w_fill().gap(4).justify_end().children(|ui| {
+                            if matches!(state, Some(KeepRunningState::Paused(_))) {
+                                let resume = t!("keep_running.resume");
+                                let help = if pending {
+                                    t!("keep_running.save_before_resume")
+                                } else {
+                                    resume.clone()
+                                };
+                                if ui
+                                    .button("")
+                                    .icon(IconName::Play)
+                                    .ghost()
+                                    .small()
+                                    .aria_label(&resume)
+                                    .tooltip(&help)
+                                    .disabled(runtime.is_none() || pending)
+                                    .clicked()
+                                {
+                                    if let Some(runtime) = runtime {
+                                        self.command_error = runtime
+                                            .request_keep_running_resume(
+                                                rule.executable_path.clone(),
+                                            )
+                                            .err()
+                                            .map(|error| error.to_string());
+                                    }
+                                }
+                            }
+                            let (edit, deleted) = rule_actions(ui);
+                            if edit {
+                                edit_rule = Some(index);
+                            }
+                            if deleted {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+                },
+            );
+            if let Some(index) = edit_rule {
+                self.keep_rule = Some((Some(index), draft.rules[index].clone()));
+                ui.open_dialog(dialog);
+            }
+        }
+        remove_rule(&mut draft.rules, remove, ui);
+        if let Some((index, rule)) = &mut self.keep_rule {
+            let title = t!(if index.is_some() {
+                "keep_running.edit_rule"
+            } else {
+                "keep_running.add_rule"
+            });
+            let mut save = false;
+            ui.dialog(dialog).title(title).children(|ui| {
+                ui.text(&rule.executable_path).muted();
+                let label = t!("keep_running.arguments");
+                ui.text(&label);
+                ui.text_input(&mut rule.arguments).aria_label(&label);
+                ui.text(t!("keep_running.launch_help")).muted();
+                let valid = rule.validate().is_ok();
+                if !valid {
+                    ui.alert(t!("keep_running.invalid")).danger();
+                }
+                save = rule_editor_buttons(ui, dialog, valid);
+            });
+            if save {
+                commit_rule(&mut draft.rules, *index, rule.clone());
+                self.paths[2].text.clear();
+            }
+        }
+        if !ui.is_dialog_open(dialog) {
+            self.keep_rule = None;
+        }
+        if draft != settings.global().keep_running {
+            settings.edit_global(|settings| settings.keep_running = draft);
+        }
+    }
+
+    fn instance_limits(&mut self, ui: &mut Ui<'_>, tab: Tab, settings: &mut SettingsEditor) {
+        let dialog = INSTANCE_LIMITS_DIALOG;
+        let mut draft = settings.global().instance_limits.clone();
+        if tab == Tab::Setup {
+            enable_card(
+                ui,
+                "instance_limits.enable",
+                "instance_limits.enable_help",
+                &mut draft.enabled,
+            );
+            settings_section(ui, &t!("nav.settings"), |ui| {
+                settings_card(ui).children(|ui| {
+                    toggle(ui, &mut draft.notify, "instance_limits.notify");
+                });
+            });
+        } else {
+            let field = &mut self.paths[3];
+            let guard = &settings.global().advanced.process_guard;
+            let path = settings_card(ui).children(|ui| {
+                ui.text(t!("instance_limits.rules_help")).muted();
+                field.add_guarded(ui, "instance_limits.add_rule", guard, |path| {
+                    !guard.excludes(path)
+                        && InstanceLimitsRule::new(path.to_owned()).validate().is_ok()
+                        && draft.rules.iter().all(|rule| {
+                            matches!(paths_equal(&rule.executable_path, path), Ok(false))
+                        })
+                })
+            });
+            if let Some(path) = path {
+                self.limits_rule = Some((None, InstanceLimitsRule::new(path)));
+                self.numbers.0.remove("instance_limits.maximum");
+                ui.open_dialog(dialog);
+            }
+            let mut remove = None;
+            if !draft.rules.is_empty() {
+                let app = t!("process_list.app_name");
+                let enable = t!("common.enable");
+                let notify = t!("common.notify");
+                let maximum = t!("instance_limits.maximum");
+                let actions = t!("common.actions");
+                let columns = [
+                    TableColumn::new(&app),
+                    TableColumn::new(&enable).w(68).align(Align::Center),
+                    TableColumn::new(&notify).w(68).align(Align::Center),
+                    TableColumn::new(&maximum).w(134).align(Align::Center),
+                    TableColumn::new(&actions).w(88).align(Align::Center),
+                ];
+                let mut edit_rule = None;
+                fitted_table(ui, &columns, draft.rules.len(), 600, 50, |row, index| {
+                    let rule = &mut draft.rules[index];
+                    row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                    row.cell(|ui| rule_notify(ui, &mut rule.notify));
+                    row.text(rule.max_instances);
+                    let (edit, deleted) = row.cell(rule_actions);
+                    if edit {
+                        edit_rule = Some(index);
+                    }
+                    if deleted {
+                        remove = Some(index);
+                    }
+                });
+                if let Some(index) = edit_rule {
+                    self.limits_rule = Some((Some(index), draft.rules[index].clone()));
+                    self.numbers.0.remove("instance_limits.maximum");
+                    ui.open_dialog(dialog);
+                }
+            }
+            remove_rule(&mut draft.rules, remove, ui);
+        }
+        if let Some((index, rule)) = &mut self.limits_rule {
+            let mut save = false;
+            ui.dialog(dialog)
+                .title(t!(if index.is_some() {
+                    "instance_limits.edit_rule"
+                } else {
+                    "instance_limits.add_rule"
+                }))
+                .children(|ui| {
+                    ui.text(&rule.executable_path).muted();
+                    let mut maximum = u64::from(rule.max_instances);
+                    self.numbers.uint(
+                        ui,
+                        ("instance_limits.maximum", None),
+                        &mut maximum,
+                        1..=u64::from(u32::MAX),
+                        "",
+                    );
+                    rule.max_instances = maximum as u32;
+                    let valid = !self.numbers.0.contains_key("instance_limits.maximum")
+                        && rule.validate().is_ok();
+                    if !valid {
+                        ui.alert(t!("instance_limits.invalid")).danger();
+                    }
+                    save = rule_editor_buttons(ui, dialog, valid);
+                });
+            if save {
+                commit_rule(&mut draft.rules, *index, rule.clone());
+                self.paths[3].text.clear();
+            }
+        }
+        if !ui.is_dialog_open(dialog) {
+            self.limits_rule = None;
+            self.numbers.0.remove("instance_limits.maximum");
+        }
+        if draft != settings.global().instance_limits {
+            settings.edit_global(|settings| settings.instance_limits = draft);
+        }
+    }
+}
+
+type JobResult<T> = Result<T, String>;
+
+pub(super) struct Job<T>(Option<Receiver<JobResult<T>>>);
+
+impl<T: Send + 'static> Job<T> {
+    pub(super) fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn wait(
+        &mut self,
+        ui: &Ui<'_>,
+        receiver: Receiver<Result<T, RuntimeCommandError>>,
+    ) -> JobResult<()> {
+        self.start(ui, move || {
+            receiver
+                .recv()
+                .map_err(|_| RuntimeCommandError::WorkerExited.to_string())?
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    pub(super) fn start(
+        &mut self,
+        ui: &Ui<'_>,
+        run: impl FnOnce() -> JobResult<T> + Send + 'static,
+    ) -> JobResult<()> {
+        let (sender, receiver) = mpsc::channel();
+        let waker = ui.waker();
+        thread::Builder::new()
+            .name("winderust-watchdog-ui".into())
+            .spawn(move || {
+                if sender.send(run()).is_ok() {
+                    waker.wake();
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        self.0 = Some(receiver);
+        Ok(())
+    }
+
+    pub(super) fn take(&mut self) -> Option<JobResult<T>> {
+        let result = match self.0.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(RuntimeCommandError::WorkerExited.to_string()),
+        };
+        self.0 = None;
+        Some(result)
+    }
+}
+
+impl<T> Default for Job<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+#[derive(Default)]
+struct NumberFields(BTreeMap<&'static str, String>);
+
+impl NumberFields {
+    fn uint(
+        &mut self,
+        ui: &mut Ui<'_>,
+        (key, help): (&'static str, Option<&str>),
+        current: &mut u64,
+        allowed: RangeInclusive<u64>,
+        unit: &str,
+    ) {
+        let mut text = self
+            .0
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| current.to_string());
+        let label = t!(key);
+        let label = if unit.is_empty() {
+            label.into_owned()
+        } else {
+            format!("{label} ({unit})")
+        };
+        let help = help.map(|key| t!(key));
+        let changed = setting_row(ui, &label, help.as_deref(), |ui| {
+            if unit == "%" {
+                slider_stepper(ui, &mut text, *current, &allowed, &label)
+            } else {
+                stepper(ui, &mut text, &allowed, &label)
+            }
+        });
+        if changed {
+            if let Some(value) = text.parse().ok().filter(|n| allowed.contains(n)) {
+                *current = value;
+                self.0.remove(key);
+            } else {
+                self.0.insert(key, text);
+            }
+        }
+        if self.0.contains_key(key) {
+            ui.alert(t!(
+                "memory_trim.invalid_threshold",
+                setting = t!(key),
+                maximum = allowed.end()
+            ))
+            .danger();
+        }
+    }
+}
+
+pub(super) fn slider_stepper(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    previous: u64,
+    allowed: &RangeInclusive<u64>,
+    label: &str,
+) -> bool {
+    let mut value = text
+        .parse::<u64>()
+        .ok()
+        .filter(|n| allowed.contains(n))
+        .unwrap_or_else(|| previous.clamp(*allowed.start(), *allowed.end()));
+    ui.row()
+        .w_fill()
+        .max_w(320)
+        .gap(8)
+        .items_center()
+        .children(|ui| {
+            let moved = ui
+                .slider(&mut value, allowed.clone())
+                .aria_label(label)
+                .changed();
+            if moved {
+                *text = value.to_string();
+            }
+            stepper(ui, text, allowed, label) || moved
+        })
+}
+
+pub(super) fn stepper(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    allowed: &RangeInclusive<u64>,
+    label: &str,
+) -> bool {
+    let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
+    let locale = ui.locale();
+    let step = |ui: &mut Ui<'_>, icon, name, next: Option<u64>| {
+        let clicked = ui
+            .button(name)
+            .icon(icon)
+            .icon_only()
+            .outline()
+            .tooltip(name)
+            .disabled(next.is_none())
+            .clicked();
+        next.filter(|_| clicked)
+    };
+    ui.row().gap(4).items_center().children(|ui| {
+        let decrease = step(
+            ui,
+            IconName::Minus,
+            locale.decrease,
+            value.filter(|n| n > allowed.start()).map(|n| n - 1),
+        );
+        let edited = ui.text_input(text).aria_label(label).w(80).changed();
+        let increase = step(
+            ui,
+            IconName::Plus,
+            locale.increase,
+            value.filter(|n| n < allowed.end()).map(|n| n + 1),
+        );
+        if let Some(next) = decrease.or(increase) {
+            *text = next.to_string();
+            true
+        } else {
+            edited
+        }
+    })
+}
+
+pub(super) fn enable_card(ui: &mut Ui<'_>, title: &str, help: &str, enabled: &mut bool) {
+    toggle_card(ui, enabled, &t!(title), Some(&t!(help)));
+}
+
+pub(super) fn rule_identity(ui: &mut Ui<'_>, path: &str) {
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.icon(IconName::FloatingWindow).size(18);
+        ui.column().w_fill().gap(2).children(|ui| {
+            let name = file_name(path);
+            ui.text(name).truncate().tooltip(name);
+            if name != path {
+                ui.text(path).text_sm().muted().truncate().tooltip(path);
+            }
+        });
+    });
+}
+
+pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
+    let label = t!("common.enable");
+    ui.checkbox(enabled, "").aria_label(&label).tooltip(&label);
+}
+
+fn rule_notify(ui: &mut Ui<'_>, notify: &mut bool) {
+    ui.checkbox(notify, "")
+        .aria_label(t!("common.notify"))
+        .tooltip(t!("common.notify_rule"));
+}
+
+pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {
+    let label = t!("common.remove");
+    ui.button("")
+        .icon(IconName::Trash)
+        .ghost()
+        .small()
+        .aria_label(&label)
+        .tooltip(&label)
+        .clicked()
+}
+
+pub(super) fn rule_actions(ui: &mut Ui<'_>) -> (bool, bool) {
+    ui.row().gap(4).items_center().children(|ui| {
+        let label = t!("common.edit");
+        let edit = ui
+            .button("")
+            .icon(IconName::Edit)
+            .ghost()
+            .small()
+            .aria_label(&label)
+            .tooltip(&label)
+            .clicked();
+        (edit, rule_remove(ui))
+    })
+}
+
+fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+}
+
+pub(super) fn remove_rule<T>(rules: &mut Vec<T>, remove: Option<usize>, ui: &mut Ui<'_>) {
+    if let Some(index) = remove {
+        rules.remove(index);
+    }
+    if rules.is_empty() {
+        ui.text(t!("common.no_custom_rules")).muted();
+    }
+}
+
+fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {
+    if let Some(index) = index {
+        rules[index] = rule;
+    } else {
+        rules.push(rule);
+    }
+}
+
+fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool) -> bool {
+    ui.row().gap(8).justify_end().children(|ui| {
+        let cancel = ui.button(t!("common.cancel")).clicked();
+        let save = ui
+            .button(t!("common.save"))
+            .primary()
+            .disabled(!valid)
+            .clicked();
+        if cancel || save {
+            ui.close_dialog(key);
+        }
+        save
+    })
+}
+
+fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
+    let key = match &snapshot.status {
+        MemoryTrimStatus::AutomationDisabled => "memory_trim.manual_automation_disabled",
+        MemoryTrimStatus::Disabled => "memory_trim.manual_disabled",
+        MemoryTrimStatus::ForegroundUnknown => "memory_trim.manual_foreground_unknown",
+        MemoryTrimStatus::VisibleWindowsUnknown => "memory_trim.manual_visible_windows_unknown",
+        MemoryTrimStatus::ManualCompleted if snapshot.failed_processes == 0 => {
+            return snapshot.last_error.clone();
+        }
+        MemoryTrimStatus::ManualCompleted => {
+            return Some(
+                t!(
+                    "memory_trim.manual_failed",
+                    trimmed = snapshot.trimmed_processes,
+                    failed = snapshot.failed_processes
+                )
+                .into_owned(),
+            );
+        }
+        MemoryTrimStatus::Error(error) => return Some(error.clone()),
+        MemoryTrimStatus::WaitingForMemoryLoad { .. } | MemoryTrimStatus::Active => {
+            "memory_trim.manual_result_unavailable"
+        }
+    };
+    Some(t!(key).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ResourceThresholdsRule, Settings};
+    use crate::features::watchdog::keep_running::{KeepRunningRuleSnapshot, PauseReason};
+
+    #[test]
+    fn memory_trim_percentage_stepper_shares_the_slider_value_and_stops_at_its_limit() {
+        use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+
+        struct Threshold {
+            fields: NumberFields,
+            value: u64,
+            increase: &'static str,
+        }
+
+        impl cpui::App for Threshold {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.increase = ui.locale().increase;
+                self.fields.uint(
+                    ui,
+                    ("memory_trim.memory_threshold", None),
+                    &mut self.value,
+                    1..=100,
+                    "%",
+                );
+            }
+        }
+
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(360.0, 180.0, 1.0).expect("threshold card");
+        let mut threshold = Threshold {
+            fields: NumberFields::default(),
+            value: 99,
+            increase: "",
+        };
+        context.frame(&mut surface, &mut threshold);
+        let tree = context.accessibility();
+        let (increase, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(threshold.increase)
+            })
+            .expect("increase step");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *increase,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut threshold);
+        assert_eq!(threshold.value, 100);
+        let tree = context.accessibility();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Slider && node.numeric_value() == Some(100.0)
+        }));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(id, node)| id == increase && node.is_disabled()));
+    }
+
+    #[test]
+    fn populated_rule_tables_render_in_the_compact_watchdog_editor() {
+        struct Content {
+            editor: Editor,
+            settings: SettingsEditor,
+            status: RuntimeFeatureStatus,
+            page: Page,
+        }
+        impl cpui::App for Content {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().h_fill().p(16).gap(12).children(|ui| {
+                    self.editor.tabs(ui, self.page, true);
+                    ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
+                        self.editor
+                            .view(ui, self.page, &mut self.settings, None, &self.status);
+                    });
+                });
+            }
+        }
+
+        let path = "C:/Apps/sample.exe";
+        let mut settings = Settings::default();
+        let keep_rule = KeepRunningRule::new(path.into());
+        settings.keep_running.enabled = true;
+        settings.keep_running.rules.push(keep_rule.clone());
+        let mut status = RuntimeFeatureStatus::default();
+        status.keep_running.enabled = true;
+        status.keep_running.observation_known = true;
+        status.keep_running.rules.push(KeepRunningRuleSnapshot {
+            rule: keep_rule.into(),
+            state: KeepRunningState::Paused(PauseReason::RetryBudgetExhausted),
+            attempts: 3,
+            next_retry_seconds: None,
+            last_error: Some("Rule stopped after three attempts".into()),
+        });
+        settings
+            .memory_trim
+            .exclusions
+            .push(process_rules::new_process_exclusion_rule(path));
+        settings.sleep_prevention.rules.push(SleepPreventionRule {
+            executable_path: path.into(),
+            enabled: true,
+            keep_display_on: false,
+        });
+        settings
+            .instance_limits
+            .rules
+            .push(InstanceLimitsRule::new(path.into()));
+        settings
+            .resource_thresholds
+            .rules
+            .push(ResourceThresholdsRule::new(path.into()));
+        let mut content = Content {
+            editor: Editor {
+                tabs: [Tab::Rules; 5],
+                ..Editor::default()
+            },
+            settings: SettingsEditor::with_settings(settings),
+            status,
+            page: Page::MemoryTrim,
+        };
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface =
+            cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create CPUI test surface");
+        for page in [
+            Page::MemoryTrim,
+            Page::SleepPrevention,
+            Page::KeepRunning,
+            Page::InstanceLimits,
+            Page::ResourceThresholds,
+        ] {
+            content.page = page;
+            surface.invalidate();
+            assert!(context.frame(&mut surface, &mut content).drawn);
+            let tree = context.accessibility();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == cpui::accesskit::Role::Table),
+                "{} lacks a rules table",
+                page.label()
+            );
+            if page == Page::KeepRunning {
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.value() == Some(&*t!("keep_running.attempts", count = 3))
+                }));
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(&*t!("keep_running.resume")) && node.is_disabled()
+                }));
+            }
+        }
+    }
+}

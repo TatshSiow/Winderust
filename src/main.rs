@@ -14,8 +14,11 @@ mod config;
 mod control;
 mod cpu;
 mod cpu_topology;
+#[cfg(feature = "cpui-preview")]
+mod cpui_preview;
 mod features;
 mod foreground;
+mod icon_assets;
 mod platform;
 mod power;
 mod rules;
@@ -39,6 +42,8 @@ use features::{
 use ui::app;
 
 rust_i18n::i18n!("locales", fallback = "en");
+
+const CPUI_ARGUMENT: &str = "--cpui";
 
 fn main() {
     if backend::interrupt_timing::run_worker_if_requested() {
@@ -65,7 +70,20 @@ fn main() {
     if ui::runtime_benchmark::run_if_requested() {
         return;
     }
+    #[cfg(feature = "cpui-preview")]
+    if std::env::args_os().any(|argument| argument == "--cpui-preview") {
+        if let Err(error) = cpui_preview::run() {
+            let _ = rfd::MessageDialog::new()
+                .set_title("Winderust")
+                .set_description(error.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        return;
+    }
 
+    let use_cpui = cfg!(feature = "cpui-preview")
+        && std::env::args_os().any(|argument| argument == CPUI_ARGUMENT);
     let wait_for_previous_instance = privilege::elevated_relaunch_requested();
     let wait_ms = if wait_for_previous_instance {
         windows_sys::Win32::System::Threading::INFINITE
@@ -79,7 +97,7 @@ fn main() {
         return;
     };
     if !privilege::is_running_as_admin() {
-        privilege::relaunch_as_admin();
+        privilege::relaunch_as_admin(use_cpui);
         return;
     }
     let restore_event = SingleInstanceRestoreEvent::create();
@@ -111,7 +129,7 @@ fn main() {
         backend::diagnostics::error(&format!("Interrupt Timing startup cleanup failed: {error}"));
     }
 
-    let (mut settings, outcome) = SettingsEditor::load();
+    let (mut settings, outcome) = SettingsEditor::load(use_cpui);
     let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
         outcome
             .startup_registration_error()
@@ -136,7 +154,24 @@ fn main() {
     let runtime_settings = settings.runtime_settings_snapshot();
     let runtime_handle = automation::RuntimeHandle::start(&runtime_settings);
 
-    if let Err(error) = app::run(
+    if use_cpui {
+        #[cfg(feature = "cpui-preview")]
+        {
+            let runtime = std::sync::Arc::new(runtime_handle);
+            if let Err(error) = cpui_preview::run_workspace(
+                settings,
+                startup_warnings,
+                runtime.clone(),
+                restore_event,
+                recovery_client.clone(),
+            ) {
+                backend::diagnostics::error(&error.to_string());
+            }
+            if let Err(error) = runtime.shutdown() {
+                backend::diagnostics::error(&error);
+            }
+        }
+    } else if let Err(error) = app::run(
         settings,
         startup_warnings,
         runtime_handle,

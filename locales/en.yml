@@ -23,6 +23,11 @@ app:
   name: "Winderust"
   description: "Windows Performance & Power Manager"
 
+cpui_preview:
+  label: "Read-only preview"
+  settings_unavailable: "Portable settings could not be read. The preview is using defaults."
+  readings_unavailable: "Windows readings are unavailable. Reopen the preview to try again."
+
 tray:
   notification_icon_unavailable: "Windows notification tray icon is unavailable."
   keyboard_access_unavailable: "Windows could not enable keyboard access for the Winderust notification area icon."
@@ -84,6 +89,9 @@ keep_running:
   notification_failed: "Couldn't send the retry exhaustion notification. %{error}"
 
 nav:
+  workspace: "Workspace"
+  feature_view: "Feature view"
+  feature_page: "Feature page"
   instance_balancing: "Instance Balancing"
   instance_limits: "Instance Limits"
   keep_running: "Keep Running"
@@ -161,6 +169,8 @@ common:
   done: "Done"
   edit: "Edit"
   edit_rule: "Edit rule"
+  move_rule_up: "Move rule up"
+  move_rule_down: "Move rule down"
   "on": "On"
   "off": "Off"
   enable: "Enable"
@@ -230,6 +240,7 @@ theme:
   amoled: "AMOLED"
 
 accent:
+  hex_color: "Hex color"
   choose_color: "Choose color"
   hue: "Hue"
   saturation: "Saturation"
@@ -270,6 +281,8 @@ dashboard:
   chart_history_at: "History · %{time}"
   chart_history_empty: "No recorded readings"
   recent_logs: "Recent Logs"
+  recent_activity: "Recent Activity"
+  view_log: "View Log"
   io_usage: "Disk I/O"
   io_read: "Read"
   io_write: "Write"
@@ -277,6 +290,7 @@ dashboard:
   network_download: "Download"
   network_upload: "Upload"
   enabled_features: "Enabled Features"
+  enabled_features_count: "Enabled Features (%{count})"
   search_placeholder: "Search functions..."
   search_filter: "Filter"
   no_matching_functions: "No matching functions"
@@ -292,6 +306,7 @@ dashboard:
 
 process_list:
   plans_not_loaded: "Power plans have not loaded. Select Refresh to retry."
+  display_options: "Display options"
   filter: "Filter"
   grouping: "Grouping"
   metrics: "Metrics"
@@ -299,9 +314,13 @@ process_list:
   metric_percentage: "Percentage"
   group_by_app: "Group by app"
   columns: "Columns"
+  columns_process_and_cpu: "Process and CPU"
+  columns_memory_and_gpu: "Memory and GPU"
   include: "Include"
   exclude: "Exclude"
   search_placeholder: "Search processes..."
+  search_count_placeholder: "Search %{count} processes..."
+  settings: "Process List Settings"
   hide_inaccessible_processes: "Hide inaccessible processes"
   app_name: "App name"
   title: "Process List"
@@ -337,12 +356,15 @@ process_list:
   efficiency_mode: "Efficiency Mode"
   open_process_location: "Open process location"
   copy_executable_path: "Copy executable path"
+  expand_group: "Expand app group"
+  collapse_group: "Collapse app group"
   status_suspended: "Suspended"
   status_efficiency_mode: "Efficiency Mode"
   cpu_usage: "CPU"
   cpu_time: "CPU Time"
   gpu_usage: "GPU Usage"
   working_set: "Working Set"
+  working_set_units: "Working Set units"
   private_commit: "Private Commit"
   dedicated_gpu_memory: "Dedicated GPU Memory"
   shared_gpu_memory: "Shared GPU Memory"
@@ -951,6 +973,8 @@ adaptive_engine_process:
   custom_rule_pattern_help: "Use * for any number of characters and ? for one character. Patterns match the file name only."
 
 priority_control:
+  caution: "Caution"
+  high_risk: "High risk"
   background_process_setting: "Background process %{setting}"
   focused_process_setting: "Focused process %{setting}"
   visible_window_process_setting: "Visible-window process %{setting}"
@@ -1285,6 +1309,7 @@ power_plan_control:
   restore_previous_plan: "Restore previous plan when no rule selects a plan"
   restore_previous_plan_help: "When all rules stop selecting a plan, return to the plan active before automatic switching began. Else and Active choices take priority; choose None there to allow restoration. External plan changes are kept. Applies to both power profiles."
 power_source:
+  live_marker: "The dot marks the current power source."
   editing_profile: "Editing profile"
   plugged_in: "Plugged In"
   on_battery: "On Battery"

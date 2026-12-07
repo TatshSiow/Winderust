@@ -5,6 +5,8 @@ use iced::widget::canvas;
 use iced::{mouse, Color, Element, Point, Rectangle, Renderer, Size, Theme, Vector};
 use icondata_core::IconData;
 
+use crate::icon_assets::{DISCORD_SVG, GITHUB_SVG};
+
 pub(super) fn logo() -> iced::widget::image::Handle {
     static HANDLE: LazyLock<iced::widget::image::Handle> = LazyLock::new(|| {
         iced::widget::image::Handle::from_bytes(
@@ -43,7 +45,6 @@ const ICON_ASSETS: &[(&str, &IconData)] = &[
     ("icons/drill.svg", icondata_lu::LuDrill),
     ("icons/flask-conical.svg", icondata_lu::LuFlaskConical),
     ("icons/footprints.svg", icondata_lu::LuFootprints),
-    ("icons/github.svg", icondata_lu::LuGithub),
     ("icons/gpu.svg", icondata_lu::LuGpu),
     ("icons/hourglass.svg", icondata_lu::LuHourglass),
     ("icons/house.svg", icondata_lu::LuHouse),
@@ -91,46 +92,46 @@ const ICON_ASSETS: &[(&str, &IconData)] = &[
     ("icons/zap.svg", icondata_lu::LuZap),
 ];
 
+const BRAND_ASSETS: [(&str, &str); 2] = [
+    ("icons/discord.svg", DISCORD_SVG),
+    ("icons/github.svg", GITHUB_SVG),
+];
+static ICONS: LazyLock<HashMap<&'static str, VectorIcon>> = LazyLock::new(|| {
+    ICON_ASSETS
+        .iter()
+        .map(|(path, icon)| (*path, VectorIcon::parse(&lucide_svg(icon))))
+        .chain(BRAND_ASSETS.map(|(path, svg)| (path, VectorIcon::parse(svg))))
+        .collect()
+});
+
 fn lucide_svg(icon: &IconData) -> String {
     let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg""#);
-    push_attr(&mut svg, "style", icon.style);
-    push_attr(&mut svg, "x", icon.x);
-    push_attr(&mut svg, "y", icon.y);
-    push_attr(&mut svg, "width", icon.width);
-    push_attr(&mut svg, "height", icon.height);
-    push_attr(&mut svg, "viewBox", icon.view_box);
-    push_attr(&mut svg, "fill", icon.fill);
-    push_attr(&mut svg, "stroke", icon.stroke);
-    push_attr(&mut svg, "stroke-width", icon.stroke_width);
-    push_attr(&mut svg, "stroke-linecap", icon.stroke_linecap);
-    push_attr(&mut svg, "stroke-linejoin", icon.stroke_linejoin);
+    for (name, value) in [
+        ("style", icon.style),
+        ("x", icon.x),
+        ("y", icon.y),
+        ("width", icon.width),
+        ("height", icon.height),
+        ("viewBox", icon.view_box),
+        ("fill", icon.fill),
+        ("stroke", icon.stroke),
+        ("stroke-width", icon.stroke_width),
+        ("stroke-linecap", icon.stroke_linecap),
+        ("stroke-linejoin", icon.stroke_linejoin),
+    ] {
+        if let Some(value) = value {
+            svg.push(' ');
+            svg.push_str(name);
+            svg.push_str(r#"=""#);
+            svg.push_str(value);
+            svg.push('"');
+        }
+    }
     svg.push('>');
     svg.push_str(icon.data);
     svg.push_str("</svg>");
     svg
 }
-
-fn push_attr(svg: &mut String, name: &str, value: Option<&str>) {
-    if let Some(value) = value {
-        svg.push(' ');
-        svg.push_str(name);
-        svg.push_str(r#"=""#);
-        svg.push_str(value);
-        svg.push('"');
-    }
-}
-
-const DISCORD: &str = "icons/discord.svg";
-static ICONS: LazyLock<HashMap<&'static str, VectorIcon>> = LazyLock::new(|| {
-    ICON_ASSETS
-        .iter()
-        .map(|(path, icon)| (*path, VectorIcon::parse(&lucide_svg(icon))))
-        .chain([(
-            DISCORD,
-            VectorIcon::parse(include_str!("../../image/discord.svg")),
-        )])
-        .collect()
-});
 
 struct VectorIcon {
     viewport: Size,
@@ -350,7 +351,11 @@ mod tests {
     #[test]
     fn icon_asset_paths_are_unique() {
         let mut paths = HashSet::new();
-        for path in ICON_ASSETS.iter().map(|(path, _)| *path).chain([DISCORD]) {
+        for path in ICON_ASSETS
+            .iter()
+            .map(|(path, _)| *path)
+            .chain(BRAND_ASSETS.map(|(path, _)| path))
+        {
             assert!(paths.insert(path), "duplicate icon asset path: {path}");
             assert!(!ICONS[path].shapes.is_empty(), "empty icon: {path}");
         }

@@ -5,7 +5,7 @@ This is the working guide for code changes. Product boundaries live in [Project 
 ## Project Basics
 
 - Windows-only Rust desktop app.
-- UI stack: Iced 0.14 with tiny-skia only and rust-i18n locales.
+- Production UI: Iced 0.14 with tiny-skia only and rust-i18n locales.
 - Keep the software renderer; do not restore GPUI, WGPU, or vendored renderer code.
 - Use the unmodified crates.io `iced_tiny_skia` renderer; do not add local renderer patches. Rendering regressions live in the application test suite (`src/ui/scrolling.rs`, `motion.rs`, `select.rs`, and page tests).
 - Debug builds optimize dependencies and disable runtime checks in upstream `tiny-skia` pixel loops; application debug checks remain enabled.
@@ -46,6 +46,31 @@ If `target\release\winderust.exe` is locked because the app is running:
 ```powershell
 .\scripts\build_release.cmd -TargetDir target-next
 ```
+
+## CPUI port
+
+Build and open the read-only Dashboard with its integrated Process List:
+
+```powershell
+cargo run --locked --features cpui-preview -- --cpui-preview
+```
+
+The read-only preview samples live telemetry and reads portable language and
+appearance settings. It opens without elevation or automation.
+
+Use the interactive port to exercise all CPUI pages:
+
+```powershell
+cargo run --locked --features cpui-preview -- --cpui
+```
+
+The interactive port runs with the same single-instance guard, elevation,
+portable settings, runtime, and recovery as the Iced entry point. Use a separate
+copy of the executable with its own portable settings when testing changes to
+automation. Compile without the feature or launch without the flag to use Iced.
+
+For changes to the port, also run strict Clippy and the test suite with
+`--features cpui-preview`. Keep native captures and measurements under `target/`.
 
 ## Recovery subprocess tests
 

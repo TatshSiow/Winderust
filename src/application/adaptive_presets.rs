@@ -1,21 +1,21 @@
 use crate::config::*;
 use rust_i18n::t;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui) enum BuiltInAdaptiveEnginePreset {
+pub(crate) enum BuiltInAdaptiveEnginePreset {
     PowerSave,
     Balanced,
     Performance,
     Speed,
 }
 impl BuiltInAdaptiveEnginePreset {
-    pub(super) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::PowerSave,
         Self::Balanced,
         Self::Performance,
         Self::Speed,
     ];
 
-    pub(super) const fn help_key(self) -> &'static str {
+    pub(crate) const fn help_key(self) -> &'static str {
         match self {
             Self::PowerSave => "adaptive_engine.preset_power_save_help",
             Self::Balanced => "adaptive_engine.preset_balanced_help",
@@ -25,7 +25,7 @@ impl BuiltInAdaptiveEnginePreset {
     }
 }
 
-pub(super) fn built_in_adaptive_engine_preset_label(preset: BuiltInAdaptiveEnginePreset) -> String {
+pub(crate) fn built_in_adaptive_engine_preset_label(preset: BuiltInAdaptiveEnginePreset) -> String {
     match preset {
         BuiltInAdaptiveEnginePreset::PowerSave => {
             t!("adaptive_engine.preset_power_save").to_string()
@@ -38,14 +38,14 @@ pub(super) fn built_in_adaptive_engine_preset_label(preset: BuiltInAdaptiveEngin
     }
 }
 
-pub(super) fn apply_built_in_adaptive_engine_preset(
+pub(crate) fn apply_built_in_adaptive_engine_preset(
     settings: &mut Settings,
     preset: BuiltInAdaptiveEnginePreset,
 ) {
     apply_adaptive_engine_process_preset(&mut settings.adaptive_engine_process, preset);
 }
 
-pub(super) fn capture_adaptive_engine_preset(
+pub(crate) fn capture_adaptive_engine_preset(
     settings: &Settings,
     name: String,
 ) -> AdaptiveEnginePreset {
@@ -67,13 +67,13 @@ pub(super) fn capture_adaptive_engine_preset(
     }
 }
 
-pub(super) fn apply_adaptive_engine_preset(settings: &mut Settings, preset: &AdaptiveEnginePreset) {
+pub(crate) fn apply_adaptive_engine_preset(settings: &mut Settings, preset: &AdaptiveEnginePreset) {
     settings
         .adaptive_engine_process
         .copy_cpu_behaviour_from(&preset.adaptive_engine_process);
 }
 
-pub(super) fn comparable_adaptive_engine_process_tuning(
+pub(crate) fn comparable_adaptive_engine_process_tuning(
     settings: &AdaptiveEngineProcessSettings,
 ) -> AdaptiveEngineProcessSettings {
     let mut tuning = AdaptiveEngineProcessSettings::default();
@@ -81,7 +81,22 @@ pub(super) fn comparable_adaptive_engine_process_tuning(
     tuning
 }
 
-pub(super) fn background_processor_selection_label(
+pub(crate) fn has_default_tuning(process: &AdaptiveEngineProcessSettings) -> bool {
+    comparable_adaptive_engine_process_tuning(process) == AdaptiveEngineProcessSettings::default()
+}
+
+pub(crate) fn set_enabled(settings: &mut Settings, enabled: bool) -> bool {
+    if settings.adaptive_engine.enabled == enabled {
+        return false;
+    }
+    if enabled && has_default_tuning(&settings.adaptive_engine_process) {
+        apply_built_in_adaptive_engine_preset(settings, BuiltInAdaptiveEnginePreset::Balanced);
+    }
+    settings.adaptive_engine.enabled = enabled;
+    true
+}
+
+pub(crate) fn background_processor_selection_label(
     selection: BackgroundProcessorSelection,
 ) -> String {
     match selection {
@@ -106,7 +121,7 @@ pub(super) fn background_processor_selection_label(
     }
 }
 
-pub(super) fn apply_adaptive_engine_process_preset(
+pub(crate) fn apply_adaptive_engine_process_preset(
     settings: &mut AdaptiveEngineProcessSettings,
     preset: BuiltInAdaptiveEnginePreset,
 ) {

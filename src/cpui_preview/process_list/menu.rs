@@ -1,0 +1,561 @@
+use std::borrow::Cow;
+
+use cpui::{accesskit::Role, Font, IconName, Key, Place, Response, Style, Ui};
+use rust_i18n::t;
+
+use crate::application::{
+    priority_control::Kind,
+    process_list_values::{is_default, CurrentControls},
+};
+
+use super::actions::{priority_label, Action, PRIORITY_KINDS};
+
+const EFFICIENCY_OPTIONS: [(bool, &str); 2] =
+    [(true, "common.enabled"), (false, "common.disabled")];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Submenu {
+    Efficiency,
+    Priority,
+    Values(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Branch(Submenu),
+    Action(Action),
+}
+
+pub(super) struct MenuItem {
+    label: Cow<'static, str>,
+    command: Command,
+    enabled: bool,
+    separator: bool,
+    icon: Option<IconName>,
+    current: Option<bool>,
+}
+
+impl MenuItem {
+    pub(super) fn branch(label: Cow<'static, str>, submenu: Submenu, enabled: bool) -> Self {
+        Self::new(label, Command::Branch(submenu), enabled)
+    }
+
+    pub(super) fn action(label: Cow<'static, str>, action: Action, enabled: bool) -> Self {
+        Self::new(label, Command::Action(action), enabled)
+    }
+
+    fn new(label: Cow<'static, str>, command: Command, enabled: bool) -> Self {
+        Self {
+            label,
+            command,
+            enabled,
+            separator: false,
+            icon: None,
+            current: None,
+        }
+    }
+
+    pub(super) fn separated(mut self) -> Self {
+        self.separator = true;
+        self
+    }
+
+    pub(super) fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+}
+
+pub(super) enum Outcome {
+    Open,
+    Dismiss,
+    Run(Action),
+}
+
+pub(super) struct Menu {
+    anchor: (f32, f32),
+    pointer: Option<(f32, f32)>,
+    branch: Option<Submenu>,
+    focus: Option<(usize, usize)>,
+}
+
+impl Menu {
+    pub(super) fn new(anchor: (f32, f32), pointer: Option<(f32, f32)>) -> Self {
+        Self {
+            anchor,
+            pointer,
+            branch: None,
+            focus: Some((0, 0)),
+        }
+    }
+
+    pub(super) fn needs_readback(&self) -> bool {
+        self.branch.is_some()
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        root: &[MenuItem],
+        expose_all_priority_values: bool,
+        current: &CurrentControls,
+    ) -> Outcome {
+        let pointer = ui.pointer();
+        let moved = self.pointer != pointer;
+        self.pointer = pointer;
+        let (_, outside) = ui.key("process-menu-outside", |ui| {
+            ui.overlay(Place::Fill).children_with_response(|_| {})
+        });
+        if ui.input().keys.contains(&Key::Escape)
+            || outside.pressed()
+            || outside.secondary_clicked()
+        {
+            return Outcome::Dismiss;
+        }
+        let enabled = root.first().is_some_and(|item| item.enabled);
+        let middle: Vec<_> = match self.branch {
+            Some(Submenu::Efficiency) => EFFICIENCY_OPTIONS
+                .into_iter()
+                .map(|(value, key)| {
+                    let mut item = MenuItem::action(t!(key), Action::Efficiency(value), enabled);
+                    item.current = current.1.map(|observed| observed == value);
+                    item
+                })
+                .collect(),
+            Some(_) => PRIORITY_KINDS
+                .into_iter()
+                .map(|kind| {
+                    MenuItem::branch(t!(priority_label(kind)), Submenu::Values(kind), enabled)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let values: Vec<_> = match self.branch {
+            Some(Submenu::Values(kind)) => kind
+                .choices(expose_all_priority_values)
+                .into_iter()
+                .filter(|&value| !is_default(value))
+                .map(|value| {
+                    let mut item = MenuItem::action(
+                        value.to_string().into(),
+                        Action::Priority(value),
+                        enabled,
+                    );
+                    item.current = Some(current.0.contains(&value));
+                    item
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let panels: [&[MenuItem]; 3] = [root, &middle, &values];
+        let width = panel_widths(ui, root, expose_all_priority_values);
+        let geometry = Geometry::new(ui, self.anchor, panels, self.branch, width);
+        let responses: Vec<_> = panels
+            .iter()
+            .enumerate()
+            .take_while(|(_, items)| !items.is_empty())
+            .map(|(level, items)| panel(ui, level, items, &geometry))
+            .collect();
+        if let Some((level, index)) = self.focus.take() {
+            if let Some(response) = responses.get(level).and_then(|responses| {
+                responses
+                    .iter()
+                    .zip(panels[level])
+                    .skip(index)
+                    .find_map(|(response, item)| item.enabled.then_some(response))
+            }) {
+                ui.focus(response);
+                ui.scroll_into_view(response);
+            }
+        }
+
+        if let Some((_, items)) = responses.split_last() {
+            let active = items.len();
+            self.tab(ui, active, &responses[active], panels[active]);
+        }
+        if ui.input().keys.contains(&Key::Left) {
+            match self.branch {
+                Some(Submenu::Values(kind)) => {
+                    self.branch = Some(Submenu::Priority);
+                    self.focus = PRIORITY_KINDS
+                        .iter()
+                        .position(|&candidate| candidate == kind)
+                        .map(|index| (1, index));
+                }
+                Some(branch) => {
+                    self.branch = None;
+                    self.focus = root
+                        .iter()
+                        .position(|item| item.command == Command::Branch(branch))
+                        .map(|index| (0, index));
+                }
+                None => return Outcome::Open,
+            }
+            ui.request_repaint();
+            return Outcome::Open;
+        }
+
+        for (level, entries) in responses.iter().enumerate() {
+            for (response, item) in entries.iter().zip(panels[level]) {
+                let expand = ui.key_pressed_on(response, Key::Right);
+                if item.enabled && (response.clicked() || expand) {
+                    match item.command {
+                        Command::Branch(branch) => {
+                            self.branch = Some(branch);
+                            self.focus = Some((level + 1, 0));
+                            ui.request_repaint();
+                            return Outcome::Open;
+                        }
+                        Command::Action(action) if response.clicked() => {
+                            return Outcome::Run(action)
+                        }
+                        Command::Action(_) => {}
+                    }
+                }
+                if moved && response.hovered() && level < 2 {
+                    let adjacent = match item.command {
+                        Command::Branch(Submenu::Priority)
+                            if matches!(self.branch, Some(Submenu::Values(_))) =>
+                        {
+                            self.branch
+                        }
+                        Command::Branch(branch) => Some(branch),
+                        Command::Action(_) if level == 0 => None,
+                        Command::Action(_) => self.branch,
+                    };
+                    if self.branch != adjacent {
+                        self.branch = adjacent;
+                        ui.request_repaint();
+                    }
+                }
+            }
+        }
+        Outcome::Open
+    }
+
+    // CPUI gives menu items arrow navigation. Tab needs to stay in the active menu too.
+    fn tab(&mut self, ui: &mut Ui<'_>, level: usize, responses: &[Response], items: &[MenuItem]) {
+        if !ui.input().keys.contains(&Key::Tab) {
+            return;
+        }
+        let active: Vec<_> = responses
+            .iter()
+            .zip(items)
+            .enumerate()
+            .filter(|(_, (_, item))| item.enabled)
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        let current = active
+            .iter()
+            .position(|(_, (response, _))| response.focused());
+        let next = match (current, ui.input().shift) {
+            (Some(current), false) => (current + 1) % active.len(),
+            (Some(current), true) => (current + active.len() - 1) % active.len(),
+            (None, false) => 0,
+            (None, true) => active.len() - 1,
+        };
+        self.focus = Some((level, active[next].0));
+        ui.request_repaint();
+    }
+}
+
+struct Geometry {
+    x: [f32; 3],
+    y: [f32; 3],
+    width: [f32; 3],
+    max_height: f32,
+    left: [bool; 2],
+    compressed: bool,
+}
+
+fn panel_widths(ui: &Ui<'_>, root: &[MenuItem], advanced: bool) -> [f32; 3] {
+    let theme = ui.theme();
+    let font = Font::ui(theme.font_size);
+    let row = Style::item(&theme, 0.0);
+    let label_width = |label: &str| ui.font_system().measure(font, label).ceil();
+    let decoration = theme.font_size + 2.0 + row.gap;
+    let root_width = root
+        .iter()
+        .map(|item| {
+            label_width(&item.label)
+                + if item.icon.is_some() || matches!(item.command, Command::Branch(_)) {
+                    decoration
+                } else {
+                    0.0
+                }
+        })
+        .fold(0.0, f32::max);
+    let branch_width = PRIORITY_KINDS
+        .into_iter()
+        .map(|kind| t!(priority_label(kind)))
+        .chain(EFFICIENCY_OPTIONS.map(|(_, key)| t!(key)))
+        .map(|label| label_width(&label) + decoration)
+        .fold(0.0, f32::max);
+    let value_width = PRIORITY_KINDS
+        .into_iter()
+        .flat_map(|kind| kind.choices(advanced))
+        .filter(|&value| !is_default(value))
+        .map(|value| label_width(&value.to_string()) + decoration)
+        .fold(0.0, f32::max);
+    // Panel border and padding, row padding, and the gap before CPUI's trailing spacer.
+    let padding = 10.0 + row.padding.left + row.padding.right + row.gap;
+    [root_width, branch_width, value_width].map(|width| (width + padding).max(104.0))
+}
+
+impl Geometry {
+    fn new(
+        ui: &Ui<'_>,
+        (anchor_x, anchor_y): (f32, f32),
+        panels: [&[MenuItem]; 3],
+        branch: Option<Submenu>,
+        width: [f32; 3],
+    ) -> Self {
+        const EDGE: f32 = 4.0;
+        let (window_width, window_height) = ui.window_size();
+        let available = (window_width - 2.0 * EDGE).max(0.0);
+        let scale = (available / (width[0] + width[1])).min(1.0);
+        let compressed = scale < 1.0 || width[2] > available;
+        let width = [scale * width[0], scale * width[1], width[2].min(available)];
+        let reach = width.iter().sum::<f32>().min(available);
+        let start_right = anchor_x.min(window_width - EDGE - reach).max(EDGE);
+        let end_left = anchor_x.max(EDGE + reach).min(window_width - EDGE);
+        let left = (anchor_x - start_right).abs() > (end_left - anchor_x).abs();
+        let (root_x, branch_x) = if left {
+            (end_left - width[0], end_left - width[0] - width[1])
+        } else {
+            (start_right, start_right + width[0])
+        };
+        // Fold the third level back across the root when the full cascade will not fit.
+        let branch_end = branch_x + width[1];
+        let room_left = branch_x - EDGE;
+        let room_right = window_width - EDGE - branch_end;
+        let values_left = if left {
+            room_left >= width[2] || room_left >= room_right
+        } else {
+            room_right < width[2] && room_left > room_right
+        };
+        let values_x = if values_left {
+            branch_x - width[2]
+        } else {
+            branch_end
+        }
+        .clamp(EDGE, EDGE + available - width[2]);
+        let max_height = (window_height - 2.0 * EDGE).max(0.0);
+        let row = ui.theme().row_height;
+        let fit_y = |y: f32, level: usize| {
+            let separators = panels[level].iter().filter(|item| item.separator).count();
+            let height =
+                (10.0 + row * panels[level].len() as f32 + 9.0 * separators as f32).min(max_height);
+            y.min(window_height - EDGE - height).max(EDGE)
+        };
+        let root_y = fit_y(anchor_y, 0);
+        let branch_y = fit_y(
+            root_y
+                + if branch == Some(Submenu::Efficiency) {
+                    0.0
+                } else {
+                    row
+                },
+            1,
+        );
+        let value_y = if let Some(Submenu::Values(kind)) = branch {
+            let index = PRIORITY_KINDS
+                .iter()
+                .position(|&candidate| candidate == kind)
+                .unwrap_or(0);
+            fit_y(branch_y + index as f32 * row, 2)
+        } else {
+            root_y
+        };
+        Self {
+            x: [root_x, branch_x, values_x],
+            y: [root_y, branch_y, value_y],
+            width,
+            max_height,
+            left: [left, values_left],
+            compressed,
+        }
+    }
+}
+
+fn panel(ui: &mut Ui<'_>, level: usize, items: &[MenuItem], geometry: &Geometry) -> Vec<Response> {
+    let theme = ui.theme();
+    ui.key(("process-menu", level), |ui| {
+        ui.overlay(Place::At(geometry.x[level], geometry.y[level]))
+            .w(geometry.width[level])
+            .bg_surface()
+            .border(1, theme.border)
+            .rounded(theme.radius)
+            .shadow_md()
+            .children(|ui| {
+                ui.scroll()
+                    .w_fill()
+                    .max_h((geometry.max_height - 2.0).max(0.0))
+                    .p(4)
+                    .children(|ui| {
+                        items
+                            .iter()
+                            .map(|item| {
+                                if item.separator {
+                                    ui.menu_separator();
+                                }
+                                ui.stack().w_fill().children(|ui| {
+                                    let response = ui
+                                        .menu_item(&item.label)
+                                        .disabled(!item.enabled)
+                                        .when_some(item.icon, |row, icon| row.icon(icon))
+                                        .when_some(item.current, |row, current| {
+                                            row.icon(if current {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Circle
+                                            })
+                                            .aria_value(t!(if current {
+                                                "process_list.status_active"
+                                            } else {
+                                                "common.inactive"
+                                            }))
+                                        })
+                                        .when(geometry.compressed, |row| row.tooltip(&item.label))
+                                        .when(
+                                            matches!(
+                                                item.command,
+                                                Command::Action(Action::Stop(_))
+                                            ),
+                                            |row| row.danger(),
+                                        )
+                                        .response();
+                                    if matches!(item.command, Command::Branch(_)) {
+                                        let chevron = if geometry.left[level] {
+                                            IconName::ChevronLeft
+                                        } else {
+                                            IconName::ChevronRight
+                                        };
+                                        // A disabled ghost icon keeps the menu row's full hit target.
+                                        ui.button("")
+                                            .small()
+                                            .ghost()
+                                            .icon(chevron)
+                                            .icon_only()
+                                            .tooltip(&item.label)
+                                            .aria_role(Role::GenericContainer)
+                                            .disabled(true)
+                                            .justify_self_end()
+                                            .self_center()
+                                            .offset(-4, 0);
+                                    }
+                                    response
+                                })
+                            })
+                            .collect()
+                    })
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{accesskit, App, Context, Offscreen, Theme};
+
+    struct Fixture {
+        menu: Menu,
+        root: [MenuItem; 2],
+        current: CurrentControls,
+        resume_width: f64,
+    }
+
+    impl App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let font = Font::ui(ui.theme().font_size);
+            self.resume_width = f64::from(ui.font_system().measure(font, &self.root[1].label));
+            self.menu.view(ui, &self.root, true, &self.current);
+        }
+    }
+
+    #[test]
+    fn menu_keeps_the_label_clear_between_leading_state_and_trailing_chevron() {
+        for (width, anchor, locale) in [(560., 24., "en"), (840., 816., "zh-TW")] {
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            let mut surface = Offscreen::new(width, 470.0, 1.0).expect("process menu surface");
+            let efficiency = t!("process_list.efficiency_mode", locale = locale);
+            let resume = t!("process_list.resume_process", locale = locale);
+            let enabled = t!("common.enabled");
+            let active = t!("process_list.status_active");
+            let mut app = Fixture {
+                menu: Menu::new((anchor, 36.0), None),
+                root: [
+                    MenuItem::branch(efficiency.clone(), Submenu::Efficiency, true),
+                    MenuItem::action(resume.clone(), Action::Suspend(false), true)
+                        .icon(IconName::Play),
+                ],
+                current: (Vec::new(), Some(true)),
+                resume_width: 0.0,
+            };
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            let bounds = |tree: &accesskit::TreeUpdate, role, label: &str| {
+                tree.nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.role() == role && node.label().unwrap_or_default() == label)
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .expect("menu item bounds")
+            };
+            let tree = context.accessibility();
+            let row = bounds(&tree, Role::MenuItem, &efficiency);
+            let chevron = bounds(&tree, Role::GenericContainer, "");
+            assert!(chevron.x0 > (row.x0 + row.x1) * 0.5 && chevron.x1 <= row.x1);
+            let resume_row = bounds(&tree, Role::MenuItem, &resume);
+            let item = Style::item(&theme, 0.0);
+            let label_and_icon = app.resume_width
+                + f64::from(
+                    item.padding.left + item.padding.right + item.gap + theme.font_size + 2.0,
+                );
+            assert!(
+                resume_row.x1 - resume_row.x0 >= label_and_icon,
+                "{locale} at {width}px: {resume_row:?}, requires {label_and_icon}px"
+            );
+
+            context.input.pointer = Some((
+                ((chevron.x0 + chevron.x1) * 0.5) as f32,
+                ((chevron.y0 + chevron.y1) * 0.5) as f32,
+            ));
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            assert!(app.menu.branch == Some(Submenu::Efficiency));
+            let tree = context.accessibility();
+            let row = bounds(&tree, Role::MenuItem, &enabled);
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::MenuItem
+                    && node.label() == Some(enabled.as_ref())
+                    && node.value() == Some(active.as_ref())
+            }));
+
+            let before = surface.snapshot().pixels.clone();
+            app.current.1 = Some(false);
+            context.frame(&mut surface, &mut app);
+            let after = surface.snapshot();
+            let mut marker_changed = false;
+            for y in row.y0 as usize..row.y1 as usize {
+                for x in row.x0 as usize..row.x1 as usize {
+                    let index = y * after.width as usize + x;
+                    if before[index] != after.pixels[index] {
+                        assert!(
+                            x < row.x0 as usize + 30,
+                            "state changed beyond leading icon"
+                        );
+                        marker_changed = true;
+                    }
+                }
+            }
+            assert!(marker_changed, "expected a visible current state mark");
+        }
+    }
+}

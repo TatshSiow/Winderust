@@ -13,6 +13,10 @@ use iced::widget::{column, container, row, text};
 use iced::{Element, Fill};
 use rust_i18n::t;
 use std::collections::BTreeMap;
+
+pub(super) use crate::application::feature_status::power_plan::{
+    power_rule_status, runtime_rule_index_in_draft,
+};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Time,
@@ -1097,80 +1101,6 @@ fn rule_status(
         plans,
         status,
     )
-}
-
-pub(super) fn runtime_rule_index_in_draft<T: Eq>(
-    runtime_rules: Option<&[T]>,
-    draft_rules: &[T],
-    runtime_index: Option<usize>,
-) -> Option<usize> {
-    let runtime_rules = runtime_rules?;
-    let index = runtime_index?;
-    let selected_rule = runtime_rules.get(index)?;
-    if runtime_rules == draft_rules {
-        return Some(index);
-    }
-    // An edited list cannot identify which identical saved rule moved.
-    if runtime_rules
-        .iter()
-        .filter(|rule| *rule == selected_rule)
-        .nth(1)
-        .is_some()
-    {
-        return None;
-    }
-    let mut matching = draft_rules
-        .iter()
-        .enumerate()
-        .filter(|(_, rule)| *rule == selected_rule);
-    let (index, _) = matching.next()?;
-    matching.next().is_none().then_some(index)
-}
-
-pub(super) fn power_rule_status(
-    enabled: bool,
-    configured: bool,
-    selected: bool,
-    state: crate::rules::DecisionState,
-    plans: [Option<&str>; 2],
-    status: &crate::control::power_plan::PowerPlanStatus,
-) -> &'static str {
-    if !enabled {
-        "common.inactive"
-    } else if !configured || !plans.iter().flatten().any(|guid| !guid.trim().is_empty()) {
-        "common.unknown"
-    } else if selected
-        && status.owner == Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation)
-        && status.decision_state == Some(state)
-        && (status.apply_failed || status.active_plan_read_error.is_some())
-        && plans.iter().flatten().any(|guid| {
-            status
-                .target_guid
-                .as_deref()
-                .is_some_and(|target| target.eq_ignore_ascii_case(guid))
-        })
-    {
-        "common.error"
-    } else if selected
-        && status.owner == Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation)
-        && status.decision_state == Some(state)
-        && plans.iter().flatten().any(|guid| {
-            status
-                .target_guid
-                .as_deref()
-                .is_some_and(|target| target.eq_ignore_ascii_case(guid))
-                && status
-                    .current_guid
-                    .as_deref()
-                    .is_some_and(|current| current.eq_ignore_ascii_case(guid))
-        })
-    {
-        "common.applied"
-    } else if status.current_guid.is_none() {
-        "common.unknown"
-    } else {
-        "common.waiting"
-    }
 }
 
 #[cfg(test)]

@@ -1,16 +1,17 @@
 use iced::widget::{column, container, responsive, row, text};
 use iced::{Element, Fill};
 use rust_i18n::t;
-use std::borrow::Cow;
 
 use super::{design, widgets};
+use crate::application::feature_status::power_plan::automation_detail;
+pub(super) use crate::application::feature_status::power_plan::{
+    current_plan_guid, current_plan_name, managed_by_adaptive_processor_power, plan_name,
+};
 use crate::{
     application::SettingsEditor,
     config::{CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS},
-    control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
-    features::power_plan_control::ByCpuLoadMatch,
+    control::power_plan::PowerPlanStatus,
     power::{PowerPlan, ADAPTIVE_PLAN_NAME},
-    rules::DecisionState,
 };
 
 #[derive(Debug, Clone)]
@@ -124,239 +125,6 @@ pub(super) fn view(
     widgets::settings_card(body).into()
 }
 
-pub(super) fn status_view<M: 'static>(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-    automation_enabled: bool,
-) -> Element<'static, M> {
-    let current = current_plan_guid(status, plans);
-    let mut summary = column![
-        widgets::setting_title("common.current_power_plan"),
-        text(current_plan_name(status, plans)).wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(design::space::SMALL);
-    if let Some((automation, failed)) =
-        status_automation_detail(status, plans, current, automation_enabled)
-    {
-        summary = summary
-            .push(widgets::setting_title("power_plan_control.automation"))
-            .push(
-                text(automation)
-                    .style(if failed { text::danger } else { text::default })
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            );
-    }
-    if let Some(error) = status
-        .active_plan_read_error
-        .as_deref()
-        .map(Cow::Borrowed)
-        .or_else(|| {
-            status
-                .adaptive_processor_power_error
-                .as_ref()
-                .map(adaptive_error_message)
-        })
-    {
-        summary = summary
-            .push(widgets::setting_title("sidebar_status.current_error"))
-            .push(text(error.into_owned()).wrapping(text::Wrapping::WordOrGlyph));
-    }
-    let mut body = column![widgets::settings_card(summary)].spacing(widgets::CARD_GAP);
-    if !status.competing_modes.is_empty() {
-        let mut matches = column![widgets::setting_title("power_plan_control.other_matches")]
-            .spacing(design::space::MEDIUM);
-        for candidate in &status.competing_modes {
-            let Some(mode) = plan_mode_label(candidate.state) else {
-                continue;
-            };
-            let label = indexed_mode_label(mode, candidate.rule_index);
-            let plan = plan_name(plans, &candidate.target_guid);
-            let plan = if let Some(reason) = cpu_load_match_label(candidate.cpu_load_match) {
-                format!("{reason} · {plan}")
-            } else {
-                plan
-            };
-            matches = matches.push(
-                column![
-                    text(label).wrapping(text::Wrapping::WordOrGlyph),
-                    text(plan)
-                        .style(text::secondary)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(design::space::TIGHT)
-                .width(Fill),
-            );
-        }
-        body = body.push(widgets::settings_card(matches));
-    }
-    super::scrolling::scrollable(body).height(Fill).into()
-}
-
-pub(super) fn adaptive_error_message(error: &AdaptiveProcessorPowerError) -> Cow<'_, str> {
-    match error {
-        AdaptiveProcessorPowerError::Operation(detail) => Cow::Borrowed(detail),
-        AdaptiveProcessorPowerError::CleanupRetry(detail) => {
-            t!(
-                "adaptive_processor_power.cleanup_retry_failed",
-                detail = detail
-            )
-        }
-    }
-}
-
-pub(super) fn current_plan_guid<'a>(
-    status: &'a PowerPlanStatus,
-    plans: &'a [PowerPlan],
-) -> Option<&'a str> {
-    plans
-        .iter()
-        .find(|plan| plan.active)
-        .map(|plan| plan.guid.as_str())
-        .or(status.current_guid.as_deref())
-}
-
-pub(super) fn managed_by_adaptive_processor_power(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-) -> bool {
-    status.owner == Some(PowerPlanOwner::AdaptiveProcessorPower)
-        && status
-            .target_guid
-            .as_deref()
-            .zip(current_plan_guid(status, plans))
-            .is_some_and(|(target, current)| target.eq_ignore_ascii_case(current))
-}
-
-pub(super) fn current_plan_name(status: &PowerPlanStatus, plans: &[PowerPlan]) -> String {
-    if managed_by_adaptive_processor_power(status, plans) {
-        return ADAPTIVE_PLAN_NAME.to_owned();
-    }
-    current_plan_guid(status, plans).map_or_else(
-        || t!("common.unknown").to_string(),
-        |guid| plan_name(plans, guid),
-    )
-}
-
-pub(super) fn plan_name(plans: &[PowerPlan], guid: &str) -> String {
-    plans
-        .iter()
-        .find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        .map(|plan| plan.name.clone())
-        .unwrap_or_else(|| t!("common.unknown").to_string())
-}
-
-fn automation_detail(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-    current: Option<&str>,
-    automation_enabled: bool,
-) -> Option<(String, bool)> {
-    if !status.restoring_previous
-        && (!automation_enabled || status.decision_state == Some(DecisionState::Disabled))
-    {
-        return Some((
-            t!("power_plan_control.automation_disabled").into_owned(),
-            false,
-        ));
-    }
-    let failed = status.owner == Some(PowerPlanOwner::OrdinaryAutomation) && status.apply_failed;
-    let mut detail = rule_description(status).unwrap_or_default();
-    if let Some(target) = status
-        .target_guid
-        .as_deref()
-        .filter(|_| status.owner == Some(PowerPlanOwner::OrdinaryAutomation))
-        .filter(|target| failed || !current.is_some_and(|guid| guid.eq_ignore_ascii_case(target)))
-    {
-        let plan = plan_name(plans, target);
-        let key = if failed {
-            "power_plan_control.automation_switch_failed"
-        } else {
-            "power_plan_control.requested_plan"
-        };
-        if !detail.is_empty() {
-            detail.push_str(" · ");
-        }
-        detail.push_str(&t!(key, plan = plan));
-    }
-    (!detail.is_empty()).then_some((detail, failed))
-}
-
-fn status_automation_detail(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-    current: Option<&str>,
-    automation_enabled: bool,
-) -> Option<(String, bool)> {
-    if managed_by_adaptive_processor_power(status, plans) {
-        return Some((t!("nav.adaptive_processor_power").to_string(), false));
-    }
-    let (mut detail, failed) = automation_detail(status, plans, current, automation_enabled)?;
-    let cpu_load_match = status.cpu_load_match.filter(|_| automation_enabled);
-    if let Some(reason) = cpu_load_match_label(cpu_load_match) {
-        detail.push_str(&format!(" · {reason}"));
-    }
-    Some((detail, failed))
-}
-
-fn cpu_load_match_label(cpu_load_match: Option<ByCpuLoadMatch>) -> Option<String> {
-    let key = match cpu_load_match? {
-        ByCpuLoadMatch::Condition => return None,
-        ByCpuLoadMatch::MinimumHold => "by_cpu_load.minimum_hold",
-        ByCpuLoadMatch::ReleaseThreshold => "by_cpu_load.within_release_thresholds",
-        ByCpuLoadMatch::Else => "by_cpu_load.else_plan",
-    };
-    Some(t!(key).to_string())
-}
-
-fn rule_description(status: &PowerPlanStatus) -> Option<String> {
-    if status.restoring_previous {
-        return Some(t!("power_plan_control.previous_plan_restoration").to_string());
-    }
-    let ordinary = status.owner == Some(PowerPlanOwner::OrdinaryAutomation);
-    let mode = status.decision_state.and_then(|state| match state {
-        DecisionState::ByActivityIdle | DecisionState::ByActivityActive if !ordinary => None,
-        _ => plan_mode_label(state),
-    });
-    if let Some(mode) = mode {
-        return Some(indexed_mode_label(
-            mode,
-            status.rule_index.filter(|_| ordinary),
-        ));
-    }
-    let key = match status.decision_state {
-        Some(DecisionState::PausedWhilePluggedIn) => "power_plan_control.paused_on_ac",
-        Some(DecisionState::WaitingForObservation) => "power_plan_control.waiting_for_observation",
-        _ => return None,
-    };
-    Some(t!(key).to_string())
-}
-
-fn plan_mode_label(state: DecisionState) -> Option<String> {
-    let key = match state {
-        DecisionState::ByFocus => "nav.by_focus",
-        DecisionState::ByRunningApp => "nav.by_running_app",
-        DecisionState::ByCpuLoad => "nav.by_cpu_load",
-        DecisionState::ByTime => "nav.by_time",
-        DecisionState::ByActivityIdle | DecisionState::ByActivityActive => {
-            let selection = if state == DecisionState::ByActivityIdle {
-                t!("by_activity.idle_plan")
-            } else {
-                t!("by_activity.active_plan")
-            };
-            return Some(format!("{} · {selection}", t!("nav.by_activity")));
-        }
-        _ => return None,
-    };
-    Some(t!(key).to_string())
-}
-
-fn indexed_mode_label(mode: String, rule_index: Option<usize>) -> String {
-    match rule_index {
-        Some(index) => format!("{mode} · {}", t!("common.rule", number = index + 1)),
-        None => mode,
-    }
-}
-
 fn manual_switch(
     plans: &[PowerPlan],
     can_select: bool,
@@ -465,6 +233,11 @@ fn disabled_plan_selector(message: String) -> Element<'static, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        application::feature_status::power_plan::status_automation_detail,
+        control::power_plan::PowerPlanOwner, features::power_plan_control::ByCpuLoadMatch,
+        rules::DecisionState,
+    };
     use iced::advanced::{layout, widget::Tree};
 
     #[test]

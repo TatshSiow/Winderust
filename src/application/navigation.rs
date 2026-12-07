@@ -1,0 +1,746 @@
+use std::collections::HashSet;
+
+use crate::config::Settings;
+use rust_i18n::t;
+
+pub(crate) fn section_enabled_feature_count(settings: &Settings, page: Page) -> Option<usize> {
+    if !matches!(
+        page,
+        Page::Watchdog | Page::PowerPlanControl | Page::PriorityControl | Page::CpuControl
+    ) {
+        return None;
+    }
+    page.child_pages().map(|pages| {
+        pages
+            .iter()
+            .filter(|page| feature_page_enabled(settings, **page) == Some(true))
+            .count()
+    })
+}
+
+pub(crate) fn feature_page_enabled(settings: &Settings, page: Page) -> Option<bool> {
+    Some(match page {
+        Page::AdaptiveEngine => settings.adaptive_engine.enabled,
+        Page::AdaptiveProcessorPower => settings.adaptive_engine.adaptive_processor_power_enabled,
+        Page::EfficiencyMode => settings.efficiency_mode.enabled,
+        Page::MemoryTrim => settings.memory_trim.enabled,
+        Page::ResourceThresholds => settings.resource_thresholds.enabled,
+        Page::KeepRunning => settings.keep_running.enabled,
+        Page::InstanceLimits => settings.instance_limits.enabled,
+        Page::InstanceBalancing => settings.instance_balancing.enabled,
+        Page::ByFocus => settings.by_focus.enabled,
+        Page::ByRunningApp => settings.by_running_app.enabled,
+        Page::ByCpuLoad => settings.by_cpu_load.enabled,
+        Page::ByActivity => settings.by_activity.enabled,
+        Page::ByTime => settings.by_time.enabled,
+        Page::ProcessPriority => settings.process_priority.enabled,
+        Page::ThreadPriority => settings.thread_priority.enabled,
+        Page::DynamicPriorityBoost => settings.dynamic_priority_boost.enabled,
+        Page::IoPriority => settings.io_priority.enabled,
+        Page::GpuPriority => settings.gpu_priority.enabled,
+        Page::MemoryPriority => settings.memory_priority.enabled,
+        Page::CpuLimiter => settings.cpu_limiter.enabled,
+        Page::CpuSetsSoft => settings.cpu_sets_soft.enabled,
+        Page::ProcessorAffinityHard => settings.processor_affinity_hard.enabled,
+        Page::AppSuspension => settings.app_suspension.enabled,
+        Page::SleepPrevention => settings.sleep_prevention.enabled,
+        Page::TimerResolution => settings.timer_resolution.enabled,
+        _ => return None,
+    })
+}
+
+pub(crate) fn feature_toggle(page: Page) -> Option<fn(&mut Settings) -> &mut bool> {
+    Some(match page {
+        Page::AdaptiveEngine => |settings| &mut settings.adaptive_engine.enabled,
+        Page::AdaptiveProcessorPower => {
+            |settings| &mut settings.adaptive_engine.adaptive_processor_power_enabled
+        }
+        Page::EfficiencyMode => |settings| &mut settings.efficiency_mode.enabled,
+        Page::MemoryTrim => |settings| &mut settings.memory_trim.enabled,
+        Page::ResourceThresholds => |settings| &mut settings.resource_thresholds.enabled,
+        Page::KeepRunning => |settings| &mut settings.keep_running.enabled,
+        Page::InstanceLimits => |settings| &mut settings.instance_limits.enabled,
+        Page::InstanceBalancing => |settings| &mut settings.instance_balancing.enabled,
+        Page::ByFocus => |settings| &mut settings.by_focus.enabled,
+        Page::ByRunningApp => |settings| &mut settings.by_running_app.enabled,
+        Page::ByCpuLoad => |settings| &mut settings.by_cpu_load.enabled,
+        Page::ByActivity => |settings| &mut settings.by_activity.enabled,
+        Page::ByTime => |settings| &mut settings.by_time.enabled,
+        Page::ProcessPriority => |settings| &mut settings.process_priority.enabled,
+        Page::ThreadPriority => |settings| &mut settings.thread_priority.enabled,
+        Page::DynamicPriorityBoost => |settings| &mut settings.dynamic_priority_boost.enabled,
+        Page::IoPriority => |settings| &mut settings.io_priority.enabled,
+        Page::GpuPriority => |settings| &mut settings.gpu_priority.enabled,
+        Page::MemoryPriority => |settings| &mut settings.memory_priority.enabled,
+        Page::CpuLimiter => |settings| &mut settings.cpu_limiter.enabled,
+        Page::CpuSetsSoft => |settings| &mut settings.cpu_sets_soft.enabled,
+        Page::ProcessorAffinityHard => |settings| &mut settings.processor_affinity_hard.enabled,
+        Page::AppSuspension => |settings| &mut settings.app_suspension.enabled,
+        Page::SleepPrevention => |settings| &mut settings.sleep_prevention.enabled,
+        Page::TimerResolution => |settings| &mut settings.timer_resolution.enabled,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Dashboard,
+    PowerPlanControl,
+    Watchdog,
+    CpuControl,
+    PriorityControl,
+    SettingsHome,
+    AdvancedControls,
+    ByActivity,
+    ByCpuLoad,
+    AdaptiveProcessorPower,
+    AdvancedPowerPlanTuning,
+    ProcessPriority,
+    ThreadPriority,
+    DynamicPriorityBoost,
+    CpuLimiter,
+    CpuSetsSoft,
+    AdaptiveEngine,
+    EfficiencyMode,
+    AppSuspension,
+    SleepPrevention,
+    KeepRunning,
+    InstanceLimits,
+    ByRunningApp,
+    IoPriority,
+    GpuPriority,
+    MemoryPriority,
+    MemoryTrim,
+    ResourceThresholds,
+    ProcessorAffinityHard,
+    InstanceBalancing,
+    ByFocus,
+    ByTime,
+    ActionLog,
+    WinderustBehaviour,
+    LanguageAndAppearance,
+    ExperimentalFeatures,
+    TimerResolution,
+    Win32PrioritySeparation,
+    About,
+}
+
+pub struct PageSection {
+    pub landing_page: Page,
+    pub pages: &'static [Page],
+}
+
+const DASHBOARD_PAGES: [Page; 1] = [Page::Dashboard];
+const POWER_PLAN_CONTROL_PAGES: [Page; 7] = [
+    Page::ByFocus,
+    Page::ByRunningApp,
+    Page::ByCpuLoad,
+    Page::ByActivity,
+    Page::ByTime,
+    Page::AdaptiveProcessorPower,
+    Page::AdvancedPowerPlanTuning,
+];
+const CPU_CONTROL_PAGES: [Page; 5] = [
+    Page::AdaptiveEngine,
+    Page::CpuLimiter,
+    Page::CpuSetsSoft,
+    Page::ProcessorAffinityHard,
+    Page::InstanceBalancing,
+];
+const PRIORITY_CONTROL_PAGES: [Page; 7] = [
+    Page::ProcessPriority,
+    Page::EfficiencyMode,
+    Page::ThreadPriority,
+    Page::DynamicPriorityBoost,
+    Page::IoPriority,
+    Page::GpuPriority,
+    Page::MemoryPriority,
+];
+const WATCHDOG_PAGES: [Page; 6] = [
+    Page::ResourceThresholds,
+    Page::MemoryTrim,
+    Page::KeepRunning,
+    Page::SleepPrevention,
+    Page::InstanceLimits,
+    Page::AppSuspension,
+];
+const ACTION_LOG_PAGES: [Page; 1] = [Page::ActionLog];
+const SETTINGS_PAGES: [Page; 3] = [
+    Page::WinderustBehaviour,
+    Page::LanguageAndAppearance,
+    Page::ExperimentalFeatures,
+];
+const ABOUT_PAGES: [Page; 1] = [Page::About];
+const ADVANCED_CONTROLS_PAGES: [Page; 2] = [Page::TimerResolution, Page::Win32PrioritySeparation];
+const PAGE_SECTIONS: [PageSection; 9] = [
+    PageSection {
+        landing_page: Page::Dashboard,
+        pages: &DASHBOARD_PAGES,
+    },
+    PageSection {
+        landing_page: Page::Watchdog,
+        pages: &WATCHDOG_PAGES,
+    },
+    PageSection {
+        landing_page: Page::PowerPlanControl,
+        pages: &POWER_PLAN_CONTROL_PAGES,
+    },
+    PageSection {
+        landing_page: Page::PriorityControl,
+        pages: &PRIORITY_CONTROL_PAGES,
+    },
+    PageSection {
+        landing_page: Page::CpuControl,
+        pages: &CPU_CONTROL_PAGES,
+    },
+    PageSection {
+        landing_page: Page::ActionLog,
+        pages: &ACTION_LOG_PAGES,
+    },
+    PageSection {
+        landing_page: Page::SettingsHome,
+        pages: &SETTINGS_PAGES,
+    },
+    PageSection {
+        landing_page: Page::About,
+        pages: &ABOUT_PAGES,
+    },
+    PageSection {
+        landing_page: Page::AdvancedControls,
+        pages: &ADVANCED_CONTROLS_PAGES,
+    },
+];
+
+impl Page {
+    pub const fn supports_power_source_profiles(self) -> bool {
+        matches!(
+            self,
+            Self::ByActivity
+                | Self::ByCpuLoad
+                | Self::AdaptiveProcessorPower
+                | Self::ProcessPriority
+                | Self::ThreadPriority
+                | Self::DynamicPriorityBoost
+                | Self::CpuLimiter
+                | Self::CpuSetsSoft
+                | Self::AdaptiveEngine
+                | Self::EfficiencyMode
+                | Self::ByRunningApp
+                | Self::IoPriority
+                | Self::GpuPriority
+                | Self::MemoryPriority
+                | Self::ProcessorAffinityHard
+                | Self::ByFocus
+                | Self::ByTime
+                | Self::TimerResolution
+        )
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Dashboard => t!("nav.dashboard"),
+            Self::PowerPlanControl => t!("nav.power_plan_control"),
+            Self::Watchdog => t!("nav.watchdog"),
+            Self::CpuControl => t!("nav.cpu_control"),
+            Self::PriorityControl => t!("nav.priority_control"),
+            Self::SettingsHome => t!("nav.settings"),
+            Self::AdvancedControls => t!("nav.advanced"),
+            Self::ByActivity => t!("nav.by_activity"),
+            Self::ByCpuLoad => t!("nav.by_cpu_load"),
+            Self::AdaptiveProcessorPower => t!("nav.adaptive_processor_power"),
+            Self::AdvancedPowerPlanTuning => t!("nav.advanced_power_plan_tuning"),
+            Self::ProcessPriority => t!("nav.process_priority"),
+            Self::ThreadPriority => t!("nav.thread_priority"),
+            Self::DynamicPriorityBoost => t!("nav.dynamic_priority_boost"),
+            Self::CpuLimiter => t!("nav.cpu_limiter"),
+            Self::CpuSetsSoft => t!("nav.cpu_sets_soft"),
+            Self::AdaptiveEngine => t!("nav.adaptive_engine"),
+            Self::EfficiencyMode => t!("nav.efficiency_mode"),
+            Self::AppSuspension => t!("nav.app_suspension"),
+            Self::SleepPrevention => t!("nav.sleep_prevention"),
+            Self::KeepRunning => t!("nav.keep_running"),
+            Self::InstanceLimits => t!("nav.instance_limits"),
+            Self::ByRunningApp => t!("nav.by_running_app"),
+            Self::IoPriority => t!("nav.io_priority"),
+            Self::GpuPriority => t!("nav.gpu_priority"),
+            Self::MemoryPriority => t!("nav.memory_priority"),
+            Self::MemoryTrim => t!("nav.memory_trim"),
+            Self::ResourceThresholds => t!("nav.resource_thresholds"),
+            Self::ProcessorAffinityHard => t!("nav.processor_affinity_hard"),
+            Self::InstanceBalancing => t!("nav.instance_balancing"),
+            Self::ByFocus => t!("nav.by_focus"),
+            Self::ByTime => t!("nav.by_time"),
+            Self::ActionLog => t!("nav.action_log"),
+            Self::WinderustBehaviour => t!("settings.winderust_behaviour"),
+            Self::LanguageAndAppearance => t!("settings.language_and_appearance"),
+            Self::ExperimentalFeatures => t!("settings.experimental_features"),
+            Self::TimerResolution => t!("nav.timer_resolution"),
+            Self::Win32PrioritySeparation => t!("nav.win32_priority_separation"),
+            Self::About => t!("nav.about"),
+        }
+        .to_string()
+    }
+
+    pub fn section_label(self) -> String {
+        self.section_landing_page().label()
+    }
+
+    pub const fn section_landing_page(self) -> Page {
+        match self {
+            Self::Dashboard => Self::Dashboard,
+            Self::Watchdog
+            | Self::ResourceThresholds
+            | Self::MemoryTrim
+            | Self::KeepRunning
+            | Self::SleepPrevention
+            | Self::InstanceLimits
+            | Self::AppSuspension => Self::Watchdog,
+            Self::PowerPlanControl
+            | Self::ByActivity
+            | Self::ByTime
+            | Self::ByFocus
+            | Self::ByRunningApp
+            | Self::ByCpuLoad
+            | Self::AdaptiveProcessorPower
+            | Self::AdvancedPowerPlanTuning => Self::PowerPlanControl,
+            Self::CpuControl
+            | Self::AdaptiveEngine
+            | Self::CpuLimiter
+            | Self::CpuSetsSoft
+            | Self::InstanceBalancing
+            | Self::ProcessorAffinityHard => Self::CpuControl,
+            Self::PriorityControl
+            | Self::ProcessPriority
+            | Self::EfficiencyMode
+            | Self::ThreadPriority
+            | Self::DynamicPriorityBoost
+            | Self::IoPriority
+            | Self::GpuPriority
+            | Self::MemoryPriority => Self::PriorityControl,
+            Self::ActionLog => Self::ActionLog,
+            Self::SettingsHome
+            | Self::WinderustBehaviour
+            | Self::LanguageAndAppearance
+            | Self::ExperimentalFeatures => Self::SettingsHome,
+            Self::About => Self::About,
+            Self::AdvancedControls | Self::TimerResolution | Self::Win32PrioritySeparation => {
+                Self::AdvancedControls
+            }
+        }
+    }
+
+    pub fn child_pages(self) -> Option<&'static [Page]> {
+        PAGE_SECTIONS
+            .iter()
+            .find(|section| section.landing_page == self)
+            .map(|section| section.pages)
+    }
+
+    pub const fn sections() -> &'static [PageSection] {
+        &PAGE_SECTIONS
+    }
+}
+
+fn is_utility(page: Page) -> bool {
+    matches!(page, Page::ActionLog | Page::SettingsHome | Page::About)
+}
+
+pub(crate) fn workspace_sections(
+    show_advanced: bool,
+) -> impl Iterator<Item = &'static PageSection> {
+    let sections = Page::sections().iter();
+    sections
+        .clone()
+        .filter(move |section| {
+            !is_utility(section.landing_page)
+                && (show_advanced || section.landing_page != Page::AdvancedControls)
+        })
+        .chain(sections.filter(|section| is_utility(section.landing_page)))
+}
+
+pub(crate) fn search_pages(query: &str, show_advanced_controls: bool) -> Vec<Page> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pages = Vec::new();
+    let mut seen = HashSet::new();
+
+    for section in workspace_sections(show_advanced_controls) {
+        let section_matches = page_matches_query(section.landing_page, &query);
+        if section_matches && seen.insert(section.landing_page) {
+            pages.push(section.landing_page);
+        }
+
+        for page in section.pages.iter().copied() {
+            if !seen.insert(page) {
+                continue;
+            }
+
+            if section_matches || page_matches_query(page, &query) {
+                pages.push(page);
+            }
+        }
+    }
+
+    pages
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SearchScope(pub(crate) Option<Page>);
+
+impl std::fmt::Display for SearchScope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            &self
+                .0
+                .map(Page::label)
+                .unwrap_or_else(|| t!("common.all").to_string()),
+        )
+    }
+}
+
+pub(crate) fn navigation_search_choices(
+    query: &str,
+    advanced: bool,
+    scope: SearchScope,
+) -> Vec<Page> {
+    let mut pages = if query.trim().is_empty() {
+        workspace_sections(advanced)
+            .filter(|section| scope.0 == Some(section.landing_page))
+            .flat_map(|section| {
+                std::iter::once(section.landing_page).chain(section.pages.iter().copied())
+            })
+            .collect::<Vec<_>>()
+    } else {
+        search_pages(query, advanced)
+    };
+    if let Some(section) = scope.0 {
+        pages.retain(|page| page.section_landing_page() == section);
+    }
+    pages.dedup();
+    pages
+}
+
+pub(crate) fn search_selection(selected: usize, count: usize, down: bool) -> usize {
+    if count == 0 {
+        0
+    } else if down {
+        selected.saturating_add(1).min(count - 1)
+    } else {
+        selected.saturating_sub(1).min(count - 1)
+    }
+}
+
+pub(crate) struct History {
+    pages: Vec<Page>,
+    cursor: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            pages: vec![Page::Dashboard],
+            cursor: 0,
+        }
+    }
+}
+
+impl History {
+    pub(crate) fn visit(&mut self, page: Page) {
+        if self.pages[self.cursor] != page {
+            self.pages.truncate(self.cursor + 1);
+            self.pages.push(page);
+            self.cursor += 1;
+        }
+    }
+
+    pub(crate) fn travel(&mut self, forward: bool, include: impl Fn(Page) -> bool) -> Option<Page> {
+        let mut cursor = self.cursor;
+        loop {
+            cursor = if forward {
+                cursor.checked_add(1)?
+            } else {
+                cursor.checked_sub(1)?
+            };
+            let page = *self.pages.get(cursor)?;
+            if include(page) {
+                self.cursor = cursor;
+                return Some(page);
+            }
+        }
+    }
+}
+
+fn page_matches_query(page: Page, query: &str) -> bool {
+    let mut text = page_search_text(page);
+    if text.is_ascii() {
+        text.make_ascii_lowercase();
+    } else {
+        text = text.to_lowercase();
+    }
+    query.split_whitespace().all(|term| text.contains(term))
+}
+
+fn page_search_text(page: Page) -> String {
+    let label = page.label();
+    let section = page.section_label();
+    let mut search = match page {
+        Page::Dashboard => format!(
+            "{label} {section} {} {} {} {} {} process list running processes pid process rules priority gpu cpu affinity efficiency policy overview summary current automation decision power plan enabled features telemetry history",
+            t!("process_list.title"),
+            t!("dashboard.by_cpu_load"),
+            t!("dashboard.memory_usage"),
+            t!("dashboard.io_usage"),
+            t!("dashboard.network_usage"),
+        ),
+        Page::PowerPlanControl => format!(
+            "{label} {section} {} {} power plan automation foreground focused app running app performance mode cpu load activity idle schedule time battery plugged ac dc",
+            t!("power_plan_control.restore_previous_plan"),
+            t!("power_plan_control.restore_previous_plan_help"),
+        ),
+        Page::Watchdog => format!("{label} {section} app automation"),
+        Page::CpuControl => format!(
+            "{label} {section} processor cpu controls limiter background restriction affinity steering e cores p cores",
+        ),
+        Page::PriorityControl => format!(
+            "{label} {section} priority control process thread dynamic boost io gpu memory launch registry ifeo scheduler base priority",
+        ),
+        Page::ActionLog => format!(
+            "{label} {section} {} {} {} {} log action history details csv export skipped failed applied restored reason log level",
+            t!("action_log.intro_1"),
+            t!("action_log.intro_2"),
+            t!("settings.action_log_mode"),
+            t!("action_log.level_filter"),
+        ),
+        Page::SettingsHome => format!(
+            "{label} {section} settings winderust behaviour startup tray toggles fail suppression appearance language theme accent color palette",
+        ),
+        Page::AdvancedControls => format!(
+            "{label} {section} advanced windows scheduler win32 priority separation quantum foreground boost registry",
+        ),
+        Page::ByActivity => format!(
+            "{label} {section} {} idle active input keyboard mouse controller gamepad activity power plan battery plugged",
+            t!("by_activity.enable_help"),
+        ),
+        Page::ByFocus => format!(
+            "{label} {section} {} focus focused app process window power plan priority rule",
+            t!("by_focus.enable_help"),
+        ),
+        Page::ByTime => format!(
+            "{label} {section} {} time schedule clock date weekday overnight power plan",
+            t!("by_time.enable_help"),
+        ),
+        Page::ByCpuLoad => format!(
+            "{label} {section} {} cpu load usage threshold sustained power plan percent samples",
+            t!("by_cpu_load.enable_help"),
+        ),
+        Page::AdaptiveProcessorPower => format!(
+            "{label} {section} {} adaptive processor power core parking boost processor min max ac dc battery temporary power plan background pressure focus launch",
+            t!("adaptive_processor_power.enable_help"),
+        ),
+        Page::AdvancedPowerPlanTuning => format!(
+            "{label} {section} {} {} {} {} core parking processor power boost min max ac dc battery plugged performance saver balanced scheduling hybrid long short thread policy schedpolicy shortschedpolicy",
+            t!("processor_power.target_plan_help"),
+            t!("processor_power.performance_help"),
+            t!("processor_power.balanced_help"),
+            t!("processor_power.saver_help"),
+        ),
+        Page::CpuLimiter => format!(
+            "{label} {section} {} {} {} {} cpu limiter allowed time duty cycle freeze resume background process audio video network stutter child job group",
+            t!("cpu_limiter.limit_method_help"),
+            t!("cpu_limiter.cpu_time_defaults_help"),
+            t!("cpu_limiter.cpu_time_scope_help"),
+            t!("cpu_limiter.rules_help"),
+        ),
+        Page::ProcessPriority => format!(
+            "{label} {section} {} {} process priority base priority normal below normal idle above normal high background foreground exclusion",
+            t!("process_priority.enable_help"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::ThreadPriority => format!(
+            "{label} {section} {} {} thread priority time critical highest above normal normal below normal lowest idle background foreground exclusion",
+            t!("thread_priority.enable_help"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::DynamicPriorityBoost => format!(
+            "{label} {section} {} {} dynamic priority boost process scheduler enabled disabled background foreground exclusion",
+            t!("dynamic_priority_boost.enable_help"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::CpuSetsSoft => format!(
+            "{label} {section} {} {} cpu sets soft preferred processors per app foreground",
+            t!("cpu_sets_soft.enable_help"),
+            t!("cpu_allocation.rules_help"),
+        ),
+        Page::AdaptiveEngine => format!(
+            "{label} {section} {} adaptive engine cpu scheduling foreground background priority cpu spike stutter restraint processor placement",
+            t!("adaptive_engine.enable_help"),
+        ),
+        Page::EfficiencyMode => format!(
+            "{label} {section} {} {} {} {} efficiency mode efficiency_mode qos throttle background priority exclusion custom_rules",
+            t!("efficiency_mode.enable_help"),
+            t!("common.foreground_detection_help"),
+            t!("common.visible_window_detection_help"),
+            t!("efficiency_mode.custom_rules_help"),
+        ),
+        Page::AppSuspension => format!(
+            "{label} {section} {} {} {} {} {} {} {} {} {} suspend freeze thaw resume background app process job object delay network audio",
+            t!("app_suspension.enable_help"),
+            t!("app_suspension.suspendable_help"),
+            t!("app_suspension.auto_resume_when_focused"),
+            t!("app_suspension.tcp_detection_section"),
+            t!("app_suspension.network_detection"),
+            t!("app_suspension.audio_detection_section"),
+            t!("app_suspension.audio_detection"),
+            t!("app_suspension.temporary_resume_section"),
+            t!("app_suspension.temporary_resume"),
+        ),
+        Page::SleepPrevention => format!(
+            "{label} {section} {} {} {} sleep prevention awake system idle display monitor running app power request",
+            t!("sleep_prevention.enable_help"),
+            t!("sleep_prevention.temporary_keep_awake"),
+            t!("sleep_prevention.temporary_keep_display_on"),
+        ),
+        Page::ByRunningApp => format!(
+            "{label} {section} {} {} running app performance mode power plan process game gaming active restore",
+            t!("by_running_app.enable_help"),
+            t!("by_running_app.rules_help"),
+        ),
+        Page::IoPriority => format!(
+            "{label} {section} {} {} {} io i/o disk storage priority low very low background foreground detection default exclusion",
+            t!("io_priority.enable_help"),
+            t!("common.foreground_detection"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::GpuPriority => format!(
+            "{label} {section} {} {} {} gpu graphics scheduling priority d3dkmt idle below normal above normal foreground detection background default exclusion",
+            t!("gpu_priority.enable_help"),
+            t!("common.foreground_detection"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::MemoryPriority => format!(
+            "{label} {section} {} {} {} memory priority page priority ram paging working set very low low medium background foreground detection default exclusion",
+            t!("memory_priority.enable_help"),
+            t!("common.foreground_detection"),
+            t!("priority_control.custom_rules_help"),
+        ),
+        Page::ResourceThresholds => format!(
+            "{label} {section} {} monitor cpu memory ram threshold warning critical toast notification terminate kill process",
+            t!("resource_thresholds.enable_help"),
+        ),
+        Page::InstanceLimits => format!(
+            "{label} {section} {} instance limits count maximum processes monitor notifications full path",
+            t!("instance_limits.enable_help"),
+        ),
+        Page::InstanceBalancing => format!(
+            "{label} {section} {} instance balancing instances processes executable full path whole cores scheduling preferences CPU Sets",
+            t!("instance_balancing.enable_help"),
+        ),
+        Page::KeepRunning => format!(
+            "{label} {section} {} keep running relaunch restart app process exit arguments retry resume",
+            t!("keep_running.enable_help"),
+        ),
+        Page::MemoryTrim => format!(
+            "{label} {section} {} {} {} {} memory ram trim working set idle background exclusion",
+            t!("memory_trim.enable_help"),
+            t!("memory_trim.rules_help"),
+            t!("memory_trim.exclude_foreground"),
+            t!("memory_trim.exclude_visible_windows"),
+        ),
+        Page::ProcessorAffinityHard => format!(
+            "{label} {section} {} {} processor affinity hard allowed processors per app foreground",
+            t!("processor_affinity_hard.enable_help"),
+            t!("cpu_allocation.rules_help"),
+        ),
+        Page::WinderustBehaviour => format!(
+            "{label} {section} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
+            t!("settings.intro_1"),
+            t!("settings.intro_2"),
+            t!("settings.failure_suppression_threshold_help"),
+        ),
+        Page::LanguageAndAppearance => format!(
+            "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui sidebar enabled feature counts status cards pills",
+            t!("common.theme_help"),
+        ),
+        Page::ExperimentalFeatures => format!(
+            "{label} {section} {} {} experimental features process priority realtime advanced priority values",
+            t!("settings.expose_all_priority_values_help"),
+            t!("settings.process_guard"),
+        ),
+        Page::TimerResolution => format!(
+            "{label} {section} {} {} timer resolution ntsettimerresolution scheduler latency wakeups battery high resolution timer foreground process rule",
+            t!("timer_resolution.enable_help"),
+            t!("timer_resolution.rules_help"),
+        ),
+        Page::Win32PrioritySeparation => format!(
+            "{label} {section} {} {} {} win32 priority separation windows scheduler quantum foreground boost games gaming registry",
+            t!("settings.win32_priority_separation_quantum_duration_help"),
+            t!("settings.win32_priority_separation_quantum_behaviour_help"),
+            t!("settings.win32_priority_separation_foreground_boost_help"),
+        ),
+        Page::About => format!(
+            "{label} {section} {} {} about version project winderust update automatic check startup stable pre-release channel",
+            t!("about.intro_1"),
+            t!("about.intro_2"),
+        ),
+    };
+    if page != Page::PriorityControl && page.section_landing_page() == Page::PriorityControl {
+        search.push(' ');
+        search.push_str(&t!("priority_control.protect_child_processes"));
+        search.push_str(" child processes descendants");
+    }
+    search
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn history_skips_hidden_advanced_pages_without_losing_the_cursor() {
+        let visible = |page: Page| page.section_landing_page() != Page::AdvancedControls;
+        let mut history = History::default();
+        history.visit(Page::TimerResolution);
+        history.visit(Page::About);
+
+        assert_eq!(history.travel(false, visible), Some(Page::Dashboard));
+        assert_eq!(history.travel(false, visible), None);
+        assert_eq!(history.travel(true, visible), Some(Page::About));
+        assert_eq!(history.travel(false, |_| true), Some(Page::TimerResolution));
+    }
+
+    #[test]
+    fn page_sections_are_consistent() {
+        let mut pages = HashSet::new();
+
+        for section in Page::sections() {
+            assert_eq!(section.landing_page.child_pages(), Some(section.pages));
+            for page in section.pages {
+                assert_eq!(page.section_landing_page(), section.landing_page);
+                assert!(pages.insert(*page), "{page:?} belongs to multiple sections");
+            }
+        }
+    }
+
+    #[test]
+    fn power_source_profiles_are_limited_to_configurable_feature_pages() {
+        assert!(Page::AdaptiveEngine.supports_power_source_profiles());
+        assert!(Page::AdaptiveProcessorPower.supports_power_source_profiles());
+        assert!(Page::ByFocus.supports_power_source_profiles());
+        assert!(Page::TimerResolution.supports_power_source_profiles());
+        assert!(!Page::Dashboard.supports_power_source_profiles());
+        assert!(!Page::Watchdog.supports_power_source_profiles());
+        for page in WATCHDOG_PAGES {
+            assert!(!page.supports_power_source_profiles(), "{page:?}");
+        }
+        assert!(!Page::InstanceBalancing.supports_power_source_profiles());
+        assert!(!Page::PowerPlanControl.supports_power_source_profiles());
+        assert!(!Page::ActionLog.supports_power_source_profiles());
+        assert!(!Page::WinderustBehaviour.supports_power_source_profiles());
+        assert!(!Page::About.supports_power_source_profiles());
+    }
+}

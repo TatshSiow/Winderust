@@ -737,17 +737,17 @@ Assert-SourceMatchCount `
     -Paths @('src/backend/automation.rs') `
     -ExpectedCount 1
 
-# Iced owns UI state and subscriptions; RuntimeHandle remains the sole automation facade.
+# The front ends own UI state and subscriptions. RuntimeHandle owns automation access.
 Assert-SourceMatchCount `
     -Boundary 'Process List enumeration and confirmed tree refresh stay independent of RuntimeCore observations' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths @('src/ui/process_list.rs') `
+    -Paths @('src/ui/process_list.rs', 'src/application/process_list_values.rs') `
     -ExpectedCount 2
 
 Assert-SourceMatchCount `
     -Boundary 'Process List owns one resource sampling call' `
     -Pattern 'sample_process_resources\(' `
-    -Paths @('src/ui/process_list.rs') `
+    -Paths @('src/ui/process_list.rs', 'src/application/process_list_values.rs') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
@@ -768,8 +768,8 @@ Assert-NoSourceMatch `
     -Paths @('src/ui/app.rs')
 
 Assert-NoSourceMatch `
-    -Boundary 'runtime and control layers do not depend on UI models or Iced' `
-    -Pattern 'crate::ui|\biced::|\bgpui::|ProcessCatalogModel|ProcessListModel|DashboardModel|UpdateModel|ShellModel' `
+    -Boundary 'runtime and control layers do not depend on front-end models or UI frameworks' `
+    -Pattern 'crate::(?:ui|cpui_preview)|\b(?:iced|cpui|gpui)::|ProcessCatalogModel|ProcessListModel|DashboardModel|UpdateModel|ShellModel' `
     -Paths @('src/backend/automation.rs', 'src/backend/automation', 'src/control')
 
 Assert-SourceMatchCount `

@@ -2012,7 +2012,9 @@ pub(super) fn advance(app: &mut WinderustApp) -> Option<Task<Message>> {
                 )));
             }
             Some(TUNING_PRESET_WIDE | TUNING_PRESET_COMPACT) => {
-                use advanced_power_plan_tuning::{Field, Message as Tuning, PresetTarget};
+                use crate::application::power_plan_tuning_editor::{
+                    Field, Message as Tuning, PresetTarget,
+                };
 
                 let open = app.update(Message::PowerTuning(Tuning::OpenPreset(
                     PresetTarget::Custom(None),

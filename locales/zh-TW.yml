@@ -23,6 +23,11 @@ app:
   name: "Winderust"
   description: "Windows Performance & Power Manager"
 
+cpui_preview:
+  label: "唯讀預覽"
+  settings_unavailable: "無法讀取可攜式設定。預覽目前使用預設值。"
+  readings_unavailable: "無法取得 Windows 監測資料。請重新開啟預覽再試一次。"
+
 tray:
   notification_icon_unavailable: "無法使用 Windows 通知區域圖示。"
   keyboard_access_unavailable: "Windows 無法為 Winderust 通知區域圖示啟用鍵盤操作。"
@@ -84,6 +89,9 @@ keep_running:
   notification_failed: "無法傳送達到重試上限的通知。%{error}"
 
 nav:
+  workspace: "工作區"
+  feature_view: "功能檢視"
+  feature_page: "功能頁面"
   instance_balancing: "執行個體平衡"
   instance_limits: "執行個體限制"
   keep_running: "持續執行"
@@ -161,6 +169,8 @@ common:
   done: "完成"
   edit: "編輯"
   edit_rule: "編輯規則"
+  move_rule_up: "上移規則"
+  move_rule_down: "下移規則"
   "on": "開啟"
   "off": "關閉"
   enable: "啟用"
@@ -230,6 +240,7 @@ theme:
   amoled: "AMOLED"
 
 accent:
+  hex_color: "十六進位色碼"
   choose_color: "選擇顏色"
   hue: "色相"
   saturation: "飽和度"
@@ -270,6 +281,8 @@ dashboard:
   chart_history_at: "歷程記錄 · %{time}"
   chart_history_empty: "沒有已記錄的資料"
   recent_logs: "最近記錄"
+  recent_activity: "最近活動"
+  view_log: "查看記錄"
   io_usage: "磁碟 I/O"
   io_read: "讀取"
   io_write: "寫入"
@@ -277,6 +290,7 @@ dashboard:
   network_download: "下載"
   network_upload: "上傳"
   enabled_features: "已啟用功能"
+  enabled_features_count: "已啟用功能（%{count}）"
   search_placeholder: "搜尋功能..."
   search_filter: "篩選"
   no_matching_functions: "沒有相符的功能"
@@ -292,6 +306,7 @@ dashboard:
 
 process_list:
   plans_not_loaded: "電源計畫尚未載入。請按重新整理以重試。"
+  display_options: "顯示選項"
   filter: "篩選"
   grouping: "分組"
   metrics: "指標"
@@ -299,12 +314,16 @@ process_list:
   metric_percentage: "百分比"
   group_by_app: "依應用程式分組"
   columns: "欄位"
+  columns_process_and_cpu: "處理程序與 CPU"
+  columns_memory_and_gpu: "記憶體與 GPU"
   include: "包含"
   exclude: "排除"
   user: "使用者"
   mixed_accounts_or_sessions: "帳戶或工作階段不一致"
   user_unavailable: "\u7121\u6cd5\u53d6\u5f97"
   search_placeholder: "搜尋處理程序..."
+  search_count_placeholder: "搜尋 %{count} 個處理程序..."
+  settings: "處理程序清單設定"
   hide_inaccessible_processes: "\u96b1\u85cf\u7121\u6cd5\u5b58\u53d6\u7684\u8655\u7406\u7a0b\u5e8f"
   app_name: "應用程式名稱"
   title: "處理程序清單"
@@ -340,12 +359,15 @@ process_list:
   efficiency_mode: "效率模式"
   open_process_location: "開啟檔案位置"
   copy_executable_path: "複製執行檔路徑"
+  expand_group: "展開應用程式群組"
+  collapse_group: "摺疊應用程式群組"
   status_suspended: "已暫停"
   status_efficiency_mode: "效率模式"
   cpu_usage: "CPU"
   cpu_time: "CPU 時間"
   gpu_usage: "GPU 使用率"
   working_set: "工作集"
+  working_set_units: "工作集單位"
   private_commit: "認可大小"
   dedicated_gpu_memory: "專用 GPU 記憶體"
   shared_gpu_memory: "共用 GPU 記憶體"
@@ -954,6 +976,8 @@ adaptive_engine_process:
 
 
 priority_control:
+  caution: "注意"
+  high_risk: "高風險"
   background_process_setting: "背景處理程序%{setting}"
   focused_process_setting: "焦點處理程序%{setting}"
   visible_window_process_setting: "有可見視窗的處理程序%{setting}"
@@ -1288,6 +1312,7 @@ power_plan_control:
   restore_previous_plan: "沒有規則選擇電源計畫時，還原先前的計畫"
   restore_previous_plan_help: "所有規則都不再選擇電源計畫時，還原自動切換開始前的計畫。「否則電源計畫」與「活動電源計畫」優先，將這些選項設為「無」即可允許還原。若外部已切換電源計畫，會保留該選擇。此設定適用於兩種電源設定檔。"
 power_source:
+  live_marker: "圓點表示目前的電源來源。"
   editing_profile: "目前編輯的設定檔"
   plugged_in: "已插電"
   on_battery: "使用電池"

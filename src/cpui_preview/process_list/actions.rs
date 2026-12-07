@@ -1,0 +1,867 @@
+use std::{path::Path, sync::Arc, time::Duration};
+
+use cpui::{IconName, ToastPosition, Ui};
+use rust_i18n::t;
+
+use crate::{
+    application::{
+        priority_control::{Kind, Tier, Value},
+        process_list_values::{
+            is_default, live_action_available, read_current, snapshot_target, value_kind,
+            CurrentControls,
+        },
+        process_rules::{new_process_exclusion_rule, selector_path_matches},
+        SettingsEditor,
+    },
+    backend::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
+    config::{
+        same_rule_executable_path, AdaptiveEngineExclusionRule, EfficiencyModeRule,
+        ProcessDynamicPriorityBoostSetting, ProcessRuleMode,
+    },
+    control::dynamic_priority_boost::DynamicPriorityBoostState,
+    foreground::{self, ProcessInfo},
+};
+
+use super::{
+    super::{settings_pages::settings_heading, watchdog::Job},
+    menu::{MenuItem, Submenu},
+    rulesets::Controls,
+};
+
+const DETAILS: &str = "cpui-process-details";
+const STOP: &str = "cpui-stop-process";
+
+pub(super) fn overlay_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(DETAILS) || ui.is_dialog_open(STOP)
+}
+
+pub(super) const PRIORITY_KINDS: [Kind; 6] = [
+    Kind::Process,
+    Kind::Thread,
+    Kind::Io,
+    Kind::Gpu,
+    Kind::Memory,
+    Kind::DynamicBoost,
+];
+
+pub(super) struct Selection {
+    name: String,
+    processes: Vec<ProcessInfo>,
+    nested: bool,
+}
+
+impl Selection {
+    pub(super) fn new(processes: Vec<ProcessInfo>, nested: bool) -> Option<Self> {
+        Some(Self {
+            name: processes.first()?.name.clone(),
+            processes,
+            nested,
+        })
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.processes
+            .first()?
+            .image_path
+            .as_deref()
+            .filter(|path| !path.as_os_str().is_empty())
+    }
+
+    fn current(&self, population: &[ProcessInfo]) -> bool {
+        self.processes.iter().all(|selected| {
+            population.iter().any(|current| {
+                current.id == selected.id && current.creation_time == selected.creation_time
+            })
+        })
+    }
+
+    fn can_stop(&self) -> bool {
+        self.processes.iter().any(live_action_available)
+            && self
+                .processes
+                .iter()
+                .all(|process| snapshot_target(process).is_ok())
+    }
+
+    fn has_tree(&self, population: &[ProcessInfo]) -> bool {
+        self.nested
+            || self.processes.len() > 1
+            || self.processes.iter().any(|parent| {
+                population.iter().any(|child| {
+                    child.id != parent.id
+                        && child.parent_id == Some(parent.id)
+                        && parent
+                            .creation_time
+                            .zip(child.creation_time)
+                            .is_none_or(|(p, c)| c >= p)
+                })
+            })
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Actions,
+    Rulesets,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Efficiency(bool),
+    Suspend(bool),
+    Trim,
+    Priority(Value),
+    Details,
+    Rulesets,
+    CopyPath,
+    Location,
+    Properties,
+    Stop(bool),
+}
+
+#[derive(Default)]
+pub(super) struct Readback {
+    job: Job<CurrentControls>,
+    started: bool,
+    pub(super) current: CurrentControls,
+}
+
+impl Readback {
+    pub(super) fn update(
+        &mut self,
+        ui: &mut Ui<'_>,
+        selection: &Selection,
+        settings: &SettingsEditor,
+    ) {
+        if let Some(Ok(current)) = self.job.take() {
+            self.current = current;
+        }
+        if !self.started {
+            self.started = true;
+            let targets: Vec<_> = selection.processes.iter().map(snapshot_target).collect();
+            let allow = settings
+                .persisted()
+                .general
+                .allow_cross_session_process_control;
+            if let Err(error) = self
+                .job
+                .start(ui, move || Ok(read_current(&targets, allow)))
+            {
+                toast(ui, Err(error));
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    selection: Option<Selection>,
+    stopping: Option<(Selection, bool)>,
+    tab: Tab,
+    job: Job<String>,
+    detail_job: bool,
+    detail_feedback: Option<Result<String, String>>,
+    readback: Readback,
+    rules: Controls,
+}
+
+impl Panel {
+    fn open(&mut self, ui: &mut Ui<'_>, selection: Selection, tab: Tab) {
+        self.selection = Some(selection);
+        self.tab = tab;
+        self.detail_job = false;
+        self.detail_feedback = None;
+        self.readback = Readback::default();
+        ui.open_dialog(DETAILS);
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        ui: &mut Ui<'_>,
+        runtime: &Arc<RuntimeHandle>,
+        selection: Selection,
+        action: Action,
+    ) {
+        match action {
+            Action::Details => self.open(ui, selection, Tab::Actions),
+            Action::Rulesets => self.open(ui, selection, Tab::Rulesets),
+            Action::CopyPath => {
+                if let Some(path) = selection.path().and_then(Path::to_str) {
+                    ui.copy_text(path);
+                }
+            }
+            Action::Stop(tree) => self.confirm_stop(ui, selection, tree),
+            action if !self.job.pending() => {
+                if let Err(error) = Self::act(&mut self.job, ui, runtime, &selection, action) {
+                    toast(ui, Err(error));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn confirm_stop(&mut self, ui: &mut Ui<'_>, selection: Selection, tree: bool) {
+        if selection.can_stop() && !self.job.pending() {
+            self.stopping = Some((selection, tree));
+            ui.close_dialog(DETAILS);
+            ui.open_dialog(STOP);
+        }
+    }
+
+    pub(super) fn menu_items(
+        &self,
+        selection: &Selection,
+        status: &RuntimeFeatureStatus,
+        settings: &SettingsEditor,
+        processes: &[ProcessInfo],
+    ) -> Vec<MenuItem> {
+        let idle = selection.current(processes) && !self.job.pending();
+        let eligible = idle && selection.processes.iter().any(live_action_available);
+        let can_stop = idle && selection.can_stop();
+        let path = selection.path();
+        let mut items = vec![
+            MenuItem::branch(
+                t!("process_list.efficiency_mode"),
+                Submenu::Efficiency,
+                eligible,
+            ),
+            MenuItem::branch(t!("nav.priority_control"), Submenu::Priority, eligible),
+        ];
+        let (resume, can_suspend) = suspend_options(selection, status, eligible);
+        if settings.global().advanced.show_advanced_controls {
+            items.push(
+                MenuItem::action(suspend_label(resume), Action::Suspend(!resume), can_suspend)
+                    .icon(if resume {
+                        IconName::Play
+                    } else {
+                        IconName::Pause
+                    })
+                    .separated(),
+            );
+        }
+        let trim = MenuItem::action(t!("process_list.trim_memory"), Action::Trim, eligible);
+        items.push(if settings.global().advanced.show_advanced_controls {
+            trim
+        } else {
+            trim.separated()
+        });
+        for (show, key, tree) in [
+            (
+                selection.processes.len() == 1,
+                "process_list.stop_process",
+                false,
+            ),
+            (
+                selection.has_tree(processes),
+                "process_list.stop_process_tree",
+                true,
+            ),
+        ] {
+            if show {
+                items.push(MenuItem::action(t!(key), Action::Stop(tree), can_stop));
+            }
+        }
+        items.push(
+            MenuItem::action(t!("process_list.open_rule_details"), Action::Rulesets, true)
+                .icon(IconName::Settings)
+                .separated(),
+        );
+        for (key, icon, enabled, action) in [
+            (
+                "process_list.open_process_location",
+                IconName::FolderOpen,
+                path.is_some() && !self.job.pending(),
+                Action::Location,
+            ),
+            (
+                "process_list.copy_executable_path",
+                IconName::Copy,
+                path.and_then(Path::to_str).is_some(),
+                Action::CopyPath,
+            ),
+            (
+                "process_list.properties",
+                IconName::Info,
+                path.is_some() && !self.job.pending(),
+                Action::Properties,
+            ),
+        ] {
+            items.push(MenuItem::action(t!(key), action, enabled).icon(icon));
+        }
+        items
+    }
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        runtime: &Arc<RuntimeHandle>,
+        status: &RuntimeFeatureStatus,
+        settings: &mut SettingsEditor,
+        processes: &[ProcessInfo],
+    ) {
+        if let Some(result) = self.job.take() {
+            if result.is_ok() {
+                self.readback = Readback::default();
+            }
+            if std::mem::take(&mut self.detail_job) && ui.is_dialog_open(DETAILS) {
+                self.detail_feedback = Some(result);
+            } else {
+                toast(ui, result);
+            }
+        }
+        if let Some(selection) = &self.selection {
+            let current = selection.current(processes);
+            let eligible = current && selection.processes.iter().any(live_action_available);
+            if eligible && self.tab == Tab::Actions {
+                self.readback.update(ui, selection, settings);
+            }
+            let mut action = None;
+            let tabs = [
+                (Tab::Actions, t!("process_list.immediate_actions")),
+                (Tab::Rulesets, t!("process_list.rulesets")),
+            ];
+            ui.dialog(DETAILS).title(&selection.name).children(|ui| {
+                if let Some(path) = selection.path() {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        let text = path.to_string_lossy();
+                        ui.text(&text).w_fill().muted().truncate().tooltip(&text);
+                        let label = t!("process_list.copy_executable_path");
+                        if let Some(path) = path.to_str() {
+                            if ui
+                                .button(&label)
+                                .icon(IconName::Copy)
+                                .icon_only()
+                                .ghost()
+                                .aria_label(&label)
+                                .tooltip(&label)
+                                .clicked()
+                            {
+                                ui.copy_text(path);
+                            }
+                        }
+                    });
+                }
+                ui.tabs(&mut self.tab, &tabs);
+                if self.tab == Tab::Actions {
+                    match &self.detail_feedback {
+                        Some(Ok(message)) => {
+                            ui.alert(message).success();
+                        }
+                        Some(Err(error)) => {
+                            ui.alert(error).danger();
+                        }
+                        None => {}
+                    }
+                }
+                ui.scroll().h(360).gap(8).children(|ui| {
+                    action = match self.tab {
+                        Tab::Actions => immediate(
+                            ui,
+                            selection,
+                            status,
+                            settings,
+                            processes,
+                            eligible && !self.job.pending(),
+                            &self.readback.current,
+                        ),
+                        Tab::Rulesets => {
+                            let path = selection.path().and_then(Path::to_str);
+                            if let Some(path) =
+                                path.filter(|path| eligible && Path::new(path).is_absolute())
+                            {
+                                super::rulesets::select_profile(ui, settings);
+                                rulesets(ui, settings, path);
+                                self.rules.view(ui, settings, path);
+                            } else {
+                                ui.text(t!(if path.is_none() {
+                                    "process_list.rulesets_unsupported_path"
+                                } else {
+                                    "process_list.status_access_denied"
+                                }))
+                                .muted();
+                            }
+                            None
+                        }
+                    };
+                });
+                if ui.button(t!("common.close")).clicked() {
+                    ui.close_dialog(DETAILS);
+                }
+            });
+            if let Some(action) = action {
+                match action {
+                    Action::Stop(tree) => {
+                        if let Some(selection) = self.selection.take() {
+                            self.confirm_stop(ui, selection, tree);
+                        }
+                    }
+                    action if !self.job.pending() => {
+                        self.detail_feedback = None;
+                        match Self::act(&mut self.job, ui, runtime, selection, action) {
+                            Ok(()) => self.detail_job = true,
+                            Err(error) => self.detail_feedback = Some(Err(error)),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !ui.is_dialog_open(DETAILS) {
+            self.selection = None;
+            self.detail_feedback = None;
+        }
+        if let Some((selection, tree)) = &self.stopping {
+            let (title, description, confirm) = if *tree {
+                (
+                    "process_list.stop_tree_confirm_title",
+                    "process_list.stop_tree_confirm",
+                    "process_list.stop_process_tree",
+                )
+            } else {
+                (
+                    "process_list.stop_confirm_title",
+                    "process_list.stop_confirm",
+                    "process_list.stop_process",
+                )
+            };
+            if ui
+                .alert_dialog(STOP, t!(title, name = &selection.name))
+                .description(t!(description, name = &selection.name))
+                .confirm(t!(confirm))
+                .danger()
+                .confirmed()
+            {
+                if let Some((selection, tree)) = self.stopping.take() {
+                    self.stop(ui, runtime, selection, tree);
+                }
+            }
+        }
+        if !ui.is_dialog_open(STOP) {
+            self.stopping = None;
+        }
+    }
+
+    fn act(
+        job: &mut Job<String>,
+        ui: &mut Ui<'_>,
+        runtime: &Arc<RuntimeHandle>,
+        selection: &Selection,
+        action: Action,
+    ) -> Result<(), String> {
+        let processes = selection.processes.clone();
+        let name = selection.name.clone();
+        let runtime = Arc::clone(runtime);
+        job.start(ui, move || {
+            match action {
+                Action::Location | Action::Properties => {
+                    let path = processes
+                        .first()
+                        .and_then(|p| p.image_path.as_deref())
+                        .ok_or_else(|| t!("process_list.no_action_targets").to_string())?;
+                    if matches!(action, Action::Location) {
+                        foreground::open_process_location(path)?;
+                    } else {
+                        foreground::open_process_properties(path)?;
+                    }
+                }
+                action => request(&runtime, action, &processes)?
+                    .recv()
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?
+                    .into_process_list_result()?,
+            }
+            Ok(t!("process_list.action_completed", name = name).into_owned())
+        })
+    }
+
+    fn stop(
+        &mut self,
+        ui: &mut Ui<'_>,
+        runtime: &Arc<RuntimeHandle>,
+        selection: Selection,
+        tree: bool,
+    ) {
+        let runtime = Arc::clone(runtime);
+        if let Err(error) = self.job.start(ui, move || {
+            let mut targets = selection
+                .processes
+                .iter()
+                .map(snapshot_target)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            if tree {
+                runtime
+                    .request_stop_tree_intent(&targets)
+                    .map_err(|error| error.to_string())?;
+                targets = foreground::process_tree_action_targets(
+                    &targets,
+                    &foreground::list_processes_with_paths()?,
+                )?;
+            }
+            runtime
+                .request_process_termination(targets)
+                .map_err(|error| error.to_string())?
+                .recv()
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?
+                .into_termination_result()?;
+            Ok(t!("process_list.action_completed", name = selection.name).into_owned())
+        }) {
+            toast(ui, Err(error));
+        }
+    }
+}
+
+pub(super) fn suspended(process: &ProcessInfo, status: &RuntimeFeatureStatus) -> bool {
+    process.creation_time.is_some_and(|creation| {
+        status
+            .app_suspension
+            .suspended_process_instances
+            .binary_search(&(process.id, creation))
+            .is_ok()
+    })
+}
+
+fn immediate(
+    ui: &mut Ui<'_>,
+    selection: &Selection,
+    status: &RuntimeFeatureStatus,
+    settings: &SettingsEditor,
+    population: &[ProcessInfo],
+    eligible: bool,
+    current: &CurrentControls,
+) -> Option<Action> {
+    let mut action = None;
+    ui.row().gap(8).children(|ui| {
+        if ui
+            .button(t!("process_list.trim_memory"))
+            .disabled(!eligible)
+            .clicked()
+        {
+            action = Some(Action::Trim);
+        }
+        if settings.global().advanced.show_advanced_controls {
+            let (resume, suspend) = suspend_options(selection, status, eligible);
+            if ui
+                .button(suspend_label(resume))
+                .disabled(!suspend)
+                .clicked()
+            {
+                action = Some(Action::Suspend(!resume));
+            }
+        }
+    });
+    if selection.path().is_some() {
+        ui.row().gap(8).children(|ui| {
+            if ui
+                .button(t!("process_list.open_process_location"))
+                .clicked()
+            {
+                action = Some(Action::Location);
+            }
+            if ui.button(t!("process_list.properties")).clicked() {
+                action = Some(Action::Properties);
+            }
+        });
+    }
+    ui.row().gap(8).children(|ui| {
+        let stop = eligible && selection.can_stop();
+        if ui
+            .button(t!("process_list.stop_process"))
+            .danger()
+            .disabled(!stop || selection.processes.len() != 1)
+            .clicked()
+        {
+            action = Some(Action::Stop(false));
+        }
+        if ui
+            .button(t!("process_list.stop_process_tree"))
+            .danger()
+            .disabled(!stop || !selection.has_tree(population))
+            .clicked()
+        {
+            action = Some(Action::Stop(true));
+        }
+    });
+    if !eligible {
+        return action;
+    }
+
+    let label = t!("process_list.efficiency_mode");
+    let mut selected = current.1;
+    let options = [
+        (None, t!("common.unknown")),
+        (Some(true), t!("common.enabled")),
+        (Some(false), t!("common.disabled")),
+    ];
+    ui.text(&label);
+    if ui
+        .select(&mut selected, &options)
+        .aria_label(&label)
+        .changed()
+    {
+        if let Some(enabled) = selected {
+            action = Some(Action::Efficiency(enabled));
+        }
+    }
+    for (index, kind) in PRIORITY_KINDS.into_iter().enumerate() {
+        let label = t!(priority_label(kind));
+        let options: Vec<_> = std::iter::once((None, t!("common.unknown").into_owned()))
+            .chain(
+                kind.choices(settings.advanced.expose_all_priority_values)
+                    .into_iter()
+                    .filter(|&value| !is_default(value))
+                    .map(|value| (Some(value), value.to_string())),
+            )
+            .collect();
+        let mut chosen = current
+            .0
+            .iter()
+            .copied()
+            .find(|&value| value_kind(value) == kind);
+        ui.key(index, |ui| {
+            ui.text(&label);
+            if ui
+                .select(&mut chosen, &options)
+                .aria_label(&label)
+                .changed()
+            {
+                if let Some(value) = chosen {
+                    action = Some(Action::Priority(value));
+                }
+            }
+        });
+    }
+    action
+}
+
+fn suspend_options(
+    selection: &Selection,
+    status: &RuntimeFeatureStatus,
+    eligible: bool,
+) -> (bool, bool) {
+    let resume = selection.processes.iter().any(|p| suspended(p, status));
+    let allowed = eligible
+        && (resume
+            || selection.processes.iter().any(|p| {
+                live_action_available(p)
+                    && p.session_id.is_some_and(|session| session != 0)
+                    && p.is_service_account == Some(false)
+            }));
+    (resume, allowed)
+}
+
+fn suspend_label(resume: bool) -> std::borrow::Cow<'static, str> {
+    t!(if resume {
+        "process_list.resume_process"
+    } else {
+        "process_list.suspend_process"
+    })
+}
+
+pub(super) fn priority_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Process => "nav.process_priority",
+        Kind::Thread => "nav.thread_priority",
+        Kind::Io => "nav.io_priority",
+        Kind::Gpu => "nav.gpu_priority",
+        Kind::Memory => "nav.memory_priority",
+        Kind::DynamicBoost => "nav.dynamic_priority_boost",
+    }
+}
+
+fn request(
+    runtime: &RuntimeHandle,
+    action: Action,
+    processes: &[ProcessInfo],
+) -> Result<ProcessControlActionReceiver, String> {
+    let targets = || processes.iter().map(snapshot_target).collect();
+    let unsupported = || t!("process_list.no_action_targets").into_owned();
+    match action {
+        Action::Efficiency(value) => runtime.request_efficiency_mode_action(targets(), value),
+        Action::Suspend(value) => runtime.request_app_suspension_process_action(targets(), value),
+        Action::Trim => runtime.request_process_memory_trim(
+            processes
+                .iter()
+                .filter(|p| live_action_available(p))
+                .map(snapshot_target)
+                .collect(),
+        ),
+        Action::Priority(value) => match value {
+            Value::Process(value) => runtime.request_process_priority_action(targets(), value),
+            Value::Thread(value) => runtime.request_thread_priority_action(targets(), value),
+            Value::Io(value) => runtime
+                .request_io_priority_action(targets(), value.priority().ok_or_else(unsupported)?),
+            Value::Gpu(value) => runtime
+                .request_gpu_priority_action(targets(), value.priority().ok_or_else(unsupported)?),
+            Value::Memory(value) => runtime.request_memory_priority_action(
+                targets(),
+                value.priority().ok_or_else(unsupported)?,
+            ),
+            Value::DynamicBoost(value) => {
+                let state = match value {
+                    ProcessDynamicPriorityBoostSetting::Enabled => {
+                        DynamicPriorityBoostState::Enabled
+                    }
+                    ProcessDynamicPriorityBoostSetting::Disabled => {
+                        DynamicPriorityBoostState::Disabled
+                    }
+                    ProcessDynamicPriorityBoostSetting::Default => return Err(unsupported()),
+                };
+                runtime.request_dynamic_priority_boost_action(targets(), state)
+            }
+        },
+        _ => return Err(unsupported()),
+    }
+    .map_err(|error| error.to_string())
+}
+
+fn toast(ui: &mut Ui<'_>, result: Result<String, String>) {
+    ui.set_toast_position(ToastPosition::BottomCenter);
+    match result {
+        Ok(message) => {
+            ui.toast(message).success().duration(Duration::from_secs(5));
+        }
+        Err(error) => {
+            ui.toast(error).danger().persistent();
+        }
+    }
+}
+
+fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
+    let path_match = |stored: &str| same_rule_executable_path(stored, path);
+    let excluded_by_name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            settings
+                .adaptive_engine_process
+                .excludes_executable_name(name)
+        });
+    let exact = |rule: &AdaptiveEngineExclusionRule| {
+        rule.selector
+            .exact()
+            .is_some_and(|selector| selector_path_matches(selector, path))
+    };
+    let mut adaptive = !excluded_by_name
+        && !settings
+            .adaptive_engine_process
+            .custom_rules
+            .iter()
+            .any(|rule| rule.enabled && exact(rule));
+    let mut efficiency = !settings.efficiency_mode.custom_rules.iter().any(|rule| {
+        rule.enabled
+            && path_match(&rule.executable_path)
+            && [
+                rule.focus_efficiency_mode,
+                rule.visible_window_efficiency_mode,
+                rule.background_efficiency_mode,
+            ]
+            .into_iter()
+            .all(|value| value == ProcessRuleMode::Disabled)
+    });
+    ui.card().children(|ui| {
+        if ui
+            .switch(&mut adaptive, t!("nav.adaptive_engine"))
+            .disabled(excluded_by_name)
+            .changed()
+        {
+            let rules = &mut settings.adaptive_engine_process.custom_rules;
+            rules.retain(|rule| !exact(rule));
+            if !adaptive {
+                rules.push(AdaptiveEngineExclusionRule::exact_path(path));
+            }
+        }
+        if ui
+            .switch(&mut efficiency, t!("nav.efficiency_mode"))
+            .changed()
+        {
+            let rules = &mut settings.efficiency_mode.custom_rules;
+            rules.retain(|rule| !path_match(&rule.executable_path));
+            if !efficiency {
+                rules.push(EfficiencyModeRule {
+                    executable_path: path.into(),
+                    enabled: true,
+                    focus_efficiency_mode: ProcessRuleMode::Disabled,
+                    visible_window_efficiency_mode: ProcessRuleMode::Disabled,
+                    background_efficiency_mode: ProcessRuleMode::Disabled,
+                });
+            }
+        }
+    });
+
+    for (index, kind) in PRIORITY_KINDS.into_iter().enumerate() {
+        ui.key(index, |ui| {
+            ui.card().children(|ui| {
+                settings_heading(ui, &t!(priority_label(kind)));
+                let existing = kind
+                    .rules(settings)
+                    .iter()
+                    .position(|rule| path_match(&rule.executable_path));
+                let mut draft = existing.map_or_else(
+                    || new_process_exclusion_rule(path),
+                    |index| kind.rules(settings)[index].clone(),
+                );
+                let options: Vec<_> = kind
+                    .choices(settings.advanced.expose_all_priority_values)
+                    .into_iter()
+                    .map(|value| (value, value.to_string()))
+                    .collect();
+                let mut changed = false;
+                for tier in Tier::ALL {
+                    let mut value = kind.rule_value(&draft, tier);
+                    let label = t!(tier.label_key());
+                    ui.text(&label);
+                    if ui.select(&mut value, &options).aria_label(&label).changed() {
+                        value.set_rule(&mut draft, tier);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    draft.enabled = true;
+                    let rules = kind.rules_mut(settings);
+                    if let Some(index) = existing {
+                        rules[index] = draft;
+                    } else {
+                        rules.push(draft);
+                    }
+                }
+                if ui
+                    .button(t!("common.remove"))
+                    .disabled(existing.is_none())
+                    .clicked()
+                {
+                    kind.rules_mut(settings)
+                        .retain(|rule| !path_match(&rule.executable_path));
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_does_not_follow_a_reused_pid() {
+        let mut current = ProcessInfo {
+            id: 42,
+            creation_time: Some(100),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            name: "worker.exe".into(),
+            image_path: Some(r"C:\Apps\worker.exe".into()),
+        };
+        let selected =
+            Selection::new(vec![current.clone()], false).expect("select fixture process");
+        assert!(selected.current(std::slice::from_ref(&current)));
+        current.creation_time = Some(200);
+        assert!(!selected.current(std::slice::from_ref(&current)));
+        assert!(!selected.current(&[]));
+    }
+}

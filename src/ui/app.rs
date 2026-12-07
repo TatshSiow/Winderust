@@ -21,6 +21,7 @@ use iced::widget::{column, container, row, text};
 use iced::{Element, Fill, Subscription, Task, Theme};
 use rust_i18n::t;
 
+use crate::application::navigation::{navigation_search_choices, search_selection, SearchScope};
 use crate::application::SettingsEditor;
 use crate::automation::{RuntimeCommandError, RuntimeHandle, RuntimeStatusSnapshot};
 use crate::config::{PowerSourceProfile, UpdateChannel};
@@ -70,22 +71,7 @@ impl SidePanelTab {
             | Page::CpuSetsSoft
             | Page::ProcessorAffinityHard => &[Self::Status, Self::Presets],
             Page::AdvancedPowerPlanTuning => &[Self::Presets],
-            Page::PowerPlanControl
-            | Page::ByActivity
-            | Page::ByFocus
-            | Page::ByRunningApp
-            | Page::ByCpuLoad
-            | Page::ByTime
-            | Page::EfficiencyMode
-            | Page::InstanceBalancing
-            | Page::ProcessPriority
-            | Page::ThreadPriority
-            | Page::DynamicPriorityBoost
-            | Page::IoPriority
-            | Page::GpuPriority
-            | Page::MemoryPriority
-            | Page::CpuLimiter
-            | Page::TimerResolution => &[Self::Status],
+            page if crate::application::feature_status::supports(page) => &[Self::Status],
             _ => &[],
         }
     }
@@ -650,49 +636,7 @@ pub(crate) fn run(
     .run()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SearchScope(Option<Page>);
-
 const SEARCH_INPUT_ID: &str = "navigation-search";
-
-impl std::fmt::Display for SearchScope {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(
-            &self
-                .0
-                .map(Page::label)
-                .unwrap_or_else(|| t!("common.all").to_string()),
-        )
-    }
-}
-
-fn navigation_search_choices(query: &str, advanced: bool, scope: SearchScope) -> Vec<Page> {
-    let mut pages = if query.trim().is_empty() {
-        navigation::workspace_sections(advanced)
-            .filter(|section| scope.0 == Some(section.landing_page))
-            .flat_map(|section| {
-                std::iter::once(section.landing_page).chain(section.pages.iter().copied())
-            })
-            .collect::<Vec<_>>()
-    } else {
-        navigation::search_pages(query, advanced)
-    };
-    if let Some(section) = scope.0 {
-        pages.retain(|page| page.section_landing_page() == section);
-    }
-    pages.dedup();
-    pages
-}
-
-fn search_selection(selected: usize, count: usize, down: bool) -> usize {
-    if count == 0 {
-        0
-    } else if down {
-        selected.saturating_add(1).min(count - 1)
-    } else {
-        selected.saturating_sub(1).min(count - 1)
-    }
-}
 
 fn navigation_search_input(query: &str, available: bool, open: bool) -> Element<'_, Message> {
     let input = widgets::text_input(&t!("dashboard.search_placeholder"), query)
@@ -1333,7 +1277,7 @@ impl WinderustApp {
                 .discard();
             }
             Message::Status(status_rail::Message::RelaunchAdmin) => {
-                if crate::privilege::relaunch_as_admin() {
+                if crate::privilege::relaunch_as_admin(false) {
                     return self.update(Message::Close);
                 }
             }
@@ -2092,7 +2036,7 @@ impl WinderustApp {
                     && !self.blocking_editor_open()
                     && self.process_power_plan_preview().is_none()
                 {
-                    if let Some(page) = self.navigation_history.travel(forward) {
+                    if let Some(page) = self.navigation_history.travel(forward, |_| true) {
                         return self.update(Message::Page(page));
                     }
                 }

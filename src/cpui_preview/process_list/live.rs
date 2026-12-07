@@ -1,0 +1,1467 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ffi::OsString,
+    path::PathBuf,
+    sync::Arc,
+};
+
+use cpui::{
+    Align, Bitmap, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn, Ui,
+};
+use rust_i18n::t;
+
+use crate::{
+    application::{
+        process_list_values::{
+            compare_measurements, compare_process_names, format_cpu_time, format_megabytes,
+            format_memory_usage, inaccessible, live_action_available, load_population, protected,
+            Population,
+        },
+        SettingsEditor,
+    },
+    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    cpu::process_cpu_usage_batch,
+    cpui_preview::table::scroll_table,
+    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    platform::windows::gpu_usage::GpuUsageQuery,
+};
+
+use super::{actions, executable_icon, menu, search_placeholder};
+
+const ROW_HEIGHT: f32 = 36.0;
+const NAME_GAP: f32 = 6.0;
+const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
+
+#[derive(Default)]
+pub(in crate::cpui_preview) struct LiveSampler {
+    gpu_query: Option<GpuUsageQuery>,
+    previous: BTreeMap<u32, ProcessResourceSample>,
+    icons: HashMap<PathBuf, Option<Bitmap>>,
+}
+
+pub(in crate::cpui_preview) type LiveSnapshot = Result<Snapshot, String>;
+
+pub(in crate::cpui_preview) struct Snapshot {
+    population: Population,
+    cpu: HashMap<u32, f32>,
+    icons: HashMap<PathBuf, Option<Bitmap>>,
+}
+
+impl LiveSampler {
+    pub(in crate::cpui_preview) fn sample(
+        &mut self,
+        gpu_usage: bool,
+        gpu_memory: bool,
+    ) -> LiveSnapshot {
+        if !gpu_usage {
+            self.gpu_query = None;
+        }
+        let population = load_population(gpu_memory, gpu_usage.then_some(&mut self.gpu_query))?;
+        let mut measure = process_cpu_usage_batch();
+        let cpu = population
+            .samples
+            .iter()
+            .filter_map(|(&pid, sample)| {
+                let previous = self.previous.get(&pid)?;
+                (previous.creation_time == sample.creation_time).then_some(())?;
+                Some((pid, measure(previous.cpu, sample.cpu)?))
+            })
+            .collect();
+        self.previous.clone_from(&population.samples);
+        let mut icons = HashMap::new();
+        for path in population
+            .processes
+            .iter()
+            .filter_map(|process| process.image_path.as_ref())
+        {
+            icons.entry(path.clone()).or_insert_with(|| {
+                self.icons
+                    .remove(path)
+                    .unwrap_or_else(|| executable_icon(path))
+            });
+        }
+        self.icons.clone_from(&icons);
+        Ok(Snapshot {
+            population,
+            cpu,
+            icons,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Column {
+    Name,
+    Pid,
+    Status,
+    Cpu,
+    CpuTime,
+    Gpu,
+    WorkingSet,
+    PrivateCommit,
+    DedicatedGpuMemory,
+    SharedGpuMemory,
+    User,
+}
+
+impl Column {
+    const ALL: [Self; 11] = [
+        Self::Name,
+        Self::Pid,
+        Self::Status,
+        Self::Cpu,
+        Self::CpuTime,
+        Self::Gpu,
+        Self::WorkingSet,
+        Self::PrivateCommit,
+        Self::DedicatedGpuMemory,
+        Self::SharedGpuMemory,
+        Self::User,
+    ];
+
+    fn label(self) -> String {
+        t!(match self {
+            Self::Name => "process_list.process_name",
+            Self::Pid => "process_list.pid",
+            Self::Status => "process_list.status",
+            Self::Cpu => "process_list.cpu_usage",
+            Self::CpuTime => "process_list.cpu_time",
+            Self::Gpu => "process_list.gpu_usage",
+            Self::WorkingSet => "process_list.working_set",
+            Self::PrivateCommit => "process_list.private_commit",
+            Self::DedicatedGpuMemory => "process_list.dedicated_gpu_memory",
+            Self::SharedGpuMemory => "process_list.shared_gpu_memory",
+            Self::User => "process_list.user",
+        })
+        .into_owned()
+    }
+
+    fn descriptor(self, label: &str) -> TableColumn<'_> {
+        let column = TableColumn::new(label).sortable().resizable();
+        match self {
+            Self::Name => column,
+            Self::Status | Self::User => column.w(self.default_width()),
+            _ => column.w(self.default_width()).align(Align::End),
+        }
+    }
+
+    fn default_width(self) -> f32 {
+        match self {
+            Self::Name => 220.0,
+            Self::Pid | Self::Cpu | Self::Gpu => 78.0,
+            Self::Status | Self::User => 145.0,
+            Self::CpuTime | Self::WorkingSet | Self::PrivateCommit => 110.0,
+            Self::DedicatedGpuMemory | Self::SharedGpuMemory => 142.0,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RowKey {
+    Group(OsString),
+    Process(u32, Option<u64>),
+}
+
+struct Row {
+    key: RowKey,
+    members: Vec<usize>,
+    nested: bool,
+}
+
+struct Context {
+    menu: menu::Menu,
+    selection: actions::Selection,
+    readback: actions::Readback,
+}
+
+impl Context {
+    fn new(anchor: (f32, f32), ui: &Ui<'_>, selection: actions::Selection) -> Self {
+        Self {
+            menu: menu::Menu::new(anchor, ui.pointer()),
+            selection,
+            readback: actions::Readback::default(),
+        }
+    }
+}
+
+enum RowAction {
+    ShowMenu,
+    Details,
+    ExpandGroup,
+    Stop,
+}
+
+pub(super) struct List {
+    snapshot: Option<LiveSnapshot>,
+    search: String,
+    grouped: bool,
+    hide_inaccessible: bool,
+    memory_percentage: bool,
+    columns: [bool; 11],
+    column_widths: [f32; 11],
+    sort: Option<(Column, SortDirection)>,
+    expanded: BTreeSet<OsString>,
+    selected: Option<RowKey>,
+    context: Option<Context>,
+    context_requested: bool,
+    table_key: u64,
+    reveal_selection: bool,
+    actions: actions::Panel,
+}
+
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            snapshot: None,
+            search: String::new(),
+            grouped: true,
+            hide_inaccessible: true,
+            memory_percentage: false,
+            columns: [
+                true, true, true, true, false, false, true, false, false, false, true,
+            ],
+            column_widths: [-1.0; 11],
+            sort: Some((Column::Name, SortDirection::Ascending)),
+            expanded: BTreeSet::new(),
+            selected: None,
+            context: None,
+            context_requested: false,
+            table_key: 0,
+            reveal_selection: false,
+            actions: actions::Panel::default(),
+        }
+    }
+}
+
+impl List {
+    pub(super) fn record(&mut self, snapshot: LiveSnapshot) {
+        self.snapshot = Some(snapshot);
+    }
+
+    pub(super) fn gpu_usage_visible(&self) -> bool {
+        self.columns[Column::Gpu as usize]
+    }
+
+    pub(super) fn gpu_memory_visible(&self) -> bool {
+        self.columns[Column::DedicatedGpuMemory as usize]
+            || self.columns[Column::SharedGpuMemory as usize]
+    }
+
+    pub(super) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
+        self.context.is_some() || ui.is_dialog_open(SETTINGS_DIALOG) || actions::overlay_open(ui)
+    }
+
+    pub(super) fn request_context_menu(&mut self) {
+        self.context_requested = true;
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        runtime: &Arc<RuntimeHandle>,
+        status: &RuntimeFeatureStatus,
+        settings: &mut SettingsEditor,
+    ) {
+        let context_requested = std::mem::take(&mut self.context_requested);
+        self.tools(ui);
+        let snapshot = match &self.snapshot {
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(error)) => {
+                self.context = None;
+                ui.alert(error).danger();
+                return;
+            }
+            None => {
+                ui.text(t!("common.loading")).muted();
+                return;
+            }
+        };
+        let processes = &snapshot.population.processes;
+        let rows = self.rows(snapshot, status);
+        let mut selected = rows
+            .iter()
+            .position(|row| Some(&row.key) == self.selected.as_ref());
+        let selection = |index: usize| {
+            let row = &rows[index];
+            actions::Selection::new(row.processes(snapshot).cloned().collect(), row.nested)
+        };
+        let columns: Vec<_> = Column::ALL
+            .into_iter()
+            .filter(|&column| self.columns[column as usize])
+            .collect();
+        let labels: Vec<_> = columns.iter().map(|column| column.label()).collect();
+        let headings: Vec<_> = columns
+            .iter()
+            .zip(&labels)
+            .map(|(&column, label)| column.descriptor(label))
+            .collect();
+        let mut widths: Vec<_> = columns
+            .iter()
+            .map(|&column| self.column_widths[column as usize])
+            .collect();
+        // CPUI's table adds 12px between columns and 26px around the row.
+        let table_width = columns
+            .iter()
+            .zip(&widths)
+            .map(|(&column, &width)| {
+                if width > 0.0 {
+                    width
+                } else {
+                    column.default_width()
+                }
+            })
+            .sum::<f32>()
+            + 12.0 * columns.len().saturating_sub(1) as f32
+            + 26.0;
+        let mut sort = self.sort.and_then(|(column, direction)| {
+            Some(Sort {
+                column: columns.iter().position(|&value| value == column)?,
+                direction,
+            })
+        });
+        let mut expand = None;
+        if rows.is_empty() {
+            self.context = None;
+            ui.text(t!("process_list.no_filter_matches")).muted();
+        } else {
+            let previous_selection = selected;
+            let mut selected_icon = None;
+            let mut child_secondary = None;
+            let mut child_activated = None;
+            let mut note_child_click = |response: Response, index: usize| {
+                if response.secondary_clicked() {
+                    child_secondary = Some(index);
+                }
+                if response.double_clicked() {
+                    child_activated = Some(index);
+                }
+            };
+            let render_table = |ui: &mut Ui<'_>| {
+                ui.table(&headings, rows.len())
+                    .row_height(ROW_HEIGHT)
+                    .h_fill()
+                    .selected(&mut selected)
+                    .sort(&mut sort)
+                    .column_widths(&mut widths)
+                    .show(|ui_row, index| {
+                        let row = &rows[index];
+                        for &column in &columns {
+                            if column == Column::Name {
+                                ui_row.cell(|ui| {
+                                    let indent = if matches!(row.key, RowKey::Group(_)) {
+                                        0.0
+                                    } else {
+                                        ui.theme().control_height_sm
+                                            + NAME_GAP
+                                            + if row.nested { 22.0 } else { 0.0 }
+                                    };
+                                    ui.row().items_center().gap(NAME_GAP).pl(indent).children(
+                                        |ui| {
+                                            if let RowKey::Group(key) = &row.key {
+                                                let opened = self.expanded.contains(key);
+                                                let label = t!(if opened {
+                                                    "process_list.collapse_group"
+                                                } else {
+                                                    "process_list.expand_group"
+                                                });
+                                                let icon = if opened {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                };
+                                                let trigger = ui
+                                                    .button(&label)
+                                                    .small()
+                                                    .icon(icon)
+                                                    .icon_only()
+                                                    .ghost()
+                                                    .aria_label(&label)
+                                                    .tooltip(&label)
+                                                    .response();
+                                                if trigger.clicked() {
+                                                    expand = Some(key.clone());
+                                                }
+                                                note_child_click(trigger, index);
+                                            }
+                                            let process = &processes[row.members[0]];
+                                            let icon = if let Some(Some(icon)) = process
+                                                .image_path
+                                                .as_ref()
+                                                .and_then(|path| snapshot.icons.get(path))
+                                            {
+                                                ui.image(icon).size(18, 18).response()
+                                            } else {
+                                                ui.icon(IconName::FloatingWindow)
+                                                    .size(18)
+                                                    .response()
+                                            };
+                                            note_child_click(icon, index);
+                                            if previous_selection == Some(index) {
+                                                selected_icon = Some(icon);
+                                            }
+                                            let name = if row.members.len() > 1 {
+                                                format!("{} ({})", process.name, row.members.len())
+                                            } else {
+                                                process.name.clone()
+                                            };
+                                            ui.text(&name).truncate().tooltip(&name);
+                                        },
+                                    );
+                                });
+                            } else if column == Column::Status {
+                                let key = row.status(snapshot, status);
+                                let icon = ui_row.cell(|ui| status_cell(ui, key));
+                                note_child_click(icon, index);
+                                if let Some(help) = status_help(key) {
+                                    ui_row.tooltip(t!(help));
+                                }
+                            } else {
+                                ui_row
+                                    .text(row.text(column, snapshot, self.memory_percentage))
+                                    .truncate();
+                            }
+                        }
+                    })
+            };
+            let keyboard_scroll = !self.overlay_open(ui);
+            let (result, viewport) = ui.key(self.table_key, |ui| {
+                scroll_table(ui, table_width, Sizing::FILL, keyboard_scroll, render_table)
+            });
+            let table = result.response();
+            if std::mem::take(&mut self.reveal_selection) {
+                ui.focus(&table);
+                ui.request_repaint();
+            } else if !self.overlay_open(ui) {
+                // Buttons and icons own their clicks instead of forwarding them to the row.
+                let right_clicked = if table.secondary_clicked() {
+                    result.hovered()
+                } else {
+                    child_secondary
+                };
+                let activated = result.activated().or(child_activated);
+                if let Some((index, anchor)) = right_clicked.zip(ui.pointer()) {
+                    selected = Some(index);
+                    self.context =
+                        selection(index).map(|selection| Context::new(anchor, ui, selection));
+                } else if let Some(index) = selected.or(activated) {
+                    let row_action = if table.focused()
+                        && (context_requested
+                            || ui.shortcut_pressed(Shortcut::new(Key::F10).shift()))
+                    {
+                        Some(RowAction::ShowMenu)
+                    } else if ui.key_pressed_on(&table, Key::Enter) && result.activated().is_some()
+                    {
+                        Some(RowAction::Details)
+                    } else if ui.key_pressed_on(&table, Key::Space) {
+                        Some(RowAction::ExpandGroup)
+                    } else if ui.key_pressed_on(&table, Key::Delete) {
+                        Some(RowAction::Stop)
+                    } else {
+                        None
+                    };
+                    if let Some(action) = row_action {
+                        let icon = selected_icon.filter(|_| previous_selection == selected);
+                        let visible = icon.map(|icon| icon.rect()).filter(|rect| {
+                            let body = table.rect();
+                            let clip = viewport.rect();
+                            rect.w > 0.0
+                                && rect.x >= clip.x
+                                && rect.x + rect.w <= clip.x + clip.w
+                                && rect.y >= body.y + ROW_HEIGHT
+                                && rect.bottom() <= body.bottom()
+                        });
+                        if let Some(rect) = visible {
+                            match action {
+                                RowAction::ShowMenu => {
+                                    self.context = selection(index).map(|selection| {
+                                        Context::new((rect.x, rect.bottom()), ui, selection)
+                                    });
+                                }
+                                RowAction::Details | RowAction::Stop => {
+                                    if let Some(selection) = selection(index) {
+                                        let action = match action {
+                                            RowAction::Details => actions::Action::Details,
+                                            _ => actions::Action::Stop(false),
+                                        };
+                                        self.actions.apply(ui, runtime, selection, action);
+                                    }
+                                }
+                                RowAction::ExpandGroup => {
+                                    if let RowKey::Group(key) = &rows[index].key {
+                                        expand = Some(key.clone());
+                                    }
+                                }
+                            }
+                        } else if let Some(icon) = icon {
+                            ui.scroll_into_view(&icon);
+                        } else {
+                            // A fresh stock table reveals its bound selection even if its row was culled.
+                            self.table_key = self.table_key.wrapping_add(1);
+                            self.reveal_selection = true;
+                            ui.request_repaint();
+                        }
+                    } else if let Some(index) = activated {
+                        selected = Some(index);
+                        ui.focus(&table);
+                        if let RowKey::Group(key) = &rows[index].key {
+                            expand = Some(key.clone());
+                        } else if let Some(selection) = selection(index) {
+                            self.actions
+                                .apply(ui, runtime, selection, actions::Action::Details);
+                        }
+                    }
+                }
+            }
+            if let Some(mut context) = self.context.take() {
+                if context.menu.needs_readback() {
+                    context.readback.update(ui, &context.selection, settings);
+                }
+                let items =
+                    self.actions
+                        .menu_items(&context.selection, status, settings, processes);
+                match context.menu.view(
+                    ui,
+                    &items,
+                    settings.global().advanced.expose_all_priority_values,
+                    &context.readback.current,
+                ) {
+                    menu::Outcome::Open => self.context = Some(context),
+                    menu::Outcome::Dismiss => ui.focus(&table),
+                    menu::Outcome::Run(action) => {
+                        ui.focus(&table);
+                        self.actions.apply(ui, runtime, context.selection, action);
+                    }
+                }
+            }
+            for (&column, width) in columns.iter().zip(widths) {
+                self.column_widths[column as usize] = width;
+            }
+        }
+        self.selected = selected.map(|index| rows[index].key.clone());
+        if let Some(expand) = expand {
+            if !self.expanded.remove(&expand) {
+                self.expanded.insert(expand);
+            }
+            ui.request_repaint();
+        }
+        self.sort = sort.map(|sort| (columns[sort.column], sort.direction));
+        self.actions.view(ui, runtime, status, settings, processes);
+    }
+
+    fn tools(&mut self, ui: &mut Ui<'_>) {
+        let count = match &self.snapshot {
+            Some(Ok(snapshot)) => Some(snapshot.population.processes.len()),
+            _ => None,
+        };
+        let label = t!("process_list.settings");
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text_input(&mut self.search)
+                .aria_label(t!("process_list.search_placeholder"))
+                .placeholder(search_placeholder(count))
+                .w(280)
+                .clearable();
+            ui.spacer();
+            if ui.button(&label).icon(IconName::Settings).clicked() {
+                ui.open_dialog(SETTINGS_DIALOG);
+            }
+        });
+        self.settings_dialog(ui, &label);
+    }
+
+    fn settings_dialog(&mut self, ui: &mut Ui<'_>, title: &str) {
+        ui.dialog(SETTINGS_DIALOG).title(title).children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text(t!("process_list.display_options")).font_semibold();
+                ui.grid(210).w_fill().gap(12).children(|ui| {
+                    ui.checkbox(
+                        &mut self.hide_inaccessible,
+                        t!("process_list.hide_inaccessible_processes"),
+                    );
+                    ui.checkbox(&mut self.grouped, t!("process_list.group_by_app"));
+                });
+            });
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text(t!("process_list.columns")).font_semibold();
+                let groups = [
+                    (
+                        t!("process_list.columns_process_and_cpu"),
+                        [
+                            Column::Pid,
+                            Column::Status,
+                            Column::User,
+                            Column::Cpu,
+                            Column::CpuTime,
+                        ],
+                    ),
+                    (
+                        t!("process_list.columns_memory_and_gpu"),
+                        [
+                            Column::WorkingSet,
+                            Column::PrivateCommit,
+                            Column::Gpu,
+                            Column::DedicatedGpuMemory,
+                            Column::SharedGpuMemory,
+                        ],
+                    ),
+                ];
+                ui.grid(210).w_fill().gap(12).children(|ui| {
+                    for (heading, columns) in groups {
+                        ui.column().gap(4).children(|ui| {
+                            ui.text(heading).text_sm().muted();
+                            for column in columns {
+                                ui.checkbox(&mut self.columns[column as usize], column.label());
+                            }
+                        });
+                    }
+                });
+            });
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let label = t!("process_list.working_set_units");
+                ui.text(&label).w_fill();
+                ui.select(&mut self.memory_percentage, &[(false, "MB"), (true, "%")])
+                    .aria_label(&label)
+                    .w(96);
+            });
+            if ui.button(t!("common.close")).outline().self_end().clicked() {
+                ui.close_dialog(SETTINGS_DIALOG);
+            }
+        });
+    }
+
+    fn rows(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Vec<Row> {
+        let processes = &snapshot.population.processes;
+        let query = self.search.trim().to_lowercase();
+        let mut groups = BTreeMap::<OsString, Vec<usize>>::new();
+        let mut rows = Vec::new();
+        for (index, process) in processes.iter().enumerate() {
+            if self.hide_inaccessible && inaccessible(process) && !protected(process) {
+                continue;
+            }
+            if !query.is_empty()
+                && !format!(
+                    "{} {} {} {}",
+                    process.name,
+                    process.id,
+                    process
+                        .image_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy())
+                        .unwrap_or_default(),
+                    process.user_name.as_deref().unwrap_or_default(),
+                )
+                .to_lowercase()
+                .contains(&query)
+            {
+                continue;
+            }
+            match process.image_path.as_deref().filter(|_| self.grouped) {
+                Some(path) => groups
+                    .entry(executable_grouping_key(path))
+                    .or_default()
+                    .push(index),
+                None => rows.push(Row::process(index, process)),
+            }
+        }
+        for (key, members) in groups {
+            if let [index] = members.as_slice() {
+                rows.push(Row::process(*index, &processes[*index]));
+            } else {
+                rows.push(Row {
+                    key: RowKey::Group(key),
+                    members,
+                    nested: false,
+                });
+            }
+        }
+        let (column, direction) = self
+            .sort
+            .unwrap_or((Column::Name, SortDirection::Ascending));
+        let compare = |left: &Row, right: &Row| {
+            left.compare(
+                right,
+                column,
+                snapshot,
+                status,
+                direction == SortDirection::Descending,
+            )
+            .then_with(|| {
+                processes[left.members[0]]
+                    .id
+                    .cmp(&processes[right.members[0]].id)
+            })
+        };
+        rows.sort_by(compare);
+        let sort_children = matches!(
+            column,
+            Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
+        );
+        let mut expanded = Vec::with_capacity(rows.len());
+        for row in rows {
+            let children = match &row.key {
+                RowKey::Group(key) if self.expanded.contains(key) => Some(row.members.clone()),
+                _ => None,
+            };
+            expanded.push(row);
+            if let Some(children) = children {
+                let start = expanded.len();
+                expanded.extend(children.into_iter().map(|i| Row {
+                    nested: true,
+                    ..Row::process(i, &processes[i])
+                }));
+                if sort_children {
+                    expanded[start..].sort_by(compare);
+                }
+            }
+        }
+        expanded
+    }
+}
+
+impl Row {
+    fn process(index: usize, process: &ProcessInfo) -> Self {
+        Self {
+            key: RowKey::Process(process.id, process.creation_time),
+            members: vec![index],
+            nested: false,
+        }
+    }
+
+    fn processes<'a>(&'a self, snapshot: &'a Snapshot) -> impl Iterator<Item = &'a ProcessInfo> {
+        self.members
+            .iter()
+            .map(|&index| &snapshot.population.processes[index])
+    }
+
+    fn status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> &'static str {
+        if self.processes(snapshot).all(protected) {
+            "process_list.status_system_protected"
+        } else if self.processes(snapshot).all(|p| !p.can_set_information) {
+            "process_list.status_access_denied"
+        } else if self.processes(snapshot).all(|p| !live_action_available(p)) {
+            "process_list.status_unavailable"
+        } else if self
+            .processes(snapshot)
+            .any(|p| actions::suspended(p, status))
+        {
+            "process_list.status_suspended"
+        } else if self.processes(snapshot).any(|p| {
+            snapshot
+                .population
+                .samples
+                .get(&p.id)
+                .is_some_and(|s| s.efficiency_mode == Some(true))
+        }) {
+            "process_list.status_efficiency_mode"
+        } else {
+            "process_list.status_active"
+        }
+    }
+
+    fn percent(&self, column: Column, snapshot: &Snapshot) -> Option<f32> {
+        match column {
+            Column::Cpu => self
+                .processes(snapshot)
+                .map(|p| snapshot.cpu.get(&p.id).copied())
+                .sum(),
+            Column::Gpu => {
+                let [index] = self.members.as_slice() else {
+                    return None;
+                };
+                snapshot
+                    .population
+                    .gpu_usage
+                    .get(&snapshot.population.processes[*index].id)
+                    .copied()
+            }
+            _ => unreachable!("only CPU and GPU usage have a percentage"),
+        }
+    }
+
+    fn quantity(&self, column: Column, snapshot: &Snapshot) -> Option<u64> {
+        if matches!(column, Column::DedicatedGpuMemory | Column::SharedGpuMemory) {
+            let [index] = self.members.as_slice() else {
+                return None;
+            };
+            let sample = snapshot
+                .population
+                .gpu_memory
+                .get(&snapshot.population.processes[*index].id)?;
+            return if column == Column::DedicatedGpuMemory {
+                sample.dedicated_bytes
+            } else {
+                sample.shared_bytes
+            };
+        }
+        self.processes(snapshot).try_fold(0_u64, |total, process| {
+            let sample = snapshot.population.samples.get(&process.id)?;
+            let value = match column {
+                Column::CpuTime => Some(sample.cpu.cpu_time_100ns),
+                Column::WorkingSet => sample.working_set_bytes,
+                Column::PrivateCommit => sample.private_commit_bytes,
+                _ => unreachable!("only memory and time columns have a quantity"),
+            }?;
+            total.checked_add(value)
+        })
+    }
+
+    fn user(&self, snapshot: &Snapshot) -> String {
+        let first = &snapshot.population.processes[self.members[0]];
+        if self
+            .processes(snapshot)
+            .any(|p| p.user_name != first.user_name || p.session_id != first.session_id)
+        {
+            return t!("process_list.mixed_accounts_or_sessions").into_owned();
+        }
+        let unavailable = t!("process_list.user_unavailable");
+        let user = first.user_name.as_deref().unwrap_or(&unavailable);
+        match first.session_id {
+            Some(session) => format!("{user} / S{session}"),
+            None => format!("{user} / S?"),
+        }
+    }
+
+    fn text(&self, column: Column, snapshot: &Snapshot, memory_percentage: bool) -> String {
+        let value = match column {
+            Column::Name | Column::Status => {
+                unreachable!("cells with icons are rendered separately")
+            }
+            Column::Pid => {
+                return if let [index] = self.members.as_slice() {
+                    snapshot.population.processes[*index].id.to_string()
+                } else {
+                    "—".to_owned()
+                };
+            }
+            Column::User => return self.user(snapshot),
+            Column::Cpu | Column::Gpu => self
+                .percent(column, snapshot)
+                .map(|value| format!("{value:.1}%")),
+            Column::CpuTime => self.quantity(column, snapshot).map(format_cpu_time),
+            Column::WorkingSet => self.quantity(column, snapshot).map(|bytes| {
+                format_memory_usage(
+                    bytes,
+                    snapshot.population.total_memory_bytes,
+                    memory_percentage,
+                )
+            }),
+            Column::PrivateCommit => self.quantity(column, snapshot).map(format_megabytes),
+            Column::DedicatedGpuMemory | Column::SharedGpuMemory => {
+                self.quantity(column, snapshot).map(|bytes| match bytes {
+                    0 => "0 MB".to_owned(),
+                    1..=49_999 => "<0.1 MB".to_owned(),
+                    _ => format_megabytes(bytes),
+                })
+            }
+        };
+        value.unwrap_or_else(|| "—".to_owned())
+    }
+
+    fn compare(
+        &self,
+        other: &Row,
+        column: Column,
+        snapshot: &Snapshot,
+        status: &RuntimeFeatureStatus,
+        descending: bool,
+    ) -> std::cmp::Ordering {
+        let processes = &snapshot.population.processes;
+        let order = match column {
+            Column::Name => compare_process_names(
+                &processes[self.members[0]].name,
+                &processes[other.members[0]].name,
+            ),
+            Column::Pid => processes[self.members[0]]
+                .id
+                .cmp(&processes[other.members[0]].id),
+            Column::User => self.user(snapshot).cmp(&other.user(snapshot)),
+            Column::Status => self
+                .status(snapshot, status)
+                .cmp(other.status(snapshot, status)),
+            Column::Cpu | Column::Gpu => {
+                return compare_measurements(
+                    self.percent(column, snapshot),
+                    other.percent(column, snapshot),
+                    descending,
+                    |left, right| left.total_cmp(&right),
+                );
+            }
+            _ => {
+                return compare_measurements(
+                    self.quantity(column, snapshot),
+                    other.quantity(column, snapshot),
+                    descending,
+                    |left, right| left.cmp(&right),
+                );
+            }
+        };
+        if descending {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+}
+
+fn status_cell(ui: &mut Ui<'_>, key: &'static str) -> Response {
+    let theme = ui.theme();
+    let muted = theme.muted_foreground;
+    let (icon, color) = match key {
+        "process_list.status_suspended" => (IconName::Pause, theme.warning),
+        "process_list.status_efficiency_mode" => (IconName::Leaf, theme.success),
+        "process_list.status_active" => (IconName::Play, theme.accent),
+        "process_list.status_system_protected" => (IconName::Shield, muted),
+        "process_list.status_access_denied" => (IconName::Ban, muted),
+        _ => (IconName::Help, muted),
+    };
+    let label = t!(key);
+    ui.row().items_center().gap(6).children(|ui| {
+        let icon = ui
+            .icon(icon)
+            .size(14)
+            .text_color(color)
+            .tooltip(t!(status_help(key).unwrap_or(key)))
+            .response();
+        ui.text(&label).text_color(color).truncate();
+        icon
+    })
+}
+
+fn status_help(key: &str) -> Option<&'static str> {
+    match key {
+        "process_list.status_system_protected" => {
+            Some("process_list.protected_system_process_help")
+        }
+        "process_list.status_access_denied" => Some("process_list.access_denied_help"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(in crate::cpui_preview) fn grouped_fixture() -> LiveSnapshot {
+    Ok(Snapshot {
+        population: Population {
+            processes: (1..=2)
+                .map(|id| ProcessInfo {
+                    id: u32::MAX - id,
+                    creation_time: Some(u64::from(id)),
+                    parent_id: None,
+                    session_id: None,
+                    user_name: None,
+                    is_service_account: Some(false),
+                    is_critical: Some(false),
+                    can_set_information: true,
+                    name: "grouped.exe".into(),
+                    image_path: Some(PathBuf::from(r"C:\Apps\grouped.exe")),
+                })
+                .collect(),
+            samples: BTreeMap::new(),
+            gpu_memory: BTreeMap::new(),
+            gpu_usage: HashMap::new(),
+            total_memory_bytes: None,
+        },
+        cpu: HashMap::new(),
+        icons: HashMap::new(),
+    })
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    use crate::application::priority_control::Kind;
+    use crate::platform::windows::gpu_memory::GpuMemorySample;
+    use cpui::{accesskit::Role, App, Offscreen, Theme};
+
+    #[test]
+    fn expanded_group_members_sort_by_all_gpu_columns() {
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let [first, second] = snapshot.population.processes.as_slice() else {
+            panic!("expected two processes in the same group");
+        };
+        let key = executable_grouping_key(first.image_path.as_deref().expect("fixture path"));
+        snapshot.population.gpu_usage = HashMap::from([(first.id, 10.0), (second.id, 1.0)]);
+        snapshot.population.gpu_memory = BTreeMap::from([
+            (
+                first.id,
+                GpuMemorySample {
+                    dedicated_bytes: Some(1),
+                    shared_bytes: Some(0),
+                },
+            ),
+            (
+                second.id,
+                GpuMemorySample {
+                    dedicated_bytes: Some(0),
+                    shared_bytes: Some(1),
+                },
+            ),
+        ]);
+        let mut list = List {
+            expanded: BTreeSet::from([key]),
+            ..List::default()
+        };
+        for (column, direction) in [
+            (Column::Gpu, SortDirection::Ascending),
+            (Column::DedicatedGpuMemory, SortDirection::Ascending),
+            (Column::SharedGpuMemory, SortDirection::Descending),
+        ] {
+            list.sort = Some((column, direction));
+            let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+            assert_eq!(rows[0].members, [0, 1]);
+            assert_eq!(rows[1].members, [1]);
+            assert_eq!(rows[2].members, [0]);
+        }
+        let first_row = Row::process(0, first);
+        assert_eq!(
+            first_row.text(Column::DedicatedGpuMemory, &snapshot, false),
+            "<0.1 MB"
+        );
+        assert_eq!(
+            first_row.text(Column::SharedGpuMemory, &snapshot, false),
+            "0 MB"
+        );
+    }
+
+    #[test]
+    fn user_cell_shows_session_and_preserves_mixed_groups() {
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let process = &mut snapshot.population.processes[0];
+        process.user_name = Some("account".into());
+        process.session_id = Some(7);
+        let row = Row::process(0, process);
+        assert_eq!(row.user(&snapshot), "account / S7");
+
+        let second = &snapshot.population.processes[1];
+        let unavailable = t!("process_list.user_unavailable");
+        assert_eq!(
+            Row::process(1, second).user(&snapshot),
+            format!("{unavailable} / S?")
+        );
+        let group = &List::default().rows(&snapshot, &RuntimeFeatureStatus::default())[0];
+        assert_eq!(
+            group.user(&snapshot),
+            t!("process_list.mixed_accounts_or_sessions")
+        );
+    }
+
+    struct Fixture {
+        list: List,
+        runtime: Arc<RuntimeHandle>,
+        settings: SettingsEditor,
+    }
+
+    impl App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().w_fill().h_fill().children(|ui| {
+                self.list.view(
+                    ui,
+                    &self.runtime,
+                    &RuntimeFeatureStatus::default(),
+                    &mut self.settings,
+                );
+            });
+        }
+    }
+
+    fn center(bounds: cpui::accesskit::Rect) -> (f32, f32) {
+        (
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        )
+    }
+
+    struct Harness {
+        surface: Offscreen,
+        context: cpui::Context,
+        fixture: Fixture,
+    }
+
+    impl Harness {
+        fn new(width: f32, height: f32) -> Self {
+            let mut settings = crate::config::Settings::default();
+            settings.general.enabled = false;
+            let mut settings = SettingsEditor::with_settings(settings);
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let mut fixture = Fixture {
+                list: List::default(),
+                runtime,
+                settings,
+            };
+            fixture.list.record(grouped_fixture());
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut test = Self {
+                surface: Offscreen::new(width, height, 1.0).expect("create process list surface"),
+                context: cpui::Context::new(theme),
+                fixture,
+            };
+            test.frame();
+            test
+        }
+
+        fn frame(&mut self) {
+            self.context.frame(&mut self.surface, &mut self.fixture);
+            self.context.frame(&mut self.surface, &mut self.fixture);
+        }
+
+        fn press(&mut self, key: Key) {
+            self.context.input.push_key(key);
+            self.frame();
+        }
+
+        fn click(&mut self) {
+            self.context.input.pressed = true;
+            self.frame();
+            self.context.input.released = true;
+            self.frame();
+        }
+
+        fn bounds(&self, role: Role, label: &str) -> Option<cpui::accesskit::Rect> {
+            self.context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.role() == role
+                        && (node.label() == Some(label) || node.value() == Some(label)))
+                    .then(|| node.bounds())
+                    .flatten()
+                })
+        }
+
+        fn focused(&self) -> Option<String> {
+            let tree = self.context.accessibility();
+            tree.nodes.iter().find_map(|(id, node)| {
+                (*id == tree.focus)
+                    .then(|| node.label().map(str::to_owned))
+                    .flatten()
+            })
+        }
+
+        fn move_to(&mut self, role: Role, label: &str) {
+            self.context.input.pointer = Some(center(self.bounds(role, label).expect(label)));
+            self.frame();
+        }
+
+        fn stop(self) {
+            self.fixture
+                .runtime
+                .shutdown()
+                .expect("stop isolated process list runtime");
+        }
+    }
+
+    #[test]
+    fn process_toolbar_shows_count_in_search_and_opens_display_settings() {
+        for width in [560.0, 1120.0] {
+            let mut test = Harness::new(width, 470.0);
+            let tree = test.context.accessibility();
+            let search = t!("process_list.search_placeholder");
+            let placeholder = t!("process_list.search_count_placeholder", count = 2);
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some(search.as_ref())
+                    && node.placeholder() == Some(placeholder.as_ref())
+            }));
+            assert!(test
+                .bounds(Role::Label, &t!("process_list.count", count = 2))
+                .is_none());
+            assert!(test
+                .bounds(Role::Button, &t!("process_list.immediate_actions"))
+                .is_none());
+
+            let title = t!("process_list.settings");
+            let button = test.bounds(Role::Button, &title).expect("settings button");
+            assert!(button.x1 - button.x0 > button.y1 - button.y0);
+            assert!(button.x1 <= f64::from(width));
+            test.move_to(Role::Button, &title);
+            test.click();
+            let dialog = test.bounds(Role::Dialog, &title).expect("settings dialog");
+            assert!(test
+                .bounds(Role::Label, &t!("process_list.display_options"))
+                .is_some());
+            let column_bounds = |column: Column| {
+                test.bounds(Role::CheckBox, &column.label())
+                    .expect("column toggle")
+            };
+            let pid = column_bounds(Column::Pid);
+            let working_set = column_bounds(Column::WorkingSet);
+            assert!(pid.x0 < working_set.x0);
+            assert_eq!(pid.y0, working_set.y0);
+            assert_eq!(pid.x0, column_bounds(Column::CpuTime).x0);
+            assert_eq!(working_set.x0, column_bounds(Column::SharedGpuMemory).x0);
+            for column in Column::ALL.into_iter().skip(1) {
+                let toggle = column_bounds(column);
+                assert!(toggle.x1 <= dialog.x1 && toggle.y1 <= dialog.y1);
+            }
+            test.move_to(Role::CheckBox, &t!("process_list.group_by_app"));
+            test.click();
+            assert!(!test.fixture.list.grouped);
+
+            test.move_to(Role::CheckBox, &Column::Gpu.label());
+            test.click();
+            assert!(test.fixture.list.gpu_usage_visible());
+
+            test.move_to(Role::ComboBox, &t!("process_list.working_set_units"));
+            test.click();
+            assert!(test.bounds(Role::ListBoxOption, "MB").is_some());
+            test.move_to(Role::ListBoxOption, "%");
+            test.click();
+            assert!(test.fixture.list.memory_percentage);
+
+            test.move_to(Role::Button, &t!("common.close"));
+            test.click();
+            assert!(test.bounds(Role::Dialog, &title).is_none());
+            assert!(test.bounds(Role::Label, "grouped.exe (2)").is_none());
+
+            test.move_to(Role::Label, "grouped.exe");
+            test.context.input.secondary = true;
+            test.frame();
+            assert!(test
+                .bounds(Role::MenuItem, &t!("process_list.open_rule_details"))
+                .is_some());
+            test.stop();
+        }
+    }
+
+    #[test]
+    fn process_names_share_a_disclosure_gutter() {
+        for width in [560.0, 840.0] {
+            let mut test = Harness::new(width, 520.0);
+            let mut snapshot = grouped_fixture().expect("process fixture");
+            let standalone = ProcessInfo {
+                id: u32::MAX - 3,
+                name: "standalone.exe".into(),
+                image_path: Some(PathBuf::from(r"C:\Apps\standalone.exe")),
+                ..snapshot.population.processes[0].clone()
+            };
+            snapshot.population.processes.push(standalone);
+            test.fixture.list.record(Ok(snapshot));
+            test.frame();
+
+            let group = test
+                .bounds(Role::Label, "grouped.exe (2)")
+                .expect("group name");
+            let standalone = test
+                .bounds(Role::Label, "standalone.exe")
+                .expect("standalone name");
+            assert_eq!(group.x0, standalone.x0);
+
+            test.move_to(Role::Button, &t!("process_list.expand_group"));
+            test.click();
+
+            let member = test
+                .bounds(Role::Label, "grouped.exe")
+                .expect("expanded member name");
+            assert!(member.x0 > group.x0);
+            test.stop();
+        }
+    }
+
+    #[test]
+    fn double_click_toggles_a_group_and_enter_opens_details() {
+        for width in [560.0, 840.0] {
+            let mut test = Harness::new(width, 520.0);
+            test.context.input.time = Some(std::time::Instant::now());
+            test.move_to(Role::Label, "grouped.exe (2)");
+            test.click();
+            assert!(test.fixture.list.expanded.is_empty());
+            test.click();
+            assert_eq!(test.fixture.list.expanded.len(), 1);
+
+            let group = test
+                .bounds(Role::Label, "grouped.exe (2)")
+                .expect("group name");
+            test.context.input.pointer = Some((group.x0 as f32 - NAME_GAP - 9.0, center(group).1));
+            test.frame();
+            test.click();
+            test.click();
+            assert!(test.fixture.list.expanded.is_empty());
+
+            test.press(Key::Enter);
+            assert!(test.bounds(Role::Dialog, "grouped.exe").is_some());
+            test.stop();
+        }
+    }
+
+    #[test]
+    fn process_menu_opens_from_text_and_expander_and_preserves_group_actions() {
+        let mut test = Harness::new(840.0, 520.0);
+        for (role, caption) in [
+            (Role::Label, "grouped.exe (2)"),
+            (Role::Button, t!("process_list.expand_group").as_ref()),
+        ] {
+            test.move_to(role, caption);
+            test.context.input.secondary = true;
+            test.frame();
+            assert!(test.fixture.list.context.is_some());
+            for (key, visible) in [
+                ("process_list.stop_process_tree", true),
+                ("process_list.stop_process", false),
+                ("process_list.trim_memory", true),
+                ("process_list.open_rule_details", true),
+            ] {
+                assert_eq!(
+                    test.bounds(Role::MenuItem, &t!(key)).is_some(),
+                    visible,
+                    "{key}"
+                );
+            }
+            test.press(Key::Escape);
+            assert!(test.fixture.list.context.is_none());
+        }
+        test.stop();
+    }
+
+    #[test]
+    fn process_menu_keyboard_cascade_at_compact_size_and_dismissal() {
+        let mut test = Harness::new(560.0, 470.0);
+        test.fixture.settings.edit_global(|settings| {
+            settings.advanced.show_advanced_controls = true;
+        });
+        let priority = t!("nav.priority_control");
+        let process_priority = t!(actions::priority_label(Kind::Process));
+        let efficiency = t!("process_list.efficiency_mode");
+        test.move_to(Role::Label, "grouped.exe (2)");
+        test.context.input.secondary = true;
+        test.frame();
+        test.press(Key::Escape);
+
+        test.context
+            .input
+            .shortcuts
+            .push(Shortcut::new(Key::F10).shift());
+        test.frame();
+        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
+        test.press(Key::Tab);
+        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
+        test.context.input.shift = true;
+        test.press(Key::Tab);
+        test.context.input.shift = false;
+        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
+        test.press(Key::Down);
+        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
+        test.press(Key::Enter);
+        assert_eq!(test.focused().as_deref(), Some(process_priority.as_ref()));
+        test.press(Key::Right);
+        let values = test
+            .context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| {
+                (node.role() == Role::MenuItem && node.value().is_some())
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        assert!(values.len() >= 3);
+        for bounds in values {
+            assert!(
+                bounds.x0 >= 0.0 && bounds.y0 >= 0.0 && bounds.x1 <= 560.0 && bounds.y1 <= 470.0
+            );
+        }
+        let ordinary = Kind::Process.choices(false);
+        let advanced_value = Kind::Process
+            .choices(true)
+            .into_iter()
+            .find(|value| !ordinary.contains(value))
+            .expect("advanced priority choice")
+            .to_string();
+        assert!(test.bounds(Role::MenuItem, &advanced_value).is_none());
+        test.fixture.settings.edit_global(|settings| {
+            settings.advanced.expose_all_priority_values = true;
+        });
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.bounds(Role::MenuItem, &advanced_value).is_some());
+
+        test.press(Key::Left);
+        assert_eq!(test.focused().as_deref(), Some(process_priority.as_ref()));
+        test.press(Key::Left);
+        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
+        test.press(Key::Escape);
+        test.press(Key::Delete);
+        assert!(test
+            .bounds(Role::Button, &t!("process_list.stop_process"))
+            .is_some());
+        assert!(test
+            .bounds(Role::Button, &t!("process_list.stop_process_tree"))
+            .is_none());
+        test.press(Key::Escape);
+
+        test.fixture.list.request_context_menu();
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.fixture.list.context.is_some());
+        test.move_to(Role::MenuItem, &priority);
+        test.move_to(Role::MenuItem, &process_priority);
+        assert!(test
+            .context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::MenuItem && node.value().is_some()));
+        test.context.input.pointer = Some((555.0, 465.0));
+        test.context.input.pressed = true;
+        test.frame();
+        assert!(test.fixture.list.context.is_none());
+        test.stop();
+    }
+
+    #[test]
+    fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
+        let mut test = Harness::new(560.0, 470.0);
+        let mut snapshot = grouped_fixture().expect("process list fixture");
+        let template = snapshot.population.processes[0].clone();
+        snapshot.population.processes.extend((3..=80).map(|id| {
+            let name = format!("worker-{id}.exe");
+            ProcessInfo {
+                id: u32::MAX - id,
+                image_path: Some(PathBuf::from(format!(r"C:\Apps\{name}"))),
+                name,
+                ..template.clone()
+            }
+        }));
+        test.fixture.list.record(Ok(snapshot));
+        test.surface.invalidate();
+        test.frame();
+        let name = "grouped.exe (2)";
+        test.move_to(Role::Label, name);
+        test.context.input.secondary = true;
+        test.frame();
+        test.press(Key::Escape);
+        test.context.input.scroll = 1800.0;
+        test.frame();
+        assert!(test.bounds(Role::Label, name).is_none());
+
+        test.fixture.list.request_context_menu();
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.fixture.list.context.is_none());
+        assert!(test.bounds(Role::Label, name).is_some());
+
+        test.fixture.list.request_context_menu();
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.fixture.list.context.is_some());
+        test.press(Key::Escape);
+
+        test.move_to(Role::Label, name);
+        test.context.input.scroll_x = 320.0;
+        test.frame();
+        let hidden_name = test
+            .bounds(Role::Label, name)
+            .expect("retained process row");
+        assert!(hidden_name.x1 < 0.0);
+
+        test.fixture.list.request_context_menu();
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.fixture.list.context.is_none());
+        test.fixture.list.request_context_menu();
+        test.surface.invalidate();
+        test.frame();
+        assert!(test.fixture.list.context.is_some());
+        test.stop();
+    }
+}

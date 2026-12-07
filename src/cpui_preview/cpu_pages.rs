@@ -1,0 +1,1990 @@
+mod adaptive;
+mod interrupt_timing;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::{Add, RangeInclusive, Sub},
+    str::FromStr,
+};
+
+use cpui::{Align, FileDialog, IconName, TableColumn, Tone, Ui};
+use rust_i18n::t;
+
+use crate::{
+    application::{
+        cpu_limiter_status::{active_affinity_label, active_limit_label, rule_status},
+        cpu_placement_presets::{
+            core_presets, processor_kind_label, saved_selection_error, selection_text,
+        },
+        navigation::Page,
+        process_rules::{
+            can_add_cpu_limiter_process, can_add_exact_process_candidate, exact_path_input,
+            instance_balancing_status, new_cpu_limiter_rule, picked_path_input,
+        },
+        SettingsEditor,
+    },
+    automation::{InstanceBalancingSnapshot, RuntimeHandle, RuntimeStatusSnapshot},
+    config::{
+        same_rule_executable_path, AdaptiveEnginePreset, CpuAllocationPreset, CpuAllocationRule,
+        CpuAllocationSettings, CpuLimiterAffinityLimit, CpuLimiterRule, InstanceBalancingRule,
+        PowerSourceProfile, ProcessRuleMode, Settings,
+    },
+    control::instance_limits::{paths_equal, validate_path},
+    cpu_allocation,
+    cpu_topology::{CpuSelection, CpuTopology, SavedSelectionError},
+    features::cpu_control::{
+        cpu_allocation::CpuAllocationSnapshot, cpu_limiter::CpuLimiterSnapshot,
+    },
+};
+
+use super::{
+    fitted_table,
+    settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
+    watchdog::{remove_rule, rule_actions, rule_enabled, rule_identity, PathField},
+};
+
+const INSTANCE_EDIT: &str = "cpui-instance-balancing-rule";
+const LIMITER_EDIT: &str = "cpui-cpu-limiter-rule";
+const LIMITER_RULES_WIDTH: i32 = 1162;
+const ALLOCATION_PRESET: &str = "cpui-cpu-allocation-preset";
+const ALLOCATION_EDIT: &str = "cpui-cpu-allocation-rule";
+const ALLOCATION_RULES_WIDTH: i32 = 900;
+const ALLOCATION_TIERS: [&str; 3] = [
+    "cpu_allocation.focus",
+    "common.visible_window",
+    "common.background_process",
+];
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    adaptive::modal_open(ui) || ui.is_dialog_open(INSTANCE_EDIT)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Setup,
+    Rules,
+    InterruptTiming,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ExclusionKind {
+    #[default]
+    Path,
+    Name,
+    Pattern,
+}
+
+enum AllocationPresetDialog {
+    Preview(CpuAllocationPreset),
+    Edit {
+        index: Option<usize>,
+        preset: CpuAllocationPreset,
+    },
+}
+
+type LimitDrafts = BTreeMap<&'static str, InvalidNumber>;
+
+struct InvalidNumber {
+    text: String,
+    message: String,
+}
+
+struct LimiterEdit {
+    rule: CpuLimiterRule,
+    numbers: LimitDrafts,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    page: Option<Page>,
+    tabs: HashMap<Page, Tab>,
+    path: PathField,
+    topology: Option<Result<CpuTopology, String>>,
+    allocation_preset: Option<AllocationPresetDialog>,
+    allocation_edit: Option<(PowerSourceProfile, CpuAllocationRule)>,
+    adaptive_expanded: [[bool; 4]; 2],
+    adaptive_numbers: [LimitDrafts; 2],
+    adaptive_preset_numbers: LimitDrafts,
+    adaptive_preset: Option<(Option<usize>, AdaptiveEnginePreset)>,
+    adaptive_preview: Option<(PowerSourceProfile, AdaptiveEnginePreset)>,
+    instance_edit: Option<(usize, String)>,
+    limiter_edit: Option<LimiterEdit>,
+    limiter_numbers: [LimitDrafts; 2],
+    interrupt_timing: interrupt_timing::Editor,
+    exclusion_kind: ExclusionKind,
+}
+
+impl Editor {
+    pub(super) fn reset(&mut self) {
+        let interrupt_timing = std::mem::take(&mut self.interrupt_timing);
+        let tabs = std::mem::take(&mut self.tabs);
+        *self = Self {
+            interrupt_timing,
+            tabs,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn finish_capture(&mut self) -> Result<(), String> {
+        self.interrupt_timing.finish()
+    }
+
+    pub(super) fn take_interrupt_capture(
+        &mut self,
+    ) -> Option<crate::backend::interrupt_timing::InterruptTimingCapture> {
+        self.interrupt_timing.take_capture()
+    }
+
+    pub(super) fn poll_interrupt_timing(&mut self, ui: &Ui<'_>) {
+        self.interrupt_timing.poll(ui);
+    }
+
+    pub(super) fn interrupt_export_pending(&self) -> bool {
+        self.interrupt_timing.export_writing()
+    }
+
+    pub(super) fn interrupt_export_error(&self) -> Option<&str> {
+        self.interrupt_timing.export_error()
+    }
+
+    pub(super) fn editor_open(&self) -> bool {
+        self.allocation_preset.is_some()
+            || self.allocation_edit.is_some()
+            || self.adaptive_preset.is_some()
+            || self.instance_edit.is_some()
+            || self.limiter_edit.is_some()
+    }
+
+    pub(super) fn has_invalid_inputs(&self) -> bool {
+        self.adaptive_numbers
+            .iter()
+            .chain(&self.limiter_numbers)
+            .any(|drafts| !drafts.is_empty())
+    }
+
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
+        let tabs = match page {
+            Page::AdaptiveEngine => &[
+                (Tab::Setup, t!("common.setup")),
+                (Tab::Rules, t!("common.exclusions")),
+                (Tab::InterruptTiming, t!("interrupt_timing.title")),
+            ][..],
+            Page::CpuLimiter => &[
+                (Tab::Setup, t!("common.setup")),
+                (Tab::Rules, t!("common.rules")),
+            ],
+            _ => return,
+        };
+        super::editor_tabs(ui, self.tabs.entry(page).or_default(), tabs, compact);
+    }
+
+    fn tab(&self, page: Page) -> Tab {
+        self.tabs.get(&page).copied().unwrap_or_default()
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        page: Page,
+        settings: &mut SettingsEditor,
+        _runtime: &RuntimeHandle,
+        status: &RuntimeStatusSnapshot,
+    ) {
+        if self.page != Some(page) {
+            let adaptive_numbers = std::mem::take(&mut self.adaptive_numbers);
+            let limiter_numbers = std::mem::take(&mut self.limiter_numbers);
+            self.reset();
+            self.page = Some(page);
+            self.adaptive_numbers = adaptive_numbers;
+            self.limiter_numbers = limiter_numbers;
+        }
+        let features = &status.feature_status;
+        match page {
+            Page::AdaptiveEngine => {
+                if let Some(error) = &features.adaptive_engine_process.last_error {
+                    ui.text(error);
+                }
+                self.adaptive(ui, settings);
+            }
+            Page::CpuLimiter => {
+                if let Some(error) = &features.cpu_limiter.last_error {
+                    ui.text(error);
+                }
+                self.limiter(ui, settings, &features.cpu_limiter);
+            }
+            Page::CpuSetsSoft | Page::ProcessorAffinityHard => {
+                let hard = page == Page::ProcessorAffinityHard;
+                let status = if hard {
+                    &features.processor_affinity_hard
+                } else {
+                    &features.cpu_sets_soft
+                };
+                self.allocation(ui, settings, hard, status);
+            }
+            Page::InstanceBalancing => {
+                if let Some(error) = &features.instance_balancing.last_error {
+                    ui.text(error);
+                }
+                self.instance_balancing(ui, settings, &features.instance_balancing);
+            }
+            _ => {}
+        }
+    }
+
+    fn topology(&mut self) -> Option<&CpuTopology> {
+        self.topology
+            .get_or_insert_with(cpu_allocation::processor_topology)
+            .as_ref()
+            .ok()
+    }
+
+    pub(super) fn presets(&mut self, ui: &mut Ui<'_>, page: Page, settings: &mut SettingsEditor) {
+        if page == Page::AdaptiveEngine {
+            self.adaptive_preset_panel(ui, settings);
+        } else {
+            allocation_presets(
+                ui,
+                &mut self.allocation_preset,
+                settings,
+                self.topology
+                    .get_or_insert_with(cpu_allocation::processor_topology),
+                page == Page::ProcessorAffinityHard,
+            );
+        }
+    }
+
+    fn limiter(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        status: &CpuLimiterSnapshot,
+    ) {
+        if self.tab(Page::CpuLimiter) == Tab::Setup {
+            let mut enabled = settings.cpu_limiter.enabled;
+            toggle_card(ui, &mut enabled, &t!("cpu_limiter.enable"), None);
+            if enabled != settings.cpu_limiter.enabled {
+                settings.cpu_limiter.enabled = enabled;
+            }
+            settings_heading(ui, &t!("cpu_limiter.cpu_time"));
+            ui.text(t!("cpu_limiter.cpu_time_defaults_help")).muted();
+            let mut limits = [
+                settings.cpu_limiter.focus_allowed_cpu_time_percent,
+                settings.cpu_limiter.visible_window_allowed_cpu_time_percent,
+                settings.cpu_limiter.background_allowed_cpu_time_percent,
+            ];
+            let mut changed = false;
+            let drafts = &mut self.limiter_numbers[profile_index(settings)];
+            for (key, limit) in LIMIT_LABELS.into_iter().zip(&mut limits) {
+                changed |=
+                    settings_card(ui).children(|ui| cpu_time_limit(ui, key, limit, Some(drafts)));
+            }
+            if changed {
+                [
+                    settings.cpu_limiter.focus_allowed_cpu_time_percent,
+                    settings.cpu_limiter.visible_window_allowed_cpu_time_percent,
+                    settings.cpu_limiter.background_allowed_cpu_time_percent,
+                ] = limits;
+            }
+            if !drafts.is_empty() {
+                ui.alert(t!("cpu_limiter.invalid_limit")).danger();
+            }
+            return;
+        }
+        settings_card(ui).children(|ui| {
+            ui.text(t!("cpu_limiter.rules_help")).muted();
+            let guard = &settings.global().advanced.process_guard;
+            if let Some(path) = self.path.add_guarded(ui, "common.add_rule", guard, |path| {
+                can_add_cpu_limiter_process(&settings.cpu_limiter, guard, path)
+            }) {
+                settings.cpu_limiter.rules.push(new_cpu_limiter_rule(&path));
+                self.path.text.clear();
+            }
+        });
+        let saved = settings.persisted();
+        let source = settings.selected_power_source();
+        let saved_profile = if source == PowerSourceProfile::OnBattery {
+            saved.battery_profile()
+        } else {
+            saved
+        };
+        let enabled = saved.general.enabled && saved_profile.cpu_limiter.enabled;
+        let current_status =
+            (status.source == Some(source) || status.waiting_for_power_source).then_some(status);
+        let mut rules = settings.cpu_limiter.rules.clone();
+        let saved_rule = |rule: &CpuLimiterRule| {
+            saved_profile.cpu_limiter.rules.iter().find(|saved| {
+                same_rule_executable_path(&saved.executable_path, &rule.executable_path)
+            })
+        };
+        let mut remove = None;
+        let mut edit_rule = None;
+        if !rules.is_empty() {
+            let [enable, status, app, method, focus, window, background, actions] = [
+                "common.enable",
+                "common.status",
+                "process_list.app_name",
+                "cpu_limiter.limit_method",
+                "cpu_allocation.focus",
+                "common.visible_window",
+                "common.background_process",
+                "common.actions",
+            ]
+            .map(|key| t!(key));
+            let columns = [
+                TableColumn::new(&enable).w(64).align(Align::Center),
+                TableColumn::new(&status).w(192),
+                TableColumn::new(&app),
+                TableColumn::new(&method).w(160),
+                TableColumn::new(&focus).w(148),
+                TableColumn::new(&window).w(148),
+                TableColumn::new(&background).w(148),
+                TableColumn::new(&actions).w(86).align(Align::Center),
+            ];
+            let modes = limiter_modes();
+            fitted_table(
+                ui,
+                &columns,
+                rules.len(),
+                LIMITER_RULES_WIDTH,
+                50,
+                |row, index| {
+                    let rule = &mut rules[index];
+                    let key = saved_rule(rule).map_or("common.unknown", |rule| {
+                        rule_status(rule, enabled, current_status)
+                    });
+                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                    row.cell(|ui| status_badge(ui, key, ""));
+                    row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                    let uses_affinity = rule.affinity_limit.is_some();
+                    row.cell(|ui| {
+                        ui.text(t!(if uses_affinity {
+                            "cpu_limiter.load_triggered_affinity"
+                        } else {
+                            "cpu_limiter.cpu_time"
+                        }))
+                        .truncate();
+                    });
+                    for (label, mode) in [&focus, &window, &background].into_iter().zip([
+                        &mut rule.focus_mode,
+                        &mut rule.visible_window_mode,
+                        &mut rule.background_mode,
+                    ]) {
+                        row.cell(|ui| {
+                            if uses_affinity {
+                                ui.text("—").muted();
+                            } else {
+                                ui.select(mode, &modes)
+                                    .aria_label(format_args!("{label} · {}", rule.executable_path))
+                                    .w_fill();
+                            }
+                        });
+                    }
+                    let (edit, delete) = row.cell(rule_actions);
+                    if edit {
+                        edit_rule = Some(rule.clone());
+                    }
+                    if delete {
+                        remove = Some(index);
+                    }
+                },
+            );
+        }
+        if let Some(rule) = edit_rule {
+            let _ = self.topology();
+            self.limiter_edit = Some(LimiterEdit {
+                rule,
+                numbers: LimitDrafts::new(),
+            });
+            ui.open_dialog(LIMITER_EDIT);
+        }
+        remove_rule(&mut rules, remove, ui);
+        if let Some(LimiterEdit {
+            rule: draft,
+            numbers,
+        }) = &mut self.limiter_edit
+        {
+            let topology = self
+                .topology
+                .as_ref()
+                .and_then(|topology| topology.as_ref().ok());
+            let presets = &settings.global().cpu_allocation_presets;
+            let mut close = false;
+            ui.dialog(LIMITER_EDIT)
+                .title(t!("common.edit_rule"))
+                .children(|ui| {
+                    ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+                        limiter_status(ui, saved_rule(draft), enabled, current_status);
+                        settings_card(ui).children(|ui| {
+                            limiter_rule_fields(ui, draft, topology, presets, Some(numbers));
+                        });
+                        if !numbers.is_empty() {
+                            let key = if draft.affinity_limit.is_some() {
+                                "cpu_limiter.invalid_affinity_trigger"
+                            } else {
+                                "cpu_limiter.invalid_limit"
+                            };
+                            ui.alert(t!(key)).danger();
+                        }
+                    });
+                    let valid = numbers.is_empty()
+                        && draft.affinity_limit.as_ref().map_or_else(
+                            || draft.has_valid_allowed_cpu_time(),
+                            |limit| {
+                                limit.is_valid()
+                                    && topology.is_some_and(|topology| {
+                                        valid_selection(&limit.selection, topology, true)
+                                    })
+                            },
+                        );
+                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                        close = ui.button(t!("common.cancel")).outline().clicked();
+                        if ui
+                            .button(t!("common.save"))
+                            .primary()
+                            .disabled(!valid)
+                            .clicked()
+                        {
+                            if let Some(rule) = rules.iter_mut().find(|rule| {
+                                same_rule_executable_path(
+                                    &rule.executable_path,
+                                    &draft.executable_path,
+                                )
+                            }) {
+                                *rule = draft.clone();
+                            }
+                            close = true;
+                        }
+                    });
+                });
+            if close {
+                ui.close_dialog(LIMITER_EDIT);
+            }
+        }
+        if !ui.is_dialog_open(LIMITER_EDIT) {
+            self.limiter_edit = None;
+        }
+        if rules != settings.cpu_limiter.rules {
+            settings.cpu_limiter.rules = rules;
+        }
+    }
+
+    fn allocation(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        hard: bool,
+        status: &CpuAllocationSnapshot,
+    ) {
+        let key = if hard {
+            "processor_affinity_hard.enable"
+        } else {
+            "cpu_sets_soft.enable"
+        };
+        let mut enabled = allocation_settings(settings, hard).enabled;
+        toggle_card(ui, &mut enabled, &t!(key), None);
+        if enabled != allocation_settings(settings, hard).enabled {
+            allocation_settings_mut(settings, hard).enabled = enabled;
+        }
+        let _ = self.topology();
+        let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
+        settings_heading(ui, &t!("common.rules"));
+        settings_card(ui).children(|ui| {
+            ui.text(t!("cpu_allocation.rules_help")).muted();
+            let guard = &settings.global().advanced.process_guard;
+            if let Some(path) = self.path.add_guarded(ui, "common.add_rule", guard, |path| {
+                topology.is_some()
+                    && can_add_exact_process_candidate(
+                        path,
+                        |path| {
+                            settings.cpu_sets_soft.contains_rule_for(path)
+                                || settings.processor_affinity_hard.contains_rule_for(path)
+                        },
+                        |name| guard.excludes(name),
+                    )
+            }) {
+                if let Some(selection) =
+                    topology.and_then(|topology| all_processors(topology, hard))
+                {
+                    allocation_settings_mut(settings, hard)
+                        .rules
+                        .push(CpuAllocationRule {
+                            enabled: true,
+                            executable_path: path,
+                            focus_selection: selection.clone(),
+                            visible_window_selection: selection.clone(),
+                            background_selection: selection,
+                        });
+                    self.path.text.clear();
+                }
+            }
+        });
+        let presets = &settings.global().cpu_allocation_presets;
+        let mut rules = allocation_settings(settings, hard).rules.clone();
+        let (edit, remove) = allocation_rule_table(ui, &mut rules, status, topology, hard, presets);
+        let power_source = settings.selected_power_source();
+        if let Some(index) = edit {
+            self.allocation_edit = Some((power_source, rules[index].clone()));
+            ui.open_dialog(ALLOCATION_EDIT);
+        }
+        remove_rule(&mut rules, remove, ui);
+        if let Some((source, draft)) = &mut self.allocation_edit {
+            if *source != power_source
+                || allocation_rule_dialog(ui, draft, &mut rules, topology, hard, presets)
+            {
+                ui.close_dialog(ALLOCATION_EDIT);
+            }
+        }
+        if !ui.is_dialog_open(ALLOCATION_EDIT) {
+            self.allocation_edit = None;
+        }
+        if rules != allocation_settings(settings, hard).rules {
+            allocation_settings_mut(settings, hard).rules = rules;
+        }
+    }
+
+    fn instance_balancing(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        status: &InstanceBalancingSnapshot,
+    ) {
+        let master_enabled =
+            settings.persisted().general.enabled && settings.persisted().instance_balancing.enabled;
+        let mut enabled = settings.global().instance_balancing.enabled;
+        toggle_card(ui, &mut enabled, &t!("instance_balancing.enable"), None);
+        if enabled != settings.global().instance_balancing.enabled {
+            settings.edit_global(|settings| settings.instance_balancing.enabled = enabled);
+        }
+        let mut rules = settings.global().instance_balancing.rules.clone();
+        settings_heading(ui, &t!("common.rules"));
+        settings_card(ui).children(|ui| {
+            ui.text(t!("instance_balancing.rules_help"))
+                .w_fill()
+                .muted();
+            if let Some(path) = self.path.add(ui, "common.add_rule", |path| {
+                valid_balancing_path(&rules, path, None)
+            }) {
+                rules.push(InstanceBalancingRule {
+                    enabled: true,
+                    executable_path: path,
+                });
+                self.path.text.clear();
+            }
+        });
+        let mut remove = None;
+        let mut edit_rule = None;
+        if !rules.is_empty() {
+            let [enable, state, app, actions] = [
+                "common.enable",
+                "common.status",
+                "process_list.app_name",
+                "common.actions",
+            ]
+            .map(|key| t!(key));
+            let columns = [
+                TableColumn::new(&enable).w(64).align(Align::Center),
+                TableColumn::new(&state).w(104),
+                TableColumn::new(&app),
+                TableColumn::new(&actions).w(86).align(Align::Center),
+            ];
+            fitted_table(ui, &columns, rules.len(), 430, 50, |row, index| {
+                let rule = &mut rules[index];
+                let result = status.rule_result(rule);
+                let enabled = master_enabled && rule.enabled;
+                let key = instance_balancing_status(enabled, result);
+                let detail = result
+                    .filter(|_| enabled)
+                    .map_or_else(String::new, |(_, detail)| detail.message(&[]));
+                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| status_badge(ui, key, &detail));
+                row.cell(|ui| rule_identity(ui, &rule.executable_path));
+                let (edit, delete) = row.cell(rule_actions);
+                if edit {
+                    edit_rule = Some((index, picked_path_input(rule.executable_path.clone())));
+                }
+                if delete {
+                    remove = Some(index);
+                }
+            });
+        }
+        if let Some(rule) = edit_rule {
+            self.instance_edit = Some(rule);
+            ui.open_dialog(INSTANCE_EDIT);
+        }
+        if let Some(index) = remove {
+            rules.remove(index);
+            self.instance_edit = None;
+        }
+        if rules.is_empty() {
+            ui.text(t!("common.no_custom_rules")).muted();
+        }
+        if let Some((index, input)) = &mut self.instance_edit {
+            let mut close = false;
+            ui.dialog(INSTANCE_EDIT)
+                .title(t!("instance_balancing.edit_rule"))
+                .children(|ui| {
+                    rule_input(ui, "balancing-edit-path", input);
+                    let path = exact_path_input(input);
+                    if ui
+                        .button(t!("common.save"))
+                        .primary()
+                        .disabled(!valid_balancing_path(&rules, path, Some(*index)))
+                        .clicked()
+                    {
+                        if let Some(rule) = rules.get_mut(*index) {
+                            rule.executable_path = path.to_owned();
+                        }
+                        close = true;
+                    }
+                    close |= ui.button(t!("common.cancel")).ghost().clicked();
+                });
+            if close {
+                ui.close_dialog(INSTANCE_EDIT);
+            }
+        }
+        if !ui.is_dialog_open(INSTANCE_EDIT) {
+            self.instance_edit = None;
+        }
+        if rules != settings.global().instance_balancing.rules {
+            settings.edit_global(|settings| settings.instance_balancing.rules = rules);
+        }
+    }
+}
+
+const LIMIT_LABELS: [&str; 3] = [
+    "cpu_limiter.focus_allowed_cpu_time",
+    "cpu_limiter.visible_window_allowed_cpu_time",
+    "cpu_limiter.background_allowed_cpu_time",
+];
+
+fn status_badge(ui: &mut Ui<'_>, key: &str, detail: &str) {
+    ui.badge(t!(key))
+        .tone(match key {
+            "common.applied" => Tone::Success,
+            "common.waiting" => Tone::Warning,
+            "common.error" => Tone::Danger,
+            _ => Tone::Neutral,
+        })
+        .when(!detail.is_empty(), |badge| badge.tooltip(detail));
+}
+
+fn limiter_modes() -> [(ProcessRuleMode, std::borrow::Cow<'static, str>); 3] {
+    [
+        (ProcessRuleMode::Default, t!("cpu_limiter.profile_limit")),
+        (ProcessRuleMode::Enabled, t!("cpu_limiter.custom")),
+        (ProcessRuleMode::Disabled, t!("cpu_limiter.no_time_cap")),
+    ]
+}
+
+fn limiter_status(
+    ui: &mut Ui<'_>,
+    rule: Option<&CpuLimiterRule>,
+    enabled: bool,
+    status: Option<&CpuLimiterSnapshot>,
+) {
+    let key = rule.map_or("common.unknown", |rule| rule_status(rule, enabled, status));
+    ui.text(t!(key)).muted();
+    let Some((rule, status)) = rule.zip(status).filter(|_| key == "common.applied") else {
+        return;
+    };
+    let (label, value) = if rule.affinity_limit.is_some() {
+        (
+            "cpu_limiter.active_processors",
+            active_affinity_label(&rule.executable_path, status),
+        )
+    } else {
+        (
+            "cpu_limiter.active_target",
+            active_limit_label(&rule.executable_path, status),
+        )
+    };
+    if let Some(value) = value {
+        ui.text(format!("{} · {value}", t!(label))).muted();
+    }
+}
+
+pub(super) fn limiter_rule(
+    ui: &mut Ui<'_>,
+    rule: &mut CpuLimiterRule,
+    topology: Option<&CpuTopology>,
+    presets: &[CpuAllocationPreset],
+) -> bool {
+    limiter_rule_fields(ui, rule, topology, presets, None)
+}
+
+fn limiter_rule_fields(
+    ui: &mut Ui<'_>,
+    rule: &mut CpuLimiterRule,
+    topology: Option<&CpuTopology>,
+    presets: &[CpuAllocationPreset],
+    mut numbers: Option<&mut LimitDrafts>,
+) -> bool {
+    ui.text(&rule.executable_path).font_semibold();
+    let mut changed = switch(ui, "common.enabled", &mut rule.enabled);
+    let had_affinity = rule.affinity_limit.is_some();
+    let mut affinity = had_affinity;
+    let methods = [
+        (false, t!("cpu_limiter.cpu_time")),
+        (true, t!("cpu_limiter.load_triggered_affinity")),
+    ];
+    if select(ui, "cpu_limiter.limit_method", &mut affinity, &methods) {
+        if affinity {
+            if let Some(selection) = topology.and_then(|topology| all_processors(topology, true)) {
+                rule.affinity_limit = Some(CpuLimiterAffinityLimit {
+                    selection,
+                    ..CpuLimiterAffinityLimit::default()
+                });
+                changed = true;
+            }
+        } else {
+            rule.affinity_limit = None;
+            changed = true;
+        }
+        if had_affinity != rule.affinity_limit.is_some() {
+            if let Some(numbers) = numbers.as_mut() {
+                numbers.clear();
+            }
+        }
+    }
+    ui.text(t!("cpu_limiter.limit_method_help"))
+        .muted()
+        .w_fill();
+    if let Some(limit) = &mut rule.affinity_limit {
+        changed |= percentage_setting(
+            ui,
+            "cpu_limiter.affinity_trigger",
+            &t!("cpu_limiter.affinity_trigger"),
+            &mut limit.trigger_percent,
+            CpuLimiterAffinityLimit::TRIGGER_RANGE,
+            numbers.as_deref_mut(),
+        );
+        ui.text(t!("cpu_limiter.affinity_trigger_help")).muted();
+        changed |= numeric_setting(
+            ui,
+            "cpu_limiter.affinity_sustain",
+            &mut limit.sustain_seconds,
+            CpuLimiterAffinityLimit::SUSTAIN_RANGE,
+            numbers,
+        );
+        ui.text(t!("cpu_limiter.affinity_sustain_help")).muted();
+        ui.text(t!("cpu_limiter.affinity_processors_help")).muted();
+        changed |= processor_picker(ui, &mut limit.selection, topology, true, presets);
+        if let Some(topology) =
+            topology.filter(|topology| valid_selection(&limit.selection, topology, true))
+        {
+            let count = limit.selection.processors().len();
+            let total = topology
+                .processors()
+                .iter()
+                .filter(|processor| processor.id.group == 0)
+                .count();
+            ui.text(t!(
+                "cpu_limiter.affinity_selected_count",
+                count = count,
+                total = total
+            ))
+            .muted();
+            if count == total {
+                ui.alert(t!("cpu_limiter.affinity_all_selected"))
+                    .tone(Tone::Warning);
+            } else {
+                ui.text(t!(
+                    "cpu_limiter.affinity_preview",
+                    trigger = limit.trigger_percent,
+                    duration = limit.sustain_seconds,
+                    count = count,
+                    total = total
+                ))
+                .muted()
+                .w_fill();
+            }
+        }
+        return changed;
+    }
+    ui.text(t!("cpu_limiter.cpu_time_scope_help")).muted();
+    let choices = limiter_modes();
+    for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip([
+        (
+            &mut rule.focus_mode,
+            &mut rule.focus_allowed_cpu_time_percent,
+        ),
+        (
+            &mut rule.visible_window_mode,
+            &mut rule.visible_window_allowed_cpu_time_percent,
+        ),
+        (
+            &mut rule.background_mode,
+            &mut rule.background_allowed_cpu_time_percent,
+        ),
+    ]) {
+        changed |= select(ui, key, mode, &choices);
+        if *mode == ProcessRuleMode::Enabled {
+            changed |= cpu_time_limit(ui, key, limit, numbers.as_deref_mut());
+        } else if let Some(numbers) = numbers.as_mut() {
+            numbers.remove(key);
+        }
+    }
+    changed
+}
+
+fn allocation_rule_table(
+    ui: &mut Ui<'_>,
+    rules: &mut [CpuAllocationRule],
+    status: &CpuAllocationSnapshot,
+    topology: Option<&CpuTopology>,
+    hard: bool,
+    presets: &[CpuAllocationPreset],
+) -> (Option<usize>, Option<usize>) {
+    if rules.is_empty() {
+        return (None, None);
+    }
+    let [enable, state, app, actions] = [
+        "common.enable",
+        "common.status",
+        "process_list.app_name",
+        "common.actions",
+    ]
+    .map(|key| t!(key));
+    let [focus, window, background] = ALLOCATION_TIERS.map(|key| t!(key));
+    let columns = [
+        TableColumn::new(&enable).w(64).align(Align::Center),
+        TableColumn::new(&state).w(114),
+        TableColumn::new(&app),
+        TableColumn::new(&focus).w(142),
+        TableColumn::new(&window).w(142),
+        TableColumn::new(&background).w(160),
+        TableColumn::new(&actions).w(86).align(Align::Center),
+    ];
+    let built_in = topology
+        .and_then(|topology| {
+            let processors = cpu_allocation::logical_processors_for_topology(topology)
+                .into_iter()
+                .filter(|(id, _)| !hard || id.group == 0)
+                .collect::<Vec<_>>();
+            core_presets(topology, &processors).ok()
+        })
+        .unwrap_or_default();
+    let mut edit = None;
+    let mut remove = None;
+    fitted_table(
+        ui,
+        &columns,
+        rules.len(),
+        ALLOCATION_RULES_WIDTH,
+        50,
+        |row, index| {
+            let rule = &mut rules[index];
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| {
+                if status
+                    .auto_excluded_processes
+                    .iter()
+                    .any(|path| same_rule_executable_path(path, &rule.executable_path))
+                {
+                    ui.text(t!("common.unavailable")).muted();
+                }
+            });
+            row.cell(|ui| rule_identity(ui, &rule.executable_path));
+            for selection in [
+                &rule.focus_selection,
+                &rule.visible_window_selection,
+                &rule.background_selection,
+            ] {
+                row.cell(|ui| {
+                    let label = if topology
+                        .is_some_and(|topology| valid_selection(selection, topology, hard))
+                    {
+                        built_in
+                            .iter()
+                            .map(|(selection, name)| (selection, name))
+                            .chain(
+                                presets
+                                    .iter()
+                                    .map(|preset| (&preset.selection, &preset.name)),
+                            )
+                            .find(|(preset, _)| *preset == selection)
+                            .map_or_else(|| t!("common.custom"), |(_, name)| name.as_str().into())
+                    } else {
+                        t!("cpu_allocation.unavailable_selection")
+                    };
+                    let detail = format!("{label} · {}", selection_text(selection));
+                    ui.text(label).truncate().tooltip(detail);
+                });
+            }
+            let (edit_clicked, remove_clicked) = row.cell(rule_actions);
+            if edit_clicked {
+                edit = Some(index);
+            }
+            if remove_clicked {
+                remove = Some(index);
+            }
+        },
+    );
+    (edit, remove)
+}
+
+fn allocation_rule_dialog(
+    ui: &mut Ui<'_>,
+    draft: &mut CpuAllocationRule,
+    rules: &mut [CpuAllocationRule],
+    topology: Option<&CpuTopology>,
+    hard: bool,
+    presets: &[CpuAllocationPreset],
+) -> bool {
+    ui.dialog(ALLOCATION_EDIT)
+        .title(t!("common.edit_rule"))
+        .children(|ui| {
+            rule_identity(ui, &draft.executable_path);
+            ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+                for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
+                    &mut draft.focus_selection,
+                    &mut draft.visible_window_selection,
+                    &mut draft.background_selection,
+                ]) {
+                    settings_card(ui).children(|ui| {
+                        settings_heading(ui, &t!(key));
+                        processor_picker(ui, selection, topology, hard, presets);
+                    });
+                }
+            });
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                let ok = ui.button(t!("common.ok")).primary().clicked();
+                if ok {
+                    if let Some(rule) = rules.iter_mut().find(|rule| {
+                        same_rule_executable_path(&rule.executable_path, &draft.executable_path)
+                    }) {
+                        rule.focus_selection = draft.focus_selection.clone();
+                        rule.visible_window_selection = draft.visible_window_selection.clone();
+                        rule.background_selection = draft.background_selection.clone();
+                    }
+                }
+                cancel || ok
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn allocation_settings(settings: &Settings, hard: bool) -> &CpuAllocationSettings {
+    if hard {
+        &settings.processor_affinity_hard
+    } else {
+        &settings.cpu_sets_soft
+    }
+}
+
+fn allocation_settings_mut(settings: &mut Settings, hard: bool) -> &mut CpuAllocationSettings {
+    if hard {
+        &mut settings.processor_affinity_hard
+    } else {
+        &mut settings.cpu_sets_soft
+    }
+}
+
+fn valid_balancing_path(
+    rules: &[InstanceBalancingRule],
+    path: &str,
+    editing: Option<usize>,
+) -> bool {
+    validate_path(path).is_ok()
+        && rules.iter().enumerate().all(|(index, rule)| {
+            Some(index) == editing || matches!(paths_equal(path, &rule.executable_path), Ok(false))
+        })
+}
+
+fn allocation_presets(
+    ui: &mut Ui<'_>,
+    dialog: &mut Option<AllocationPresetDialog>,
+    settings: &mut SettingsEditor,
+    topology: &mut Result<CpuTopology, String>,
+    hard: bool,
+) {
+    let mut opened = None;
+    settings_heading(ui, &t!("cpu_allocation.core_presets"));
+    ui.text(t!("cpu_allocation.cache_domains_help"))
+        .muted()
+        .w_fill();
+    let core_presets = topology
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|topology| {
+            let processors = cpu_allocation::logical_processors_for_topology(topology)
+                .into_iter()
+                .filter(|(id, _)| !hard || id.group == 0)
+                .collect::<Vec<_>>();
+            core_presets(topology, &processors).map_err(|error| error.to_string())
+        });
+    match core_presets {
+        Ok(presets) => {
+            for (selection, name) in presets {
+                if ui.button(&name).ghost().w_fill().tooltip(&name).clicked() {
+                    opened = Some(AllocationPresetDialog::Preview(CpuAllocationPreset {
+                        name,
+                        selection,
+                    }));
+                }
+            }
+        }
+        Err(error) => {
+            ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
+                .tone(Tone::Warning);
+        }
+    }
+
+    settings_heading(ui, &t!("common.custom_presets"));
+    let mut remove = None;
+    let presets = &settings.global().cpu_allocation_presets;
+    if presets.is_empty() {
+        ui.text(t!("common.no_custom_presets")).muted();
+    }
+    for (index, preset) in presets.iter().enumerate() {
+        ui.key((index, preset.name.as_str()), |ui| {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                if ui
+                    .button(&preset.name)
+                    .ghost()
+                    .w_fill()
+                    .tooltip(&preset.name)
+                    .clicked()
+                {
+                    opened = Some(AllocationPresetDialog::Preview(preset.clone()));
+                }
+                let edit = t!("common.edit");
+                if ui
+                    .button(&edit)
+                    .ghost()
+                    .small()
+                    .icon(IconName::Edit)
+                    .icon_only()
+                    .tooltip(&edit)
+                    .clicked()
+                {
+                    opened = Some(AllocationPresetDialog::Edit {
+                        index: Some(index),
+                        preset: preset.clone(),
+                    });
+                }
+                let label = t!("common.remove");
+                if ui
+                    .button(&label)
+                    .ghost()
+                    .small()
+                    .icon(IconName::Trash)
+                    .icon_only()
+                    .tooltip(&label)
+                    .clicked()
+                {
+                    remove = Some(index);
+                }
+            });
+        });
+    }
+    if let Some(index) = remove {
+        settings.edit_global(|settings| settings.cpu_allocation_presets.remove(index));
+    }
+    let current = topology.as_ref().ok();
+    if ui
+        .button(t!("common.add_preset"))
+        .primary()
+        .disabled(current.is_none())
+        .clicked()
+    {
+        if let Some(selection) = current.and_then(|topology| all_processors(topology, hard)) {
+            opened = Some(AllocationPresetDialog::Edit {
+                index: None,
+                preset: CpuAllocationPreset {
+                    name: String::new(),
+                    selection,
+                },
+            });
+        }
+    }
+    if let Some(opened) = opened {
+        *topology = cpu_allocation::processor_topology();
+        *dialog = Some(opened);
+        ui.open_dialog(ALLOCATION_PRESET);
+    }
+    match dialog {
+        Some(AllocationPresetDialog::Preview(preset)) => {
+            allocation_preset_preview(ui, preset, topology, hard);
+        }
+        Some(AllocationPresetDialog::Edit { index, preset }) => {
+            allocation_preset_editor(ui, *index, preset, settings, topology, hard);
+        }
+        None => {}
+    }
+    if !ui.is_dialog_open(ALLOCATION_PRESET) {
+        *dialog = None;
+    }
+}
+
+fn allocation_preset_preview(
+    ui: &mut Ui<'_>,
+    preset: &CpuAllocationPreset,
+    topology: &Result<CpuTopology, String>,
+    hard: bool,
+) {
+    let mut close = false;
+    ui.dialog(ALLOCATION_PRESET)
+        .title(&preset.name)
+        .children(|ui| {
+            ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+                settings_heading(ui, &t!("cpu_allocation.selected_logical_cpus"));
+                match topology {
+                    Ok(topology) => {
+                        let cores = topology
+                            .processors()
+                            .iter()
+                            .map(|processor| processor.core)
+                            .collect::<BTreeSet<_>>();
+                        ui.text(t!(
+                            "cpu_allocation.topology_summary",
+                            processors = topology.processors().len(),
+                            cores = cores.len(),
+                            groups = topology.groups().len(),
+                            numa_nodes = topology.numa_nodes().len()
+                        ))
+                        .muted()
+                        .w_fill();
+                        if let Err(error) = verify_selection(&preset.selection, topology, hard) {
+                            ui.alert(saved_selection_error(error)).tone(Tone::Warning);
+                        }
+                    }
+                    Err(error) => {
+                        ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
+                            .tone(Tone::Warning);
+                    }
+                }
+                ui.text(selection_text(&preset.selection)).w_fill();
+            });
+            ui.row().w_fill().justify_end().children(|ui| {
+                close = ui.button(t!("common.close")).outline().clicked();
+            });
+        });
+    if close {
+        ui.close_dialog(ALLOCATION_PRESET);
+    }
+}
+
+fn allocation_preset_editor(
+    ui: &mut Ui<'_>,
+    index: Option<usize>,
+    preset: &mut CpuAllocationPreset,
+    settings: &mut SettingsEditor,
+    topology: &mut Result<CpuTopology, String>,
+    hard: bool,
+) {
+    let mut close = false;
+    let mut save = false;
+    let title = if index.is_some() {
+        t!("common.edit_preset")
+    } else {
+        t!("common.add_preset")
+    };
+    ui.dialog(ALLOCATION_PRESET).title(title).children(|ui| {
+        let name = preset.name.trim();
+        let duplicate = settings
+            .global()
+            .cpu_allocation_presets
+            .iter()
+            .enumerate()
+            .any(|(i, preset)| Some(i) != index && preset.name.trim().eq_ignore_ascii_case(name));
+        ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+            let label = t!("cpu_allocation.preset_name");
+            let mut field = ui
+                .field(&label)
+                .description(t!("cpu_allocation.preset_name_help"));
+            if duplicate {
+                field = field.error(t!("cpu_allocation.duplicate_preset_name"));
+            }
+            field.children(|ui| {
+                ui.text_input(&mut preset.name)
+                    .placeholder(t!("cpu_allocation.preset_name_placeholder"))
+                    .aria_label(&label)
+                    .w_fill();
+            });
+            match topology {
+                Ok(topology) => {
+                    processor_picker(ui, &mut preset.selection, Some(topology), hard, &[]);
+                }
+                Err(error) => {
+                    ui.alert(t!(
+                        "cpu_allocation.preset_topology_unavailable",
+                        error = error
+                    ))
+                    .tone(Tone::Warning);
+                }
+            }
+        });
+        ui.row().w_fill().gap(8).justify_end().children(|ui| {
+            close = ui.button(t!("common.cancel")).ghost().clicked();
+            save = ui
+                .button(t!("common.save"))
+                .primary()
+                .disabled(
+                    preset.name.trim().is_empty()
+                        || duplicate
+                        || !topology.as_ref().is_ok_and(|topology| {
+                            valid_selection(&preset.selection, topology, hard)
+                        }),
+                )
+                .clicked();
+        });
+    });
+    if save {
+        *topology = cpu_allocation::processor_topology();
+        if topology
+            .as_ref()
+            .is_ok_and(|current| valid_selection(&preset.selection, current, hard))
+        {
+            preset.name = preset.name.trim().to_owned();
+            settings.edit_global(|settings| match index {
+                Some(index) => settings.cpu_allocation_presets[index] = preset.clone(),
+                None => settings.cpu_allocation_presets.push(preset.clone()),
+            });
+            close = true;
+        } else {
+            ui.request_repaint();
+        }
+    }
+    if close {
+        ui.close_dialog(ALLOCATION_PRESET);
+    }
+}
+
+pub(super) fn all_processors(topology: &CpuTopology, hard: bool) -> Option<CpuSelection> {
+    CpuSelection::bind(
+        topology,
+        topology
+            .processors()
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| !hard || id.group == 0)
+            .collect(),
+    )
+    .ok()
+}
+
+fn valid_selection(selection: &CpuSelection, topology: &CpuTopology, hard: bool) -> bool {
+    verify_selection(selection, topology, hard).is_ok()
+}
+
+fn verify_selection(
+    selection: &CpuSelection,
+    topology: &CpuTopology,
+    hard: bool,
+) -> Result<(), SavedSelectionError> {
+    if hard {
+        selection.resolve_group_zero(topology).map(|_| ())
+    } else {
+        selection.resolve_processors(topology).map(|_| ())
+    }
+}
+
+pub(super) fn processor_picker(
+    ui: &mut Ui<'_>,
+    selection: &mut CpuSelection,
+    topology: Option<&CpuTopology>,
+    hard: bool,
+    presets: &[CpuAllocationPreset],
+) -> bool {
+    let Some(topology) = topology else {
+        ui.text(t!(
+            "cpu_allocation.topology_unavailable",
+            error = t!("cpu_allocation.selection_unavailable")
+        ));
+        return false;
+    };
+    ui.text(selection_text(selection)).muted();
+    let mut changed = false;
+    if let Err(error) = verify_selection(selection, topology, hard) {
+        ui.text(saved_selection_error(error)).w_fill().muted();
+        if let Some(reviewed) = selection
+            .rebind(topology)
+            .ok()
+            .filter(|reviewed| valid_selection(reviewed, topology, hard))
+        {
+            if ui
+                .button(t!("cpu_allocation.use_this_selection"))
+                .outline()
+                .clicked()
+            {
+                *selection = reviewed;
+                changed = true;
+            }
+        }
+    }
+    ui.collapsible(t!("cpu_limiter.choose_processors"))
+        .children(|ui| {
+            let visible = cpu_allocation::logical_processors_for_topology(topology)
+                .into_iter()
+                .filter(|(id, _)| !hard || id.group == 0)
+                .collect::<Vec<_>>();
+            let mut choices = match core_presets(topology, &visible) {
+                Ok(choices) => choices,
+                Err(error) => {
+                    ui.text(t!("cpu_allocation.topology_unavailable", error = error));
+                    Vec::new()
+                }
+            };
+            for preset in presets {
+                match verify_selection(&preset.selection, topology, hard) {
+                    Ok(()) => choices.push((preset.selection.clone(), preset.name.clone())),
+                    Err(error) => {
+                        ui.text(format!(
+                            "{} · {}",
+                            preset.name,
+                            saved_selection_error(error)
+                        ))
+                        .w_fill()
+                        .muted();
+                    }
+                }
+            }
+            if select(ui, "cpu_allocation.core_presets", selection, &choices) {
+                changed = true;
+            }
+            let valid = valid_selection(selection, topology, hard);
+            let mut members = selection.processors().to_vec();
+            let mut edited = false;
+            let columns = (ui.available_width() / 85.0).floor().clamp(1.0, 6.0) as usize;
+            for row in visible.chunks(columns) {
+                let last = (members.len() == 1).then(|| members[0]);
+                edited |= ui
+                    .multi_toggle_group(&mut members)
+                    .small()
+                    .children(|group| {
+                        for (id, cpu) in row {
+                            let label = format!("G{}:CPU {}", id.group, id.number);
+                            let core =
+                                format!("{} {}", processor_kind_label(cpu.kind), cpu.core_index);
+                            group
+                                .item(*id, &label)
+                                .aria_label(format!("{label} ({core})"))
+                                .tooltip(core)
+                                .disabled(!valid || last == Some(*id));
+                        }
+                    });
+            }
+            if edited && !members.is_empty() {
+                if let Ok(bound) = CpuSelection::bind(topology, members) {
+                    *selection = bound;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+fn rule_input(ui: &mut Ui<'_>, key: &'static str, input: &mut String) {
+    if let Some([picked]) = ui.file_dialog_result(key) {
+        if let Some(path) = picked.to_str() {
+            *input = picked_path_input(path.to_owned());
+        }
+    }
+    ui.text_input(input)
+        .placeholder(t!("common.executable_path"))
+        .aria_label(t!("common.executable_path"));
+    if ui
+        .button(t!("common.browse_local_executable"))
+        .outline()
+        .clicked()
+    {
+        ui.show_file_dialog(
+            key,
+            FileDialog::open_file()
+                .title(t!("common.select_executable"))
+                .filter(t!("common.executable_files"), &["exe"]),
+        );
+    }
+}
+
+fn switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
+    ui.switch(value, t!(key)).changed()
+}
+
+fn profile_index(settings: &SettingsEditor) -> usize {
+    usize::from(settings.selected_power_source() == PowerSourceProfile::OnBattery)
+}
+
+fn cpu_time_limit(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    value: &mut u8,
+    numbers: Option<&mut LimitDrafts>,
+) -> bool {
+    percentage_setting(ui, key, &t!(key), value, 1..=100, numbers)
+}
+
+fn percentage_setting(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    label: &str,
+    value: &mut u8,
+    range: RangeInclusive<u8>,
+    numbers: Option<&mut LimitDrafts>,
+) -> bool {
+    let label = format!("{label} (%)");
+    setting_row(ui, &label, None, |ui| {
+        ui.row()
+            .w_fill()
+            .max_w(320)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let slider = ui.slider(value, range.clone()).aria_label(&label).changed();
+                let entry = if let Some(numbers) = numbers {
+                    if slider {
+                        numbers.remove(key);
+                    }
+                    limit_number(ui, key, &label, value, range, numbers)
+                } else {
+                    ui.number_input(value, range)
+                        .steppers_around()
+                        .w(112)
+                        .aria_label(&label)
+                        .changed()
+                };
+                slider || entry
+            })
+    })
+}
+
+fn numeric_setting<
+    N: cpui::Num + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
+>(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    value: &mut N,
+    range: RangeInclusive<N>,
+    numbers: Option<&mut LimitDrafts>,
+) -> bool {
+    let Some(numbers) = numbers else {
+        return number(ui, key, value, range);
+    };
+    let label = t!(key);
+    setting_row(ui, &label, None, |ui| {
+        limit_number(ui, key, &label, value, range, numbers)
+    })
+}
+
+// Keep rejected text visible so it cannot silently become a different saved limit.
+fn limit_number<
+    N: Copy + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
+>(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    label: &str,
+    value: &mut N,
+    range: RangeInclusive<N>,
+    numbers: &mut LimitDrafts,
+) -> bool {
+    let original = *value;
+    let mut raw = numbers
+        .remove(key)
+        .map_or_else(|| value.to_string(), |draft| draft.text);
+    ui.row().gap(4).items_center().children(|ui| {
+        let locale = ui.locale();
+        if ui
+            .button(locale.decrease)
+            .icon(IconName::Minus)
+            .icon_only()
+            .outline()
+            .tooltip(locale.decrease)
+            .disabled(*value <= *range.start())
+            .clicked()
+        {
+            raw = (*value - N::from(1)).to_string();
+        }
+        ui.text_input(&mut raw).w(72).aria_label(label);
+        if ui
+            .button(locale.increase)
+            .icon(IconName::Plus)
+            .icon_only()
+            .outline()
+            .tooltip(locale.increase)
+            .disabled(*value >= *range.end())
+            .clicked()
+        {
+            raw = (*value + N::from(1)).to_string();
+        }
+    });
+    if let Some(parsed) = raw.parse().ok().filter(|parsed| range.contains(parsed)) {
+        *value = parsed;
+    } else {
+        let (min, max) = (range.start().to_string(), range.end().to_string());
+        let message = format!("{label} · {min}–{max}");
+        numbers.insert(key, InvalidNumber { text: raw, message });
+    }
+    *value != original
+}
+
+fn number<N: cpui::Num>(
+    ui: &mut Ui<'_>,
+    key: &str,
+    value: &mut N,
+    range: RangeInclusive<N>,
+) -> bool {
+    let label = t!(key);
+    setting_row(ui, &label, None, |ui| {
+        ui.number_input(value, range)
+            .w(144)
+            .aria_label(&label)
+            .changed()
+    })
+}
+
+fn select<V: Clone + PartialEq, T: std::fmt::Display>(
+    ui: &mut Ui<'_>,
+    key: &str,
+    selected: &mut V,
+    options: &[(V, T)],
+) -> bool {
+    let label = t!(key);
+    super::settings_pages::setting_row(ui, &label, None, |ui| {
+        ui.select(selected, options)
+            .w(204)
+            .aria_label(&label)
+            .changed()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{
+        accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+        App, Context, Offscreen, Theme,
+    };
+
+    #[test]
+    fn allocation_rule_table_stages_selection_repairs_only_on_confirmation() {
+        struct Fixture(Editor, SettingsEditor, bool);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0
+                    .allocation(ui, &mut self.1, self.2, &CpuAllocationSnapshot::default());
+            }
+        }
+
+        let click = |context: &mut Context, label: &str| {
+            let tree = context.accessibility();
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing rule action {label}"));
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            }));
+        };
+        for (width, hard) in [(560.0, false), (1400.0, true)] {
+            let topology = crate::cpu_topology::test_topology();
+            let repaired = CpuSelection::from_group_zero_mask(&topology, 3).unwrap();
+            let unbound = CpuSelection::new(repaired.processors().to_vec(), None).unwrap();
+            let path = r"C:\Apps\placement.exe";
+            let mut settings = Settings::default();
+            allocation_settings_mut(&mut settings, hard)
+                .rules
+                .push(CpuAllocationRule {
+                    enabled: true,
+                    executable_path: path.to_owned(),
+                    focus_selection: unbound.clone(),
+                    visible_window_selection: repaired.clone(),
+                    background_selection: repaired.clone(),
+                });
+            let editor = Editor {
+                topology: Some(Ok(topology)),
+                ..Editor::default()
+            };
+            let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings), hard);
+            let mut surface = Offscreen::new(width, 560.0, 1.0).expect("create rules surface");
+            let mut context = Context::new(Theme::dark());
+            context.frame(&mut surface, &mut fixture);
+            let table = context
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .and_then(|(_, node)| node.bounds())
+                .expect("CPU allocation rules table");
+            if width < ALLOCATION_RULES_WIDTH as f32 {
+                context.input.pointer = Some((width / 2.0, ((table.y0 + table.y1) / 2.0) as f32));
+                context.input.scroll_x = ALLOCATION_RULES_WIDTH as f32;
+                context.frame(&mut surface, &mut fixture);
+            }
+            for confirm in [false, true] {
+                click(&mut context, &t!("common.edit"));
+                context.frame(&mut surface, &mut fixture);
+                assert!(fixture.0.editor_open());
+                click(&mut context, &t!("cpu_allocation.use_this_selection"));
+                context.frame(&mut surface, &mut fixture);
+                let (_, draft) = fixture.0.allocation_edit.as_ref().expect("rule draft");
+                assert_eq!(draft.focus_selection, repaired);
+                assert_eq!(
+                    allocation_settings(&fixture.1, hard).rules[0].focus_selection,
+                    unbound
+                );
+                click(
+                    &mut context,
+                    &t!(if confirm {
+                        "common.ok"
+                    } else {
+                        "common.cancel"
+                    }),
+                );
+                context.frame(&mut surface, &mut fixture);
+                assert!(!fixture.0.editor_open());
+                assert_eq!(fixture.1.has_unsaved_changes(), confirm);
+            }
+            let staged = &allocation_settings(&fixture.1, hard).rules[0];
+            assert_eq!(staged.focus_selection, repaired);
+            assert!(staged.enabled);
+            assert_eq!(
+                allocation_settings(fixture.1.persisted(), hard).rules[0].focus_selection,
+                unbound
+            );
+        }
+    }
+
+    #[test]
+    fn limiter_rule_table_reaches_actions_and_isolates_dialog_edits() {
+        struct Fixture(Editor, SettingsEditor);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0
+                    .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
+            }
+        }
+
+        let invoke = |context: &mut Context, role, label: &str| {
+            let tree = context.accessibility();
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("visible {label}"));
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            }));
+        };
+        for width in [560.0, 1400.0] {
+            let mut settings = Settings::default();
+            let mut rule = new_cpu_limiter_rule(r"C:\Apps\limit.exe");
+            rule.focus_mode = ProcessRuleMode::Enabled;
+            rule.focus_allowed_cpu_time_percent = 90;
+            settings.cpu_limiter.rules.push(rule);
+            let mut editor = Editor::default();
+            editor.tabs.insert(Page::CpuLimiter, Tab::Rules);
+            editor.topology = Some(Ok(crate::cpu_topology::test_topology()));
+            let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
+            let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
+            let mut context = Context::new(Theme::dark());
+            context.frame(&mut surface, &mut fixture);
+            let table = context
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .and_then(|(_, node)| node.bounds())
+                .expect("CPU Limiter rules table");
+            if width < LIMITER_RULES_WIDTH as f32 {
+                context.input.pointer = Some((width / 2.0, ((table.y0 + table.y1) / 2.0) as f32));
+                context.input.scroll_x = LIMITER_RULES_WIDTH as f32;
+                context.frame(&mut surface, &mut fixture);
+            }
+            for save in [false, true] {
+                invoke(&mut context, Role::Button, &t!("common.edit"));
+                context.frame(&mut surface, &mut fixture);
+                assert!(fixture.0.editor_open());
+                invoke(&mut context, Role::Switch, &t!("common.enabled"));
+                context.frame(&mut surface, &mut fixture);
+                assert!(!fixture.0.limiter_edit.as_ref().unwrap().rule.enabled);
+                assert!(fixture.1.cpu_limiter.rules[0].enabled);
+                let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
+                for (raw, valid) in [("abc", false), ("101", false), ("57", true)] {
+                    let tree = context.accessibility();
+                    let (id, _) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::TextInput && node.label() == Some(&label)
+                        })
+                        .expect("CPU time draft input");
+                    assert!(context.accessibility_action(ActionRequest {
+                        action: Action::SetValue,
+                        target_tree: TreeId::ROOT,
+                        target_node: *id,
+                        data: Some(ActionData::Value(raw.into())),
+                    }));
+                    context.frame(&mut surface, &mut fixture);
+                    let tree = context.accessibility();
+                    let save_label = t!("common.save");
+                    let (_, save_button) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::Button && node.label() == Some(save_label.as_ref())
+                        })
+                        .expect("CPU Limiter rule Save button");
+                    assert_eq!(save_button.is_disabled(), !valid);
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.role() == Role::TextInput
+                            && node.label() == Some(&label)
+                            && node.value() == Some(raw)
+                    }));
+                    assert_eq!(
+                        fixture.1.cpu_limiter.rules[0].focus_allowed_cpu_time_percent,
+                        90
+                    );
+                }
+                let command = if save {
+                    t!("common.save")
+                } else {
+                    t!("common.cancel")
+                };
+                invoke(&mut context, Role::Button, &command);
+                context.frame(&mut surface, &mut fixture);
+                assert!(!fixture.0.editor_open());
+                assert_eq!(fixture.1.cpu_limiter.rules[0].enabled, !save);
+                assert_eq!(
+                    fixture.1.cpu_limiter.rules[0].focus_allowed_cpu_time_percent,
+                    if save { 57 } else { 90 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn limiter_setup_keeps_all_three_cpu_time_sliders_visible() {
+        struct Fixture(Editor, SettingsEditor);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().h_fill().children(|ui| {
+                    self.0
+                        .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
+                });
+            }
+        }
+
+        let mut fixture = Fixture(
+            Editor::default(),
+            SettingsEditor::with_settings(Settings::default()),
+        );
+        for width in [560.0, 1_400.0] {
+            let mut surface = Offscreen::new(width, 600.0, 1.0).expect("create limiter surface");
+            let mut context = Context::new(Theme::dark());
+            context.frame(&mut surface, &mut fixture);
+            let tree = context.accessibility();
+            let sliders: Vec<_> = LIMIT_LABELS
+                .into_iter()
+                .map(|key| {
+                    let label = format!("{} (%)", t!(key));
+                    tree.nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.role() == Role::Slider && node.label() == Some(label.as_str()))
+                                .then(|| node.bounds())
+                                .flatten()
+                        })
+                        .expect("CPU time slider is visible")
+                })
+                .collect();
+            assert!(sliders
+                .iter()
+                .all(|slider| slider.x1 <= f64::from(width) && slider.x1 > slider.x0));
+            assert!(sliders.windows(2).all(|pair| pair[0].y1 < pair[1].y0));
+            let label = format!("{} (%)", t!(LIMIT_LABELS[0]));
+            let initial = fixture.1.cpu_limiter.focus_allowed_cpu_time_percent;
+            for (input, valid) in [("101", false), ("57", true)] {
+                let tree = context.accessibility();
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::TextInput && node.label() == Some(&label)
+                    })
+                    .expect("CPU Limiter Setup numeric entry");
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: *id,
+                    data: Some(ActionData::Value(input.into())),
+                }));
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(fixture.0.has_invalid_inputs(), !valid);
+                assert_eq!(
+                    fixture.1.cpu_limiter.focus_allowed_cpu_time_percent,
+                    if valid { 57 } else { initial },
+                );
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::TextInput
+                        && node.label() == Some(&label)
+                        && node.value() == Some(input)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn limiter_affinity_shows_trigger_outcome_and_warns_with_all_processors() {
+        struct Fixture(CpuLimiterRule, CpuTopology);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                limiter_rule(ui, &mut self.0, Some(&self.1), &[]);
+            }
+        }
+
+        let topology = crate::cpu_topology::test_topology();
+        let mut rule = new_cpu_limiter_rule(r"C:\Apps\test.exe");
+        let limit = CpuLimiterAffinityLimit {
+            trigger_percent: 42,
+            sustain_seconds: 7,
+            selection: crate::cpu_topology::test_selection(0b11),
+        };
+        rule.affinity_limit = Some(limit.clone());
+        let mut fixture = Fixture(rule, topology);
+        let mut surface = Offscreen::new(640.0, 600.0, 1.0).expect("create limiter surface");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut fixture);
+        let shows = |context: &Context, text: &str| {
+            context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+        };
+        let preview = t!(
+            "cpu_limiter.affinity_preview",
+            trigger = 42,
+            duration = 7,
+            count = 2,
+            total = 64
+        );
+        let all = t!("cpu_limiter.affinity_all_selected");
+        assert!(shows(
+            &context,
+            &t!("cpu_limiter.affinity_selected_count", count = 2, total = 64)
+        ));
+        assert!(shows(&context, &preview));
+        assert!(!shows(&context, &all));
+
+        fixture.0.affinity_limit = Some(CpuLimiterAffinityLimit {
+            selection: all_processors(&fixture.1, true).expect("group 0 fixture processors"),
+            ..limit
+        });
+        surface.invalidate();
+        context.frame(&mut surface, &mut fixture);
+        assert!(shows(
+            &context,
+            &t!(
+                "cpu_limiter.affinity_selected_count",
+                count = 64,
+                total = 64
+            )
+        ));
+        assert!(shows(&context, &all));
+        assert!(!shows(&context, &preview));
+    }
+
+    #[test]
+    fn built_in_and_custom_cpu_presets_open_read_only_dialogs() {
+        struct Fixture(Editor, SettingsEditor);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.presets(ui, Page::CpuSetsSoft, &mut self.1);
+            }
+        }
+
+        let custom = CpuAllocationPreset {
+            name: "My CPU selection".to_owned(),
+            selection: crate::cpu_topology::test_selection(1),
+        };
+        let settings = Settings {
+            cpu_allocation_presets: vec![custom.clone()],
+            ..Settings::default()
+        };
+        let topology = crate::cpu_topology::test_topology();
+        let built_in = all_processors(&topology, false).expect("fixture processors");
+        let editor = Editor {
+            topology: Some(Ok(topology)),
+            ..Editor::default()
+        };
+        let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
+        let mut surface = Offscreen::new(640.0, 600.0, 1.0).expect("create presets surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let click =
+            |context: &mut Context, surface: &mut Offscreen, fixture: &mut Fixture, label: &str| {
+                let bounds = context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.role() == Role::Button && node.label() == Some(label))
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("missing preset control {label}"));
+                context.input.pointer = Some((
+                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                ));
+                (context.input.pressed, context.input.down) = (true, true);
+                context.frame(surface, fixture);
+                (context.input.released, context.input.down) = (true, false);
+                context.frame(surface, fixture);
+                surface.invalidate();
+                context.frame(surface, fixture);
+            };
+        context.frame(&mut surface, &mut fixture);
+        for (name, selection) in [
+            (t!("cpu_allocation.all"), built_in),
+            (
+                std::borrow::Cow::Borrowed(custom.name.as_str()),
+                custom.selection.clone(),
+            ),
+        ] {
+            click(&mut context, &mut surface, &mut fixture, &name);
+            let editor = fixture.0.allocation_preset.as_ref().expect("preview open");
+            let AllocationPresetDialog::Preview(preset) = editor else {
+                panic!("opened a writable preset editor");
+            };
+            assert_eq!(preset.selection, selection);
+            let text = selection_text(&selection);
+            let tree = context.accessibility();
+            assert!(tree.nodes.iter().any(
+                |(_, node)| node.role() == Role::Dialog && node.label() == Some(name.as_ref())
+            ));
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some(text.as_str())));
+            assert!(!tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button
+                    && node.label() == Some(t!("common.save").as_ref())));
+            click(
+                &mut context,
+                &mut surface,
+                &mut fixture,
+                &t!("common.close"),
+            );
+            assert!(fixture.0.allocation_preset.is_none());
+            fixture.0.topology = Some(Ok(crate::cpu_topology::test_topology()));
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+        }
+        assert_eq!(fixture.1.global().cpu_allocation_presets, vec![custom]);
+        assert!(!fixture.1.has_unsaved_changes());
+    }
+}

@@ -393,6 +393,16 @@ pub fn take_restore_requested() -> bool {
     take_requested(&RESTORE_REQUESTED)
 }
 
+#[cfg(feature = "cpui-preview")]
+pub(crate) fn window_action_pending() -> bool {
+    RESTORE_REQUESTED.load(Ordering::Relaxed)
+        || EXIT_REQUESTED.load(Ordering::Relaxed)
+        || !MENU_ACTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+}
+
 fn take_requested(requested: &AtomicBool) -> bool {
     requested.swap(false, Ordering::Relaxed)
 }

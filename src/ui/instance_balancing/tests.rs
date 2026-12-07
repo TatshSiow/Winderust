@@ -8,38 +8,38 @@ fn row_status_shows_verified_results_and_treats_invalid_observations_as_unavaila
     };
 
     assert_eq!(
-        rule_status_key(true, Some((Applied, &Assigned(2)))),
+        instance_balancing_status(true, Some((Applied, &Assigned(2)))),
         "common.applied"
     );
     assert_eq!(
-        rule_status_key(false, Some((Applied, &Assigned(2)))),
+        instance_balancing_status(false, Some((Applied, &Assigned(2)))),
         "common.inactive"
     );
-    assert_eq!(rule_status_key(true, None), "common.unknown");
+    assert_eq!(instance_balancing_status(true, None), "common.unknown");
     assert_eq!(
-        rule_status_key(true, Some((Skipped, &WaitingForInstances))),
+        instance_balancing_status(true, Some((Skipped, &WaitingForInstances))),
         "common.waiting"
     );
     assert_eq!(
-        rule_status_key(true, Some((Skipped, &WaitingForStableCohort))),
+        instance_balancing_status(true, Some((Skipped, &WaitingForStableCohort))),
         "common.waiting"
     );
     assert_eq!(
-        rule_status_key(true, Some((Skipped, &InsufficientCapacity))),
+        instance_balancing_status(true, Some((Skipped, &InsufficientCapacity))),
         "common.waiting"
     );
 
     let incomplete = Diagnostic("incomplete observation".into());
     assert_eq!(
-        rule_status_key(true, Some((Skipped, &incomplete))),
+        instance_balancing_status(true, Some((Skipped, &incomplete))),
         "common.unavailable"
     );
     assert_eq!(
-        rule_status_key(true, Some((Failed, &incomplete))),
+        instance_balancing_status(true, Some((Failed, &incomplete))),
         "common.error"
     );
     assert_eq!(
-        rule_status_key(true, Some((Skipped, &Assigned(2)))),
+        instance_balancing_status(true, Some((Skipped, &Assigned(2)))),
         "common.unknown"
     );
 }

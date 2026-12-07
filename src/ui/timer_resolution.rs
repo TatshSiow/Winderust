@@ -1,6 +1,6 @@
 use super::design;
 use super::widgets::{checkbox, text_input};
-use crate::application::SettingsEditor;
+use crate::application::{timer_resolution_values::parse_resolution, SettingsEditor};
 use crate::config::TimerResolutionSettings;
 use crate::timer_resolution::TimerResolutionSnapshot;
 use crate::ui::process_rules::{
@@ -199,26 +199,6 @@ fn draft_resolution_is_invalid(value: &str) -> bool {
     parse_resolution(value, 1_000, 10_000_000).is_none()
 }
 
-fn parse_resolution(value: &str, min: u32, max: u32) -> Option<u32> {
-    let value = value.trim();
-    let value = value
-        .strip_suffix("ms")
-        .or_else(|| value.strip_suffix("MS"))
-        .or_else(|| value.strip_suffix("Ms"))
-        .or_else(|| value.strip_suffix("mS"))
-        .unwrap_or(value)
-        .trim()
-        .parse::<f64>()
-        .ok()?;
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    Some(crate::timer_resolution::normalize_desired_resolution(
-        (value.clamp(0.1, 1000.0) * 10_000.0).round() as u32,
-        min,
-        max,
-    ))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

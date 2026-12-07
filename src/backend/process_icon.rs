@@ -22,6 +22,10 @@ const BMP_FILE_HEADER_SIZE: u32 = 14;
 const BMP_INFO_HEADER_SIZE: u32 = 40;
 
 pub fn load_process_icon(path: &Path) -> Option<Arc<Image>> {
+    load_process_icon_bmp(path).map(|bytes| Arc::new(Image::from_bytes(bytes)))
+}
+
+pub(crate) fn load_process_icon_bmp(path: &Path) -> Option<Vec<u8>> {
     let path = path
         .as_os_str()
         .encode_wide()
@@ -45,7 +49,7 @@ pub fn load_process_icon(path: &Path) -> Option<Arc<Image>> {
         return None;
     }
 
-    let image = hicon_to_bmp(icon).map(|bytes| Arc::new(Image::from_bytes(bytes)));
+    let image = hicon_to_bmp(icon);
 
     // SAFETY: icon was returned by SHDefExtractIconW and is destroyed exactly once after rendering.
     unsafe {

@@ -1,0 +1,573 @@
+use std::{collections::HashMap, path::Path};
+
+use cpui::{Bitmap, FileDialog, IconName, Key, Place, Rect, Response, Ui};
+use rust_i18n::t;
+
+use crate::{
+    application::process_rules::{exact_path_input, picked_path_input},
+    config::ProcessGuardSettings,
+    control::instance_limits::validate_path,
+    cpui_preview::process_list::executable_icon,
+    foreground::{
+        list_process_candidates, process_list::normalize_path_slashes, same_executable_path,
+        ProcessCandidateInfo,
+    },
+};
+
+use super::Job;
+
+const BROWSE: &str = "cpui-watchdog-executable";
+const FIELD_WIDTH: u32 = 460;
+const OPTION_HEIGHT: f32 = 40.0;
+const MENU_MAX_LIST_HEIGHT: f32 = 240.0;
+
+#[derive(Default)]
+pub(in crate::cpui_preview) struct PathField {
+    pub(in crate::cpui_preview) text: String,
+    pub(super) suspendable_only: bool,
+    focused: bool,
+    open: bool,
+    selected: Option<usize>,
+    candidates: Option<Result<Vec<Candidate>, String>>,
+    job: Job<Vec<Candidate>>,
+    invalid_unicode: bool,
+}
+
+struct Candidate {
+    info: ProcessCandidateInfo,
+    icon: Option<Bitmap>,
+}
+
+enum Selection {
+    Path(String),
+    Browse,
+}
+
+impl PathField {
+    pub(in crate::cpui_preview) fn add(
+        &mut self,
+        ui: &mut Ui<'_>,
+        label: &'static str,
+        valid: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.add_path(ui, label, None, valid)
+    }
+
+    pub(in crate::cpui_preview) fn add_guarded(
+        &mut self,
+        ui: &mut Ui<'_>,
+        label: &'static str,
+        guard: &ProcessGuardSettings,
+        valid: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.add_path(ui, label, Some(guard), valid)
+    }
+
+    fn add_path(
+        &mut self,
+        ui: &mut Ui<'_>,
+        label: &'static str,
+        guard: Option<&ProcessGuardSettings>,
+        valid: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if let Some(result) = self.job.take() {
+            self.candidates = Some(result);
+            self.selected = None;
+        }
+        if let Some([path]) = ui.file_dialog_result(BROWSE) {
+            if let Some(path) = path.to_str() {
+                self.text = picked_path_input(path.to_owned());
+                self.invalid_unicode = false;
+            } else {
+                self.invalid_unicode = true;
+            }
+        }
+        let ((input, field), added) = ui
+            .row()
+            .w_fill()
+            .max_w(FIELD_WIDTH)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let (input, field) = ui.row().w_fill().children_with_response(|ui| {
+                    let label = t!("common.search_running_apps");
+                    ui.text_input(&mut self.text)
+                        .aria_label(&label)
+                        .placeholder(&label)
+                        .icon(IconName::Search)
+                        .w_fill()
+                        .clearable()
+                        .response()
+                });
+                if input.changed() {
+                    self.invalid_unicode = false;
+                    self.selected = None;
+                }
+                let path = exact_path_input(&self.text);
+                let blocked = self.suspendable_only
+                    && guard.is_none_or(|guard| guard.is_enabled(path))
+                    && self.unavailable(path);
+                let allowed = !self.invalid_unicode && !blocked && valid(path);
+                let clicked = ui.button(t!(label)).primary().disabled(!allowed).clicked();
+                (
+                    (input, field),
+                    (allowed && (clicked || (input.submitted() && self.selected.is_none())))
+                        .then(|| normalize_path_slashes(path).into_owned()),
+                )
+            });
+        let anchor = field.rect();
+        let field_pressed = field.pressed() && field.hovered() && ui.input().pressed;
+        if !self.open
+            && anchor.w > 0.0
+            && (field_pressed
+                || (input.focused()
+                    && (!self.focused || input.changed() || ui.key_pressed_on(&input, Key::Down))))
+        {
+            self.open = true;
+            self.selected = None;
+            self.start_search(ui, guard.cloned());
+        }
+        self.focused = input.focused();
+        if added.is_some() {
+            self.open = false;
+            self.selected = None;
+        } else if self.open {
+            self.search(ui, &input, anchor, guard, &valid);
+        }
+        if self.invalid_unicode {
+            ui.alert(t!("common.unsupported_unicode_path")).danger();
+        }
+        let path = exact_path_input(&self.text);
+        if path.contains(['\\', '/', ':']) && validate_path(path).is_err() {
+            ui.text(t!("common.executable_path_format_hint")).muted();
+        }
+        added
+    }
+
+    pub(super) fn unavailable(&self, path: &str) -> bool {
+        self.candidates
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .is_some_and(|candidates| {
+                candidates.iter().any(|candidate| {
+                    !candidate.info.has_suspendable_instance
+                        && same_executable_path(&candidate.info.image_path, Path::new(path))
+                })
+            })
+    }
+
+    fn start_search(&mut self, ui: &Ui<'_>, guard: Option<ProcessGuardSettings>) {
+        if self.job.pending() {
+            return;
+        }
+        let mut icons: HashMap<_, _> = self
+            .candidates
+            .take()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|candidate| (candidate.info.image_path, candidate.icon))
+            .collect();
+        if let Err(error) = self.job.start(ui, move || {
+            let mut candidates = list_process_candidates(|name| {
+                guard.as_ref().is_some_and(|guard| !guard.is_enabled(name))
+            })?;
+            candidates.sort_by_cached_key(|candidate| {
+                (candidate.name.to_lowercase(), candidate.image_path.clone())
+            });
+            Ok(candidates
+                .into_iter()
+                .map(|info| {
+                    let icon = icons
+                        .remove(&info.image_path)
+                        .unwrap_or_else(|| executable_icon(&info.image_path));
+                    Candidate { info, icon }
+                })
+                .collect())
+        }) {
+            self.candidates = Some(Err(error));
+        }
+    }
+
+    fn search(
+        &mut self,
+        ui: &mut Ui<'_>,
+        input: &Response,
+        anchor: Rect,
+        guard: Option<&ProcessGuardSettings>,
+        valid: &impl Fn(&str) -> bool,
+    ) {
+        let (width, height) = ui.window_size();
+        if anchor.w <= 0.0
+            || anchor.bottom() <= 0.0
+            || anchor.y >= height
+            || ui.key_pressed(Key::Tab)
+            || (ui.input().preedit.is_empty() && ui.key_pressed(Key::Escape))
+        {
+            self.open = false;
+            self.selected = None;
+            return;
+        }
+        let query = exact_path_input(&self.text).trim().to_lowercase();
+        let choices: Vec<_> = self
+            .candidates
+            .iter()
+            .filter_map(|result| result.as_ref().ok())
+            .flatten()
+            .filter_map(|candidate| {
+                let info = &candidate.info;
+                let path = info.image_path.to_str()?;
+                let guard_off = guard.is_some_and(|guard| !guard.is_enabled(path));
+                if guard.is_some_and(|guard| guard.excludes(path))
+                    || (!info.has_control_access && !guard_off)
+                    || (!query.is_empty()
+                        && !info.name.to_lowercase().contains(&query)
+                        && !path.to_lowercase().contains(&query))
+                {
+                    return None;
+                }
+                let available = valid(path)
+                    && (!self.suspendable_only || guard_off || info.has_suspendable_instance);
+                (available || self.suspendable_only).then_some((candidate, path, available))
+            })
+            .collect();
+        let browse_index = choices.len();
+        let mut moved = false;
+        let mut selection = None;
+        if ui.input().preedit.is_empty() && !ui.input().command && !ui.input().shift {
+            for key in [Key::Up, Key::Down] {
+                if ui.key_pressed_on(input, key) {
+                    let available: Vec<_> = choices
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, (_, _, available))| available.then_some(index))
+                        .chain(std::iter::once(browse_index))
+                        .collect();
+                    let current = self
+                        .selected
+                        .and_then(|index| available.iter().position(|&choice| choice == index));
+                    let next = if key == Key::Down {
+                        current.map_or(0, |index| (index + 1) % available.len())
+                    } else {
+                        current.map_or(available.len() - 1, |index| {
+                            (index + available.len() - 1) % available.len()
+                        })
+                    };
+                    self.selected = Some(available[next]);
+                    moved = true;
+                }
+            }
+            if ui.key_pressed_on(input, Key::Enter) {
+                selection = self.selected.and_then(|index| {
+                    if index == browse_index {
+                        Some(Selection::Browse)
+                    } else {
+                        choices.get(index).and_then(|(_, path, available)| {
+                            available.then(|| Selection::Path((*path).to_owned()))
+                        })
+                    }
+                });
+            }
+        }
+
+        let list_height = ((height - anchor.bottom()).max(anchor.y) - 58.0)
+            .clamp(40.0, MENU_MAX_LIST_HEIGHT)
+            .min(choices.len() as f32 * OPTION_HEIGHT);
+        let ((clicked, browse), panel) = ui
+            .overlay(Place::Below(anchor))
+            .w(anchor.w.min(width - 8.0))
+            .p(4)
+            .gap(4)
+            .bg_surface()
+            .bordered()
+            .rounded_md()
+            .children_with_response(|ui| {
+                let mut clicked = None;
+                match &self.candidates {
+                    None => {
+                        ui.text(t!("common.loading")).text_sm().muted();
+                    }
+                    Some(Err(error)) => {
+                        ui.text(error).text_sm().muted();
+                    }
+                    Some(Ok(_)) if choices.is_empty() => {
+                        ui.text(t!("process_list.no_filter_matches"))
+                            .text_sm()
+                            .muted();
+                    }
+                    Some(Ok(_)) => {
+                        let list = ui
+                            .list(choices.len())
+                            .row_height(OPTION_HEIGHT)
+                            .h(list_height)
+                            .show(|ui, index| {
+                                let (candidate, path, available) = choices[index];
+                                if ui.key(path, |ui| {
+                                    option(
+                                        ui,
+                                        candidate,
+                                        path,
+                                        available,
+                                        self.selected == Some(index),
+                                    )
+                                }) {
+                                    clicked = Some(Selection::Path(path.to_owned()));
+                                }
+                            });
+                        if input.changed() || moved {
+                            ui.scroll_to_row(
+                                &list,
+                                self.selected.unwrap_or(0).min(choices.len() - 1),
+                            );
+                        }
+                    }
+                }
+                let browse = ui
+                    .button(t!("common.browse_local_executable"))
+                    .icon(IconName::FolderOpen)
+                    .when(self.selected != Some(browse_index), |button| button.ghost())
+                    .small()
+                    .w_fill()
+                    .clicked();
+                (clicked, browse)
+            });
+        if let Some(selection) = selection
+            .or(clicked)
+            .or(browse.then_some(Selection::Browse))
+        {
+            self.open = false;
+            self.selected = None;
+            ui.request_repaint();
+            match selection {
+                Selection::Path(path) => {
+                    self.text = picked_path_input(path);
+                    self.invalid_unicode = false;
+                    self.focused = true;
+                    ui.focus(input);
+                }
+                Selection::Browse => ui.show_file_dialog(
+                    BROWSE,
+                    FileDialog::open_file()
+                        .title(t!("common.select_executable"))
+                        .filter(t!("common.executable_files"), &["exe"]),
+                ),
+            }
+        } else if ui.input().pressed
+            && !ui
+                .pointer()
+                .is_some_and(|(x, y)| anchor.contains(x, y) || panel.rect().contains(x, y))
+        {
+            self.open = false;
+            self.selected = None;
+            ui.request_repaint();
+        }
+    }
+}
+
+fn option(
+    ui: &mut Ui<'_>,
+    candidate: &Candidate,
+    path: &str,
+    available: bool,
+    selected: bool,
+) -> bool {
+    let highlight = ui.theme().muted;
+    let unavailable = t!("app_suspension.indicator.unavailable");
+    ui.stack()
+        .w_fill()
+        .h(OPTION_HEIGHT)
+        .rounded_sm()
+        .when(selected, |row| row.bg(highlight))
+        .when(available, |row| row.hover(|style| style.bg(highlight)))
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .h_fill()
+                .items_center()
+                .gap(8)
+                .px(8)
+                .children(|ui| {
+                    if let Some(icon) = &candidate.icon {
+                        ui.image(icon).size(20, 20);
+                    } else {
+                        ui.icon(IconName::FloatingWindow).size(20);
+                    }
+                    ui.column().gap(0).w_fill().children(|ui| {
+                        ui.text(&candidate.info.name)
+                            .text_sm()
+                            .when(!available, |text| text.muted())
+                            .truncate();
+                        if available {
+                            ui.text(path).text_sm().muted().truncate();
+                        } else {
+                            ui.text(format!("{unavailable} · {path}"))
+                                .text_sm()
+                                .muted()
+                                .truncate();
+                        }
+                    });
+                });
+            ui.button("")
+                .aria_label(&candidate.info.name)
+                .aria_value(if available {
+                    path.to_owned()
+                } else {
+                    format!("{unavailable} · {path}")
+                })
+                .tooltip(path)
+                .link()
+                .w_fill()
+                .large()
+                .disabled(!available)
+                .clicked()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
+
+    #[test]
+    fn running_apps_search_filters_paths_and_skips_unavailable_options() {
+        const AVAILABLE: &str = r"C:\Programs\writable.exe";
+        let entry = |name: &str, path: &str, suspendable| Candidate {
+            info: ProcessCandidateInfo {
+                name: name.into(),
+                image_path: path.into(),
+                has_control_access: true,
+                has_suspendable_instance: suspendable,
+            },
+            icon: None,
+        };
+
+        struct Editor {
+            field: PathField,
+            added: Option<String>,
+        }
+
+        impl App for Editor {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().p(16).children(|ui| {
+                    crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
+                        if let Some(path) = self
+                            .field
+                            .add(ui, "common.add_rule", |path| Path::new(path).is_absolute())
+                        {
+                            self.added = Some(path);
+                        }
+                    });
+                });
+            }
+        }
+
+        let (_sender, pending) = std::sync::mpsc::channel();
+        let mut editor = Editor {
+            field: PathField {
+                suspendable_only: true,
+                candidates: Some(Ok(vec![
+                    entry("service.exe", r"C:\Programs\service.exe", false),
+                    entry("writable.exe", AVAILABLE, true),
+                    entry("another.exe", r"C:\Other\another.exe", true),
+                ])),
+                job: Job(Some(pending)),
+                ..PathField::default()
+            },
+            added: None,
+        };
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("picker surface");
+        context.frame(&mut surface, &mut editor);
+        let bounds = |context: &Context, role: Role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .expect("visible picker control")
+        };
+        let click = |context: &mut Context, surface: &mut Offscreen, editor: &mut Editor, point| {
+            context.input.pointer = Some(point);
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(surface, editor);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(surface, editor);
+        };
+        let input = bounds(&context, Role::TextInput, &t!("common.search_running_apps"));
+        assert!(input.x1 - input.x0 >= 200.0, "{input:?}");
+        click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            (input.x0 as f32 + 5.0, input.y0 as f32 + 5.0),
+        );
+        assert!(editor.field.open);
+
+        context.input.text.push_str("pRoGraMS");
+        context.frame(&mut surface, &mut editor);
+        let tree = context.accessibility();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.label() == Some("service.exe") && node.is_disabled() }));
+        assert!(!tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("another.exe")));
+        let browse = bounds(
+            &context,
+            Role::Button,
+            &t!("common.browse_local_executable"),
+        );
+        assert!(
+            browse.x0 < input.x0 && browse.x1 <= input.x1 + 32.0,
+            "{browse:?}"
+        );
+        assert!(browse.y0 > input.y1 && browse.y1 <= 454.0, "{browse:?}");
+        context.input.push_key(Key::Down);
+        context.frame(&mut surface, &mut editor);
+        context.input.push_key(Key::Enter);
+        context.frame(&mut surface, &mut editor);
+        assert_eq!(editor.field.text, AVAILABLE);
+        assert!(!editor.field.open);
+        assert!(editor.added.is_none());
+
+        let input_point = (input.x0 as f32 + 5.0, input.y0 as f32 + 5.0);
+        click(&mut context, &mut surface, &mut editor, input_point);
+        let item = bounds(&context, Role::Button, "writable.exe");
+        click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            (item.x0 as f32 + 5.0, item.y0 as f32 + 5.0),
+        );
+        assert_eq!(editor.field.text, AVAILABLE);
+        assert!(!editor.field.open);
+        assert!(editor.added.is_none());
+
+        surface.invalidate();
+        context.frame(&mut surface, &mut editor);
+        let add = bounds(&context, Role::Button, &t!("common.add_rule"));
+        click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            (add.x0 as f32 + 5.0, add.y0 as f32 + 5.0),
+        );
+        assert_eq!(editor.added.as_deref(), Some(AVAILABLE));
+
+        click(&mut context, &mut surface, &mut editor, input_point);
+        assert!(editor.field.open);
+        context.input.push_key(Key::Escape);
+        context.frame(&mut surface, &mut editor);
+        assert!(!editor.field.open);
+
+        click(&mut context, &mut surface, &mut editor, input_point);
+        assert!(editor.field.open);
+        click(&mut context, &mut surface, &mut editor, (400.0, 450.0));
+        assert!(!editor.field.open);
+    }
+}

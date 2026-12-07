@@ -1,10 +1,12 @@
 use super::design;
 use super::widgets::{action_button, button, checkbox, icon_button, text_input};
-use crate::application::SettingsEditor;
+pub(super) use crate::application::cpu_placement_presets::selection_text;
+use crate::application::cpu_placement_presets::{processor_kind_label, saved_selection_error};
+use crate::application::{cpu_placement_presets::core_presets, SettingsEditor};
 use crate::config::{CpuAllocationPreset, CpuAllocationRule, CpuAllocationSettings, Settings};
-use crate::cpu_allocation::{self, LogicalProcessorInfo, LogicalProcessorKind};
+use crate::cpu_allocation::{self, LogicalProcessorInfo};
 use crate::cpu_topology::{
-    CacheKind, CpuSelection, CpuTopology, ProcessorId, SavedSelectionError, SelectionError,
+    CpuSelection, CpuTopology, ProcessorId, SavedSelectionError, SelectionError,
 };
 use crate::foreground::process_list::normalize_path_slashes;
 use crate::ui::process_rules::{
@@ -742,7 +744,10 @@ impl SelectionCatalog {
             .as_ref()
             .map(|topology| core_presets(topology, &processors))
         {
-            Ok(Ok(presets)) => presets,
+            Ok(Ok(presets)) => presets
+                .into_iter()
+                .map(|(selection, label)| super::widgets::Choice(selection, label))
+                .collect(),
             Ok(Err(error)) => {
                 return Self {
                     topology: Err(error.to_string()),
@@ -831,147 +836,6 @@ pub(super) fn verify_selection_against(
         .map_err(|error| t!("cpu_allocation.topology_unavailable", error = error).to_string())?;
     kind.verify(selection, topology)
         .map_err(saved_selection_error)
-}
-
-fn saved_selection_error(error: crate::cpu_topology::SavedSelectionError) -> String {
-    let key = match error {
-        SavedSelectionError::MissingTopology => "cpu_allocation.selection_missing_topology",
-        SavedSelectionError::TopologyChanged => "cpu_allocation.selection_topology_changed",
-        SavedSelectionError::Selection(SelectionError::Empty) => "cpu_allocation.no_logical_cpus",
-        SavedSelectionError::Selection(SelectionError::Unknown) => {
-            "cpu_allocation.selection_unavailable"
-        }
-        SavedSelectionError::Selection(SelectionError::UnsupportedGroup) => {
-            "cpu_allocation.selection_group_unsupported"
-        }
-        SavedSelectionError::Selection(
-            SelectionError::Duplicate | SelectionError::InvalidNumber,
-        ) => "cpu_allocation.selection_invalid",
-    };
-    t!("cpu_allocation.selection_needs_review", reason = t!(key)).to_string()
-}
-
-pub(super) fn selection_text(selection: &CpuSelection) -> String {
-    if selection.is_empty() {
-        return t!("cpu_allocation.no_logical_cpus").to_string();
-    }
-    selection
-        .processors()
-        .iter()
-        .map(|id| format!("G{}:CPU {}", id.group, id.number))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn core_presets(
-    topology: &CpuTopology,
-    processors: &[(ProcessorId, LogicalProcessorInfo)],
-) -> Result<Vec<super::widgets::Choice<CpuSelection>>, crate::cpu_topology::SelectionError> {
-    let all = processors.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    let of_kind = |kind| {
-        processors
-            .iter()
-            .filter(|(_, cpu)| cpu.kind == kind)
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>()
-    };
-    let p = of_kind(LogicalProcessorKind::Performance);
-    let e = of_kind(LogicalProcessorKind::Efficiency);
-    let mut cores = std::collections::BTreeSet::new();
-    let smt = processors
-        .iter()
-        .filter(|(_, cpu)| cores.insert(cpu.core_index))
-        .map(|(id, _)| *id)
-        .collect::<Vec<_>>();
-    let without_smt = |members: &[ProcessorId]| {
-        members
-            .iter()
-            .filter(|id| smt.contains(id))
-            .copied()
-            .collect::<Vec<_>>()
-    };
-    let p_smt = without_smt(&p);
-    let e_smt = without_smt(&e);
-    let mut presets = [
-        ("cpu_allocation.all", all.clone()),
-        ("cpu_allocation.p_cores", p),
-        ("cpu_allocation.e_cores", e),
-        ("cpu_allocation.all_cores_no_smt", smt),
-        ("cpu_allocation.p_cores_no_smt", p_smt),
-        ("cpu_allocation.e_cores_no_smt", e_smt),
-    ]
-    .into_iter()
-    .filter(|(_, members)| !members.is_empty())
-    .map(|(key, members)| {
-        CpuSelection::bind(topology, members)
-            .map(|selection| super::widgets::Choice(selection, t!(key).to_string()))
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-    let groups = all
-        .iter()
-        .map(|id| id.group)
-        .collect::<std::collections::BTreeSet<_>>();
-    if groups.len() > 1 {
-        for group in groups {
-            let members = all.iter().copied().filter(|id| id.group == group).collect();
-            presets.push(super::widgets::Choice(
-                CpuSelection::bind(topology, members)?,
-                t!("cpu_allocation.processor_group_preset", group = group).into_owned(),
-            ));
-        }
-    }
-    presets.extend(cache_presets(topology, &all)?);
-    Ok(presets)
-}
-
-fn cache_presets(
-    topology: &CpuTopology,
-    available: &[ProcessorId],
-) -> Result<Vec<super::widgets::Choice<CpuSelection>>, crate::cpu_topology::SelectionError> {
-    topology
-        .caches()
-        .iter()
-        .filter(|domain| {
-            domain.level == 3 && matches!(domain.kind, CacheKind::Unified | CacheKind::Data)
-        })
-        .enumerate()
-        .filter(|(_, domain)| domain.processors.iter().all(|id| available.contains(id)))
-        .map(|(index, domain)| {
-            let size = if domain.size_bytes >= 1_000_000 {
-                format!("{:.1} MB", f64::from(domain.size_bytes) / 1_000_000.0)
-            } else {
-                format!("{:.1} KB", f64::from(domain.size_bytes) / 1_000.0)
-            };
-            let groups = domain
-                .processors
-                .iter()
-                .map(|id| id.group)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .map(|group| format!("G{group}"))
-                .collect::<Vec<_>>()
-                .join(" / ");
-            Ok(super::widgets::Choice(
-                CpuSelection::bind(topology, domain.processors.clone())?,
-                t!(
-                    "cpu_allocation.cache_domain",
-                    index = index + 1,
-                    groups = groups,
-                    size = size
-                )
-                .to_string(),
-            ))
-        })
-        .collect()
-}
-
-fn processor_kind_label(kind: LogicalProcessorKind) -> String {
-    t!(match kind {
-        LogicalProcessorKind::Performance => "cpu_allocation.p_core",
-        LogicalProcessorKind::Efficiency => "cpu_allocation.e_core",
-        LogicalProcessorKind::Standard => "cpu_allocation.core",
-    })
-    .into_owned()
 }
 
 fn processor_button<'a, M: Clone + 'a>(
@@ -1084,6 +948,7 @@ pub(super) fn mask_selector<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{application::cpu_placement_presets::cache_presets, cpu_topology::CacheKind};
 
     #[test]
     fn process_guard_settings_apply_to_cpu_allocation_rules() {

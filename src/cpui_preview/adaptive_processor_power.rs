@@ -1,0 +1,669 @@
+use cpui::{IconName, Ui};
+use rust_i18n::t;
+
+use crate::{
+    application::{adaptive_processor_power_presets::BuiltInPreset, SettingsEditor},
+    config::{AdaptiveEngineSettings, AdaptiveProcessorPowerPreset, PowerSourceProfile},
+    power::{AdaptivePowerBoostValues, ProcessorBoostMode},
+};
+
+use super::settings_pages::{
+    setting_row, settings_card, settings_heading, settings_section, toggle_card,
+};
+
+const PREVIEW: &str = "cpui-processor-power-preset-preview";
+const EDIT: &str = "cpui-processor-power-preset-edit";
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(PREVIEW) || ui.is_dialog_open(EDIT)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    BasePolicy,
+    DemandProfiles,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preset {
+    CustomTuning,
+    BuiltIn(BuiltInPreset),
+    Saved(usize),
+}
+
+struct PresetEdit {
+    index: Option<usize>,
+    name: String,
+    use_current: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    tab: Tab,
+    preview: Option<AdaptiveProcessorPowerPreset>,
+    editing: Option<PresetEdit>,
+}
+
+impl Editor {
+    pub(super) fn reset_drafts(&mut self) {
+        self.preview = None;
+        self.editing = None;
+    }
+
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        super::editor_tabs(
+            ui,
+            &mut self.tab,
+            &[
+                (
+                    Tab::BasePolicy,
+                    t!("adaptive_processor_power.base_processor_policy"),
+                ),
+                (
+                    Tab::DemandProfiles,
+                    t!("adaptive_processor_power.demand_profiles"),
+                ),
+            ],
+            compact,
+        );
+    }
+
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let source = settings.selected_power_source();
+        let mut draft = settings.adaptive_engine.clone();
+        let mut selected = active_preset(settings, source);
+        let mut choices = vec![(Preset::CustomTuning, t!("common.custom").into_owned())];
+        choices.extend(BuiltInPreset::ALL.map(|preset| (Preset::BuiltIn(preset), preset.label())));
+        choices.extend(
+            settings
+                .global()
+                .adaptive_processor_power_presets
+                .iter()
+                .enumerate()
+                .map(|(index, preset)| {
+                    (
+                        Preset::Saved(index),
+                        t!(
+                            "adaptive_processor_power.custom_preset_option",
+                            name = preset.name
+                        )
+                        .into_owned(),
+                    )
+                }),
+        );
+        toggle_card(
+            ui,
+            &mut draft.adaptive_processor_power_enabled,
+            &t!("adaptive_processor_power.enable"),
+            None,
+        );
+        settings_section(ui, &t!("common.presets"), |ui| {
+            settings_card(ui).children(|ui| {
+                let label = t!("adaptive_processor_power.preset");
+                let changed = setting_row(ui, &label, None, |ui| {
+                    ui.select(&mut selected, &choices)
+                        .w(204)
+                        .aria_label(&label)
+                        .changed()
+                });
+                if changed {
+                    if let Some(preset) = preset_values(settings, selected, source) {
+                        preset.apply(&mut draft, source);
+                    }
+                }
+            });
+        });
+
+        match self.tab {
+            Tab::BasePolicy => base_policy(ui, &mut draft),
+            Tab::DemandProfiles => {
+                ui.text(t!("adaptive_processor_power.demand_profiles_help"))
+                    .muted();
+                boost_profile(
+                    ui,
+                    "adaptive_processor_power.background_pressure_profile",
+                    &mut draft.background_pressure_profile,
+                    source,
+                );
+                boost_profile(
+                    ui,
+                    "adaptive_processor_power.focus_and_launch_profile",
+                    &mut draft.focus_and_launch_profile,
+                    source,
+                );
+            }
+        }
+        if draft != settings.adaptive_engine {
+            settings.adaptive_engine = draft;
+        }
+    }
+
+    pub(super) fn presets(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let source = settings.selected_power_source();
+        settings_section(ui, &t!("common.built_in_presets"), |ui| {
+            for preset in BuiltInPreset::ALL {
+                let label = preset.label();
+                if ui.button(&label).ghost().w_fill().tooltip(&label).clicked() {
+                    self.preview = preset_values(settings, Preset::BuiltIn(preset), source);
+                    ui.open_dialog(PREVIEW);
+                }
+            }
+        });
+        let mut delete = None;
+        settings_section(ui, &t!("common.custom_presets"), |ui| {
+            let presets = &settings.global().adaptive_processor_power_presets;
+            if presets.is_empty() {
+                ui.text(t!("common.no_custom_presets")).muted();
+            }
+            for (index, preset) in presets.iter().enumerate() {
+                ui.row().gap(8).items_center().children(|ui| {
+                    if ui
+                        .button(&preset.name)
+                        .ghost()
+                        .w_fill()
+                        .tooltip(&preset.name)
+                        .clicked()
+                    {
+                        self.preview = Some(preset.clone());
+                        ui.open_dialog(PREVIEW);
+                    }
+                    let edit = t!("common.edit_preset");
+                    if ui
+                        .button("")
+                        .ghost()
+                        .icon(IconName::Edit)
+                        .icon_only()
+                        .tooltip(&edit)
+                        .aria_label(&edit)
+                        .clicked()
+                    {
+                        self.editing = Some(PresetEdit {
+                            index: Some(index),
+                            name: preset.name.clone(),
+                            use_current: false,
+                        });
+                        ui.open_dialog(EDIT);
+                    }
+                    let remove = t!("common.remove");
+                    if ui
+                        .button("")
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .icon_only()
+                        .tooltip(&remove)
+                        .aria_label(&remove)
+                        .clicked()
+                    {
+                        delete = Some(index);
+                    }
+                });
+            }
+        });
+        ui.separator();
+        if ui
+            .button(t!("common.add_preset"))
+            .primary()
+            .icon(IconName::Plus)
+            .w_fill()
+            .clicked()
+        {
+            self.editing = Some(PresetEdit {
+                index: None,
+                name: String::new(),
+                use_current: true,
+            });
+            ui.open_dialog(EDIT);
+        }
+        if let Some(index) = delete {
+            settings.edit_global(|settings| {
+                settings.adaptive_processor_power_presets.remove(index);
+            });
+        }
+    }
+
+    pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let source = settings.selected_power_source();
+        if let Some(preset) = &self.preview {
+            let mut apply = false;
+            let preview_height = (ui.window_size().1 - 152.0).max(100.0);
+            ui.dialog(PREVIEW)
+                .title(t!("adaptive_processor_power.preset_preview"))
+                .children(|ui| {
+                    let mut values = settings.adaptive_engine.clone();
+                    preset.apply(&mut values, source);
+                    ui.scroll()
+                        .w_fill()
+                        .max_h(preview_height)
+                        .gap(8)
+                        .children(|ui| {
+                            settings_heading(ui, &preset.name);
+                            preset_preview(ui, &values, source);
+                        });
+                    ui.row().gap(8).justify_end().children(|ui| {
+                        if ui.button(t!("common.cancel")).clicked() {
+                            ui.close_dialog(PREVIEW);
+                        }
+                        if ui.button(t!("common.use_preset")).primary().clicked() {
+                            apply = true;
+                            ui.close_dialog(PREVIEW);
+                        }
+                    });
+                });
+            if apply {
+                preset.apply(&mut settings.adaptive_engine, source);
+            }
+        }
+        if let Some(draft) = &mut self.editing {
+            let mut save = false;
+            ui.dialog(EDIT)
+                .title(if draft.index.is_some() {
+                    t!("common.edit_preset")
+                } else {
+                    t!("common.add_preset")
+                })
+                .children(|ui| {
+                    ui.field(t!("adaptive_processor_power.preset_name"))
+                        .children(|ui| {
+                            ui.text_input(&mut draft.name);
+                        });
+                    if draft.index.is_some() {
+                        ui.switch(
+                            &mut draft.use_current,
+                            t!("adaptive_processor_power.use_current_settings"),
+                        );
+                    } else {
+                        ui.text(t!("adaptive_processor_power.preset_creator_help"))
+                            .muted();
+                    }
+                    let name = draft.name.trim();
+                    let presets = &settings.global().adaptive_processor_power_presets;
+                    let duplicate = presets.iter().enumerate().any(|(index, preset)| {
+                        draft.index != Some(index)
+                            && preset.name.trim().to_lowercase() == name.to_lowercase()
+                    });
+                    if duplicate {
+                        ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
+                            .warning();
+                    }
+                    ui.row().gap(8).children(|ui| {
+                        if ui.button(t!("common.cancel")).clicked() {
+                            ui.close_dialog(EDIT);
+                        }
+                        if ui
+                            .button(t!("common.save"))
+                            .primary()
+                            .disabled(name.is_empty() || duplicate)
+                            .clicked()
+                        {
+                            save = true;
+                            ui.close_dialog(EDIT);
+                        }
+                    });
+                });
+            if save {
+                let name = draft.name.trim().to_owned();
+                let captured = draft.use_current.then(|| {
+                    AdaptiveProcessorPowerPreset::capture(
+                        name.clone(),
+                        &settings.adaptive_engine,
+                        source,
+                    )
+                });
+                settings.edit_global(|settings| {
+                    let presets = &mut settings.adaptive_processor_power_presets;
+                    match (draft.index, captured) {
+                        (Some(index), Some(preset)) => {
+                            if let Some(existing) = presets.get_mut(index) {
+                                *existing = preset;
+                            }
+                        }
+                        (Some(index), None) => {
+                            if let Some(existing) = presets.get_mut(index) {
+                                existing.name = name;
+                            }
+                        }
+                        (None, Some(preset)) => presets.push(preset),
+                        (None, None) => {}
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn preset_preview(ui: &mut Ui<'_>, values: &AdaptiveEngineSettings, source: PowerSourceProfile) {
+    let base = values.base_processor_policy;
+    let source_label = match source {
+        PowerSourceProfile::PluggedIn => t!("power_source.plugged_in"),
+        PowerSourceProfile::OnBattery => t!("power_source.on_battery"),
+    };
+    ui.text(source_label).muted();
+    preview_section(
+        ui,
+        "adaptive_processor_power.base_processor_policy",
+        [
+            (
+                "processor_power.core_parking_min",
+                format!("{}%", base.core_parking_min),
+            ),
+            (
+                "adaptive_processor_power.restraint_core_parking_min",
+                parking_floor_label(values.restraint_core_parking_min),
+            ),
+            (
+                "adaptive_processor_power.restraint_core_parking_min_class1",
+                parking_floor_label(values.restraint_core_parking_min_class1),
+            ),
+            (
+                "processor_power.processor_min",
+                format!("{}%", base.performance_min),
+            ),
+            (
+                "processor_power.processor_max",
+                format!("{}%", base.performance_max),
+            ),
+            (
+                "processor_power.boost_policy",
+                format!("{}%", base.boost_policy),
+            ),
+            ("processor_power.boost_mode", boost_label(base.boost_mode)),
+        ],
+    );
+    for (key, profile) in [
+        (
+            "adaptive_processor_power.background_pressure_profile",
+            values.background_pressure_profile,
+        ),
+        (
+            "adaptive_processor_power.focus_and_launch_profile",
+            values.focus_and_launch_profile,
+        ),
+    ] {
+        let (policy, mode) = match source {
+            PowerSourceProfile::PluggedIn => (profile.ac_policy, profile.ac_mode),
+            PowerSourceProfile::OnBattery => (profile.battery_policy, profile.battery_mode),
+        };
+        preview_section(
+            ui,
+            key,
+            [
+                ("processor_power.boost_policy", format!("{policy}%")),
+                ("processor_power.boost_mode", boost_label(mode)),
+            ],
+        );
+    }
+}
+
+fn preview_section<const N: usize>(ui: &mut Ui<'_>, label: &str, rows: [(&str, String); N]) {
+    settings_section(ui, &t!(label), |ui| {
+        settings_card(ui).children(|ui| {
+            for (index, (key, value)) in rows.into_iter().enumerate() {
+                if index > 0 {
+                    ui.separator();
+                }
+                setting_row(ui, &t!(key), None, |ui| {
+                    ui.text(value);
+                });
+            }
+        });
+    });
+}
+
+fn parking_floor_label(percent: u8) -> String {
+    if percent == 0 {
+        t!("adaptive_processor_power.restraint_core_parking_min_normal").into_owned()
+    } else {
+        format!("{percent}%")
+    }
+}
+
+fn active_preset(settings: &SettingsEditor, source: PowerSourceProfile) -> Preset {
+    if let Some(index) = settings
+        .global()
+        .adaptive_processor_power_presets
+        .iter()
+        .position(|preset| preset.matches(&settings.adaptive_engine, source))
+    {
+        return Preset::Saved(index);
+    }
+    BuiltInPreset::ALL
+        .into_iter()
+        .find(|preset| preset.matches(&settings.adaptive_engine, source))
+        .map_or(Preset::CustomTuning, Preset::BuiltIn)
+}
+
+fn preset_values(
+    settings: &SettingsEditor,
+    preset: Preset,
+    source: PowerSourceProfile,
+) -> Option<AdaptiveProcessorPowerPreset> {
+    match preset {
+        Preset::CustomTuning => None,
+        Preset::Saved(index) => settings
+            .global()
+            .adaptive_processor_power_presets
+            .get(index)
+            .cloned(),
+        Preset::BuiltIn(preset) => {
+            let mut values = settings.adaptive_engine.clone();
+            preset.apply(&mut values, source);
+            Some(AdaptiveProcessorPowerPreset::capture(
+                preset.label(),
+                &values,
+                source,
+            ))
+        }
+    }
+}
+
+fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
+    let base = &mut draft.base_processor_policy;
+    ui.text(t!("adaptive_processor_power.base_processor_policy_help"))
+        .muted();
+    let mut restraint = u32::from(draft.restraint_core_parking_min);
+    let mut class_1 = u32::from(draft.restraint_core_parking_min_class1);
+    settings_section(
+        ui,
+        &t!("adaptive_processor_power.core_parking_section"),
+        |ui| {
+            settings_card(ui).children(|ui| {
+                percent(
+                    ui,
+                    "processor_power.core_parking_min",
+                    Some("adaptive_processor_power.core_parking_min_help"),
+                    &mut base.core_parking_min,
+                    0,
+                    100,
+                );
+                ui.separator();
+                percent(
+                    ui,
+                    "adaptive_processor_power.restraint_core_parking_min",
+                    None,
+                    &mut restraint,
+                    0,
+                    100,
+                );
+                ui.separator();
+                percent(
+                    ui,
+                    "adaptive_processor_power.restraint_core_parking_min_class1",
+                    None,
+                    &mut class_1,
+                    0,
+                    100,
+                );
+            });
+        },
+    );
+    draft.restraint_core_parking_min = restraint as u8;
+    draft.restraint_core_parking_min_class1 = class_1 as u8;
+    settings_section(
+        ui,
+        &t!("adaptive_processor_power.processor_performance_section"),
+        |ui| {
+            settings_card(ui).children(|ui| {
+                percent(
+                    ui,
+                    "processor_power.processor_min",
+                    Some("adaptive_processor_power.processor_min_help"),
+                    &mut base.performance_min,
+                    0,
+                    base.performance_max,
+                );
+                ui.separator();
+                percent(
+                    ui,
+                    "processor_power.processor_max",
+                    Some("adaptive_processor_power.processor_max_help"),
+                    &mut base.performance_max,
+                    base.performance_min,
+                    100,
+                );
+            });
+        },
+    );
+    settings_section(
+        ui,
+        &t!("adaptive_processor_power.processor_boost_section"),
+        |ui| {
+            boost_card(
+                ui,
+                &mut base.boost_policy,
+                &mut base.boost_mode,
+                "adaptive_processor_power.base_boost_policy_help",
+                "adaptive_processor_power.base_boost_mode_help",
+            );
+        },
+    );
+}
+
+fn boost_profile(
+    ui: &mut Ui<'_>,
+    key: &str,
+    boost: &mut AdaptivePowerBoostValues,
+    source: PowerSourceProfile,
+) {
+    let (policy, mode) = match source {
+        PowerSourceProfile::PluggedIn => (&mut boost.ac_policy, &mut boost.ac_mode),
+        PowerSourceProfile::OnBattery => (&mut boost.battery_policy, &mut boost.battery_mode),
+    };
+    settings_section(ui, &t!(key), |ui| {
+        boost_card(
+            ui,
+            policy,
+            mode,
+            "adaptive_processor_power.profile_boost_policy_help",
+            "adaptive_processor_power.profile_boost_mode_help",
+        );
+    });
+}
+
+fn boost_card(
+    ui: &mut Ui<'_>,
+    policy: &mut u32,
+    mode: &mut ProcessorBoostMode,
+    policy_help: &str,
+    mode_help: &str,
+) {
+    settings_card(ui).children(|ui| {
+        percent(
+            ui,
+            "processor_power.boost_policy",
+            Some(policy_help),
+            policy,
+            0,
+            100,
+        );
+        ui.separator();
+        let label = t!("processor_power.boost_mode");
+        setting_row(ui, &label, Some(&t!(mode_help)), |ui| {
+            ui.select(
+                mode,
+                &ProcessorBoostMode::ALL.map(|mode| (mode, boost_label(mode))),
+            )
+            .w(204)
+            .aria_label(&label);
+        });
+    });
+}
+
+fn percent(ui: &mut Ui<'_>, key: &str, help: Option<&str>, value: &mut u32, min: u32, max: u32) {
+    let label = format!("{} (%)", t!(key));
+    let help = help.map(|key| t!(key));
+    setting_row(ui, &label, help.as_deref(), |ui| {
+        ui.row()
+            .w_fill()
+            .max_w(320)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                ui.slider(value, min..=max).aria_label(&label);
+                ui.number_input(value, min..=max)
+                    .steppers_around()
+                    .w(112)
+                    .aria_label(&label);
+            });
+    });
+}
+
+fn boost_label(mode: ProcessorBoostMode) -> String {
+    let key = match mode {
+        ProcessorBoostMode::Disabled => "processor_power.boost_disabled",
+        ProcessorBoostMode::Enabled => "processor_power.boost_enabled",
+        ProcessorBoostMode::Aggressive => "processor_power.boost_aggressive",
+        ProcessorBoostMode::EfficientEnabled => "processor_power.boost_efficient_enabled",
+        ProcessorBoostMode::EfficientAggressive => "processor_power.boost_efficient_aggressive",
+        ProcessorBoostMode::AggressiveAtGuaranteed => {
+            "processor_power.boost_aggressive_at_guaranteed"
+        }
+        ProcessorBoostMode::EfficientAggressiveAtGuaranteed => {
+            "processor_power.boost_efficient_aggressive_at_guaranteed"
+        }
+    };
+    t!(key).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_preview_names_each_parking_floor_and_the_selected_source() {
+        struct Fixture(AdaptiveEngineSettings);
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                preset_preview(ui, &self.0, PowerSourceProfile::OnBattery);
+            }
+        }
+
+        let mut fixture = Fixture(AdaptiveEngineSettings::default());
+        fixture.0.restraint_core_parking_min = 43;
+        fixture.0.restraint_core_parking_min_class1 = 0;
+        fixture.0.background_pressure_profile.ac_policy = 73;
+        fixture.0.background_pressure_profile.battery_policy = 63;
+        let mut surface = cpui::Offscreen::new(640.0, 1200.0, 1.0).expect("preset surface");
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        context.frame(&mut surface, &mut fixture);
+        let tree = context.accessibility();
+        let shows = |text: &str| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+        };
+        for label in [
+            "power_source.on_battery",
+            "adaptive_processor_power.restraint_core_parking_min",
+            "adaptive_processor_power.restraint_core_parking_min_class1",
+            "adaptive_processor_power.restraint_core_parking_min_normal",
+            "adaptive_processor_power.background_pressure_profile",
+            "adaptive_processor_power.focus_and_launch_profile",
+        ] {
+            assert!(shows(&t!(label)), "missing {label}");
+        }
+        assert!(shows("43%"));
+        assert!(shows("63%"));
+        assert!(!shows("73%"));
+    }
+}
