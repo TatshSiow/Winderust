@@ -81,7 +81,7 @@ impl BottleneckClassifier {
         if self.gpu.is_none() {
             self.gpu = Some(GpuUsageQuery::open().map_err(|error| error.to_string())?);
         }
-        let Some(gpu) = self.gpu.as_ref() else {
+        let Some(gpu) = self.gpu.as_mut() else {
             return Err("GPU query was not initialized.".to_owned());
         };
         let result = gpu.sample().map_err(|error| error.to_string());

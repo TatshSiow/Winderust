@@ -1250,6 +1250,10 @@ including Task Manager's Details pane.
 `\GPU Engine(*)\Utilization Percentage`, formatted-array parsing, and query
 cleanup. PDH uses successive collections to calculate a rate.
 [PdhAddEnglishCounterW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw),
+Each formatted read begins with a zero-byte sizing call. The query then clears
+and reuses aligned storage for the returned byte count. The parser only borrows
+NUL-terminated names from the returned storage after the item array. Per-process
+aggregation reads the decimal PID directly from each UTF-16 name.
 [PdhCollectQueryData](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
 [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
 

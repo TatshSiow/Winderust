@@ -121,7 +121,7 @@ fn sample_gpu_usage(query: &mut Option<GpuUsageQuery>) -> Option<HashMap<u32, f3
     if priming {
         *query = GpuUsageQuery::open().ok();
     }
-    match query.as_ref()?.sample_processes() {
+    match query.as_mut()?.sample_processes() {
         Ok(samples) if !priming => samples,
         Ok(_) => None,
         Err(_) => {
