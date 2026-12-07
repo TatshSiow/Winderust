@@ -47,6 +47,8 @@ use windows_sys::Win32::{
     },
 };
 
+mod basic_snapshot;
+
 unsafe extern "system" {
     fn NtQueryObject(
         handle: HANDLE,
@@ -141,6 +143,23 @@ pub struct ProcessInfo {
     pub can_set_information: bool,
     pub name: String,
     pub image_path: Option<PathBuf>,
+}
+
+impl ProcessInfo {
+    fn from_entry(id: u32, parent_id: u32, name: String) -> Self {
+        Self {
+            id,
+            creation_time: None,
+            parent_id: (parent_id != 0).then_some(parent_id),
+            session_id: None,
+            user_name: None,
+            is_service_account: None,
+            is_critical: None,
+            can_set_information: false,
+            name,
+            image_path: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -775,7 +794,14 @@ pub(crate) fn observe_policy_process_metadata(process: &mut ProcessInfo, with_pa
 }
 
 pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, String> {
-    let mut processes = list_process_entries()?;
+    let processes = match basic_snapshot::list_process_entries() {
+        Some(processes) => processes,
+        None => list_process_entries()?,
+    };
+    Ok(process_ancestry(processes, root))
+}
+
+fn process_ancestry(mut processes: Vec<ProcessInfo>, root: u32) -> Vec<ProcessInfo> {
     let mut children = BTreeMap::<u32, Vec<u32>>::new();
     for process in &processes {
         if let Some(parent) = process.parent_id {
@@ -794,7 +820,7 @@ pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, Strin
         process.creation_time =
             open_process_for_query(process.id).and_then(|handle| handle.process_creation_time());
     }
-    Ok(processes)
+    processes
 }
 
 pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
@@ -809,18 +835,11 @@ pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
     let mut has_entry = unsafe { Process32FirstW(snapshot.raw(), &mut entry) != 0 };
     while has_entry {
         if let Some(name) = process_name_from_entry(&entry) {
-            processes.push(ProcessInfo {
-                id: entry.th32ProcessID,
-                creation_time: None,
-                parent_id: (entry.th32ParentProcessID != 0).then_some(entry.th32ParentProcessID),
-                session_id: None,
-                user_name: None,
-                is_service_account: None,
-                is_critical: None,
-                can_set_information: false,
+            processes.push(ProcessInfo::from_entry(
+                entry.th32ProcessID,
+                entry.th32ParentProcessID,
                 name,
-                image_path: None,
-            });
+            ));
         }
 
         // SAFETY: snapshot remains live and entry remains writable for the next record.
@@ -1124,11 +1143,16 @@ fn process_name_from_entry(entry: &PROCESSENTRY32W) -> Option<String> {
         .iter()
         .position(|code| *code == 0)
         .unwrap_or(entry.szExeFile.len());
-    if len == 0 {
+    process_name_from_utf16(&entry.szExeFile[..len])
+}
+
+fn process_name_from_utf16(name: &[u16]) -> Option<String> {
+    if name.is_empty() {
         return None;
     }
 
-    let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+    let mut name = String::from_utf16_lossy(name);
+    name.make_ascii_lowercase();
     (!is_system_process_name(&name)).then_some(name)
 }
 
@@ -1808,6 +1832,18 @@ mod tests {
         for offset in [-1, 4] {
             assert!(read_process_ids(|_, bytes| Ok(bytes.saturating_add_signed(offset))).is_err());
         }
+    }
+
+    #[test]
+    fn basic_snapshot_matches_toolhelp_for_current_process() {
+        let id = std::process::id();
+        let Some(entries) = basic_snapshot::list_process_entries() else {
+            return;
+        };
+        let basic = process_ancestry(entries, id);
+        let toolhelp = process_ancestry(list_process_entries().unwrap(), id);
+        let root = |rows: Vec<ProcessInfo>| rows.into_iter().find(|row| row.id == id).unwrap();
+        assert_eq!(root(basic), root(toolhelp));
     }
 
     #[test]
