@@ -1651,6 +1651,10 @@ acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
   with `KILL_ON_JOB_CLOSE | BREAKAWAY_OK`. The root requests no breakaway and does
   not modify inherited jobs. Native verification covers its token object DACL
   and mandatory label, executable, retained identity, context, priority, and job.
+- Keep Running compares the DACL and mandatory-label ACL as borrowed bytes from
+  the self-relative [GetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getkernelobjectsecurity)
+  response. The [ACL](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-acl)
+  header and full byte length must fit the returned descriptor size.
 - `ResumeThread` runs once. Successful clearing of the private job's kill flag is
   irreversible acceptance; later readback or publication failure cannot authorize
   termination. Explicit disposal targets only the exact unaccepted created root,

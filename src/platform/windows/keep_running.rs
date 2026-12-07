@@ -5,7 +5,7 @@
 use std::{
     cell::OnceCell,
     ffi::c_void,
-    mem::{offset_of, size_of, size_of_val},
+    mem::{offset_of, size_of},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
@@ -21,10 +21,10 @@ use windows_sys::Win32::{
         SetKernelObjectSecurity, TokenElevation, TokenElevationType, TokenGroups,
         TokenIntegrityLevel, TokenIsAppContainer, TokenLinkedToken, TokenPrivileges,
         TokenRestrictedSids, TokenSessionId, TokenStatistics, TokenUIAccess, WinLocalServiceSid,
-        WinLocalSystemSid, WinNetworkServiceSid, DACL_SECURITY_INFORMATION,
-        LABEL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE,
-        TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL,
-        TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_STATISTICS,
+        WinLocalSystemSid, WinNetworkServiceSid, ACL, DACL_SECURITY_INFORMATION,
+        LABEL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, SECURITY_DESCRIPTOR_RELATIVE,
+        SID_AND_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+        TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_STATISTICS,
     },
     Storage::FileSystem::{
         CreateFileW, FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_NORMAL, FILE_ID_INFO,
@@ -341,7 +341,7 @@ struct TokenBuffer {
 
 impl TokenBuffer {
     fn as_bytes(&self) -> &[u8] {
-        // SAFETY: token_buffer checks the returned byte count against initialized storage.
+        // SAFETY: Each constructor checks the returned byte count against initialized storage.
         unsafe { std::slice::from_raw_parts(self.storage.as_ptr().cast(), self.bytes) }
     }
 }
@@ -1012,7 +1012,7 @@ impl Drop for Environment {
     }
 }
 
-fn descriptor(token: &WinHandle) -> Result<Vec<usize>> {
+fn descriptor(token: &WinHandle) -> Result<TokenBuffer> {
     let information = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut bytes = 0;
     // SAFETY: a null zero-size output requests the security descriptor's required allocation.
@@ -1020,7 +1020,13 @@ fn descriptor(token: &WinHandle) -> Result<Vec<usize>> {
     if bytes == 0 {
         return Err(failed("GetKernelObjectSecurity(size)"));
     }
-    let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+    let capacity = bytes;
+    let words = (capacity as usize).div_ceil(size_of::<usize>());
+    let mut storage = Vec::<usize>::new();
+    storage.try_reserve_exact(words).map_err(|_| {
+        KeepRunningError::Unsupported("The native token security descriptor is too large.")
+    })?;
+    storage.resize(words, 0);
     check(
         // SAFETY: storage is aligned and sized; token has READ_CONTROL access.
         unsafe {
@@ -1028,30 +1034,40 @@ fn descriptor(token: &WinHandle) -> Result<Vec<usize>> {
                 token.raw(),
                 information,
                 storage.as_mut_ptr().cast(),
-                bytes,
+                capacity,
                 &mut bytes,
             )
         },
         "GetKernelObjectSecurity",
     )?;
-    Ok(storage)
+    if bytes as usize > capacity as usize
+        || (bytes as usize) < size_of::<SECURITY_DESCRIPTOR_RELATIVE>()
+    {
+        return Err(KeepRunningError::Unsupported(
+            "Windows returned an invalid token security descriptor size.",
+        ));
+    }
+    Ok(TokenBuffer {
+        storage,
+        bytes: bytes as usize,
+    })
 }
 
-fn acl_bytes(descriptor: &[usize], sacl: bool) -> Result<(bool, Option<Vec<u8>>)> {
+fn acl_bytes(descriptor: &TokenBuffer, sacl: bool) -> Result<(bool, Option<&[u8]>)> {
     let (mut present, mut defaulted) = (0, 0);
     let mut acl = ptr::null_mut();
     // SAFETY: descriptor is a retained aligned successful native security-descriptor response.
     let ok = unsafe {
         if sacl {
             GetSecurityDescriptorSacl(
-                descriptor.as_ptr().cast_mut().cast(),
+                descriptor.storage.as_ptr().cast_mut().cast(),
                 &mut present,
                 &mut acl,
                 &mut defaulted,
             )
         } else {
             GetSecurityDescriptorDacl(
-                descriptor.as_ptr().cast_mut().cast(),
+                descriptor.storage.as_ptr().cast_mut().cast(),
                 &mut present,
                 &mut acl,
                 &mut defaulted,
@@ -1059,35 +1075,42 @@ fn acl_bytes(descriptor: &[usize], sacl: bool) -> Result<(bool, Option<Vec<u8>>)
         }
     };
     check(ok, "GetSecurityDescriptorAcl")?;
-    if acl.is_null() {
+    if present == 0 || acl.is_null() {
         return Ok((present != 0, None));
     }
-    let start = descriptor.as_ptr() as usize;
-    let end = start + size_of_val(descriptor);
-    let address = acl as usize;
-    if address < start
-        || address
-            .checked_add(size_of::<windows_sys::Win32::Security::ACL>())
-            .is_none_or(|value| value > end)
+    let offset = (acl as usize)
+        .checked_sub(descriptor.storage.as_ptr() as usize)
+        .ok_or(KeepRunningError::Unsupported(
+            "Windows returned an invalid token ACL.",
+        ))?;
+    Ok((
+        true,
+        Some(token_acl_payload(descriptor.as_bytes(), offset)?),
+    ))
+}
+
+fn token_acl_payload(descriptor: &[u8], offset: usize) -> Result<&[u8]> {
+    const HEADER_SIZE: usize = size_of::<ACL>();
+    const SIZE_OFFSET: usize = offset_of!(ACL, AclSize);
+    if offset < size_of::<SECURITY_DESCRIPTOR_RELATIVE>()
+        || !offset.is_multiple_of(size_of::<u32>())
     {
         return Err(KeepRunningError::Unsupported(
             "Windows returned an invalid token ACL.",
         ));
     }
-    // SAFETY: the ACL header lies within the retained native descriptor.
-    let bytes = unsafe { (*acl).AclSize } as usize;
-    if bytes < size_of::<windows_sys::Win32::Security::ACL>()
-        || address.checked_add(bytes).is_none_or(|value| value > end)
-    {
-        return Err(KeepRunningError::Unsupported(
+    let acl = descriptor
+        .get(offset..)
+        .filter(|acl| acl.len() >= HEADER_SIZE)
+        .ok_or(KeepRunningError::Unsupported(
+            "Windows returned an invalid token ACL.",
+        ))?;
+    let bytes = usize::from(u16::from_ne_bytes([acl[SIZE_OFFSET], acl[SIZE_OFFSET + 1]]));
+    acl.get(..bytes)
+        .filter(|acl| acl.len() >= HEADER_SIZE)
+        .ok_or(KeepRunningError::Unsupported(
             "Windows returned a truncated token ACL.",
-        ));
-    }
-    // SAFETY: the complete counted ACL lies within descriptor's retained storage.
-    Ok((
-        present != 0,
-        Some(unsafe { std::slice::from_raw_parts(acl.cast::<u8>(), bytes) }.to_vec()),
-    ))
+        ))
 }
 
 fn job_flags(job: &WinHandle) -> Result<u32> {
@@ -1479,7 +1502,7 @@ pub(crate) fn prepare(
                 SetKernelObjectSecurity(
                     child_token.raw(),
                     DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
-                    source_security.as_ptr().cast_mut().cast(),
+                    source_security.storage.as_ptr().cast_mut().cast(),
                 )
             },
             "SetKernelObjectSecurity(prepared token)",
@@ -1568,6 +1591,39 @@ mod tests {
             observed.privileges.len(),
             statistics.PrivilegeCount as usize
         );
+    }
+
+    #[test]
+    fn token_security_acl_fits_the_returned_descriptor() {
+        let offset = size_of::<SECURITY_DESCRIPTOR_RELATIVE>();
+        let header = size_of::<ACL>();
+        let mut buffer = vec![0; offset + header + 4];
+        let size_offset = offset + offset_of!(ACL, AclSize);
+        buffer[size_offset..size_offset + 2].copy_from_slice(&(header as u16).to_ne_bytes());
+        assert_eq!(
+            token_acl_payload(&buffer, offset).unwrap(),
+            &buffer[offset..offset + header]
+        );
+        assert!(token_acl_payload(&buffer[..offset + header - 1], offset).is_err());
+        assert!(token_acl_payload(&buffer, offset - 4).is_err());
+        assert!(token_acl_payload(&buffer, offset + 1).is_err());
+
+        buffer[size_offset..size_offset + 2].copy_from_slice(&((header + 4) as u16).to_ne_bytes());
+        assert!(token_acl_payload(&buffer[..offset + header], offset).is_err());
+    }
+
+    #[test]
+    fn current_process_token_security_keeps_its_native_acl_extent() {
+        // SAFETY: the current-process pseudo-handle is valid for this read-only token query.
+        let token = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY | READ_CONTROL).unwrap();
+        let captured = descriptor(&token).unwrap();
+        let fresh = descriptor(&token).unwrap();
+        for sacl in [false, true] {
+            assert_eq!(
+                acl_bytes(&captured, sacl).unwrap(),
+                acl_bytes(&fresh, sacl).unwrap()
+            );
+        }
     }
 
     fn marker(id: u32) -> PathBuf {
