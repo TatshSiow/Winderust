@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn memory_trim_zero_thresholds_fail_persistence_preflight() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-memory-trim-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.memory_trim.system_memory_load_threshold_percent = 101;
+    settings.memory_trim.process_working_set_threshold_mb = 1_000_001;
+    settings.memory_trim.process_idle_seconds = 86_401;
+    // Only the root Memory Trim settings are used on either power source.
+    settings
+        .battery_profile_mut()
+        .memory_trim
+        .process_idle_seconds = 0;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    for (load, working_set, idle) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+        let mut invalid = settings.clone();
+        invalid.memory_trim.system_memory_load_threshold_percent = load;
+        invalid.memory_trim.process_working_set_threshold_mb = working_set;
+        invalid.memory_trim.process_idle_seconds = idle;
+        assert_rejected_without_rewriting_settings(&path, &invalid);
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn timer_resolution_zero_periods_fail_persistence_preflight_in_both_profiles() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-timer-resolution-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.timer_resolution.enabled = true;
+    settings.timer_resolution.desired_100ns = 1;
+    settings.timer_resolution.rules.push(TimerResolutionRule {
+        enabled: true,
+        executable_path: r"C:\Apps\game.exe".into(),
+        desired_100ns: 1,
+    });
+    let battery = &mut settings.battery_profile_mut().timer_resolution;
+    battery.enabled = false;
+    battery.rules[0].enabled = false;
+    battery.rules[0].desired_100ns = u32::MAX;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    for battery in [false, true] {
+        for default_period in [false, true] {
+            let mut invalid = settings.clone();
+            let timer = if battery {
+                &mut invalid.battery_profile_mut().timer_resolution
+            } else {
+                &mut invalid.timer_resolution
+            };
+            if default_period {
+                timer.desired_100ns = 0;
+            } else {
+                timer.rules[0].desired_100ns = 0;
+            }
+            assert_rejected_without_rewriting_settings(&path, &invalid);
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+fn assert_rejected_without_rewriting_settings(path: &Path, invalid: &Settings) {
+    let original = fs::read_to_string(path).unwrap();
+    let error = write_toml_settings(path, invalid).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+
+    let invalid = toml::to_string_pretty(invalid).unwrap();
+    fs::write(path, &invalid).unwrap();
+    assert!(load_from_path(path).is_err());
+    assert!(import_toml_from(path).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), invalid);
+    fs::write(path, original).unwrap();
+}
+
+#[test]
 fn portable_settings_require_the_executable_directory() {
     assert_eq!(
         executable_directory(Ok(PathBuf::from(r"C:\Portable\Winderust.exe"))).unwrap(),

@@ -1,9 +1,10 @@
 use super::{
     AdaptiveEngineProcessSettings, AppSuspensionSettings, ByCpuLoadRule, CpuLoadPercent,
-    CpuUsageComparison, Settings, SleepPreventionSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX,
-    ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS, ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS,
-    ADAPTIVE_RESTRAINT_MAX_TIME_MS, ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS,
-    ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS, NESTED_BATTERY_PROFILE_ERROR,
+    CpuUsageComparison, MemoryTrimSettings, Settings, SleepPreventionSettings,
+    TimerResolutionSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
+    ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS, ADAPTIVE_RESTRAINT_MAX_TIME_MS,
+    ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
+    NESTED_BATTERY_PROFILE_ERROR,
 };
 use crate::config::{is_valid_executable_name, ExecutableSelector};
 use std::collections::HashSet;
@@ -18,8 +19,10 @@ impl Settings {
         self.validate_dynamic_resource_zones()?;
         self.validate_by_cpu_load_rules()?;
         self.app_suspension.validate()?;
+        self.memory_trim.validate()?;
         self.sleep_prevention.validate()?;
         for profile in self.profiles() {
+            profile.timer_resolution.validate()?;
             let processor_power = &profile.adaptive_engine;
             if processor_power.restraint_core_parking_min > 100
                 || processor_power.restraint_core_parking_min_class1 > 100
@@ -218,6 +221,40 @@ impl AdaptiveEngineProcessSettings {
             return Err(
                 rust_i18n::t!("adaptive_engine_process.custom_rule_name_invalid").into_owned(),
             );
+        }
+        Ok(())
+    }
+}
+
+impl MemoryTrimSettings {
+    fn validate(&self) -> Result<(), String> {
+        for (value, setting) in [
+            (
+                u64::from(self.system_memory_load_threshold_percent),
+                "memory_trim.memory_threshold",
+            ),
+            (
+                self.process_working_set_threshold_mb,
+                "memory_trim.working_set_threshold",
+            ),
+            (self.process_idle_seconds, "memory_trim.idle_time"),
+        ] {
+            if value == 0 {
+                return Err(rust_i18n::t!(
+                    "memory_trim.zero_threshold",
+                    setting = rust_i18n::t!(setting)
+                )
+                .into_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TimerResolutionSettings {
+    fn validate(&self) -> Result<(), String> {
+        if self.desired_100ns == 0 || self.rules.iter().any(|rule| rule.desired_100ns == 0) {
+            return Err(rust_i18n::t!("timer_resolution.invalid_request").into_owned());
         }
         Ok(())
     }

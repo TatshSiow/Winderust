@@ -1075,6 +1075,7 @@ memory_trim:
   exclude_visible_windows: "排除具有可見視窗的應用程式"
   exclude_visible_windows_help: "自動修剪及立即修剪時，略過具有可見且未最小化視窗的應用程式。"
   invalid_threshold: "%{setting}必須是 1 到 %{maximum} 之間的整數。"
+  zero_threshold: "%{setting}必須大於零。"
   manual_trim: "手動修剪"
   manual_trim_running: "正在修剪記憶體…"
   trim_now: "立即修剪"
