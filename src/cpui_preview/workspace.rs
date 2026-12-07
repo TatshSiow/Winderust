@@ -503,10 +503,7 @@ impl Workspace {
             return;
         }
         if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
-            if snapshot.appearance_change_generation != self.status.appearance_change_generation {
-                self.settings_pages.invalidate_appearance();
-            }
-            self.status = snapshot;
+            self.record_runtime_status(snapshot);
         }
         let request = if self.page == Page::Dashboard {
             ReadRequest::Dashboard {
@@ -531,6 +528,16 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
+        if snapshot.appearance_change_generation != self.status.appearance_change_generation {
+            self.settings_pages.invalidate_appearance();
+        }
+        if let Some(error) = &snapshot.worker_error {
+            self.add_warning(error.clone());
+        }
+        self.status = snapshot;
     }
 
     fn navigation(&mut self, ui: &mut Ui<'_>) {
@@ -1447,9 +1454,8 @@ impl Workspace {
         match std::thread::Builder::new()
             .name("winderust-shutdown".into())
             .spawn(move || {
-                if let Err(error) = runtime.shutdown() {
-                    crate::backend::diagnostics::error(&error);
-                }
+                // RuntimeHandle reports the first shutdown failure before caching it.
+                let _ = runtime.shutdown();
                 if let Some(recovery) = recovery {
                     if let Err(error) = recovery
                         .lock()
@@ -1618,6 +1624,37 @@ fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_worker_failures_show_once_and_survive_status_updates() {
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
+        let error = "Background automation worker stopped";
+        let failure = RuntimeStatusSnapshot {
+            generation: 1,
+            worker_error: Some(error.into()),
+            ..RuntimeStatusSnapshot::default()
+        };
+
+        workspace.record_runtime_status(failure.clone());
+        workspace.record_runtime_status(RuntimeStatusSnapshot {
+            generation: 2,
+            ..failure
+        });
+        assert_eq!(workspace.warnings, [error]);
+        assert_eq!(workspace.status.worker_error.as_deref(), Some(error));
+
+        workspace.record_runtime_status(RuntimeStatusSnapshot {
+            generation: 3,
+            ..RuntimeStatusSnapshot::default()
+        });
+        assert_eq!(workspace.warnings, [error]);
+        assert_eq!(workspace.status.generation, 3);
+        assert!(workspace.status.worker_error.is_none());
+    }
 
     #[test]
     fn close_caption_fills_its_target_on_hover_and_press() {

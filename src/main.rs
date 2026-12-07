@@ -160,9 +160,8 @@ fn main() {
     if let Some(error) = &workspace_error {
         backend::diagnostics::error(&error.to_string());
     }
-    if let Err(error) = runtime.shutdown() {
-        backend::diagnostics::error(&error);
-    }
+    // The runtime records its first shutdown failure and keeps the result for callers.
+    let _ = runtime.shutdown();
 
     if let Err(error) = recovery_client
         .lock()
