@@ -26,7 +26,7 @@ use crate::{
     cpu::process_cpu_usage_batch,
     cpui_preview::table::scroll_table,
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
-    platform::windows::gpu_usage::GpuUsageQuery,
+    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
 };
 
 use super::{actions, executable_icon, menu, search_placeholder};
@@ -39,7 +39,8 @@ type ProcessIcons = HashMap<PathBuf, Option<Bitmap>>;
 
 #[derive(Default)]
 pub(in crate::cpui_preview) struct LiveSampler {
-    gpu_query: Option<GpuUsageQuery>,
+    gpu_usage_query: Option<GpuUsageQuery>,
+    gpu_memory: GpuMemorySampler,
     previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
     icons: Arc<ProcessIcons>,
 }
@@ -59,9 +60,15 @@ impl LiveSampler {
         gpu_memory: bool,
     ) -> LiveSnapshot {
         if !gpu_usage {
-            self.gpu_query = None;
+            self.gpu_usage_query = None;
         }
-        let population = load_population(gpu_memory, gpu_usage.then_some(&mut self.gpu_query))?;
+        if !gpu_memory {
+            self.gpu_memory = GpuMemorySampler::default();
+        }
+        let population = load_population(
+            gpu_memory.then_some(&mut self.gpu_memory),
+            gpu_usage.then_some(&mut self.gpu_usage_query),
+        )?;
         let cpu = self.sample_cpu(&population.samples);
         let icons = self.refresh_icons(
             population

@@ -16,7 +16,7 @@ use crate::{
         self, ProcessActionTarget, ProcessActionTargetError, ProcessInfo, ProcessResourceSample,
     },
     platform::windows::{
-        gpu_memory::{self, GpuMemorySample},
+        gpu_memory::{GpuMemorySample, GpuMemorySampler},
         gpu_usage::GpuUsageQuery,
     },
 };
@@ -132,20 +132,18 @@ fn sample_gpu_usage(query: &mut Option<GpuUsageQuery>) -> Option<HashMap<u32, f3
 }
 
 pub(crate) fn load_population(
-    sample_gpu_memory: bool,
+    gpu_memory_sampler: Option<&mut GpuMemorySampler>,
     gpu_usage_query: Option<&mut Option<GpuUsageQuery>>,
 ) -> Result<Population, String> {
     let (processes, samples, gpu_memory, gpu_usage) =
-        if sample_gpu_memory || gpu_usage_query.is_some() {
+        if gpu_memory_sampler.is_some() || gpu_usage_query.is_some() {
             let processes = foreground::list_processes_with_paths()?;
             let mut gpu_usage = gpu_usage_query
                 .and_then(sample_gpu_usage)
                 .unwrap_or_default();
-            let mut gpu_memory = if sample_gpu_memory {
-                gpu_memory::sample().unwrap_or_default()
-            } else {
-                BTreeMap::new()
-            };
+            let mut gpu_memory = gpu_memory_sampler
+                .and_then(GpuMemorySampler::sample)
+                .unwrap_or_default();
             let samples = foreground::sample_process_resources(
                 &processes,
                 foreground::ProcessResourceSampling::WithEfficiencyMode,

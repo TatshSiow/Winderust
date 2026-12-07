@@ -1231,6 +1231,11 @@ and [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/en-us/windows/win
 to read byte counts without opening GPU memory handles or enabling debug privilege.
 A single aligned buffer holds each formatted array in turn. The sampler
 aggregates each array before reusing the buffer for the next counter.
+The reader retains the query after all three formatted arrays are available.
+A partial reading reports available metrics and reopens the query at the next
+sample. Hiding both GPU memory columns drops the query. A focused Windows
+fixture confirmed the retained wildcard includes a process when it first uses
+GPU memory after the query opens.
 
 The provider's instance convention, observed with `typeperf -qx "GPU Process Memory"`,
 is `pid_<pid>_luid_<high>_<low>_phys_<index>`. The sampler totals distinct
