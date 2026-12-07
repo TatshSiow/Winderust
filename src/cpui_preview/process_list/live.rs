@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsString,
+    fmt::Write,
     path::PathBuf,
     sync::Arc,
 };
@@ -631,14 +632,17 @@ impl List {
     fn rows(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Vec<Row> {
         let processes = &snapshot.population.processes;
         let query = self.search.trim().to_lowercase();
+        let mut search_text = String::new();
         let mut groups = BTreeMap::<OsString, Vec<usize>>::new();
         let mut rows = Vec::new();
         for (index, process) in processes.iter().enumerate() {
             if self.hide_inaccessible && inaccessible(process) && !protected(process) {
                 continue;
             }
-            if !query.is_empty()
-                && !format!(
+            if !query.is_empty() {
+                search_text.clear();
+                write!(
+                    search_text,
                     "{} {} {} {}",
                     process.name,
                     process.id,
@@ -649,10 +653,16 @@ impl List {
                         .unwrap_or_default(),
                     process.user_name.as_deref().unwrap_or_default(),
                 )
-                .to_lowercase()
-                .contains(&query)
-            {
-                continue;
+                .expect("formatting into a String is infallible");
+                let matches = if search_text.is_ascii() {
+                    search_text.make_ascii_lowercase();
+                    search_text.contains(&query)
+                } else {
+                    search_text.to_lowercase().contains(&query)
+                };
+                if !matches {
+                    continue;
+                }
             }
             match process.image_path.as_deref().filter(|_| self.grouped) {
                 Some(path) => groups
@@ -970,6 +980,22 @@ mod interaction_tests {
     use crate::application::priority_control::Kind;
     use crate::platform::windows::gpu_memory::GpuMemorySample;
     use cpui::{accesskit::Role, App, Offscreen, Theme};
+
+    #[test]
+    fn live_search_matches_across_fields_with_unicode_and_ascii_case() {
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let processes = &mut snapshot.population.processes;
+        processes[0].user_name = Some("Élodie".into());
+        processes[1].user_name = Some("ACCOUNT".into());
+        let status = RuntimeFeatureStatus::default();
+        let mut list = List::default();
+        for (query, expected) in [("GROUPED.EXE ÉLODIE", 0), ("GROUPED.EXE account", 1)] {
+            list.search = query.into();
+            let rows = list.rows(&snapshot, &status);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].members, [expected]);
+        }
+    }
 
     #[test]
     fn expanded_group_members_sort_by_all_gpu_columns() {
