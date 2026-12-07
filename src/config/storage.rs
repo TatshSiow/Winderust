@@ -11,8 +11,8 @@ use super::Settings;
 
 const CONFIG_FILE: &str = "settings.toml";
 
-pub fn config_path() -> PathBuf {
-    config_dir().join(CONFIG_FILE)
+fn config_path() -> io::Result<PathBuf> {
+    Ok(config_dir()?.join(CONFIG_FILE))
 }
 
 pub(crate) fn default_export_toml_filename() -> String {
@@ -23,16 +23,26 @@ pub(crate) fn default_export_toml_filename() -> String {
     )
 }
 
-pub(crate) fn config_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."))
+pub(crate) fn config_dir() -> io::Result<PathBuf> {
+    executable_directory(std::env::current_exe())
+}
+
+fn executable_directory(executable: io::Result<PathBuf>) -> io::Result<PathBuf> {
+    executable?
+        .parent()
+        .filter(|directory| directory.is_absolute())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The executable directory is unavailable.",
+            )
+        })
 }
 
 pub fn load() -> Result<Settings, String> {
-    load_from_path(&config_path())
+    let path = config_path().map_err(|error| format!("Failed to locate {CONFIG_FILE}: {error}"))?;
+    load_from_path(&path)
 }
 
 pub(crate) fn load_from_path(path: &Path) -> Result<Settings, String> {
@@ -44,13 +54,14 @@ pub(crate) fn load_from_path(path: &Path) -> Result<Settings, String> {
 }
 
 pub fn save(settings: &Settings) -> Result<(), String> {
-    let path = config_path();
+    let path = config_path().map_err(|error| format!("Failed to locate {CONFIG_FILE}: {error}"))?;
     write_toml_settings(&path, settings)
         .map_err(|err| format!("Failed to save {}: {err}", path.display()))
 }
 
 pub fn export_toml_to(path: &Path, settings: &Settings) -> Result<(), String> {
-    export_destination(path, &config_path())
+    config_path()
+        .and_then(|active_settings| export_destination(path, &active_settings))
         .and_then(|destination| write_toml_settings(&destination, settings))
         .map_err(|error| {
             rust_i18n::t!(
@@ -63,7 +74,7 @@ pub fn export_toml_to(path: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 pub fn export_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_bytes_atomically(&export_destination(path, &config_path())?, bytes)
+    write_bytes_atomically(&export_destination(path, &config_path()?)?, bytes)
 }
 
 fn export_destination(path: &Path, active_settings: &Path) -> io::Result<PathBuf> {

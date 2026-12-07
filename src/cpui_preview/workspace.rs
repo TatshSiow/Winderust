@@ -1287,13 +1287,15 @@ impl Workspace {
                 SETTINGS_IMPORT,
                 FileDialog::open_file().title(t!("settings.import_settings")),
             ),
-            Action::Export => (
-                SETTINGS_EXPORT,
-                FileDialog::save_file()
+            Action::Export => {
+                let mut dialog = FileDialog::save_file()
                     .title(t!("settings.export_settings"))
-                    .directory(crate::config::storage::config_dir())
-                    .file_name(crate::config::storage::default_export_toml_filename()),
-            ),
+                    .file_name(crate::config::storage::default_export_toml_filename());
+                if let Ok(directory) = crate::config::storage::config_dir() {
+                    dialog = dialog.directory(directory);
+                }
+                (SETTINGS_EXPORT, dialog)
+            }
         };
         ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));
     }

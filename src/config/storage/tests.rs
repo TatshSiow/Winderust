@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn portable_settings_require_the_executable_directory() {
+    assert_eq!(
+        executable_directory(Ok(PathBuf::from(r"C:\Portable\Winderust.exe"))).unwrap(),
+        Path::new(r"C:\Portable")
+    );
+    assert_eq!(
+        executable_directory(Err(io::ErrorKind::PermissionDenied.into()))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        executable_directory(Ok(PathBuf::from("Winderust.exe")))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn adaptive_processor_power_round_trips_and_rejects_invalid_entries() {
     use crate::config::{AdaptiveProcessorPowerPreset, PowerSourceProfile};
 
