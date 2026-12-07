@@ -1,17 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr,
 };
 
 use windows_sys::{
     w,
     Win32::System::Performance::{
-        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-        PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W,
-        PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW,
+        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
     },
 };
+
+use super::pdh_counter_array::FormattedCounterArray;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GpuMemorySample {
@@ -33,15 +33,18 @@ pub(crate) fn sample() -> Option<BTreeMap<u32, GpuMemorySample>> {
     if unsafe { PdhCollectQueryData(query.0) } != 0 {
         return None;
     }
-    let adapter_usage = adapter
-        .and_then(|counter| counter_values(counter, AdapterInstance::parse))
-        .map_or_else(BTreeMap::new, adapter_totals);
-    let dedicated = dedicated
-        .and_then(|counter| counter_values(counter, ProcessInstance::parse))
-        .map(|samples| process_totals(samples, &adapter_usage));
-    let shared = shared
-        .and_then(|counter| counter_values(counter, ProcessInstance::parse))
-        .map(|samples| process_totals(samples, &BTreeMap::new()));
+    let mut storage = Vec::new();
+    let adapter_usage = memory_array(adapter, &mut storage).map_or_else(BTreeMap::new, |table| {
+        adapter_totals(memory_rows(&table, AdapterInstance::parse))
+    });
+    let dedicated = memory_array(dedicated, &mut storage)
+        .map(|table| process_totals(memory_rows(&table, ProcessInstance::parse), &adapter_usage));
+    let shared = memory_array(shared, &mut storage).map(|table| {
+        process_totals(
+            memory_rows(&table, ProcessInstance::parse),
+            &BTreeMap::new(),
+        )
+    });
     if dedicated.is_none() && shared.is_none() {
         return None;
     }
@@ -74,78 +77,38 @@ impl Drop for Query {
     }
 }
 
-fn counter_values<T>(
-    counter: PDH_HCOUNTER,
-    parse: fn(&str) -> Option<T>,
-) -> Option<Vec<(T, Option<u64>)>> {
+fn memory_array(
+    counter: Option<PDH_HCOUNTER>,
+    storage: &mut Vec<u64>,
+) -> Option<FormattedCounterArray<'_>> {
     // Defined in the Windows SDK's pdh.h and omitted by windows-sys.
     const PDH_FMT_NOSCALE: u32 = 0x1000;
     const PDH_FMT_NOCAP100: u32 = 0x8000;
     const FORMAT: u32 = PDH_FMT_LARGE | PDH_FMT_NOSCALE | PDH_FMT_NOCAP100;
-    let mut bytes = 0;
-    let mut count = 0;
-    // SAFETY: The query still owns this counter, and a null buffer requests its required size.
-    let status = unsafe {
-        PdhGetFormattedCounterArrayW(counter, FORMAT, &mut bytes, &mut count, ptr::null_mut())
-    };
-    if status != PDH_MORE_DATA || bytes == 0 {
-        return None;
-    }
+    // SAFETY: the live query owns this counter throughout sampling.
+    unsafe { FormattedCounterArray::read(counter?, FORMAT, storage) }
+        .ok()
+        .flatten()
+}
 
-    const _: () = assert!(align_of::<u64>() >= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-    let mut storage = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
-    // SAFETY: The owned query and counter remain live, and storage is aligned and has `bytes` bytes.
-    let status = unsafe {
-        PdhGetFormattedCounterArrayW(
-            counter,
-            FORMAT,
-            &mut bytes,
-            &mut count,
-            storage.as_mut_ptr().cast(),
-        )
-    };
-    let byte_count = bytes as usize;
-    let item_count = count as usize;
-    let array_bytes = item_count.checked_mul(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())?;
-    if status != 0 || array_bytes > byte_count || byte_count > size_of_val(storage.as_slice()) {
-        return None;
-    }
-
-    // SAFETY: PDH initialized this aligned item array, whose checked length is within storage.
-    let items = unsafe {
-        std::slice::from_raw_parts(
-            storage.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-            item_count,
-        )
-    };
-    let values = items.iter().filter_map(|item| {
-        let offset = item.szName.addr().checked_sub(storage.as_ptr().addr())?;
-        if offset < array_bytes || offset >= byte_count || !offset.is_multiple_of(size_of::<u16>())
-        {
-            return None;
-        }
-        // SAFETY: The aligned string range lies past the item array inside initialized storage.
-        let name = unsafe {
-            std::slice::from_raw_parts(
-                storage.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
-                (byte_count - offset) / size_of::<u16>(),
-            )
-        };
-        let name_end = name.iter().position(|unit| *unit == 0)?;
-        let name = String::from_utf16(&name[..name_end]).ok()?;
+fn memory_rows<'a, T: 'a>(
+    table: &'a FormattedCounterArray<'_>,
+    parse: fn(&str) -> Option<T>,
+) -> impl Iterator<Item = (T, Option<u64>)> + 'a {
+    table.rows().filter_map(move |(name, sample)| {
+        let name = String::from_utf16(name).ok()?;
         let instance = parse(&name)?;
         let value = if matches!(
-            item.FmtValue.CStatus,
+            sample.CStatus,
             PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
         ) {
-            // SAFETY: PDH_FMT_LARGE selects the `largeValue` union field.
-            u64::try_from(unsafe { item.FmtValue.Anonymous.largeValue }).ok()
+            // SAFETY: GPU Memory reads this table with PDH_FMT_LARGE.
+            u64::try_from(unsafe { sample.Anonymous.largeValue }).ok()
         } else {
             None
         };
         Some((instance, value))
-    });
-    Some(values.collect())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

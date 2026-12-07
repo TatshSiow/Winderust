@@ -1229,6 +1229,8 @@ memory column is visible. The query uses
 [PdhCollectQueryData](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
 and [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
 to read byte counts without opening GPU memory handles or enabling debug privilege.
+A single aligned buffer holds each formatted array in turn. The sampler
+aggregates each array before reusing the buffer for the next counter.
 
 The provider's instance convention, observed with `typeperf -qx "GPU Process Memory"`,
 is `pid_<pid>_luid_<high>_<low>_phys_<index>`. The sampler totals distinct
@@ -1249,12 +1251,12 @@ including Task Manager's Details pane.
 ## GPU Engine utilization
 
 `src/platform/windows/gpu_usage.rs` owns the English PDH wildcard query for
-`\GPU Engine(*)\Utilization Percentage`, formatted-array parsing, and query
-cleanup. PDH uses successive collections to calculate a rate.
-Each formatted read begins with a zero-byte sizing call. The query then clears
-and reuses aligned storage for the returned byte count. The parser only borrows
-NUL-terminated names from the returned storage after the item array. Per-process
-aggregation reads the decimal PID directly from each UTF-16 name.
+`\GPU Engine(*)\Utilization Percentage` and query cleanup. PDH uses successive
+collections to calculate a rate. GPU Usage and GPU Memory share the reader in
+`src/platform/windows/pdh_counter_array.rs`. Each read starts with a zero-byte
+sizing call, then clears and reuses aligned storage. The reader bounds item
+counts and only borrows NUL-terminated names after the returned item array.
+Per-process GPU Usage reads the decimal PID directly from each UTF-16 name.
 [PdhAddEnglishCounterW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw),
 [PdhCollectQueryData](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
 [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)

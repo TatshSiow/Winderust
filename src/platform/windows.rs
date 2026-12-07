@@ -109,6 +109,7 @@ pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod menu_theme;
 pub(crate) mod message_loop;
+mod pdh_counter_array;
 pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
