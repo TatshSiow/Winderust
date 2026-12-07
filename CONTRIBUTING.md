@@ -48,10 +48,10 @@ Winderust is a Windows-only Rust application. Install:
 - Visual Studio Build Tools with **Desktop development with C++**
 - A Windows SDK with the resource compiler (`rc.exe`)
 
-The desktop UI uses Iced 0.14 with the tiny-skia software renderer. Page editors
-live in `src/ui/`; `app.rs` composes their messages, runtime commands, and
-native window lifecycle. Keep Windows mutations in the existing typed services
-and controllers.
+The desktop UI uses CPUI with software rendering. Page editors live in
+`src/cpui_preview/`. `workspace.rs` composes the editors and dispatches
+runtime commands. `lifecycle.rs` owns the native window and tray integration.
+Keep Windows mutations in the existing typed services and controllers.
 
 Fork the repository, create a branch from `dev`, and make your change there.
 Releasable changes are integrated into `dev` before promotion to `main`.

@@ -1277,7 +1277,7 @@ impl WinderustApp {
                 .discard();
             }
             Message::Status(status_rail::Message::RelaunchAdmin) => {
-                if crate::privilege::relaunch_as_admin(false) {
+                if crate::privilege::relaunch_as_admin(true) {
                     return self.update(Message::Close);
                 }
             }

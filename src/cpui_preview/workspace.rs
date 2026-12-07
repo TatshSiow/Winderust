@@ -1274,11 +1274,8 @@ impl Workspace {
                 SETTINGS_EXPORT,
                 FileDialog::save_file()
                     .title(t!("settings.export_settings"))
-                    .file_name(format!(
-                        "winderust_{}_{}.toml",
-                        env!("CARGO_PKG_VERSION"),
-                        chrono::Local::now().format("%Y-%m-%d")
-                    )),
+                    .directory(crate::config::storage::config_dir())
+                    .file_name(crate::config::storage::default_export_toml_filename()),
             ),
         };
         ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));

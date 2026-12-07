@@ -253,11 +253,14 @@ impl Editor {
                 self.path.text.clear();
             }
         });
-        let choices = [
-            (ProcessRuleMode::Default, t!("common.default")),
-            (ProcessRuleMode::Enabled, t!("common.enabled")),
-            (ProcessRuleMode::Disabled, t!("common.disabled")),
-        ];
+        let choices = ProcessRuleMode::ALL.map(|mode| {
+            let label = match mode {
+                ProcessRuleMode::Default => "common.default",
+                ProcessRuleMode::Enabled => "common.enabled",
+                ProcessRuleMode::Disabled => "common.disabled",
+            };
+            (mode, t!(label))
+        });
         let mut remove = None;
         policy_table(
             ui,

@@ -846,17 +846,16 @@ fn adaptive_tuning(
                     ui.text(t!(scope)).muted();
                 }
             }
-            let methods = [
-                (CpuAllocationMethod::CpuSetsSoft, t!("nav.cpu_sets_soft")),
-                (
-                    CpuAllocationMethod::ProcessorAffinityHard,
-                    t!("nav.processor_affinity_hard"),
-                ),
-                (
-                    CpuAllocationMethod::ReduceAffinity,
-                    t!("adaptive_engine_process.reduce_affinity"),
-                ),
-            ];
+            let methods = CpuAllocationMethod::ALL.map(|method| {
+                let label = match method {
+                    CpuAllocationMethod::CpuSetsSoft => "nav.cpu_sets_soft",
+                    CpuAllocationMethod::ProcessorAffinityHard => "nav.processor_affinity_hard",
+                    CpuAllocationMethod::ReduceAffinity => {
+                        "adaptive_engine_process.reduce_affinity"
+                    }
+                };
+                (method, t!(label))
+            });
             changed |= select(
                 ui,
                 "adaptive_engine_process.cpu_allocation_method",

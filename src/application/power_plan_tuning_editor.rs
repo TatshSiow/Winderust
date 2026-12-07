@@ -246,7 +246,9 @@ pub(crate) enum Message {
     Plan(String),
     Refresh,
     ReviewRestore,
+    #[cfg(feature = "iced-ui")]
     ConfirmApply,
+    #[cfg(any(test, feature = "iced-ui"))]
     CancelApply,
     ValueText(Source, Field, String),
     Boost(Source, ProcessorBoostMode),
@@ -262,7 +264,7 @@ pub(crate) enum Message {
     Remove(usize),
 }
 impl Editor {
-    #[cfg(all(test, feature = "cpui-preview"))]
+    #[cfg(test)]
     pub(crate) fn with_service(service: AdvancedPowerPlanTuningService) -> Self {
         Self {
             service,
@@ -823,9 +825,11 @@ impl Editor {
                     self.status = error.into();
                 }
             }
+            #[cfg(feature = "iced-ui")]
             Message::ConfirmApply => {
                 self.confirm_apply(plans);
             }
+            #[cfg(any(test, feature = "iced-ui"))]
             Message::CancelApply => self.cancel_apply_review(),
             Message::ValueText(source, field, raw) => {
                 let Some(values) = self.values.as_mut() else {

@@ -5,9 +5,8 @@ This is the working guide for code changes. Product boundaries live in [Project 
 ## Project Basics
 
 - Windows-only Rust desktop app.
-- Production UI: Iced 0.14 with tiny-skia only and rust-i18n locales.
+- Production UI uses CPUI with software rendering.
 - Keep the software renderer; do not restore GPUI, WGPU, or vendored renderer code.
-- Use the unmodified crates.io `iced_tiny_skia` renderer; do not add local renderer patches. Rendering regressions live in the application test suite (`src/ui/scrolling.rs`, `motion.rs`, `select.rs`, and page tests).
 - Debug builds optimize dependencies and disable runtime checks in upstream `tiny-skia` pixel loops; application debug checks remain enabled.
 - Settings format: TOML through `serde` and `toml`.
 - Localization: `rust-i18n` with files in `locales/`.
@@ -47,30 +46,38 @@ If `target\release\winderust.exe` is locked because the app is running:
 .\scripts\build_release.cmd -TargetDir target-next
 ```
 
-## CPUI port
+## Running the UI
 
-Build and open the read-only Dashboard with its integrated Process List:
+### Interactive workspace
 
 ```powershell
-cargo run --locked --features cpui-preview -- --cpui-preview
+cargo run --locked
+```
+
+The default executable uses CPUI, including when launched at Windows startup.
+Use a separate copy of the executable with its own portable settings when
+testing changes to automation.
+
+### Read-only Dashboard
+
+```powershell
+cargo run --locked -- --cpui-preview
 ```
 
 The read-only preview samples live telemetry and reads portable language and
 appearance settings. It opens without elevation or automation.
 
-Use the interactive port to exercise all CPUI pages:
+### Temporary Iced comparison
 
 ```powershell
-cargo run --locked --features cpui-preview -- --cpui
+cargo run --locked --features iced-ui -- --iced
 ```
 
-The interactive port runs with the same single-instance guard, elevation,
-portable settings, runtime, and recovery as the Iced entry point. Use a separate
-copy of the executable with its own portable settings when testing changes to
-automation. Compile without the feature or launch without the flag to use Iced.
-
-For changes to the port, also run strict Clippy and the test suite with
-`--features cpui-preview`. Keep native captures and measurements under `target/`.
+Both interactive frontends use the same single-instance guard, elevation,
+portable settings, runtime, and recovery. Run the
+[release smoke checks](release-checklist.md) against the packaged CPUI
+executable before removing Iced. Keep native captures and measurements under
+`target/`.
 
 ## Recovery subprocess tests
 
@@ -271,19 +278,24 @@ the change. Run the required repository checks as well.
 
 ## Rendering and performance
 
-- `src/ui/scrolling.rs` owns scroll construction, virtual-list buffering, table surfaces, and card repaint grouping. Route application scroll areas through it.
+- CPUI tables share `src/cpui_preview/table.rs`. Keep large lists virtualized
+  and avoid per-page animation timers or continuous idle redraws.
+- `[profile.dev.package."*"] opt-level = 2` optimizes dependencies for debug use. Release settings are separate; benchmark before changing them.
+- Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance. Raster timings exclude layout and event handling.
+- Documentation-only changes need link/path, whitespace, and legacy-name checks. Run the Rust checks above after code or dependency changes.
+
+### Iced comparison probes
+
+- `src/ui/scrolling.rs` owns scroll construction, virtual-list buffering, table surfaces, and card repaint grouping in Iced.
 - Floating surfaces use `repaint_popup` to include antialiased edges in their
   repaint bounds, even when an overlay host supplies an exact surface viewport.
   Use `popup_scrollable` inside them so only overflowing menus reserve a gutter;
   page and tab scrolling retains its permanent gutter.
 - `src/ui/select.rs` retains native input while avoiding option measurement for explicitly sized fields.
-- `src/ui/motion.rs` and `animated_controls.rs` own small transitions. Do not add per-page animation timers or animate large lists.
-- Renderer dev-dependencies support pixel comparisons and damage-region tests; they do not replace the production renderer.
-- `[profile.dev.package."*"] opt-level = 2` optimizes dependencies for debug use. Release settings are separate; benchmark before changing them.
-- Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance; raster timings exclude layout and event handling.
-- Documentation-only changes need link/path, whitespace, and legacy-name checks. Run the Rust checks above after code or dependency changes.
+- `src/ui/motion.rs` and `animated_controls.rs` own small transitions.
 
-The optional render harness uses an in-memory configuration with automation disabled
+The `render-smoke` feature enables Iced and its render and window lifecycle
+probes. The render probe uses an in-memory configuration with automation disabled
 and read-only queries:
 
 ```powershell
@@ -321,7 +333,7 @@ they do not establish physical input, IME, DPI-transition, tray, accessibility, 
 pixel-identical visual behavior. Exercise those interactions on Windows when relevant.
 Keep production memory and performance claims tied to measured release builds.
 
-The opt-in lifecycle probe uses disabled automation and in-memory settings, preserves an
+The Iced lifecycle probe uses disabled automation and in-memory settings, preserves an
 unsaved draft across three close/reopen cycles, and checks native window destruction and Exit
 cancellation. It also recreates a window with an off-screen remembered position while maximized,
 then restores it to verify that its normal placement is reachable. Run the same release build
@@ -336,8 +348,9 @@ cargo build --locked --release --features render-smoke
 .\target\release\winderust.exe --window-lifecycle-smoke --show-winderust-shortcut
 ```
 
-The retained-window option models the previous hidden-window behavior inside the probe only.
-These controlled samples do not establish memory use with every production feature enabled.
+The retained-window option models an earlier Iced lifecycle. CPUI retains a
+transparent tool window while hidden. Measure release memory and CPU use
+directly in CPUI under the scenario being evaluated.
 The shortcut option requires an unlocked interactive Windows desktop. It checks that
 the original native window is destroyed before sending Ctrl+Alt+Shift+F24 from a
 dedicated foreground window, then verifies that one visible Iced window reopens.
@@ -346,7 +359,7 @@ same output directory for the recorded transition.
 Append `--post-hotkey` to check the tray message and window recreation without
 physical input. That run records `posted-shortcut-visible.csv`.
 
-All scrolling uses `scrolling::scrollable`, including dialogs and dropdowns. It keeps
+Iced scrolling uses `scrolling::scrollable`, including dialogs and dropdowns. It keeps
 native Iced input while clipping repaint sections; virtual lists use
 `scrolling::buffered` and tables use `scrolling::table_surface`. Keep native scrollable
 construction inside that module. Idle controls must not schedule continuous redraws.
@@ -361,7 +374,7 @@ Follow the Graphify rules in [AGENTS.md](../AGENTS.md).
 
 - Before implementing a new capability, search existing repository code, the standard library, native Windows APIs, and installed dependencies.
 - If those do not cover it, always check crates.io and the candidate crates' official documentation (docs.rs or upstream) before writing a custom implementation. Use current web references; do not rely only on recalled crate names or APIs.
-- Prefer an existing solution that reasonably meets the requirement. Check maintenance, license compatibility, Windows/Iced version support, dependency weight, and performance before adding a crate.
+- Prefer an existing solution that reasonably meets the requirement. Check maintenance, license compatibility, Windows and frontend version support, dependency weight, and performance before adding a crate.
 - Implement custom code only when existing options do not reasonably fit; briefly record the concrete gap or tradeoff. Finding a crate does not automatically justify adding it.
 - Reuse findings while they remain applicable. Routine edits to an established implementation do not require repeating the same crate search.
 
@@ -371,8 +384,9 @@ does not expose those operations, so adopting it would still require custom
 Win32 integration. Keep the current tray owner until a replacement covers these
 behaviors and registration failure handling before hiding the window.
 
-`iced_aw` supplies picker popup placement/dismissal, HSV conversion, saved-color
-context menus, and wrapping palette layouts. `src/ui/pickers.rs` composes compact
+In the Iced comparison frontend, `iced_aw` supplies picker popup placement and
+dismissal, HSV conversion, saved-color context menus, and wrapping palette
+layouts. `src/ui/pickers.rs` composes compact
 24-hour and opaque color editors from shared controls. The analog selector draws
 only the active hour or minute dial and retains numeric entry. The color square uses two
 gradient fills; the upstream color picker's per-pixel canvas grid is too expensive
@@ -499,9 +513,9 @@ to typed controllers and their narrow Windows adapters.
 
 - Runtime settings live in `Settings`.
 - Default only intentionally optional current settings; do not add pre-release migration aliases.
-- If a setting is edited through the UI, update the relevant page module and
-  editor reset and message handling in `src/ui/app.rs`.
-- TOML import/export uses native Windows file dialogs from `src/backend/file_dialog.rs`, invoked by the UI.
+- If a setting is edited through the UI, update the relevant page editor and
+  its reset and dispatch paths.
+- TOML import/export uses native Windows file dialogs invoked by the workspace.
 - Exports cannot replace the active `settings.toml`. Save and Import own settings replacement.
 - After a settings load failure, Winderust Behaviour shows `Replace settings…`
   under Settings Files while the fallback draft is clean. Confirmation saves
@@ -536,16 +550,12 @@ safety requirements, including for manual Process List commands.
 ## UI Rules
 
 - Keep controls compact and operational.
-- Use existing Iced widgets and local `widgets.rs` helpers before adding new UI primitives.
+- Use CPUI components and shared table and settings helpers before adding UI primitives.
 - Keep plan mapping inside the relevant power-plan pages, not in a global settings page.
 - Follow [Design](design.md) for current controls, panels, and motion.
-- Keep `src/ui/app.rs` for composition, messages, native integration, and teardown.
-  Put complete page editors and views in sibling modules and reuse `widgets.rs`
-  for shared behavior. Do not introduce another UI framework.
-- Multiple focused `impl WinderustApp` blocks are acceptable for the private UI
-  module. Keep glob imports contained there; use explicit imports when a module
-  gains independent ownership or its dependencies become unclear, not as
-  mechanical churn.
+- Keep composition and page dispatch in `src/cpui_preview/workspace.rs` and native
+  window integration in `src/cpui_preview/lifecycle.rs`. Put complete page
+  editors and views in sibling modules.
 
 ## Windows APIs
 

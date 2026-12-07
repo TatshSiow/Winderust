@@ -20,7 +20,6 @@ use crate::{
             ProcessTargetKey,
         },
     },
-    cpu::active_processor_group_count,
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
     foreground::{
@@ -1211,8 +1210,9 @@ pub fn logical_processor_no_smt_mask(processors: &[LogicalProcessorInfo]) -> u64
     mask
 }
 
+#[cfg(feature = "iced-ui")]
 pub fn has_multiple_processor_groups() -> bool {
-    active_processor_group_count() > 1
+    crate::cpu::active_processor_group_count() > 1
 }
 
 pub(crate) fn processor_topology() -> Result<crate::cpu_topology::CpuTopology, String> {

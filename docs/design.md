@@ -1,8 +1,8 @@
 # Winderust Design Spec
 
 This is the canonical app design guide for UI changes, new pages, and shared
-controls. The interactive workspace uses a custom title bar in both Iced and
-CPUI. The read-only CPUI preview keeps its native Windows title bar.
+controls. The default CPUI workspace uses a custom title bar. The read-only
+preview uses its native Windows title bar.
 In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
 controls for workspace, page, editor view, and power source as space requires.
 The Side panel docks on wide windows and opens from the right edge on compact
@@ -77,12 +77,12 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   the semibold body size across editors, side panels, and dialog contents.
 - The right Side panel docks beside the editor, reserving its own width. Use a 320px dock on wide windows and on standalone pages. When the window is narrower than 1280 logical pixels and the page list is visible, reduce the dock to 280px to leave more room for the editor. Both areas remain interactive. Start closed and retain its open state throughout navigation, search, focus changes, and settings edits. Close through the workspace-row toggle or the panel's Close button. Pages with no panel content use the available editor width and preserve the session's open preference for the next supported page. Dialogs cover the work area.
 - The Side panel toggle shows the panel's current state and is inactive while a modal is open or the page has no panel. The in-panel Close button returns keyboard focus to the toggle.
-- Navigation labels and page sections live in `src/ui.rs`; page rendering
-  dispatch stays in `WinderustApp::page_view` in `src/ui/app.rs`.
+- Navigation labels and page sections live in `src/application/navigation.rs`.
+  Page rendering dispatch stays in `src/cpui_preview/workspace.rs`.
 
 ## Layout Rules
 
-- Use Iced rows and columns with explicit `Fill`, `Shrink`, and constrained widths for flexible children.
+- Use rows and columns with explicit sizing and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
 - Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
 - CPUI rule tables fill the space below their controls. Long lists scroll under
@@ -117,9 +117,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## Components
 
-- Reuse `src/ui/widgets.rs` for shared numeric and power-plan controls, and
-  the shared `setting_group` for collapsible groups. Use Iced buttons,
-  checkboxes, pick lists, text inputs, and sliders for their natural control types.
+- Reuse the shared settings rows, cards, and numeric controls. Use CPUI
+  buttons, checkboxes, Select controls, text inputs, and sliders for their
+  natural control types.
 - Main feature switches use toggle cards. Checkboxes are for rule activation and multi-selection.
 - Keep primary settings visible and put related controls in one card. Use
   disclosure for optional detail and settings subordinate to a visible toggle.
@@ -146,13 +146,13 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## Visual Language
 
-- Reuse `design.rs` tokens and `widgets.rs` styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
+- Reuse shared theme tokens and control styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
 - Use an accent tint for the active workspace and page list entries. Segmented page, panel, and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors, including the Side panel's Status / Presets tabs. Weekday selectors share this design and retain multiple selection. Plugged In / On Battery retains its live-source dot independently of the selected editing profile, including in its Select options when compact. Respect the current theme and accent without shadows or underlines.
 - Choose toggle knobs and checkmarks for contrast against the accent color.
 
 - The workspace row, page list, and docked Side panel use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
 - Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and dock remain pure black. Accent color marks primary action, active navigation, selection, and important status.
-- Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the Iced theme and `settings_pages.rs` color helpers. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
+- Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the workspace theme. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
 - Language and Appearance offers System, Light, Dark, and AMOLED. AMOLED uses a pure-black workspace and docked navigation with near-black accent-tinted cards and controls. System follows Windows light, dark, and contrast themes. During a Windows contrast theme, System uses the Windows window and selection color pairs and holds the saved accent for when the contrast theme is turned off. Composite rows retain readable text and icons with an outlined selection. Menus use a paired fill and foreground, and keyboard focus uses a separate outline.
 - Do not add purple/blue gradients, decorative blobs, glow backgrounds, or one-note palettes.
 - Status colors should stay semantic: success for active/applied, warning for caution, danger for destructive or failed actions.
@@ -180,9 +180,11 @@ hover/press; background shading supplies feedback.
 
 ## Motion and scrolling
 
-- On / Off / Follow system is owned by Language and Appearance. Use shared `iced_anim` transitions for small controls, chevrons, hover, and selection.
+- On / Off / Follow system is owned by Language and Appearance. Use shared
+  transitions for small controls, chevrons, hover, and selection.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
-- Route scrolling through `scrolling::scrollable`. Keep Process List and Log virtualized and independent of animation subscriptions.
+- Use the shared table scrolling helpers. Keep Process List and Log virtualized
+  and independent of animation subscriptions.
 - Shared expandable cards group their repaint regions. Preserve this when changing card composition.
 - Idle controls must not schedule continuous redraws. Hidden-to-tray mode retains the existing runtime sampling and power-management policy.
 
@@ -598,9 +600,9 @@ hover/press; background shading supplies feedback.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.
-- Dropdowns use the shared Select: native Iced field and overlay, persistent accent
-  selection marker, gentle accent hover, and base option text. Scroll to the selected
-  option on opening; retain keyboard and outside-click behavior.
+- Dropdowns use Select controls with a persistent accent selection marker,
+  gentle accent hover, and base option text. Scroll to the selected option on
+  opening and retain keyboard and outside-click behavior.
 - Removing a rule, exclusion, or custom preset immediately updates the settings draft.
   Save commits and Discard restores; do not add a second removal confirmation.
 - Side panels follow tabs (when present), main title, subtitle, then content. Subtitles stay outside cards. Put primary panel actions in the bottom footer.

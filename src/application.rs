@@ -23,6 +23,8 @@ pub(crate) use advanced_power_plan_tuning::{
     AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningError, AdvancedPowerPlanTuningService,
 };
 pub(crate) use settings::SettingsEditor;
+#[cfg(feature = "iced-ui")]
+pub(crate) use win32_priority_separation::Win32PrioritySeparationSnapshot;
 pub(crate) use win32_priority_separation::{
-    Win32PrioritySeparationError, Win32PrioritySeparationService, Win32PrioritySeparationSnapshot,
+    Win32PrioritySeparationError, Win32PrioritySeparationService,
 };

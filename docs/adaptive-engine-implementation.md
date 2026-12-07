@@ -8,7 +8,8 @@ use the shared automation runtime and foreground demand observations.
 
 - `src/application/adaptive_presets.rs` defines the visible Adaptive Engine presets and Adaptive Engine
   preset values.
-- `src/ui/adaptive_processor_power/presets.rs` defines the built-in Adaptive Processor Power presets.
+- `src/application/adaptive_processor_power_presets.rs` defines the built-in
+  Adaptive Processor Power presets.
 - `src/backend/automation/runner.rs` collects demand signals, selects the active processor-power
   profile, and coordinates feature policies and controllers.
 - `src/features/cpu_control/adaptive_engine_process.rs` implements pressure

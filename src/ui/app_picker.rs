@@ -34,7 +34,7 @@ pub(super) fn load(
                 let icon = cached
                     .get(info.image_path.as_path())
                     .map(|candidate| candidate.icon.clone())
-                    .unwrap_or_else(|| crate::process_icon::load_process_icon(&info.image_path));
+                    .unwrap_or_else(|| crate::ui::load_process_icon(&info.image_path));
                 Candidate { info, icon }
             })
             .collect();

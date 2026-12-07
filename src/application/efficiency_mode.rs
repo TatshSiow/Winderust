@@ -3,6 +3,7 @@ use crate::application::process_rules::{can_add_exact_process_candidate, exact_p
 use crate::application::SettingsEditor;
 use crate::config::{EfficiencyModeRule, ProcessRuleMode, Settings};
 use crate::foreground::process_list::normalize_path_slashes;
+#[cfg(feature = "iced-ui")]
 use rust_i18n::t;
 
 #[derive(Default)]
@@ -15,7 +16,9 @@ pub(crate) enum Message {
     Detection(Tier, bool),
     ProtectChildren(ChildProtection, bool),
     Default(Tier, bool),
+    #[cfg(feature = "iced-ui")]
     Path(String),
+    #[cfg(feature = "iced-ui")]
     Browse,
     Add,
     RuleEnabled(usize, bool),
@@ -57,7 +60,9 @@ impl Editor {
             {
                 settings.efficiency_mode.background_efficiency_mode = value;
             }
+            #[cfg(feature = "iced-ui")]
             Message::Path(value) => self.path = value,
+            #[cfg(feature = "iced-ui")]
             Message::Browse => {} // The application owns the native executable picker.
             Message::Add => {
                 let path = exact_path_input(&self.path);
@@ -129,8 +134,10 @@ pub(crate) fn can_add(settings: &Settings, path: &str) -> bool {
         |name| settings.advanced.process_guard.excludes(name),
     )
 }
+#[cfg(feature = "iced-ui")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mode(pub(crate) ProcessRuleMode);
+#[cfg(feature = "iced-ui")]
 impl std::fmt::Display for Mode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&match self.0 {

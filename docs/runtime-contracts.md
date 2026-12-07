@@ -28,12 +28,13 @@ Read the relevant section before changing feature policy, ownership, restoration
   are explicit persistent operations, not temporary managed state or crash-recovery owners.
 - Runtime feature status is one semantically stable `Arc<RuntimeFeatureStatus>` segment. Process
   catalog/list, dashboard history, update state, and shell navigation remain plain UI read models.
-  Process queries, icons, monitors, Iced subscriptions, tray, dialogs, and focus remain at the
-  `WinderustApp` composition boundary.
-- Closing to the tray destroys only the Iced window and renderer. The daemon, settings drafts,
-  Action Log, tray host, event subscriptions, and runtime owners remain alive. Tray restoration
-  and duplicate launches recreate the window; explicit Exit still completes restoration before
-  stopping the daemon. A failed tray registration keeps or reopens the GUI for recovery.
+  Process queries, icons, monitors, runtime status subscriptions, tray, dialogs,
+  and focus remain at the UI composition boundary.
+- Closing CPUI to the tray keeps a transparent, nonactivating tool window alive
+  alongside settings drafts, Action Log, tray host, and runtime owners. Tray
+  restoration and duplicate launches reveal the same window. Explicit Exit
+  completes managed-state restoration before stopping the application. A failed
+  tray registration keeps or reopens the GUI for recovery.
 - Show Winderust is an opt-in, system-wide keyboard shortcut shared by both
   power profiles. It uses the existing tray host and restore path independently
   of the master automation switch. Save and Import reserve a changed shortcut

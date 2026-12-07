@@ -68,6 +68,7 @@ impl DashboardMetrics {
     }
 }
 
+#[cfg(feature = "iced-ui")]
 #[derive(Debug)]
 pub(crate) struct Sampler {
     channels: Result<
@@ -79,6 +80,7 @@ pub(crate) struct Sampler {
     >,
 }
 
+#[cfg(feature = "iced-ui")]
 impl Default for Sampler {
     fn default() -> Self {
         let (request, requests) = std::sync::mpsc::channel();
@@ -102,6 +104,7 @@ impl Default for Sampler {
     }
 }
 
+#[cfg(feature = "iced-ui")]
 impl Sampler {
     // Call from an application task once per second while Dashboard sampling is enabled.
     // Dropping Sampler disconnects requests and lets its worker drop all native monitors.

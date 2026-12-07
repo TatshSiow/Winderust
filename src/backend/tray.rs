@@ -295,6 +295,7 @@ impl TrayIcon {
         }
     }
 
+    #[cfg(feature = "iced-ui")]
     pub(crate) fn show_shortcut_error(&self) -> Option<ShortcutError> {
         if !self.has_live_owner() {
             return Some(ShortcutError::Unavailable);
@@ -393,7 +394,6 @@ pub fn take_restore_requested() -> bool {
     take_requested(&RESTORE_REQUESTED)
 }
 
-#[cfg(feature = "cpui-preview")]
 pub(crate) fn window_action_pending() -> bool {
     RESTORE_REQUESTED.load(Ordering::Relaxed)
         || EXIT_REQUESTED.load(Ordering::Relaxed)

@@ -9,7 +9,7 @@
   An engine to improve your Windows experience.
 </p>
 
-<p align="center">Powered by <strong>Rust</strong> and <strong>Iced</strong>.</p>
+<p align="center">Powered by <strong>Rust</strong> and <strong>CPUI</strong>.</p>
 
 <p align="center">
   <a href="https://github.com/TatshSiow/Winderust/releases"><strong>Download the latest release</strong></a>
@@ -68,12 +68,12 @@ Efficiency Mode uses `[efficiency_mode]` in `settings.toml`. When upgrading from
 
 Debug build
 ```powershell
-cargo run
+cargo run --locked
 ```
 
 Release build
 ```powershell
-cargo build --release
+cargo build --locked --release
 ```
 
 The release build is in `target\release\winderust.exe`.

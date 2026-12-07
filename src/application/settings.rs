@@ -89,13 +89,11 @@ trait StartupRegistration: Send + Sync {
 }
 
 #[derive(Debug, Default)]
-struct WindowsStartupRegistration {
-    use_cpui: bool,
-}
+struct WindowsStartupRegistration;
 
 impl StartupRegistration for WindowsStartupRegistration {
     fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
-        startup::set_startup_with_windows(enabled, self.use_cpui)
+        startup::set_startup_with_windows(enabled)
     }
 }
 
@@ -361,10 +359,10 @@ impl SettingsEditor {
         (editor, outcome)
     }
 
-    pub(crate) fn load(use_cpui: bool) -> (Self, PersistentSettingsOutcome) {
+    pub(crate) fn load() -> (Self, PersistentSettingsOutcome) {
         Self::load_from(
             Box::new(ConfigStorage),
-            Box::new(WindowsStartupRegistration { use_cpui }),
+            Box::new(WindowsStartupRegistration),
         )
     }
 

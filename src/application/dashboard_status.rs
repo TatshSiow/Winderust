@@ -9,6 +9,7 @@ use crate::features::watchdog::memory_trim::MemoryTrimStatus;
 use rust_i18n::t;
 use std::time::Instant;
 
+#[cfg(feature = "iced-ui")]
 pub(crate) const RECENT_LOG_LIMIT: usize = 5;
 
 pub(crate) struct DashboardStatus {

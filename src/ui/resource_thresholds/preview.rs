@@ -37,7 +37,7 @@ pub(super) fn load(selector: &ResourceThresholdsSelector, previous: &[MatchRow])
     for entry in &mut matches {
         entry.icon = icons
             .entry(entry.path.clone())
-            .or_insert_with(|| crate::process_icon::load_process_icon(&entry.path))
+            .or_insert_with(|| crate::ui::load_process_icon(&entry.path))
             .clone();
     }
     Ok(matches.into())

@@ -1,9 +1,7 @@
 use std::{
     ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, slice,
-    sync::Arc,
 };
 
-use iced::widget::image::Handle as Image;
 use windows_sys::Win32::{
     Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
@@ -20,10 +18,6 @@ const ICON_PIXELS: i32 = 64;
 
 const BMP_FILE_HEADER_SIZE: u32 = 14;
 const BMP_INFO_HEADER_SIZE: u32 = 40;
-
-pub fn load_process_icon(path: &Path) -> Option<Arc<Image>> {
-    load_process_icon_bmp(path).map(|bytes| Arc::new(Image::from_bytes(bytes)))
-}
 
 pub(crate) fn load_process_icon_bmp(path: &Path) -> Option<Vec<u8>> {
     let path = path

@@ -15,11 +15,12 @@ pub fn config_path() -> PathBuf {
     config_dir().join(CONFIG_FILE)
 }
 
-pub fn default_export_toml_path() -> PathBuf {
+#[cfg(feature = "iced-ui")]
+pub(crate) fn default_export_toml_path() -> PathBuf {
     config_dir().join(default_export_toml_filename())
 }
 
-fn default_export_toml_filename() -> String {
+pub(crate) fn default_export_toml_filename() -> String {
     format!(
         "winderust_{}_{}.toml",
         env!("CARGO_PKG_VERSION"),
@@ -27,7 +28,7 @@ fn default_export_toml_filename() -> String {
     )
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))

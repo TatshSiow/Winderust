@@ -3,6 +3,10 @@ use super::widgets::{
     action_button, checkbox, icon_button, pick_list, preset_list, preset_panel, preset_row,
     preset_select, text_input,
 };
+pub(super) use crate::application::adaptive_presets::set_enabled;
+#[cfg(feature = "render-smoke")]
+pub(super) use crate::application::adaptive_presets::BuiltInAdaptiveEnginePreset;
+use crate::application::adaptive_presets::*;
 use crate::application::SettingsEditor;
 use crate::config::*;
 use crate::foreground::process_list::{normalize_path_slashes, same_executable_name};
@@ -14,13 +18,6 @@ use iced::widget::{column, row, text};
 use iced::{Element, Fill};
 use rust_i18n::t;
 use std::collections::HashMap;
-#[cfg(feature = "runtime-benchmark")]
-#[path = "runtime_benchmark.rs"]
-pub(crate) mod benchmark;
-pub(super) use crate::application::adaptive_presets::set_enabled;
-#[cfg(feature = "render-smoke")]
-pub(super) use crate::application::adaptive_presets::BuiltInAdaptiveEnginePreset;
-use crate::application::adaptive_presets::*;
 
 const FOREGROUND_THRESHOLD_FIELD: &str =
     stringify!(adaptive_engine_process.foreground_cpu_threshold_percent);

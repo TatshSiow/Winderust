@@ -231,8 +231,9 @@ and multi-thread distributions before deciding whether to change preset defaults
 
 ## Benchmark Command
 
-Build the opt-in headless runtime host before running the real-runtime matrix,
-including when using `-SettingsOnly`:
+The headless host lives in `src/runtime/benchmark.rs` and runs independently of
+the UI. Build it before running the real-runtime matrix, including when using
+`-SettingsOnly`.
 
 ```powershell
 cargo build --locked --release --features runtime-benchmark

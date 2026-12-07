@@ -630,8 +630,7 @@ impl ProcessList {
                                     Ok(missing
                                         .into_iter()
                                         .map(|path| {
-                                            let icon =
-                                                crate::process_icon::load_process_icon(&path);
+                                            let icon = crate::ui::load_process_icon(&path);
                                             (path, icon)
                                         })
                                         .collect())
@@ -3267,7 +3266,7 @@ mod tests {
             if let Some(path) = &process.image_path {
                 icons
                     .entry(path.clone())
-                    .or_insert_with(|| crate::process_icon::load_process_icon(path));
+                    .or_insert_with(|| crate::ui::load_process_icon(path));
             }
         }
         eprintln!("Process List: processes={}, rows={}, population={sampled:?}, rebuild={:?}, view/layout={:?}, rows ready={ready:?}, subsequent icons={:?}", list.processes.len(), list.rows.len(), rebuilt - sampled, ready - rebuilt, start.elapsed() - ready);

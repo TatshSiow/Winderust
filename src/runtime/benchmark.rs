@@ -1,14 +1,14 @@
 //! Opt-in local benchmarks using production runtime/controllers and recovery;
 //! never load or save the user's configuration or start the UI.
-#[path = "runtime_benchmark/cpu_limiter.rs"]
 mod cpu_limiter;
 
-use crate::application::adaptive_presets::{
-    apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset,
-};
 use crate::{
     acquire_single_instance,
-    application::settings::RuntimeSettingsSnapshot,
+    application::{
+        adaptive_presets::{apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset},
+        adaptive_processor_power_presets::BuiltInPreset,
+        settings::RuntimeSettingsSnapshot,
+    },
     backend::{
         automation::{RuntimeHandle, RuntimeStatusSnapshot},
         crash_recovery,
@@ -19,7 +19,6 @@ use crate::{
     control::power_plan::PowerPlanOwner,
     power,
     runtime::pressure_trace::PressureTrace,
-    ui::adaptive_processor_power::BuiltInPreset,
     win_util::NamedMutexGuard,
 };
 use std::{
@@ -427,5 +426,4 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "runtime_benchmark/tests.rs"]
 mod tests;

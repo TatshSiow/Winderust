@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, cpui-port]
   pull_request:
   workflow_dispatch:
 
@@ -51,4 +51,4 @@ jobs:
         run: cargo test --locked
 
       - name: Check benchmark preset parity
-        run: cargo test --locked --features runtime-benchmark ui::adaptive_engine::benchmark::tests
+        run: cargo test --locked --features runtime-benchmark runtime::benchmark::tests

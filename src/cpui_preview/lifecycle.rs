@@ -45,6 +45,7 @@ use crate::{
     },
     backend::{power_source, tray},
     config::{PowerSourceProfile, Settings, ShowWinderustShortcut},
+    platform::windows::window_dpi,
 };
 
 #[derive(Default)]
@@ -89,6 +90,9 @@ impl Lifecycle {
                     .and_then(|()| install_custom_title_bar(self.hwnd))
                 {
                     events.error = Some(error);
+                }
+                if let Err(error) = window_dpi::install(self.hwnd) {
+                    crate::backend::diagnostics::error(&error);
                 }
                 if let Err(error) = tray::set_window_icon(self.hwnd) {
                     crate::backend::diagnostics::error(&error);
@@ -152,8 +156,7 @@ impl Lifecycle {
     }
 
     pub(super) fn is_maximized(&self) -> bool {
-        // SAFETY: this only queries the current CPUI thread's window state.
-        !self.hwnd.is_null() && unsafe { IsZoomed(self.hwnd) != 0 }
+        window_dpi::is_maximized(self.hwnd)
     }
 
     pub(super) fn set_maximize_button(&self, rect: Rect, scale: f32) {
@@ -319,6 +322,9 @@ impl Lifecycle {
             }
         }
         tray::show_window(self.hwnd);
+        if window_dpi::is_restored(self.hwnd) {
+            window_dpi::ensure_visible(self.hwnd)?;
+        }
         Ok(())
     }
 
@@ -983,6 +989,7 @@ mod tests {
         check_activation(0);
 
         install_custom_title_bar(hwnd).expect("install custom title bar");
+        window_dpi::install(hwnd).expect("install mixed-DPI handling alongside the title bar");
         assert_eq!(window.style() & decorated_style, native_style);
         check_activation(-1);
 

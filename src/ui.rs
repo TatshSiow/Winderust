@@ -1,8 +1,6 @@
 mod action_log;
 mod adaptive_engine;
 mod adaptive_processor_power;
-#[cfg(feature = "runtime-benchmark")]
-pub(crate) use adaptive_engine::benchmark as runtime_benchmark;
 mod advanced_power_plan_tuning;
 mod animated_controls;
 mod app_picker;
@@ -48,3 +46,9 @@ pub(crate) mod assets;
 pub(crate) mod process_rules;
 
 pub(crate) use crate::application::navigation::Page;
+fn load_process_icon(
+    path: &std::path::Path,
+) -> Option<std::sync::Arc<iced::widget::image::Handle>> {
+    crate::process_icon::load_process_icon_bmp(path)
+        .map(|bytes| std::sync::Arc::new(iced::widget::image::Handle::from_bytes(bytes)))
+}

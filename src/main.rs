@@ -14,7 +14,6 @@ mod config;
 mod control;
 mod cpu;
 mod cpu_topology;
-#[cfg(feature = "cpui-preview")]
 mod cpui_preview;
 mod features;
 mod foreground;
@@ -23,13 +22,16 @@ mod platform;
 mod power;
 mod rules;
 mod runtime;
+#[cfg(feature = "iced-ui")]
 mod ui;
 
 use application::SettingsEditor;
 use backend::{
-    audio_activity, automation, crash_recovery, dashboard_metrics, file_dialog, power_source,
-    privilege, process_icon, self_power, tray, update_checker, win_util, windows_events,
+    audio_activity, automation, crash_recovery, dashboard_metrics, power_source, privilege,
+    process_icon, self_power, tray, win_util, windows_events,
 };
+#[cfg(feature = "iced-ui")]
+use backend::{file_dialog, update_checker};
 use features::{
     advanced_controls::timer_resolution,
     cpu_control::{adaptive_engine_process, cpu_allocation, cpu_limiter},
@@ -39,11 +41,10 @@ use features::{
     },
     watchdog::{app_suspension, memory_trim, sleep_prevention},
 };
-use ui::app;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-const CPUI_ARGUMENT: &str = "--cpui";
+const ICED_ARGUMENT: &str = "--iced";
 
 fn main() {
     if backend::interrupt_timing::run_worker_if_requested() {
@@ -67,10 +68,9 @@ fn main() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if ui::runtime_benchmark::run_if_requested() {
+    if runtime::benchmark::run_if_requested() {
         return;
     }
-    #[cfg(feature = "cpui-preview")]
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
         if let Err(error) = cpui_preview::run() {
             let _ = rfd::MessageDialog::new()
@@ -82,8 +82,8 @@ fn main() {
         return;
     }
 
-    let use_cpui = cfg!(feature = "cpui-preview")
-        && std::env::args_os().any(|argument| argument == CPUI_ARGUMENT);
+    let use_iced =
+        cfg!(feature = "iced-ui") && std::env::args_os().any(|argument| argument == ICED_ARGUMENT);
     let wait_for_previous_instance = privilege::elevated_relaunch_requested();
     let wait_ms = if wait_for_previous_instance {
         windows_sys::Win32::System::Threading::INFINITE
@@ -97,7 +97,7 @@ fn main() {
         return;
     };
     if !privilege::is_running_as_admin() {
-        privilege::relaunch_as_admin(use_cpui);
+        privilege::relaunch_as_admin(use_iced);
         return;
     }
     let restore_event = SingleInstanceRestoreEvent::create();
@@ -129,7 +129,7 @@ fn main() {
         backend::diagnostics::error(&format!("Interrupt Timing startup cleanup failed: {error}"));
     }
 
-    let (mut settings, outcome) = SettingsEditor::load(use_cpui);
+    let (mut settings, outcome) = SettingsEditor::load();
     let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
         outcome
             .startup_registration_error()
@@ -154,32 +154,32 @@ fn main() {
     let runtime_settings = settings.runtime_settings_snapshot();
     let runtime_handle = automation::RuntimeHandle::start(&runtime_settings);
 
-    if use_cpui {
-        #[cfg(feature = "cpui-preview")]
-        {
-            let runtime = std::sync::Arc::new(runtime_handle);
-            if let Err(error) = cpui_preview::run_workspace(
-                settings,
-                startup_warnings,
-                runtime.clone(),
-                restore_event,
-                recovery_client.clone(),
-            ) {
-                backend::diagnostics::error(&error.to_string());
-            }
-            if let Err(error) = runtime.shutdown() {
-                backend::diagnostics::error(&error);
-            }
+    if use_iced {
+        #[cfg(feature = "iced-ui")]
+        if let Err(error) = ui::app::run(
+            settings,
+            startup_warnings,
+            runtime_handle,
+            restore_event,
+            recovery_client.clone(),
+        ) {
+            backend::diagnostics::error(&error.to_string());
+            eprintln!("{error}");
         }
-    } else if let Err(error) = app::run(
-        settings,
-        startup_warnings,
-        runtime_handle,
-        restore_event,
-        recovery_client.clone(),
-    ) {
-        backend::diagnostics::error(&error.to_string());
-        eprintln!("{error}");
+    } else {
+        let runtime = std::sync::Arc::new(runtime_handle);
+        if let Err(error) = cpui_preview::run_workspace(
+            settings,
+            startup_warnings,
+            runtime.clone(),
+            restore_event,
+            recovery_client.clone(),
+        ) {
+            backend::diagnostics::error(&error.to_string());
+        }
+        if let Err(error) = runtime.shutdown() {
+            backend::diagnostics::error(&error);
+        }
     }
 
     if let Err(error) = recovery_client
@@ -463,7 +463,9 @@ mod tests {
         let stale_plan_recovery = main_body
             .find("restore_stale_adaptive_plans")
             .expect("stale adaptive-plan recovery");
-        let application = main_body.find("app::run(").expect("Iced startup");
+        let application = main_body
+            .find("cpui_preview::run_workspace(")
+            .expect("CPUI startup");
         let runtime = main_body
             .find("RuntimeHandle::start")
             .expect("runtime startup");

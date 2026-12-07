@@ -24,7 +24,7 @@ window rendering and infrastructure calls are not duplicated here.
 | Winderust self-power | `src/backend/self_power.rs` and `src/platform/windows/self_power.rs` | Strict baseline/composition lifecycle plus the sole raw current-process priority and Power Throttling adapter |
 | System tray lifecycle | `src/backend/tray.rs`, `src/ui/app.rs`, and `src/cpui_preview/lifecycle.rs` | Independent hidden native host, notification-area icon, popup menu, restore/quit messages, and bounded install failure |
 | Administrator relaunch and single-instance handoff | `src/backend/privilege.rs` and `src/main.rs` | Synchronous UAC process creation plus an explicit mutex handoff from the closing standard instance to its elevated replacement |
-| Start with Windows | `src/backend/startup.rs` and `src/application/settings.rs` | Per-user Run key with the quoted executable and the current workspace launch argument |
+| Start with Windows | `src/backend/startup.rs` and `src/application/settings.rs` | Per-user Run key with the quoted executable path |
 | Crash recovery watchdog | `src/backend/crash_recovery.rs` | Private inherited stdin journal, process/thread identity validation, reversible state replay, retained App Suspension and CPU Limiter freeze jobs, and automatic power-plan recovery |
 | Adaptive Engine | `src/features/cpu_control/adaptive_engine_process.rs`, `adaptive_engine_process/policy.rs`, `adaptive_engine_process/process_control.rs`, and `src/control/priority_efficiency.rs` | CPU scheduling decisions, read-only process sampling, and temporary Process Priority claims; processor placement routes through the CPU allocation coordinator |
 | Interrupt Timing | `src/platform/windows/interrupt_timing.rs` and `src/platform/windows/interrupt_timing/` | On-demand real-time ETW session, DPC and ISR timing, and kernel image attribution |
@@ -310,7 +310,8 @@ no shell command or parameters, and reports return codes at or below 32 as failu
 `src/main.rs` acquires the session-local single-instance mutex before its administrator check. A fresh
 normal launch therefore requests elevation immediately through `src/backend/privilege.rs`, then
 exits while the elevated replacement waits for its mutex ownership to end. `ShellExecuteExW` uses
-the private elevated-relaunch argument, `SEE_MASK_NOASYNC` completes process creation before the
+the private elevated-relaunch argument and preserves `--iced` only when launching the optional
+comparison build in Iced mode. `SEE_MASK_NOASYNC` completes process creation before the
 standard process exits, and `SEE_MASK_NOCLOSEPROCESS` confirms that Windows returned a live
 replacement-process handle. If an instance already owns the mutex, an ordinary duplicate instead
 signals the session-local auto-reset event that restores the existing window through
@@ -329,8 +330,8 @@ that event from a blocked listener thread, so the handoff adds no polling wake s
 
 `src/backend/startup.rs` registers Winderust in the
 [per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys).
-The command quotes the resolved executable path and, for the CPUI workspace,
-appends `--cpui` outside the quotes. Registration checks the full command
+The command quotes the resolved executable path. Launching the executable from the Run key
+opens the same CPUI workspace as a normal launch. Registration checks the full command
 against the documented 260-character limit before opening the key for writing.
 
 ## Winderust Self-Power
@@ -943,7 +944,7 @@ multi-object wait. `src/control/suspension.rs` owns exact-process Job Object acq
 CPU Limiter and App Suspension owner phases into one effective frozen state. Recovery stays armed
 across limiter duty cycles and is forgotten only after the last owner releases the job.
 
-The opt-in mechanism comparison in `src/ui/runtime_benchmark/cpu_limiter.rs`
+The opt-in mechanism comparison in `src/runtime/benchmark/cpu_limiter.rs`
 uses these production controllers and the CPU allocation coordinator on disposable
 child processes. It reads process CPU time through the existing
 [`GetProcessTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
@@ -1321,25 +1322,26 @@ mechanism and remains subject to Windows job and process restrictions.
 
 Parent-token inheritance does not preserve the new token object's security descriptor. An elevated creator can produce a high-label token object for an unelevated browser, which was verified to make Vivaldi exit after a successful resume. Before stopping originals, the restart adapter reads the source token's DACL and mandatory label with [GetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getkernelobjectsecurity), confirms a distinct replacement TOKEN_STATISTICS.TokenId, and applies only those fields to the owned suspended replacement's primary token with [SetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-setkernelobjectsecurity). The original token is never modified. [SECURITY_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information) specifies READ_CONTROL for both queries, WRITE_DAC for the DACL update, and WRITE_OWNER for the mandatory-label update; LABEL_SECURITY_INFORMATION does not request the full audit SACL. Failure cancels the replacement before any original is stopped. This token-object security behavior is an empirically validated Windows boundary, not an additional guarantee of PROC_THREAD_ATTRIBUTE_PARENT_PROCESS. The native regression compares both fields using owned suspended test processes with a lower token-object label; neither test child executes.
 
-## Tray recreation
+## Tray restoration
 
-`src/platform/windows/window_dpi.rs::ensure_visible` checks a recreated GUI window's physical
+`src/platform/windows/window_dpi.rs::ensure_visible` checks a restored GUI window's physical
 screen rectangle with [GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
 and [MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect)
 on Winit's DPI-aware UI thread. A wholly off-screen window is moved to the nearest connected
 monitor's work-area origin from [GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
 [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 uses `SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`. Visible placements and window dimensions
-remain unchanged. The check runs before restoring maximization so the normal restore rectangle
-is reachable too; failures are reported. No undocumented Windows contract is used.
+remain unchanged. CPUI checks after bringing the existing window back from the tray, once Windows
+reports it as restored. The Iced comparison recreates its window and checks the normal rectangle
+before applying maximization. Failures are reported. No undocumented Windows contract is used.
 
 `src/backend/tray.rs` owns a hidden native top-level window and message thread independently of
-the Iced GUI. It registers [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)
+the application window. It registers [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)
 and re-adds the notification icon after Explorer restarts. A top-level host is required because
 [message-only windows do not receive broadcasts](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows).
 [ChangeWindowMessageFilterEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changewindowmessagefilterex)
 allows only that payload-free shell notification through UIPI for elevated execution.
-`src/ui/app.rs` retries failed registration at five-second intervals, recreates a failed host,
+The Iced comparison lifecycle in `src/ui/app.rs` retries failed registration at five-second intervals, recreates a failed host,
 and permits closing the GUI to the tray only while the icon is registered. Tray actions enqueue
 restore/quit intent without capturing a GUI HWND. The daemon destroys/recreates its Iced window;
 the native tray host remains alive in background mode. No undocumented Windows contract is used.
@@ -1368,14 +1370,14 @@ and releases and checks the native restore path across Iced window teardown.
 
 ### Single-instance window restoration
 
-The restore listener requests restoration through the daemon without retaining a GUI HWND,
-so duplicate launches also work before the first window opens or after one is destroyed.
+The restore listener sends a window-independent event, so duplicate launches also work before
+the first application window opens and while the workspace is in the tray.
 
 `src/main.rs` uses `Local\Winderust.SingleInstance` and `Local\Winderust.RestoreWindow` for every build and executable location. The session-local mutex prevents debug, release, and separate portable copies from running automation together; duplicate launches signal the shared restore event. The watchdog bypasses this mutex so it can finish after the app exits. Its separate `Local\Winderust.RecoveryHandoff` mutex protects journal replay and Adaptive plan cleanup from the next startup. Reference: [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces).
 
 ## Tray UI wakeups
 
-src/backend/tray.rs wakes the Iced daemon on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus; idle windowless operation needs no UI polling. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
+`src/backend/tray.rs` wakes the workspace on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
 
 `src/cpui_preview/lifecycle.rs` uses [EnumThreadWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumthreadwindows)
 on CPUI's UI thread to acquire its own top-level window by exact title. It keeps
@@ -1498,7 +1500,7 @@ and recovery ownership. Missing-PID classification stays at the separate
 
 ## Mixed-DPI window geometry
 
-`src/platform/windows/window_dpi.rs::install`, called by `src/ui/app.rs` when the native window is acquired, installs a UI-thread [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) callback independent of tray settings. During [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged), it forwards the message through DefSubclassProc so Winit still updates its DPI and emits events. For restored windows, a thread-local, window-specific scope retains Windows' suggested outer rectangle; nested [WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging) messages that both move and resize use that rectangle. Ordinary resizing, position-only/style changes, minimized/maximized handling and the remaining message chain remain unchanged. The scope restores its predecessor after forwarding; WM_NCDESTROY removes the callback.
+`src/platform/windows/window_dpi.rs::install` installs a UI-thread [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) callback when `src/cpui_preview/lifecycle.rs` or `src/ui/app.rs` acquires its native window. During [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged), it forwards the message through DefSubclassProc so Winit still updates its DPI and emits events. For restored windows, a thread-local, window-specific scope retains Windows' suggested outer rectangle. Nested [WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging) messages that both move and resize use that rectangle. The CPUI title bar retains its separate handling for maximized windows and the taskbar work area. The DPI scope restores its predecessor after forwarding and WM_NCDESTROY removes the callback.
 
 This application workaround addresses [Winit 0.30.13 mixed-DPI growth issue #4600](https://github.com/rust-windowing/winit/issues/4600). It relies on that version's synchronous SetWindowPos call during DPI processing, including WM_WINDOWPOSCHANGING delivery; it does not access Winit internals or change upstream sources. Reassess the workaround when upgrading Winit. All native APIs are documented; no undocumented Windows contract is introduced.
 

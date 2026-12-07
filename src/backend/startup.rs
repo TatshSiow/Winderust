@@ -6,8 +6,6 @@ use std::{
 
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
-use crate::CPUI_ARGUMENT;
-
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE_NAME: &str = "Winderust";
 const STARTUP_ALLOWED_EXTENSIONS: &[&str] = &["exe", "com"];
@@ -37,22 +35,19 @@ pub(crate) enum StartupRegistrationError {
     DeleteRegistryValue(String),
 }
 
-pub(crate) fn set_startup_with_windows(
-    enabled: bool,
-    use_cpui: bool,
-) -> Result<(), StartupRegistrationError> {
+pub(crate) fn set_startup_with_windows(enabled: bool) -> Result<(), StartupRegistrationError> {
     if enabled {
-        enable_startup(use_cpui)
+        enable_startup()
     } else {
         disable_startup()
     }
 }
 
-fn enable_startup(use_cpui: bool) -> Result<(), StartupRegistrationError> {
+fn enable_startup() -> Result<(), StartupRegistrationError> {
     let exe = std::env::current_exe()
         .map_err(|error| StartupRegistrationError::ReadExecutablePath(error.to_string()))?;
     let exe = sanitize_startup_executable(exe)?;
-    let command = startup_command(&exe, use_cpui)?;
+    let command = startup_command(&exe)?;
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(RUN_KEY)
         .map_err(|error| StartupRegistrationError::CreateRegistryKey(error.to_string()))?;
@@ -84,14 +79,10 @@ fn disable_startup() -> Result<(), StartupRegistrationError> {
     }
 }
 
-fn startup_command(exe: &Path, use_cpui: bool) -> Result<OsString, StartupRegistrationError> {
+fn startup_command(exe: &Path) -> Result<OsString, StartupRegistrationError> {
     let mut command = OsString::from("\"");
     command.push(exe);
     command.push("\"");
-    if use_cpui {
-        command.push(" ");
-        command.push(CPUI_ARGUMENT);
-    }
     if command.encode_wide().count() > MAX_RUN_COMMAND_LENGTH {
         return Err(StartupRegistrationError::CommandTooLong);
     }
@@ -127,25 +118,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_preserves_the_renderer_outside_the_quoted_executable() {
+    fn startup_quotes_the_executable() {
         let path = Path::new(r"C:\Portable Apps\Winderust.exe");
         assert_eq!(
-            startup_command(path, false).unwrap(),
+            startup_command(path).unwrap(),
             r#""C:\Portable Apps\Winderust.exe""#,
-        );
-        assert_eq!(
-            startup_command(path, true).unwrap(),
-            r#""C:\Portable Apps\Winderust.exe" --cpui"#,
         );
     }
 
     #[test]
-    fn startup_checks_the_run_limit_with_the_renderer_option_included() {
-        let path = format!("C:\\{}.exe", "x".repeat(MAX_RUN_COMMAND_LENGTH - 9));
-        let path = Path::new(&path);
-        assert!(startup_command(path, false).is_ok());
+    fn startup_checks_the_run_limit_including_quotes() {
+        let mut path = "x".repeat(MAX_RUN_COMMAND_LENGTH - 2);
+        assert!(startup_command(Path::new(&path)).is_ok());
+        path.push('x');
         assert_eq!(
-            startup_command(path, true),
+            startup_command(Path::new(&path)),
             Err(StartupRegistrationError::CommandTooLong),
         );
     }

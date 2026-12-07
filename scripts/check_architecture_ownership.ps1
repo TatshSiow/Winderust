@@ -770,7 +770,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'runtime and control layers do not depend on front-end models or UI frameworks' `
     -Pattern 'crate::(?:ui|cpui_preview)|\b(?:iced|cpui|gpui)::|ProcessCatalogModel|ProcessListModel|DashboardModel|UpdateModel|ShellModel' `
-    -Paths @('src/backend/automation.rs', 'src/backend/automation', 'src/control')
+    -Paths @('src/backend/automation.rs', 'src/backend/automation', 'src/control', 'src/runtime')
 
 Assert-SourceMatchCount `
     -Boundary 'WinderustApp owns one Dashboard metrics read model' `
@@ -828,6 +828,14 @@ if ($icedApplication -notmatch '(?s)struct WinderustApp\s*\{[^}]*\bsettings:\s*S
 }
 Write-Host 'Architecture ownership gate passed: WinderustApp owns SettingsEditor'
 
+$workspaceSource = Get-Content -LiteralPath 'src/cpui_preview/workspace.rs' -Encoding utf8 -Raw
+$workspaceFields = [regex]::Match($workspaceSource, '(?ms)^struct Workspace\s*\{(.*?)^\}').Groups[1].Value
+foreach ($fieldType in @('SettingsEditor', 'Page')) {
+    if ([regex]::Matches($workspaceFields, "(?m)^\s*\w+:\s*$fieldType,").Count -ne 1) {
+        throw "CPUI Workspace must own exactly one $fieldType field."
+    }
+    Write-Host "Architecture ownership gate passed: CPUI Workspace owns one $fieldType"
+}
 
 Assert-NoSourceMatch `
     -Boundary 'WinderustApp does not mirror individual runtime feature snapshots' `
@@ -840,9 +848,15 @@ Assert-NoSourceMatch `
     -Paths @('src/ui')
 
 Assert-NoSourceMatch `
-    -Boundary 'Iced process controls do not mutate native state outside runtime commands' `
-    -Pattern 'SetPriorityClass|SetProcessInformation|SetProcessAffinityMask|SetProcessDefaultCpuSets|SuspendThread|ResumeThread|TerminateProcess|unsafe' `
-    -Paths @('src/ui/process_list.rs', 'src/ui/process_details.rs', 'src/ui/cpu_allocation.rs', 'src/ui/adaptive_engine.rs')
+    -Boundary 'front-end process and power controls do not bypass shared runtime and controllers' `
+    -Pattern 'SetPriorityClass|SetThreadPriority|SetProcessInformation|SetProcessAffinityMask|SetProcessDefaultCpuSets|SetInformationJobObject|SuspendThread|ResumeThread|TerminateProcess|PowerSetActiveScheme|PowerWrite(?:AC|DC)ValueIndex|unsafe' `
+    -Paths @(
+        'src/ui/process_list.rs', 'src/ui/process_details.rs', 'src/ui/cpu_allocation.rs', 'src/ui/adaptive_engine.rs',
+        'src/cpui_preview/workspace.rs', 'src/cpui_preview/process_list.rs', 'src/cpui_preview/process_list',
+        'src/cpui_preview/watchdog.rs', 'src/cpui_preview/watchdog', 'src/cpui_preview/cpu_pages.rs', 'src/cpui_preview/cpu_pages',
+        'src/cpui_preview/priority_pages.rs', 'src/cpui_preview/power_pages.rs',
+        'src/cpui_preview/advanced_controls.rs', 'src/cpui_preview/advanced_power_plan.rs'
+    )
 
 Assert-SourceMatchCount `
     -Boundary 'single RuntimeHandle lifecycle facade' `
@@ -869,7 +883,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'feature and UI layers do not own crash-recovery protocol state' `
     -Pattern 'RecoveryEntry|RecoveryCommand|RecoveryIntent|record_(?:process|thread_priority|power_plan|suspended_job)_change' `
-    -Paths @('src/features', 'src/ui')
+    -Paths @('src/features', 'src/ui', 'src/cpui_preview')
 
 Assert-NoSourceMatch `
     -Boundary 'Instance Limits remains observational without process mutation or launch' `

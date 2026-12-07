@@ -670,11 +670,14 @@ fn status_badge(ui: &mut Ui<'_>, key: &str, detail: &str) {
 }
 
 fn limiter_modes() -> [(ProcessRuleMode, std::borrow::Cow<'static, str>); 3] {
-    [
-        (ProcessRuleMode::Default, t!("cpu_limiter.profile_limit")),
-        (ProcessRuleMode::Enabled, t!("cpu_limiter.custom")),
-        (ProcessRuleMode::Disabled, t!("cpu_limiter.no_time_cap")),
-    ]
+    ProcessRuleMode::ALL.map(|mode| {
+        let label = match mode {
+            ProcessRuleMode::Default => "cpu_limiter.profile_limit",
+            ProcessRuleMode::Enabled => "cpu_limiter.custom",
+            ProcessRuleMode::Disabled => "cpu_limiter.no_time_cap",
+        };
+        (mode, t!(label))
+    })
 }
 
 fn limiter_status(
