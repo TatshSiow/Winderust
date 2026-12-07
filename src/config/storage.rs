@@ -74,7 +74,11 @@ pub fn export_toml_to(path: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 pub fn export_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_bytes_atomically(&export_destination(path, &config_path()?)?, bytes)
+    export_bytes_to(path, bytes, &config_path()?)
+}
+
+fn export_bytes_to(path: &Path, bytes: &[u8], active_settings: &Path) -> io::Result<()> {
+    write_bytes_atomically(&export_destination(path, active_settings)?, bytes)
 }
 
 fn export_destination(path: &Path, active_settings: &Path) -> io::Result<PathBuf> {

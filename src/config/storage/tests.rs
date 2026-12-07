@@ -219,21 +219,36 @@ fn adaptive_processor_power_round_trips_and_rejects_invalid_entries() {
 }
 
 #[test]
-fn export_destination_reserves_active_settings_even_when_missing() {
+fn bytes_export_reserves_active_settings_even_when_missing() {
     let directory =
         std::env::temp_dir().join(format!("winderust-export-path-{}", std::process::id()));
     fs::create_dir(&directory).unwrap();
     let active = directory.join(CONFIG_FILE);
     let alias = directory.canonicalize().unwrap().join("SETTINGS.TOML");
+    let csv = b"sequence,timestamp\r\n1,2026-12-08\r\n";
     for path in [&active, &alias] {
         assert_eq!(
-            export_destination(path, &active).unwrap_err().kind(),
+            export_bytes_to(path, csv, &active).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
     }
     assert!(!active.exists());
+    let saved = b"# Portable settings\n";
+    fs::write(&active, saved).unwrap();
+    assert_eq!(
+        export_bytes_to(&alias, csv, &active).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let report = directory.join("action-log.csv");
+    fs::write(&report, b"previous report").unwrap();
+    export_bytes_to(&report, csv, &active).unwrap();
+    assert_eq!(fs::read(&report).unwrap(), csv);
+    assert_eq!(fs::read(&active).unwrap(), saved);
+
     let separate = directory.join("backup").join(CONFIG_FILE);
     assert_eq!(export_destination(&separate, &active).unwrap(), separate);
+    fs::remove_file(report).unwrap();
+    fs::remove_file(active).unwrap();
     fs::remove_dir(directory).unwrap();
 }
 

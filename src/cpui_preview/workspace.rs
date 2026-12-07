@@ -1352,7 +1352,7 @@ impl Workspace {
         }
         if let Some(paths) = ui.file_dialog_result(LOG_EXPORT) {
             if let (Some(csv), [path]) = (self.log_export.take(), paths) {
-                if let Err(error) = std::fs::write(path, csv) {
+                if let Err(error) = crate::config::storage::export_bytes(path, csv.as_bytes()) {
                     self.add_warning(error.to_string());
                 }
             }
