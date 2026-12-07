@@ -2985,29 +2985,69 @@ fn shared_property_precedence_inputs_are_characterized() {
 }
 
 #[test]
-fn power_plan_decisions_have_one_visibility_independent_runtime_route() {
-    let ui_source = include_str!("../../cpui_preview/workspace.rs");
-    assert!(!ui_source.contains("set_active("));
+#[ignore = "requires the Windows active-plan reader"]
+fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Result<(), String> {
+    use crate::config::InputDetectionSettings;
+    use crate::rules::DecisionState;
 
-    let runner_source = include_str!("runner.rs");
-    let runtime_decision = source_scope(
-        runner_source,
-        "pub(super) fn run_check",
-        "pub(super) fn refresh_active_plan",
-    );
-    assert!(runtime_decision.contains("noncritical_foreground_process"));
-    assert!(runtime_decision.contains("reconcile_ordinary"));
+    const ISOLATED: &str = "WINDERUST_TEST_ISOLATED_POWER_PLAN_VISIBILITY";
+    const VERIFIED: &str = "Verified power plan checks in both tray visibility states.";
+    if std::env::var_os(ISOLATED).is_none() {
+        let test = "backend::automation::tests::native_ordinary_power_plan_checks_run_with_or_without_tray_visibility";
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let output = std::process::Command::new(executable)
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .env(ISOLATED, "1")
+            .output()
+            .map_err(|error| error.to_string())?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || !stdout.contains(VERIFIED) {
+            return Err(format!(
+                "Isolated power plan visibility test failed: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        return Ok(());
+    }
 
-    let worker_source = include_str!("../automation.rs");
-    let power_route = source_scope(
-        worker_source,
-        "let wait_now = Instant::now();",
-        "wait_for = scheduler.minimum_wait",
-    );
-    assert!(power_route.contains("runner.run_check"));
-    assert!(power_route.contains("power_plan_check_delay"));
-    assert!(!power_route.contains("hidden_to_tray"));
-    assert!(!power_route.contains("by_running_app_manager.is_active"));
+    crate::power::active_plan()?;
+    for hidden in [false, true] {
+        tray::set_hidden_to_tray(hidden);
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.general.pause_power_plan_switching_while_plugged_in = false;
+        settings.by_activity.enabled = true;
+        settings.by_activity.power_plans.power_save_guid = Some("fixture-idle".into());
+        // Keep the ordinary route enabled while making an idle selection impossible.
+        settings.by_activity.input_detection = InputDetectionSettings {
+            keyboard: false,
+            mouse: false,
+            controller: false,
+        };
+        let runtime = RuntimeHandle::start(&runtime_settings(settings));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = runtime.status_snapshot_since(0).expect("runtime status");
+            let plan = &status.power_plan_status;
+            if plan.decision_state == Some(DecisionState::NoPowerPlanSelected) {
+                assert!(plan.current_guid.is_some());
+                assert!(plan.target_guid.is_none());
+                assert!(plan.owner.is_none());
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "No ordinary plan decision with tray hidden={hidden}: {plan:?}; {:?}",
+                    status.worker_error
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        runtime.shutdown()?;
+    }
+    println!("{VERIFIED}");
+    Ok(())
 }
 
 #[test]
