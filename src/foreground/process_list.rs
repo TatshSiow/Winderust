@@ -16,7 +16,10 @@ use windows_sys::Win32::{
 
 use crate::{
     cpu::ProcessCpuSample,
-    platform::windows::{token_user_sid, TokenUserStorage},
+    platform::windows::{
+        process::{image_path, ProcessImagePathError},
+        token_user_sid, TokenUserStorage,
+    },
     win_util::WinHandle,
 };
 
@@ -40,11 +43,10 @@ use windows_sys::Win32::{
         Threading::{
             GetPriorityClass, GetProcessInformation, IsProcessCritical, OpenProcess,
             OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
-            QueryFullProcessImageNameW, IDLE_PRIORITY_CLASS, PROCESS_NAME_WIN32,
-            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            PROCESS_POWER_THROTTLING_STATE, PROCESS_PROTECTION_LEVEL_INFORMATION,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
-            PROCESS_TERMINATE, PROTECTION_LEVEL_NONE,
+            IDLE_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, PROTECTION_LEVEL_NONE,
         },
         WindowsProgramming::PUBLIC_OBJECT_BASIC_INFORMATION,
     },
@@ -63,9 +65,6 @@ unsafe extern "system" {
 }
 
 const OBJECT_BASIC_INFORMATION_CLASS: i32 = 0;
-// Keep typical executable paths on the stack and grow only for longer paths.
-const PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN: usize = 512;
-const PROCESS_IMAGE_PATH_MAX_BUFFER_LEN: usize = 32_768;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
 
 pub const BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
@@ -1402,40 +1401,9 @@ fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
 }
 
 pub(crate) fn query_process_image_path(process: &WinHandle) -> Result<PathBuf, u32> {
-    let mut initial = [0u16; PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN];
-    let mut extended = Vec::new();
-    let mut buffer = &mut initial[..];
-    loop {
-        let mut len = buffer.len() as u32;
-        // SAFETY: process is live, buffer supplies its full writable capacity, and len is both the
-        // input capacity and writable output length.
-        let ok = unsafe {
-            QueryFullProcessImageNameW(
-                process.raw(),
-                PROCESS_NAME_WIN32,
-                buffer.as_mut_ptr(),
-                &mut len,
-            )
-        };
-
-        if ok != 0 {
-            return if len != 0 && (len as usize) < buffer.len() {
-                Ok(PathBuf::from(OsString::from_wide(&buffer[..len as usize])))
-            } else {
-                Err(windows_sys::Win32::Foundation::ERROR_INVALID_DATA)
-            };
-        }
-
-        // SAFETY: GetLastError reads thread-local state immediately after the failed query.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_INSUFFICIENT_BUFFER || buffer.len() >= PROCESS_IMAGE_PATH_MAX_BUFFER_LEN {
-            return Err(error);
-        }
-
-        let next_capacity = (buffer.len() * 2).min(PROCESS_IMAGE_PATH_MAX_BUFFER_LEN);
-        extended.resize(next_capacity, 0);
-        buffer = &mut extended;
-    }
+    image_path(process)
+        .map(PathBuf::from)
+        .map_err(ProcessImagePathError::code)
 }
 
 #[cfg(test)]

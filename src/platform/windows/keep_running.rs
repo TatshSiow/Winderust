@@ -4,9 +4,9 @@
 //! disarm is irreversible acceptance; publication of that result is a separate operation.
 use std::{
     cell::OnceCell,
-    ffi::{c_void, OsString},
+    ffi::c_void,
     mem::{offset_of, size_of, size_of_val},
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
 };
@@ -49,11 +49,11 @@ use windows_sys::Win32::{
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentThreadId,
             GetPriorityClass, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-            QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-            WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-            EXTENDED_STARTUPINFO_PRESENT, NORMAL_PRIORITY_CLASS, PROCESS_CREATE_PROCESS,
-            PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
+            ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+            NORMAL_PRIORITY_CLASS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
         },
     },
     UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
@@ -61,7 +61,7 @@ use windows_sys::Win32::{
 
 use crate::win_util::{last_error, WinHandle};
 
-use super::{sid_bytes, token_user_sid, TokenUserError, TokenUserStorage};
+use super::{process::image_path, sid_bytes, token_user_sid, TokenUserError, TokenUserStorage};
 
 type Result<T> = std::result::Result<T, KeepRunningError>;
 
@@ -131,16 +131,12 @@ fn wait(process: &WinHandle, milliseconds: u32) -> Result<bool> {
 }
 
 fn image(process: &WinHandle) -> Result<PathBuf> {
-    let mut buffer = vec![0u16; 32768];
-    let mut length = buffer.len() as u32;
-    check(
-        // SAFETY: process is queryable and buffer holds length writable UTF-16 elements.
-        unsafe { QueryFullProcessImageNameW(process.raw(), 0, buffer.as_mut_ptr(), &mut length) },
-        "QueryFullProcessImageNameW",
-    )?;
-    Ok(PathBuf::from(OsString::from_wide(
-        &buffer[..length as usize],
-    )))
+    image_path(process)
+        .map(PathBuf::from)
+        .map_err(|error| KeepRunningError::Failed {
+            operation: "QueryFullProcessImageNameW",
+            code: error.code(),
+        })
 }
 
 /// Resolved file identity. This identifies the file currently at the queried image path; it does
@@ -1551,6 +1547,27 @@ mod tests {
         response[..4].copy_from_slice(&1u32.to_ne_bytes());
         assert_eq!(token_entries(&response, 8, 8).unwrap().len(), 1);
         assert!(token_entries(&response[..15], 8, 8).is_none());
+    }
+
+    #[test]
+    fn current_process_token_facts_match_native_session_and_counts() {
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+
+        // SAFETY: the current-process pseudo-handle is valid for this read-only token query.
+        let token = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY).unwrap();
+        let statistics = token_statistics(&token).unwrap();
+        let observed = facts(&token).unwrap();
+        let mut session = 0;
+        // SAFETY: the current process is still running and session is writable.
+        let session_read = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        assert_ne!(session_read, 0);
+        assert_eq!(observed.session, session);
+        assert!(!observed.sid.is_empty());
+        assert_eq!(observed.groups.len(), statistics.GroupCount as usize);
+        assert_eq!(
+            observed.privileges.len(),
+            statistics.PrivilegeCount as usize
+        );
     }
 
     fn marker(id: u32) -> PathBuf {

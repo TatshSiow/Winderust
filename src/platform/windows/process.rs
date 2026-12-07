@@ -1,12 +1,15 @@
+use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, STILL_ACTIVE, WAIT_FAILED, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA,
+        ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::Threading::{
-        GetCurrentProcessId, GetExitCodeProcess, OpenProcess, WaitForSingleObject,
-        PROCESS_CREATE_PROCESS, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        GetCurrentProcessId, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
+        WaitForSingleObject, PROCESS_CREATE_PROCESS, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     },
 };
 
@@ -31,6 +34,63 @@ pub(crate) enum ProcessOpenError {
     AccessDenied,
     ProcessExited,
     Failed { code: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessImagePathError {
+    Query(u32),
+    InvalidLength,
+}
+
+impl ProcessImagePathError {
+    pub(crate) fn code(self) -> u32 {
+        match self {
+            Self::Query(code) => code,
+            Self::InvalidLength => ERROR_INVALID_DATA,
+        }
+    }
+}
+
+pub(crate) fn image_path(process: &WinHandle) -> Result<OsString, ProcessImagePathError> {
+    image_path_from_handle(process.raw())
+}
+
+/// Reads the path from a borrowed process handle with query access.
+pub(crate) fn image_path_from_handle(process: HANDLE) -> Result<OsString, ProcessImagePathError> {
+    // Typical paths fit on the stack. The upper bound includes the terminating NUL.
+    const INITIAL_UNITS: usize = 512;
+    const MAX_UNITS: usize = 32_768;
+    let mut initial = [0u16; INITIAL_UNITS];
+    let mut extended = Vec::new();
+    let mut buffer = &mut initial[..];
+    loop {
+        let mut length = buffer.len() as u32;
+        // SAFETY: process is borrowed for this call. The buffer provides length writable units
+        // and length is writable for the returned number of units excluding the NUL.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if ok != 0 {
+            return if length != 0 && (length as usize) < buffer.len() {
+                Ok(OsString::from_wide(&buffer[..length as usize]))
+            } else {
+                Err(ProcessImagePathError::InvalidLength)
+            };
+        }
+
+        let error = last_error();
+        if error != ERROR_INSUFFICIENT_BUFFER || buffer.len() >= MAX_UNITS {
+            return Err(ProcessImagePathError::Query(error));
+        }
+        let next_capacity = (buffer.len() * 2).min(MAX_UNITS);
+        extended.resize(next_capacity, 0);
+        buffer = &mut extended;
+    }
 }
 
 pub(crate) fn current_process_id() -> u32 {

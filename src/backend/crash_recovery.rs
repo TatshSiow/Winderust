@@ -32,9 +32,9 @@ use windows_sys::{
                 GetProcessDefaultCpuSets, GetProcessId, GetProcessInformation,
                 GetProcessPriorityBoost, GetProcessTimes, GetThreadId, GetThreadPriority,
                 GetThreadTimes, OpenProcess, OpenThread, ProcessMemoryPriority,
-                ProcessPowerThrottling, QueryFullProcessImageNameW, SetPriorityClass,
-                SetProcessAffinityMask, SetProcessDefaultCpuSets, SetProcessInformation,
-                SetProcessPriorityBoost, SetThreadPriority, MEMORY_PRIORITY_INFORMATION,
+                ProcessPowerThrottling, SetPriorityClass, SetProcessAffinityMask,
+                SetProcessDefaultCpuSets, SetProcessInformation, SetProcessPriorityBoost,
+                SetThreadPriority, MEMORY_PRIORITY_INFORMATION,
                 PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE,
                 PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
                 PROCESS_SET_INFORMATION, THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
@@ -46,6 +46,7 @@ use windows_sys::{
 use crate::{
     foreground::same_executable_path,
     platform::windows::{
+        process::image_path_from_handle,
         suspension::{JobObjectFreezeInformation, JOB_OBJECT_FREEZE_INFORMATION_CLASS},
         thread_suspension::{self, CapturedThread, ThreadSuspensionError},
     },
@@ -1684,18 +1685,15 @@ fn process_creation_time(handle: HANDLE) -> Result<u64, String> {
 }
 
 fn process_executable_path(handle: HANDLE) -> Result<String, String> {
-    let mut buffer = vec![0_u16; 32_768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: buffer provides length writable UTF-16 units for this live process handle.
-    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
-    if ok == 0 {
-        return Err(format!(
+    let path = image_path_from_handle(handle).map_err(|error| {
+        format!(
             "QueryFullProcessImageNameW failed with error {}.",
-            last_error()
-        ));
-    }
-    buffer.truncate(length as usize);
-    Ok(String::from_utf16_lossy(&buffer))
+            error.code()
+        )
+    })?;
+    Ok(path
+        .into_string()
+        .unwrap_or_else(|non_unicode| non_unicode.to_string_lossy().into_owned()))
 }
 
 fn thread_id(handle: HANDLE) -> Result<u32, String> {

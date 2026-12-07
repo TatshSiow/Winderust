@@ -21,9 +21,7 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         SystemInformation::GetSystemTimeAsFileTime,
-        Threading::{
-            GetCurrentProcess, OpenProcessToken, QueryFullProcessImageNameW, WaitForSingleObject,
-        },
+        Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
     },
 };
 
@@ -31,7 +29,7 @@ use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 
 use super::{
     ordinal_equal,
-    process::{self, ProcessAccess},
+    process::{self, ProcessAccess, ProcessImagePathError},
     token_user_sid, TokenUserStorage,
 };
 
@@ -318,18 +316,17 @@ fn catalog() -> Result<Vec<Row>> {
 }
 
 fn process_path(process: &WinHandle) -> Result<String> {
-    let mut buffer = vec![0u16; 32_768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: process has query access and buffer contains length writable UTF-16 elements.
-    if unsafe { QueryFullProcessImageNameW(process.raw(), 0, buffer.as_mut_ptr(), &mut length) }
-        == 0
-    {
-        return Err(failure("QueryFullProcessImageNameW"));
-    }
-    let value = buffer
-        .get(..length as usize)
-        .ok_or("Windows returned an invalid image path length.")?;
-    String::from_utf16(value).map_err(|_| "The process image path is not valid Unicode.".into())
+    process::image_path(process)
+        .map_err(|error| match error {
+            ProcessImagePathError::Query(code) => {
+                format!("QueryFullProcessImageNameW failed (Windows error {code}).")
+            }
+            ProcessImagePathError::InvalidLength => {
+                "Windows returned an invalid image path length.".into()
+            }
+        })?
+        .into_string()
+        .map_err(|_| "The process image path is not valid Unicode.".into())
 }
 
 fn running(process: &WinHandle) -> Result<bool> {
