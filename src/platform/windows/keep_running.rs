@@ -20,11 +20,11 @@ use windows_sys::Win32::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsWellKnownSid,
         SetKernelObjectSecurity, TokenElevation, TokenElevationType, TokenGroups,
         TokenIntegrityLevel, TokenIsAppContainer, TokenLinkedToken, TokenPrivileges,
-        TokenRestrictedSids, TokenSessionId, TokenStatistics, TokenUIAccess, TokenUser,
-        WinLocalServiceSid, WinLocalSystemSid, WinNetworkServiceSid, DACL_SECURITY_INFORMATION,
+        TokenRestrictedSids, TokenSessionId, TokenStatistics, TokenUIAccess, WinLocalServiceSid,
+        WinLocalSystemSid, WinNetworkServiceSid, DACL_SECURITY_INFORMATION,
         LABEL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE,
         TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL,
-        TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
+        TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_STATISTICS,
     },
     Storage::FileSystem::{
         CreateFileW, FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_NORMAL, FILE_ID_INFO,
@@ -61,7 +61,7 @@ use windows_sys::Win32::{
 
 use crate::win_util::{last_error, WinHandle};
 
-use super::sid_bytes;
+use super::{sid_bytes, token_user_sid, TokenUserError, TokenUserStorage};
 
 type Result<T> = std::result::Result<T, KeepRunningError>;
 
@@ -263,38 +263,107 @@ fn token(process: HANDLE, access: u32) -> Result<WinHandle> {
     Ok(WinHandle::new(result))
 }
 
-fn token_fixed<T: Default>(token: &WinHandle, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
-    let mut value = T::default();
+fn token_dword(token: &WinHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u32> {
+    let mut value = 0u32;
     let mut bytes = 0;
     check(
-        // SAFETY: internal call sites pair each class with its documented fixed-size native type.
+        // SAFETY: these classes return a DWORD and both output pointers are writable.
         unsafe {
             GetTokenInformation(
                 token.raw(),
                 class,
-                (&mut value as *mut T).cast(),
-                size_of::<T>() as u32,
+                (&raw mut value).cast(),
+                size_of::<u32>() as u32,
                 &mut bytes,
             )
         },
         "GetTokenInformation(fixed)",
     )?;
-    if bytes as usize != size_of::<T>() {
+    check_token_size(bytes, size_of::<u32>())?;
+    Ok(value)
+}
+
+fn token_statistics(token: &WinHandle) -> Result<TOKEN_STATISTICS> {
+    let mut value = TOKEN_STATISTICS::default();
+    let mut bytes = 0;
+    check(
+        // SAFETY: TokenStatistics returns a TOKEN_STATISTICS and both outputs are writable.
+        unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenStatistics,
+                (&raw mut value).cast(),
+                size_of::<TOKEN_STATISTICS>() as u32,
+                &mut bytes,
+            )
+        },
+        "GetTokenInformation(fixed)",
+    )?;
+    check_token_size(bytes, size_of::<TOKEN_STATISTICS>())?;
+    Ok(value)
+}
+
+fn token_linked(token: &WinHandle) -> Result<WinHandle> {
+    let mut value = TOKEN_LINKED_TOKEN::default();
+    let mut bytes = 0;
+    check(
+        // SAFETY: TokenLinkedToken returns a TOKEN_LINKED_TOKEN and both outputs are writable.
+        unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenLinkedToken,
+                (&raw mut value).cast(),
+                size_of::<TOKEN_LINKED_TOKEN>() as u32,
+                &mut bytes,
+            )
+        },
+        "GetTokenInformation(fixed)",
+    )?;
+    if value.LinkedToken.is_null() || value.LinkedToken == INVALID_HANDLE_VALUE {
+        return Err(KeepRunningError::Unsupported(
+            "The elevated caller has no linked desktop token.",
+        ));
+    }
+    let linked = WinHandle::new(value.LinkedToken);
+    check_token_size(bytes, size_of::<TOKEN_LINKED_TOKEN>())?;
+    Ok(linked)
+}
+
+fn check_token_size(bytes: u32, expected: usize) -> Result<()> {
+    if bytes as usize != expected {
         return Err(KeepRunningError::Unsupported(
             "Windows returned an unexpected token-information layout.",
         ));
     }
-    Ok(value)
+    Ok(())
 }
 
-fn token_buffer(token: &WinHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
+struct TokenBuffer {
+    storage: Vec<usize>,
+    bytes: usize,
+}
+
+impl TokenBuffer {
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: token_buffer checks the returned byte count against initialized storage.
+        unsafe { std::slice::from_raw_parts(self.storage.as_ptr().cast(), self.bytes) }
+    }
+}
+
+fn token_buffer(token: &WinHandle, class: TOKEN_INFORMATION_CLASS) -> Result<TokenBuffer> {
     let mut bytes = 0;
     // SAFETY: a null zero-size buffer requests the required allocation length.
     unsafe { GetTokenInformation(token.raw(), class, ptr::null_mut(), 0, &mut bytes) };
     if bytes == 0 {
         return Err(failed("GetTokenInformation(size)"));
     }
-    let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+    let capacity = bytes;
+    let words = (bytes as usize).div_ceil(size_of::<usize>());
+    let mut storage = Vec::<usize>::new();
+    storage.try_reserve_exact(words).map_err(|_| {
+        KeepRunningError::Unsupported("The native token-information buffer is too large.")
+    })?;
+    storage.resize(words, 0);
     check(
         // SAFETY: storage is naturally aligned with at least bytes writable bytes.
         unsafe {
@@ -302,13 +371,38 @@ fn token_buffer(token: &WinHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec
                 token.raw(),
                 class,
                 storage.as_mut_ptr().cast(),
-                bytes,
+                capacity,
                 &mut bytes,
             )
         },
         "GetTokenInformation(buffer)",
     )?;
-    Ok(storage)
+    if bytes > capacity {
+        return Err(KeepRunningError::Unsupported(
+            "Windows returned an invalid token-information size.",
+        ));
+    }
+    Ok(TokenBuffer {
+        storage,
+        bytes: bytes as usize,
+    })
+}
+
+fn token_count(bytes: &[u8]) -> Option<u32> {
+    bytes.first_chunk().copied().map(u32::from_ne_bytes)
+}
+
+fn token_entries(
+    bytes: &[u8],
+    offset: usize,
+    size: usize,
+) -> Option<std::slice::ChunksExact<'_, u8>> {
+    let count = token_count(bytes)? as usize;
+    if count == 0 {
+        return Some(bytes[..0].chunks_exact(size));
+    }
+    let end = offset.checked_add(count.checked_mul(size)?)?;
+    Some(bytes.get(offset..end)?.chunks_exact(size))
 }
 
 #[derive(PartialEq, Eq)]
@@ -347,33 +441,36 @@ impl TokenFacts {
 }
 
 fn facts(token: &WinHandle) -> Result<TokenFacts> {
-    let statistics: TOKEN_STATISTICS = token_fixed(token, TokenStatistics)?;
-    let user = token_buffer(token, TokenUser)?;
-    if size_of_val(user.as_slice()) < size_of::<TOKEN_USER>() {
-        return Err(KeepRunningError::Unsupported(
-            "Short native TokenUser response.",
-        ));
-    }
-    // SAFETY: user is aligned and contains the complete native TOKEN_USER header.
-    let user_sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let sid = sid_bytes(user_sid, &user)
-        .map_err(KeepRunningError::Unsupported)?
-        .to_vec();
-    // SAFETY: sid_bytes validated this SID in retained native user-token storage.
+    let statistics = token_statistics(token)?;
+    let mut user = TokenUserStorage::default();
+    let sid = token_user_sid(token, &mut user).map_err(|error| match error {
+        TokenUserError::Query(code) => KeepRunningError::Failed {
+            operation: "GetTokenInformation(TokenUser)",
+            code,
+        },
+        TokenUserError::InvalidData(reason) => KeepRunningError::Unsupported(reason),
+    })?;
+    let user_sid = sid.as_ptr().cast_mut().cast();
+    // SAFETY: token_user_sid validated the SID in retained storage.
     let service_account = unsafe {
         IsWellKnownSid(user_sid, WinLocalSystemSid) != 0
             || IsWellKnownSid(user_sid, WinLocalServiceSid) != 0
             || IsWellKnownSid(user_sid, WinNetworkServiceSid) != 0
     };
     let label = token_buffer(token, TokenIntegrityLevel)?;
-    if size_of_val(label.as_slice()) < size_of::<TOKEN_MANDATORY_LABEL>() {
+    let label = label.as_bytes();
+    if label.len() < size_of::<TOKEN_MANDATORY_LABEL>() {
         return Err(KeepRunningError::Unsupported(
             "Short native integrity response.",
         ));
     }
     // SAFETY: label is aligned and contains the complete TOKEN_MANDATORY_LABEL header.
     let label_sid = unsafe { (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
-    sid_bytes(label_sid, &label).map_err(KeepRunningError::Unsupported)?;
+    let label_sid = sid_bytes(label_sid, label)
+        .map_err(KeepRunningError::Unsupported)?
+        .as_ptr()
+        .cast_mut()
+        .cast();
     // SAFETY: sid_bytes validated the complete SID inside the retained label allocation.
     let count = unsafe { *GetSidSubAuthorityCount(label_sid) };
     if count == 0 {
@@ -383,70 +480,62 @@ fn facts(token: &WinHandle) -> Result<TokenFacts> {
     }
     // SAFETY: count is nonzero and the complete SID was validated above.
     let integrity = unsafe { *GetSidSubAuthority(label_sid, u32::from(count - 1)) };
-    let restricted = token_buffer(token, TokenRestrictedSids)?;
+    let restricted = token_count(token_buffer(token, TokenRestrictedSids)?.as_bytes()).ok_or(
+        KeepRunningError::Unsupported("Short native restricting-SID response."),
+    )?;
     let group_storage = token_buffer(token, TokenGroups)?;
-    let group_count = group_storage[0] as u32 as usize;
-    let group_offset = offset_of!(TOKEN_GROUPS, Groups);
-    if group_offset + group_count.saturating_mul(size_of::<SID_AND_ATTRIBUTES>())
-        > size_of_val(group_storage.as_slice())
-    {
-        return Err(KeepRunningError::Unsupported(
-            "Short native token-groups response.",
-        ));
-    }
-    let mut groups = Vec::with_capacity(group_count);
-    for index in 0..group_count {
-        // SAFETY: the counted SID_AND_ATTRIBUTES array was checked against its retained allocation.
-        let entry = unsafe {
-            &*group_storage
-                .as_ptr()
-                .cast::<u8>()
-                .add(group_offset)
-                .cast::<SID_AND_ATTRIBUTES>()
-                .add(index)
-        };
-        let sid = sid_bytes(entry.Sid, &group_storage).map_err(KeepRunningError::Unsupported)?;
+    let group_storage = group_storage.as_bytes();
+    let group_entries = token_entries(
+        group_storage,
+        offset_of!(TOKEN_GROUPS, Groups),
+        size_of::<SID_AND_ATTRIBUTES>(),
+    )
+    .ok_or(KeepRunningError::Unsupported(
+        "Short native token-groups response.",
+    ))?;
+    let mut groups = Vec::with_capacity(group_entries.len());
+    for entry in group_entries {
+        // SAFETY: this slice contains a complete native SID_AND_ATTRIBUTES entry.
+        let entry = unsafe { entry.as_ptr().cast::<SID_AND_ATTRIBUTES>().read_unaligned() };
+        let sid = sid_bytes(entry.Sid, group_storage).map_err(KeepRunningError::Unsupported)?;
         groups.push((sid.to_vec(), entry.Attributes));
     }
     groups.sort_unstable();
     let privilege_storage = token_buffer(token, TokenPrivileges)?;
-    let privilege_count = privilege_storage[0] as u32 as usize;
-    let privilege_offset = offset_of!(TOKEN_PRIVILEGES, Privileges);
-    if privilege_offset + privilege_count.saturating_mul(size_of::<LUID_AND_ATTRIBUTES>())
-        > size_of_val(privilege_storage.as_slice())
-    {
-        return Err(KeepRunningError::Unsupported(
-            "Short native token-privileges response.",
-        ));
-    }
-    let mut privileges = Vec::with_capacity(privilege_count);
-    for index in 0..privilege_count {
-        // SAFETY: the counted LUID_AND_ATTRIBUTES array was checked against its retained allocation.
+    let privilege_entries = token_entries(
+        privilege_storage.as_bytes(),
+        offset_of!(TOKEN_PRIVILEGES, Privileges),
+        size_of::<LUID_AND_ATTRIBUTES>(),
+    )
+    .ok_or(KeepRunningError::Unsupported(
+        "Short native token-privileges response.",
+    ))?;
+    let mut privileges = Vec::with_capacity(privilege_entries.len());
+    for entry in privilege_entries {
+        // SAFETY: this slice contains a complete native LUID_AND_ATTRIBUTES entry.
         let entry = unsafe {
-            &*privilege_storage
+            entry
                 .as_ptr()
-                .cast::<u8>()
-                .add(privilege_offset)
                 .cast::<LUID_AND_ATTRIBUTES>()
-                .add(index)
+                .read_unaligned()
         };
         privileges.push((entry.Luid.LowPart, entry.Luid.HighPart, entry.Attributes));
     }
     privileges.sort_unstable();
     Ok(TokenFacts {
-        sid,
+        sid: sid.to_vec(),
         service_account,
         authentication: (
             statistics.AuthenticationId.LowPart,
             statistics.AuthenticationId.HighPart,
         ),
-        session: token_fixed(token, TokenSessionId)?,
-        elevated: token_fixed(token, TokenElevation)?,
-        elevation_type: token_fixed(token, TokenElevationType)?,
+        session: token_dword(token, TokenSessionId)?,
+        elevated: token_dword(token, TokenElevation)?,
+        elevation_type: token_dword(token, TokenElevationType)?,
         integrity,
-        restricted: restricted[0] as u32,
-        app_container: token_fixed(token, TokenIsAppContainer)?,
-        ui_access: token_fixed(token, TokenUIAccess)?,
+        restricted,
+        app_container: token_dword(token, TokenIsAppContainer)?,
+        ui_access: token_dword(token, TokenUIAccess)?,
         groups,
         privileges,
     })
@@ -531,7 +620,7 @@ impl DesktopContext {
             })?
             .0;
         let shell_token = token(shell.raw(), TOKEN_QUERY | TOKEN_DUPLICATE | READ_CONTROL)?;
-        let statistics: TOKEN_STATISTICS = token_fixed(&shell_token, TokenStatistics)?;
+        let statistics = token_statistics(&shell_token)?;
         let shell_facts = facts(&shell_token)?;
         if !shell_facts.ordinary() {
             return Err(KeepRunningError::Unsupported(
@@ -552,13 +641,7 @@ impl DesktopContext {
                     "The caller's logon does not match the desktop shell.",
                 ));
             }
-            let linked: TOKEN_LINKED_TOKEN = token_fixed(&caller_token, TokenLinkedToken)?;
-            if linked.LinkedToken.is_null() {
-                return Err(KeepRunningError::Unsupported(
-                    "The elevated caller has no linked desktop token.",
-                ));
-            }
-            let linked = WinHandle::new(linked.LinkedToken);
+            let linked = token_linked(&caller_token)?;
             let linked = facts(&linked)?;
             if !linked.ordinary()
                 || linked.elevation_type != 3
@@ -625,7 +708,7 @@ impl DesktopContext {
         // SAFETY: self.window is the currently selected shell window and id is writable.
         unsafe { GetWindowThreadProcessId(self.window, &mut id) };
         let current_token = token(self.shell.raw(), TOKEN_QUERY)?;
-        let current_statistics: TOKEN_STATISTICS = token_fixed(&current_token, TokenStatistics)?;
+        let current_statistics = token_statistics(&current_token)?;
         if id != self.shell_id
             || self.shell.process_creation_time() != Some(self.shell_creation)
             || (
@@ -1256,7 +1339,7 @@ pub(crate) fn prepare(
         .into());
     }
     let source_security = descriptor(&context.shell_token)?;
-    let source_statistics: TOKEN_STATISTICS = token_fixed(&context.shell_token, TokenStatistics)?;
+    let source_statistics = token_statistics(&context.shell_token)?;
     // SAFETY: no security attributes/name means an unnamed, noninheritable private job.
     let raw_job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if raw_job.is_null() {
@@ -1380,7 +1463,7 @@ pub(crate) fn prepare(
             prepared.process.raw(),
             TOKEN_QUERY | READ_CONTROL | WRITE_DAC | WRITE_OWNER,
         )?;
-        let child_statistics: TOKEN_STATISTICS = token_fixed(&child_token, TokenStatistics)?;
+        let child_statistics = token_statistics(&child_token)?;
         if child_statistics.TokenId.LowPart == source_statistics.TokenId.LowPart
             && child_statistics.TokenId.HighPart == source_statistics.TokenId.HighPart
         {
@@ -1460,6 +1543,15 @@ mod tests {
         fs, thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn token_entries_require_the_complete_native_response() {
+        let mut response = [0u8; 16];
+        assert_eq!(token_entries(&response[..4], 8, 8).unwrap().len(), 0);
+        response[..4].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(token_entries(&response, 8, 8).unwrap().len(), 1);
+        assert!(token_entries(&response[..15], 8, 8).is_none());
+    }
 
     fn marker(id: u32) -> PathBuf {
         std::env::current_exe()

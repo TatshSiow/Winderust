@@ -2,7 +2,6 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    mem::{align_of, size_of, size_of_val},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
@@ -10,9 +9,16 @@ use std::{
     time::Instant,
 };
 #[cfg(test)]
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::{
+    Security::{GetTokenInformation, TokenUser, TOKEN_USER},
+    System::Threading::GetCurrentProcessId,
+};
 
-use crate::{cpu::ProcessCpuSample, platform::windows::sid_bytes, win_util::WinHandle};
+use crate::{
+    cpu::ProcessCpuSample,
+    platform::windows::{token_user_sid, TokenUserStorage},
+    win_util::WinHandle,
+};
 
 use windows_sys::Win32::{
     Foundation::{
@@ -20,8 +26,8 @@ use windows_sys::Win32::{
         NTSTATUS,
     },
     Security::{
-        GetTokenInformation, IsWellKnownSid, LookupAccountSidW, TokenUser, WinLocalServiceSid,
-        WinLocalSystemSid, WinNetworkServiceSid, PSID, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+        IsWellKnownSid, LookupAccountSidW, WinLocalServiceSid, WinLocalSystemSid,
+        WinNetworkServiceSid, PSID, SID_NAME_USE, TOKEN_QUERY,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -31,7 +37,6 @@ use windows_sys::Win32::{
         ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemWindowsDirectoryW,
-        SystemServices::SE_TOKEN_USER,
         Threading::{
             GetPriorityClass, GetProcessInformation, IsProcessCritical, OpenProcess,
             OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
@@ -1379,9 +1384,6 @@ fn sid_is_service_account(sid: PSID) -> bool {
         })
 }
 
-type TokenUserStorage = [usize; size_of::<SE_TOKEN_USER>().div_ceil(size_of::<usize>())];
-const _: () = assert!(align_of::<TokenUserStorage>() >= align_of::<SE_TOKEN_USER>());
-
 fn process_token_user_sid<'a>(
     process: &WinHandle,
     storage: &'a mut TokenUserStorage,
@@ -1392,35 +1394,7 @@ fn process_token_user_sid<'a>(
         return None;
     }
     let token = WinHandle::new(token);
-
-    let capacity = size_of_val(storage);
-    let mut bytes = 0;
-    // SAFETY: token is live; storage is aligned and writable for the SDK's maximum
-    // TokenUser response. The caller retains the buffer containing the returned SID.
-    if unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            storage.as_mut_ptr().cast(),
-            capacity as u32,
-            &mut bytes,
-        )
-    } == 0
-    {
-        return None;
-    }
-
-    let bytes = bytes as usize;
-    let header_bytes = size_of::<TOKEN_USER>();
-    if !(header_bytes..=capacity).contains(&bytes) {
-        return None;
-    }
-    let storage = &storage[..bytes.div_ceil(size_of::<usize>())];
-    // SAFETY: the successful response starts with a complete, aligned TOKEN_USER header.
-    let native_sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let sid = sid_bytes(native_sid, storage).ok()?;
-    let offset = sid.as_ptr().addr() - storage.as_ptr().addr();
-    (offset >= header_bytes && offset + sid.len() <= bytes).then_some(sid)
+    token_user_sid(&token, storage).ok()
 }
 
 fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
@@ -1833,9 +1807,16 @@ mod tests {
             )
         };
         assert_ne!(result, 0);
+        assert!(bytes as usize <= size_of_val(reference.as_slice()));
         // SAFETY: the successful size-probed response contains the aligned TOKEN_USER header.
         let reference_sid = unsafe { (*reference.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        assert_eq!(observed, sid_bytes(reference_sid, &reference).unwrap());
+        // SAFETY: reference retains the initialized storage and bytes is within its capacity.
+        let reference =
+            unsafe { std::slice::from_raw_parts(reference.as_ptr().cast::<u8>(), bytes as usize) };
+        assert_eq!(
+            observed,
+            crate::platform::windows::sid_bytes(reference_sid, reference).unwrap()
+        );
         assert_eq!(
             process_runs_as_service_account_from_handle(&process),
             Some(sid_is_service_account(reference_sid))

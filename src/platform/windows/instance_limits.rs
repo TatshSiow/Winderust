@@ -7,13 +7,9 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
-    Security::{
-        GetLengthSid, GetTokenInformation, IsValidSid, TokenSessionId, TokenUser, TOKEN_QUERY,
-        TOKEN_USER,
-    },
+    Security::{GetTokenInformation, TokenSessionId, TOKEN_QUERY},
     Storage::FileSystem::{
         CreateFileW, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_NORMAL, FILE_NAME_NORMALIZED,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -36,6 +32,7 @@ use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 use super::{
     ordinal_equal,
     process::{self, ProcessAccess},
+    token_user_sid, TokenUserStorage,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -254,57 +251,10 @@ fn scope(process: HANDLE) -> Result<Scope> {
         return Err(failure("OpenProcessToken"));
     }
     let token = WinHandle::new(raw);
-    let mut bytes = 0;
-    // SAFETY: a null zero-sized output requests only the required allocation length.
-    let result =
-        unsafe { GetTokenInformation(token.raw(), TokenUser, ptr::null_mut(), 0, &mut bytes) };
-    let error = last_error();
-    if result != 0 || error != ERROR_INSUFFICIENT_BUFFER || bytes < size_of::<TOKEN_USER>() as u32 {
-        return Err(format!(
-            "TokenUser size query failed (Windows error {error})."
-        ));
-    }
-    let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
-    // SAFETY: storage is naturally aligned and has at least bytes writable bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            storage.as_mut_ptr().cast(),
-            bytes,
-            &mut bytes,
-        )
-    } == 0
-    {
-        return Err(failure("GetTokenInformation(TokenUser)"));
-    }
-    if bytes < size_of::<TOKEN_USER>() as u32 || bytes as usize > size_of_val(storage.as_slice()) {
-        return Err("Windows returned an invalid TokenUser size.".into());
-    }
-    // SAFETY: the aligned response contains a complete TOKEN_USER and remains alive.
-    let sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let start = storage.as_ptr() as usize;
-    let end = start + bytes as usize;
-    let address = sid as usize;
-    if address < start || address.checked_add(8).is_none_or(|value| value > end) {
-        return Err("Windows returned an invalid token SID.".into());
-    }
-    // SAFETY: the SID header lies within the initialized retained TokenUser response.
-    let count = unsafe { *sid.cast::<u8>().add(1) } as usize;
-    if address
-        .checked_add(8 + count * 4)
-        .is_none_or(|value| value > end)
-    {
-        return Err("Windows returned a truncated token SID.".into());
-    }
-    // SAFETY: the SID and all its declared subauthorities lie within the retained response.
-    if unsafe { IsValidSid(sid) } == 0 {
-        return Err("Windows returned an invalid token SID.".into());
-    }
-    // SAFETY: sid was validated and the complete response remains retained.
-    let length = unsafe { GetLengthSid(sid) } as usize;
-    // SAFETY: the validated SID's declared length is covered by the retained response.
-    let sid = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec();
+    let mut storage = TokenUserStorage::default();
+    let sid = token_user_sid(&token, &mut storage)
+        .map_err(|error| error.to_string())?
+        .to_vec();
     let mut session = 0u32;
     let mut returned = 0;
     // SAFETY: TokenSessionId returns one DWORD, and both output locations are writable.
