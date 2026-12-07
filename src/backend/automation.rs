@@ -726,8 +726,12 @@ impl RuntimeHandle {
         outcome
     }
 
+    pub(crate) fn status_generation(&self) -> u64 {
+        self.shared.status_generation.load(Ordering::Acquire)
+    }
+
     pub fn status_snapshot_since(&self, observed_generation: u64) -> Option<RuntimeStatusSnapshot> {
-        if self.shared.status_generation.load(Ordering::Acquire) == observed_generation {
+        if self.status_generation() == observed_generation {
             return None;
         }
 

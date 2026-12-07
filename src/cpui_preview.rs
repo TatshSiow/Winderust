@@ -23,13 +23,18 @@ pub(super) use workspace::run_workspace;
 use table::rule_table;
 
 use crate::application::SettingsEditor;
+use crate::backend::automation::RuntimeHandle;
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
 use crate::config::{AppLanguage, AppThemeMode, Settings};
 use cpui::{App, Appearance, Locale, Options, Ui, Waker};
 use rust_i18n::t;
 use std::{
     io,
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+        Arc, Weak,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -49,10 +54,15 @@ fn editor_tabs<T: Clone + PartialEq>(
     }
 }
 
+const READ_INTERVAL: Duration = Duration::from_secs(1);
+// A fallback also refreshes system observations that have no runtime generation.
+const STATUS_REFRESH_FALLBACK: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
 enum ReadRequest {
     Preview,
     Dashboard { gpu_usage: bool, gpu_memory: bool },
-    Status,
+    Status { generation: u64 },
 }
 
 enum Reading {
@@ -70,22 +80,35 @@ enum Reading {
 struct Reader {
     request: Sender<(ReadRequest, Waker)>,
     readings: Receiver<Reading>,
-    in_flight: bool,
+    in_flight: Option<ReadRequest>,
+    status_urgent: Arc<AtomicBool>,
 }
 
 impl Reader {
-    fn start() -> io::Result<Self> {
+    fn start(runtime: Option<Weak<RuntimeHandle>>) -> io::Result<Self> {
         let (request, requests) = mpsc::channel::<(ReadRequest, Waker)>();
         let (readings, response) = mpsc::channel();
+        let status_urgent = Arc::new(AtomicBool::new(false));
+        let worker_status_urgent = Arc::clone(&status_urgent);
         thread::Builder::new()
             .name("winderust-cpui-readings".into())
             .spawn(move || {
                 let mut metrics = DashboardMetrics::default();
                 let mut live_processes = process_list::LiveSampler::default();
-                let mut next = Instant::now();
+                let mut next_sample = Instant::now();
+                let mut next_status = next_sample;
                 for (request, waker) in requests {
+                    // Status waits must not delay the first Dashboard reading when navigating back.
+                    let status_request = matches!(request, ReadRequest::Status { .. });
+                    let next = if status_request {
+                        &mut next_status
+                    } else {
+                        &mut next_sample
+                    };
                     thread::sleep(next.saturating_duration_since(Instant::now()));
-                    next = Instant::now() + Duration::from_secs(1);
+                    let started = Instant::now();
+                    *next = started + READ_INTERVAL;
+                    let mut wake = true;
                     let reading = match request {
                         ReadRequest::Preview => Reading::Preview {
                             metrics: metrics.sample(),
@@ -98,18 +121,38 @@ impl Reader {
                             metrics: metrics.sample(),
                             processes: live_processes.sample(gpu_usage, gpu_memory),
                         },
-                        ReadRequest::Status => Reading::Status,
+                        ReadRequest::Status { generation } => {
+                            let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
+                            wake = wait_for_status(fallback, || {
+                                if crate::backend::tray::is_hidden_to_tray() {
+                                    StatusPoll::Hidden
+                                } else if worker_status_urgent.load(Ordering::Relaxed)
+                                    || runtime.as_ref().and_then(Weak::upgrade).is_none_or(
+                                        |runtime| runtime.status_generation() != generation,
+                                    )
+                                {
+                                    StatusPoll::Ready
+                                } else {
+                                    StatusPoll::Unchanged
+                                }
+                            });
+                            *next = Instant::now() + READ_INTERVAL;
+                            Reading::Status
+                        }
                     };
                     if readings.send(reading).is_err() {
                         break;
                     }
-                    waker.wake();
+                    if wake && (!status_request || !crate::backend::tray::is_hidden_to_tray()) {
+                        waker.wake();
+                    }
                 }
             })?;
         Ok(Self {
             request,
             readings: response,
-            in_flight: false,
+            in_flight: None,
+            status_urgent,
         })
     }
 
@@ -120,7 +163,7 @@ impl Reader {
     ) -> Result<Option<Reading>, TryRecvError> {
         let reading = match self.readings.try_recv() {
             Ok(reading) => {
-                self.in_flight = false;
+                self.in_flight = None;
                 Some(reading)
             }
             Err(TryRecvError::Empty) => None,
@@ -128,13 +171,43 @@ impl Reader {
         };
         // Only a UI frame can renew the request. When CPUI stops drawing a minimized
         // window, a final response may arrive, then the worker waits without sampling.
-        if !self.in_flight {
+        if self.in_flight.is_none() {
+            if matches!(request, ReadRequest::Status { .. }) {
+                self.status_urgent.store(false, Ordering::Relaxed);
+            }
             self.request
                 .send((request, waker))
                 .map_err(|_| TryRecvError::Disconnected)?;
-            self.in_flight = true;
+            self.in_flight = Some(request);
         }
         Ok(reading)
+    }
+
+    fn expedite_status(&self) {
+        if matches!(self.in_flight, Some(ReadRequest::Status { .. })) {
+            self.status_urgent.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+enum StatusPoll {
+    Unchanged,
+    Ready,
+    Hidden,
+}
+
+fn wait_for_status(fallback: Instant, mut poll: impl FnMut() -> StatusPoll) -> bool {
+    loop {
+        match poll() {
+            StatusPoll::Ready => return true,
+            StatusPoll::Hidden => return false,
+            StatusPoll::Unchanged => {}
+        }
+        let wait = fallback.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return true;
+        }
+        thread::sleep(wait.min(READ_INTERVAL));
     }
 }
 
@@ -207,7 +280,7 @@ pub(super) fn run() -> Result<(), cpui::Error> {
         Preview {
             dashboard: dashboard::Dashboard::default(),
             process_list: process_list::ProcessList::default(),
-            reader: Reader::start().ok(),
+            reader: Reader::start(None).ok(),
             settings_unavailable,
         },
     )
@@ -224,14 +297,18 @@ mod tests {
         let mut reader = Reader {
             request,
             readings,
-            in_flight: false,
+            in_flight: None,
+            status_urgent: Arc::new(AtomicBool::new(false)),
         };
         let waker = Waker::new(|| {});
         assert!(reader
-            .refresh(ReadRequest::Status, waker.clone())
+            .refresh(ReadRequest::Status { generation: 7 }, waker.clone())
             .unwrap()
             .is_none());
-        assert!(matches!(requests.try_recv(), Ok((ReadRequest::Status, _))));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok((ReadRequest::Status { generation: 7 }, _))
+        ));
 
         let dashboard = || ReadRequest::Dashboard {
             gpu_usage: false,
@@ -241,6 +318,8 @@ mod tests {
             .refresh(dashboard(), waker.clone())
             .unwrap()
             .is_none());
+        reader.expedite_status();
+        assert!(reader.status_urgent.load(Ordering::Relaxed));
         assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
         assert!(samples.send(Reading::Status).is_ok());
 
@@ -258,5 +337,29 @@ mod tests {
                 _
             ))
         ));
+    }
+
+    #[test]
+    fn unchanged_status_waits_but_a_change_wakes_before_the_fallback() {
+        let started = Instant::now();
+        let fallback = started + STATUS_REFRESH_FALLBACK;
+        let mut polls = 0;
+        assert!(wait_for_status(fallback, || {
+            polls += 1;
+            if polls == 1 {
+                StatusPoll::Unchanged
+            } else {
+                StatusPoll::Ready
+            }
+        }));
+        assert_eq!(polls, 2);
+        assert!(started.elapsed() >= READ_INTERVAL);
+    }
+
+    #[test]
+    fn status_fallback_wakes_a_visible_workspace_and_skips_a_tray_window() {
+        let fallback = Instant::now();
+        assert!(wait_for_status(fallback, || StatusPoll::Unchanged));
+        assert!(!wait_for_status(fallback, || StatusPoll::Hidden));
     }
 }

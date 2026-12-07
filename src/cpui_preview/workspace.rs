@@ -94,6 +94,7 @@ impl Workspace {
         warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
+        let reader = Reader::start(Some(Arc::downgrade(&runtime))).ok();
         Self {
             title,
             settings,
@@ -102,7 +103,7 @@ impl Workspace {
             recovery_client,
             shutdown: None,
             lifecycle: lifecycle::Lifecycle::default(),
-            reader: Reader::start().ok(),
+            reader,
             dashboard: dashboard::Dashboard::default(),
             processes: process_list::ProcessList::default(),
             settings_pages: settings_pages::Editor::default(),
@@ -214,6 +215,14 @@ impl App for Workspace {
         }
         self.exit_dialog(ui);
         self.tuning_review(ui);
+        if self.page == Page::Dashboard
+            || self.power_pages.switch_pending()
+            || self.lifecycle.tray_registration_pending()
+        {
+            if let Some(reader) = &self.reader {
+                reader.expedite_status();
+            }
+        }
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
@@ -481,13 +490,21 @@ impl Workspace {
         if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
             return;
         }
+        if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
+            if snapshot.appearance_change_generation != self.status.appearance_change_generation {
+                self.settings_pages.invalidate_appearance();
+            }
+            self.status = snapshot;
+        }
         let request = if self.page == Page::Dashboard {
             ReadRequest::Dashboard {
                 gpu_usage: self.processes.gpu_usage_visible(),
                 gpu_memory: self.processes.gpu_memory_visible(),
             }
         } else {
-            ReadRequest::Status
+            ReadRequest::Status {
+                generation: self.status.generation,
+            }
         };
         if let Some(reader) = &mut self.reader {
             match reader.refresh(request, ui.waker()) {
@@ -501,12 +518,6 @@ impl Workspace {
                     self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
                 }
             }
-        }
-        if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
-            if snapshot.appearance_change_generation != self.status.appearance_change_generation {
-                self.settings_pages.invalidate_appearance();
-            }
-            self.status = snapshot;
         }
     }
 

@@ -155,6 +155,10 @@ impl Lifecycle {
         !self.hwnd.is_null() && WINDOW_INPUT.with_borrow(|input| input.custom_title_bar)
     }
 
+    pub(super) fn tray_registration_pending(&self) -> bool {
+        self.registration_attempt.is_some() && !self.registered()
+    }
+
     pub(super) fn is_maximized(&self) -> bool {
         window_dpi::is_maximized(self.hwnd)
     }
