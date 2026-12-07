@@ -104,6 +104,7 @@ pub(crate) mod interrupt_timing;
 pub(crate) mod io_priority;
 pub(crate) mod job;
 pub(crate) mod keep_running;
+pub(crate) mod local_clock;
 pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod menu_theme;

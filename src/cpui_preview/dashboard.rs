@@ -11,7 +11,9 @@ use crate::application::navigation::Page;
 use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::backend::dashboard_metrics::{Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::config::Settings;
+use crate::platform::windows::local_clock::local_time;
 use cpui::{accesskit::Role, Align, IconName, Key, Painter, Place, Sizing, Style, Ui};
+use jiff::Timestamp;
 use rust_i18n::t;
 use std::{
     collections::VecDeque,
@@ -740,14 +742,14 @@ impl<'a> Timeline<'a> {
 }
 
 fn sample_time(sample: &Sample) -> String {
-    sample.captured_at.map_or_else(
-        || t!("common.unavailable").into_owned(),
-        |at| {
-            chrono::DateTime::<chrono::Local>::from(at.wall)
-                .format("%H:%M:%S")
-                .to_string()
-        },
-    )
+    sample
+        .captured_at
+        .and_then(|at| Timestamp::try_from(at.wall).ok())
+        .and_then(|instant| local_time(instant).ok())
+        .map_or_else(
+            || t!("common.unavailable").into_owned(),
+            |local| local.strftime("%H:%M:%S").to_string(),
+        )
 }
 
 #[cfg(test)]

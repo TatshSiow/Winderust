@@ -4,8 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::platform::windows::local_clock::local_date_today;
 use atomic_write_file::AtomicWriteFile;
-use chrono::Local;
 
 use super::Settings;
 
@@ -19,7 +19,7 @@ pub(crate) fn default_export_toml_filename() -> String {
     format!(
         "winderust_{}_{}.toml",
         env!("CARGO_PKG_VERSION"),
-        Local::now().format("%Y-%m-%d")
+        local_date_today()
     )
 }
 

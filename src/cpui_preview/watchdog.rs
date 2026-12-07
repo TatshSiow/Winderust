@@ -12,6 +12,7 @@ use std::{
 };
 
 use cpui::{Align, IconName, TableColumn, Ui};
+use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
@@ -28,6 +29,7 @@ use crate::{
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
     memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
+    platform::windows::local_clock::local_time,
     sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
 };
 pub(super) use path_field::PathField;
@@ -355,10 +357,16 @@ impl Editor {
                                     if let Some(until) = until {
                                         let end = SystemTime::now()
                                             + until.saturating_duration_since(Instant::now());
-                                        let local = chrono::DateTime::<chrono::Local>::from(end);
+                                        let time = Timestamp::try_from(end)
+                                            .ok()
+                                            .and_then(|end| local_time(end).ok())
+                                            .map_or_else(
+                                                || t!("common.unavailable").into_owned(),
+                                                |local| local.strftime("%H:%M").to_string(),
+                                            );
                                         ui.text(t!(
                                             "sleep_prevention.temporary_ends_at",
-                                            time = local.format("%H:%M")
+                                            time = time
                                         ))
                                         .muted();
                                     } else {

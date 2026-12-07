@@ -1,5 +1,4 @@
 use super::*;
-use chrono::{Datelike, Duration as ChronoDuration, Local};
 use std::sync::Arc;
 
 use crate::action_log::{ActionLogFeature, ActionLogResult};
@@ -2630,9 +2629,8 @@ fn event_driven_power_checks_drop_idle_polling_for_focus_only_rules() {
 
     assert!(power_plan_checks_required(&settings));
     assert!(windows_event_watcher_required(&settings));
-    let wall_time = Local::now();
-    assert!(power_plan_check_delay(&settings, true, None, wall_time, None).is_none());
-    assert!(power_plan_check_delay(&settings, false, None, wall_time, None).is_some());
+    assert!(power_plan_check_delay(&settings, true, None, None, None).is_none());
+    assert!(power_plan_check_delay(&settings, false, None, None, None).is_some());
 }
 
 #[test]
@@ -2648,18 +2646,17 @@ fn paused_cpu_load_readback_keeps_earlier_deadlines_and_watcher_fallback() {
             power_plan_guid: Some("cpu-plan".into()),
             ..Default::default()
         });
-    let wall_time = Local::now();
     let readback = Some(Duration::from_secs(10));
     assert_eq!(
-        power_plan_check_delay(&settings, true, None, wall_time, readback),
+        power_plan_check_delay(&settings, true, None, None, readback),
         readback
     );
     assert_eq!(
-        power_plan_check_delay(&settings, false, None, wall_time, readback),
+        power_plan_check_delay(&settings, false, None, None, readback),
         Some(configured_check_interval(&settings))
     );
     assert_eq!(
-        power_plan_check_delay(&settings, true, None, wall_time, None),
+        power_plan_check_delay(&settings, true, None, None, None),
         Some(CPU_USAGE_REFRESH_INTERVAL)
     );
 
@@ -2668,7 +2665,7 @@ fn paused_cpu_load_readback_keeps_earlier_deadlines_and_watcher_fallback() {
     let earlier = Duration::from_millis(250);
     let idle_for = Duration::from_secs(settings.by_activity.idle_timeout_seconds) - earlier;
     assert_eq!(
-        power_plan_check_delay(&settings, true, Some(idle_for), wall_time, readback),
+        power_plan_check_delay(&settings, true, Some(idle_for), None, readback),
         Some(earlier)
     );
 }
@@ -2681,9 +2678,8 @@ fn activity_input_resume_waits_for_hook_event() {
 
     assert!(power_plan_checks_required(&settings));
     assert!(windows_event_watcher_required(&settings));
-    let wall_time = Local::now();
-    assert!(power_plan_check_delay(&settings, true, None, wall_time, None).is_none());
-    assert!(power_plan_check_delay(&settings, false, None, wall_time, None).is_some());
+    assert!(power_plan_check_delay(&settings, true, None, None, None).is_none());
+    assert!(power_plan_check_delay(&settings, false, None, None, None).is_some());
 }
 
 #[test]
@@ -2726,19 +2722,24 @@ fn schedule_checks_recheck_within_a_minute_without_clock_events() {
     let mut settings = Settings::default();
     settings.by_activity.enabled = false;
     settings.by_time.enabled = true;
-    let wall_time = Local::now();
-    let starts_at = wall_time + ChronoDuration::days(1);
-    let ends_at = starts_at + ChronoDuration::minutes(1);
+    let clock = ByTimeClock::fixture(
+        crate::platform::windows::local_clock::test_zone("UTC"),
+        "2026-05-28T12:00:00Z".parse().unwrap(),
+    );
     settings.by_time.rules = vec![ByTimeRule {
         enabled: true,
         name: "Tomorrow".to_owned(),
-        days: vec![WeekdaySetting::from_chrono(starts_at.weekday())],
-        start_time: starts_at.format("%H:%M").to_string().parse().unwrap(),
-        end_time: ends_at.format("%H:%M").to_string().parse().unwrap(),
+        days: vec![WeekdaySetting::Fri],
+        start_time: "12:00".parse().unwrap(),
+        end_time: "12:01".parse().unwrap(),
         power_plan_guid: Some("scheduled-guid".to_owned()),
     }];
 
-    let delay = power_plan_check_delay(&settings, true, None, wall_time, None).unwrap();
+    let delay = power_plan_check_delay(&settings, true, None, Some(&clock), None).unwrap();
+    assert_eq!(
+        power_plan_check_delay(&settings, true, None, None, None),
+        Some(configured_check_interval(&settings)),
+    );
     assert_eq!(delay, Duration::from_secs(60));
     let now = Instant::now();
     let mut scheduler = RefreshScheduler::new(now);

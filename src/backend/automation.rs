@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local};
 use rust_i18n::t;
 
 use crate::{
@@ -64,7 +63,7 @@ use crate::{
     efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::{
-        current_by_time_decision, next_by_time_change_delay, ByCpuLoadScheduler,
+        current_by_time_decision, next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock,
     },
     features::watchdog::{
         instance_limits::{InstanceLimitsEvent, InstanceLimitsManager},
@@ -2334,11 +2333,13 @@ fn run_background_automation(
         let mut wait_for = if power_plan_checks_required {
             run_scheduled_power_plan_check(&mut scheduler, wait_now, || {
                 let activity = runner.activity_snapshot(settings, wait_now);
-                let wall_time = Local::now();
+                let wall_time = (by_time_rules_required(settings) && !power_plan_waits_for_source)
+                    .then(|| ByTimeClock::capture().ok())
+                    .flatten();
                 if let Err(ActivePlanCheckError::Operation(error)) = runner.run_check(
                     &configured_settings,
                     plugged_in,
-                    wall_time,
+                    wall_time.as_ref(),
                     activity.state,
                     &mut observations,
                 ) {
@@ -2351,7 +2352,7 @@ fn run_background_automation(
                         settings,
                         windows_event_watcher_active,
                         activity.idle_for,
-                        wall_time,
+                        wall_time.as_ref(),
                         runner.paused_cpu_load_readback_delay(settings, plugged_in, wait_now),
                     )
                 };

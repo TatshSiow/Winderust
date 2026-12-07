@@ -250,17 +250,17 @@ held state through the controller's active-GUID observation.
 
 `src/backend/windows_events.rs` forwards [WM_TIMECHANGE](https://learn.microsoft.com/en-us/windows/win32/sysinfo/wm-timechange) and [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) as `ClockChanged`. All setting-change broadcasts conservatively recheck By Time, including time-zone changes, without dereferencing the optional message string. `src/backend/automation.rs` wakes configured By Time rules in either power profile and `src/runtime/scheduler.rs` invalidates only the power-plan deadline. Policy and the next local-time boundary are recomputed; elapsed-time domains retain monotonic deadlines. Ambiguous local boundaries consider both clock occurrences and select the earliest one still in the future; nonexistent boundaries are skipped. Scheduled checks wait at most 60 seconds so local offset transitions can change rule applicability without a broadcast or a representable endpoint. Earlier rule endpoints and clock events still wake immediately when due.
 
-## Automation Input Hook
-
-`RuntimeHandle` owns `src/activity/input_hook.rs` as an RAII event source. The low-level keyboard and mouse hooks retain their dedicated Windows message-loop thread so hook installation, callback dispatch, unhooking, and thread exit remain paired. Callbacks ignore injected input, recognize activity and app-switch intent, coalesce one typed notification path, and never run feature policy or a Windows mutation. Dropping the source signals its private stop event and joins the thread.
+`src/platform/windows/local_clock.rs` supplies the captured Windows time zone shared by a By Time decision and its deadline scan. `src/features/power_plan_control/by_time.rs` reuses annual offsets for the bounded scan. Timing conversion failures retry at the configured polling interval, capped at 60 seconds. An unreadable local clock alone does not release the current plan, and higher-priority rules and explicit pause or disable still take effect.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `SetWindowsHookExW` | Installs low-level keyboard and mouse hooks on their owning message-loop thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw |
-| `UnhookWindowsHookEx` | Removes each installed hook exactly once before the source thread exits. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unhookwindowshookex |
-| `PeekMessageW`, `MsgWaitForMultipleObjectsEx` | Creates the thread's message queue before installing hooks. The shared message loop dispatches callbacks until the stop event is signaled. | [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) |
+| `GetDynamicTimeZoneInformation` | Captures the active Windows zone and daylight saving configuration. | [GetDynamicTimeZoneInformation](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-getdynamictimezoneinformation) |
+| `GetTimeZoneInformationForYear` | Retrieves the standard and daylight offsets for a local calendar year. | [GetTimeZoneInformationForYear](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-gettimezoneinformationforyear) |
+| `SystemTimeToTzSpecificLocalTimeEx`, `SystemTimeToTzSpecificLocalTime` | Projects UTC to the selected local time and verifies candidate rule boundaries by round trip. A zone with dynamic rules disabled or without a registry key uses its captured static rules. Static rules may still include daylight transitions. | [Dynamic conversion](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex), [Static conversion](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltime), [Dynamic time-zone information](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-dynamic_time_zone_information) |
 
-By Activity uses per-source physical keyboard/mouse timestamps from `src/activity/input_tracker.rs` and controller polling in `src/backend/automation/runner.rs`. Classification and idle deadlines use only selected sources. Observation starts with a full idle grace period and unavailable selected sources remain Unknown. Home uses the runtime observation for the matching power source, enabled input devices, and idle timeout.
+## Automation Input Hook
+
+`RuntimeHandle` owns `src/activity/input_hook.rs` as an RAII event source. The low-level keyboard and mouse hooks retain their dedicated Windows message-loop thread so hook installation, callback dispatch, unhooking, and thread exit remain paired. Callbacks ignore injected input, recognize activity and app-switch intent, coalesce one typed notification path, and never run feature policy or a Windows mutation. Dropping the source signals its private stop event and joins the thread.
 
 If the subscriber panics, the hook retires it and requests shutdown of its own
 message loop. Events still pass to the next native hook. The runtime clears the
@@ -268,11 +268,22 @@ retired generation's input timestamps and pending app-switch events, then
 rechecks By Activity. Selected devices with no observation remain Unknown.
 Late notifications from a previous generation cannot change a replacement.
 
+| API | Used for | Reference |
+| --- | --- | --- |
+| `SetWindowsHookExW` | Installs low-level keyboard and mouse hooks on their owning message-loop thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw |
+| `UnhookWindowsHookEx` | Removes each installed hook exactly once before the source thread exits. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unhookwindowshookex |
+| `CallNextHookEx`, `PostQuitMessage` | Forwards native event arguments unchanged, including when a failed subscriber has been retired. Low-level callbacks run on their installing thread, whose message loop exits on the quit request. | [CallNextHookEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callnexthookex), [PostQuitMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage), [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [LowLevelMouseProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc) |
+| `PeekMessageW`, `MsgWaitForMultipleObjectsEx` | Creates the thread's message queue before installing hooks. The shared message loop dispatches callbacks until the stop event is signaled. | [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) |
+
+By Activity uses per-source physical keyboard/mouse timestamps from `src/activity/input_tracker.rs` and controller polling in `src/backend/automation/runner.rs`. Classification and idle deadlines use only selected sources. Observation starts with a full idle grace period and unavailable selected sources remain Unknown. Home uses the runtime observation for the matching power source, enabled input devices, and idle timeout.
+
 By Activity requests the selected physical input hooks only from enabled power
 profiles with a configured plan that can run. App Suspension requests both hooks
 while enabled so switch and click events can release manually suspended apps.
+Windows can silently remove a low-level hook after a callback timeout. The
+documented API provides no removal notification. Worker liveness and generation
+tracking cover exits observed by Winderust.
 
-| `CallNextHookEx`, `PostQuitMessage` | Forwards native event arguments unchanged, including when a failed subscriber has been retired. Low-level callbacks run on their installing thread, whose message loop exits on the quit request. | [CallNextHookEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callnexthookex), [PostQuitMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage), [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [LowLevelMouseProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc) |
 ### CPU Pressure Restraint Idle Detection
 
 `src/platform/windows/input_idle.rs` samples [GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)
@@ -280,9 +291,6 @@ for the session Winderust is running in. The runtime reads it at the existing
 Adaptive Engine cadence while CPU Pressure Restraint and Pause when idle are
 enabled. It computes elapsed input time with the wrapping 32-bit
 [GetTickCount](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount)
-Windows can silently remove a low-level hook after a callback timeout. The
-documented API provides no removal notification. Worker liveness and generation
-tracking cover exits observed by Winderust.
 clock. Failed reads, future ticks, and deltas outside the unambiguous half-range
 produce an unavailable observation. Windows can report non-incrementing ticks
 and can include input submitted through SendInput.

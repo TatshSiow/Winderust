@@ -2693,7 +2693,7 @@ impl RuntimeCore {
         &mut self,
         configured_settings: &Arc<Settings>,
         plugged_in: Option<bool>,
-        wall_time: DateTime<Local>,
+        wall_time: Option<&ByTimeClock>,
         activity_state: ActivityState,
         observations: &mut CycleObservations,
     ) -> Result<(), ActivePlanCheckError> {
@@ -2711,6 +2711,9 @@ impl RuntimeCore {
         }
 
         let settings = active_power_source_settings(configured_settings, plugged_in);
+        let by_time_unavailable = wall_time.is_none() && by_time_rules_required(settings);
+        let by_time_decision =
+            wall_time.and_then(|clock| current_by_time_decision(&settings.by_time, clock.local()));
         if let Err(error) = active_plan {
             self.by_cpu_load_scheduler.reset();
             let status = self.power_plan_controller.status();
@@ -2721,14 +2724,13 @@ impl RuntimeCore {
             );
             let schedule_conflicts_with_choice = status.decision_state
                 == Some(DecisionState::ByTime)
-                && !current_by_time_decision(&settings.by_time, wall_time).is_some_and(
-                    |decision| {
-                        status.rule_index == Some(decision.rule_index)
-                            && status.target_guid.as_deref().is_some_and(|target| {
-                                target.eq_ignore_ascii_case(&decision.power_plan_guid)
-                            })
-                    },
-                );
+                && !by_time_unavailable
+                && !by_time_decision.as_ref().is_some_and(|decision| {
+                    status.rule_index == Some(decision.rule_index)
+                        && status.target_guid.as_deref().is_some_and(|target| {
+                            target.eq_ignore_ascii_case(&decision.power_plan_guid)
+                        })
+                });
             if self
                 .power_plan_rule_context
                 .as_ref()
@@ -2802,7 +2804,6 @@ impl RuntimeCore {
             .flatten()
             .map(|process| (process.executable_path, process.name))
             .unzip();
-        let by_time_decision = current_by_time_decision(&settings.by_time, wall_time);
         let by_cpu_load_decision = self.by_cpu_load_scheduler.current_decision_for_sample_at(
             &settings.by_cpu_load,
             cpu_sample,
@@ -2835,6 +2836,16 @@ impl RuntimeCore {
             by_cpu_load: by_cpu_load_decision,
         };
         let decision = decide(settings, decision_input);
+        if by_time_unavailable
+            && decision.power_plan_guid.is_none()
+            && !matches!(
+                decision.state,
+                DecisionState::Disabled | DecisionState::PausedWhilePluggedIn
+            )
+        {
+            // Higher-priority matches still apply. Retain plan ownership until By Time can be observed.
+            return Ok(());
+        }
         self.power_plan_rule_context =
             decision
                 .power_plan_guid
@@ -3364,7 +3375,7 @@ mod settings_tests {
             .run_check(
                 &settings,
                 Some(true),
-                Local::now(),
+                None,
                 ActivityState::Unknown,
                 &mut CycleObservations::default(),
             )
@@ -3374,6 +3385,30 @@ mod settings_tests {
         assert!(runner.power_plan_controller.adaptive_active());
         assert!(runner.cpu_usage_sampled_at.is_none());
         runner.power_plan_controller = PowerPlanController::default();
+    }
+
+    #[test]
+    fn unavailable_by_time_clock_keeps_the_last_power_plan_rule_context() {
+        let mut runner = RuntimeCore::default();
+        runner.shutdown_started = true;
+        let mut settings = Settings::default();
+        settings.by_time.enabled = true;
+        settings.by_time.rules[0].power_plan_guid = Some("fixture-scheduled-plan".into());
+        let settings = Arc::new(settings);
+        runner.power_plan_rule_context = Some(PowerPlanRuleContext {
+            settings: Arc::clone(&settings),
+            source: PowerSourceProfile::PluggedIn,
+        });
+        runner
+            .run_check(
+                &settings,
+                Some(true),
+                None,
+                ActivityState::Unknown,
+                &mut CycleObservations::default(),
+            )
+            .unwrap();
+        assert!(runner.power_plan_rule_context.is_some());
     }
 
     #[test]

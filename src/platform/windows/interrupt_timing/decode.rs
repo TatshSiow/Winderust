@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::BTreeMap, ops::RangeInclusive, ptr::null, sync::mpsc::Sender};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use windows_sys::{
     core::GUID,
@@ -19,6 +19,7 @@ use windows_sys::{
     },
 };
 
+use crate::platform::windows::local_clock::rfc3339_fraction_digits;
 use crate::win_util::{last_error, wide_null};
 
 const MAX_INTERRUPTS: usize = 262_144;
@@ -78,11 +79,13 @@ impl CaptureClockSample {
         let span = u128::try_from(self.after_tick.checked_sub(start_tick)?).ok()?;
         let frequency = u128::try_from(frequency).ok().filter(|value| *value != 0)?;
         let qpc_sample_span_ns = u64::try_from((span * 1_000_000_000).div_ceil(frequency)).ok()?;
-        let utc = self.utc.duration_since(UNIX_EPOCH).ok()?;
-        let utc =
-            DateTime::<Utc>::from_timestamp(utc.as_secs().try_into().ok()?, utc.subsec_nanos())?;
+        if self.utc < UNIX_EPOCH {
+            return None;
+        }
+        let utc = Timestamp::try_from(self.utc).ok()?;
+        let precision = rfc3339_fraction_digits(utc);
         Some(InterruptTimingCaptureStart {
-            utc_sample: utc.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            utc_sample: format!("{utc:.precision$}"),
             qpc_sample_span_ns,
         })
     }
@@ -628,6 +631,27 @@ mod tests {
     use windows_sys::Win32::System::Diagnostics::Etw::{
         ETW_BUFFER_CONTEXT_0, ETW_BUFFER_CONTEXT_0_0,
     };
+
+    #[test]
+    fn capture_start_preserves_utc_wire_precision_and_qpc_span() {
+        use std::time::Duration;
+
+        let sample = CaptureClockSample {
+            utc: UNIX_EPOCH + Duration::from_millis(10),
+            after_tick: 2,
+        }
+        .with_origin(1, 3)
+        .unwrap();
+        assert_eq!(sample.utc_sample, "1970-01-01T00:00:00.010Z");
+        assert_eq!(sample.qpc_sample_span_ns, 333_333_334);
+        assert!(CaptureClockSample {
+            // Windows SystemTime stores 100-nanosecond ticks.
+            utc: UNIX_EPOCH - Duration::from_nanos(100),
+            after_tick: 2,
+        }
+        .with_origin(1, 3)
+        .is_none());
+    }
 
     fn sample(routine: u64, entry: i64, end: i64) -> Interrupt {
         Interrupt {

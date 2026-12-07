@@ -1,11 +1,12 @@
 use std::num::NonZeroU32;
 
-use chrono::{Local, TimeZone};
+use jiff::{Timestamp, ZonedDateTime};
 use rust_i18n::t;
 
 use super::navigation::Page;
 use crate::action_log::{ActionLogEntry, ActionLogFeature, ActionLogLevel, ActionLogResult};
 use crate::config::ActionLogMode;
+use crate::platform::windows::local_clock::LocalZone;
 
 pub(crate) struct ActionLogGroup<'a> {
     pub(crate) first: &'a ActionLogEntry,
@@ -180,9 +181,10 @@ pub(crate) fn action_log_entries_to_csv(entries: &[ActionLogEntry]) -> String {
         "reason",
     ])
     .expect("writing CSV to memory cannot fail");
+    let zone = LocalZone::current().ok();
     for entry in entries {
         let sequence = entry.sequence.to_string();
-        let timestamp = action_log_export_time_label(entry.timestamp_epoch_ms);
+        let timestamp = action_log_export_time_label(entry.timestamp_epoch_ms, zone.as_ref());
         let process_id = entry
             .process_id
             .map(|id| id.to_string())
@@ -209,13 +211,18 @@ pub(crate) fn action_log_entries_to_csv(entries: &[ActionLogEntry]) -> String {
     .expect("CSV fields are valid UTF-8")
 }
 
-fn action_log_export_time_label(timestamp_epoch_ms: u128) -> String {
-    let timestamp = timestamp_epoch_ms.min(i64::MAX as u128) as i64;
-    Local
-        .timestamp_millis_opt(timestamp)
-        .single()
-        .map(|time| time.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string())
+fn action_log_export_time_label(timestamp_epoch_ms: u128, zone: Option<&LocalZone>) -> String {
+    action_log_local_time(timestamp_epoch_ms, zone)
+        .map(|time| time.strftime("%Y-%m-%d %H:%M:%S%.3f %:z").to_string())
         .unwrap_or_else(|| timestamp_epoch_ms.to_string())
+}
+
+fn action_log_local_time(
+    timestamp_epoch_ms: u128,
+    zone: Option<&LocalZone>,
+) -> Option<ZonedDateTime> {
+    let instant = Timestamp::from_millisecond(i64::try_from(timestamp_epoch_ms).ok()?).ok()?;
+    zone?.at(instant).ok()
 }
 
 pub(crate) fn action_log_process_label(entry: &ActionLogEntry) -> String {
@@ -231,11 +238,9 @@ pub(crate) fn action_log_process_label(entry: &ActionLogEntry) -> String {
 }
 
 pub(crate) fn action_log_time_label(timestamp_epoch_ms: u128) -> String {
-    let timestamp = timestamp_epoch_ms.min(i64::MAX as u128) as i64;
-    Local
-        .timestamp_millis_opt(timestamp)
-        .single()
-        .map(|time| time.format("%H:%M:%S").to_string())
+    let zone = LocalZone::current().ok();
+    action_log_local_time(timestamp_epoch_ms, zone.as_ref())
+        .map(|time| time.strftime("%H:%M:%S").to_string())
         .unwrap_or_else(|| "--:--:--".to_owned())
 }
 
@@ -247,4 +252,28 @@ pub(crate) fn log_label(v: ActionLogMode) -> String {
         ActionLogMode::Off => t!("settings.action_log_mode_off"),
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::windows::local_clock::test_zone;
+
+    #[test]
+    fn action_log_csv_time_retains_milliseconds_offset_and_epoch_fallback() {
+        let zone = test_zone("Nepal Standard Time");
+        let epoch_ms = 1_767_225_600_010;
+        assert_eq!(
+            action_log_export_time_label(epoch_ms, Some(&zone)),
+            "2026-01-01 05:45:00.010 +05:45"
+        );
+        assert_eq!(
+            action_log_export_time_label(epoch_ms, None),
+            epoch_ms.to_string()
+        );
+        assert_eq!(
+            action_log_export_time_label(u128::MAX, Some(&zone)),
+            u128::MAX.to_string()
+        );
+    }
 }

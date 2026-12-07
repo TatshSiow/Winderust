@@ -16,6 +16,8 @@ use crate::cpui_preview::{
     table::fitted_table,
 };
 
+use crate::platform::windows::local_clock::local_date_today;
+
 const EXPORT: &str = "cpui-interrupt-timing-export";
 const REPORT_ROW_HEIGHT: i32 = 30;
 
@@ -120,7 +122,7 @@ impl Editor {
                             .title(t!("interrupt_timing.export_report"))
                             .file_name(format!(
                                 "winderust_interrupt_timing_{}.json",
-                                chrono::Local::now().format("%Y-%m-%d")
+                                local_date_today()
                             ))
                             .filter(t!("interrupt_timing.report_files"), &["json"]),
                     );

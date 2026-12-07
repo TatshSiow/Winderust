@@ -10,6 +10,10 @@ use std::{
     time::Duration,
 };
 
+use jiff::{tz::Offset, Timestamp};
+
+use crate::platform::windows::local_clock::rfc3339_fraction_digits;
+
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const QUEUE_CAPACITY: usize = 32;
@@ -22,7 +26,7 @@ enum Command {
 }
 
 struct Record {
-    captured_at: chrono::DateTime<chrono::Utc>,
+    captured_at: Timestamp,
     level: &'static str,
     message: String,
     truncated: bool,
@@ -32,7 +36,7 @@ impl Record {
     fn new(level: &'static str, message: &str) -> Self {
         let end = message.floor_char_boundary(MAX_RECORD_BYTES);
         Self {
-            captured_at: chrono::Utc::now(),
+            captured_at: Timestamp::now(),
             level,
             message: message[..end].to_owned(),
             truncated: end < message.len(),
@@ -133,9 +137,10 @@ fn append_record(path: &Path, record: &Record) -> io::Result<()> {
     } else {
         "\n"
     };
+    let timestamp = record.captured_at.display_with_offset(Offset::UTC);
+    let precision = rfc3339_fraction_digits(record.captured_at);
     let line = format!(
-        "{} [{}] pid={} {}{suffix}",
-        record.captured_at.to_rfc3339(),
+        "{timestamp:.precision$} [{}] pid={} {}{suffix}",
         record.level,
         std::process::id(),
         record.message,
@@ -259,9 +264,10 @@ mod tests {
         append_record(&path, &record).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&format!(
-            "{} [ERROR] pid={} ",
-            record.captured_at.to_rfc3339(),
-            std::process::id()
+            "{:.precision$} [ERROR] pid={} ",
+            record.captured_at.display_with_offset(Offset::UTC),
+            std::process::id(),
+            precision = rfc3339_fraction_digits(record.captured_at),
         )));
         assert!(text.ends_with("[truncated]\n"));
         assert!(text.len() < MAX_RECORD_BYTES + 100);

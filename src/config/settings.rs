@@ -1,4 +1,4 @@
-use chrono::Weekday;
+use jiff::civil::Weekday;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -3217,15 +3217,15 @@ impl WeekdaySetting {
         ]
     }
 
-    pub const fn from_chrono(day: Weekday) -> Self {
+    pub const fn from_weekday(day: Weekday) -> Self {
         match day {
-            Weekday::Mon => Self::Mon,
-            Weekday::Tue => Self::Tue,
-            Weekday::Wed => Self::Wed,
-            Weekday::Thu => Self::Thu,
-            Weekday::Fri => Self::Fri,
-            Weekday::Sat => Self::Sat,
-            Weekday::Sun => Self::Sun,
+            Weekday::Monday => Self::Mon,
+            Weekday::Tuesday => Self::Tue,
+            Weekday::Wednesday => Self::Wed,
+            Weekday::Thursday => Self::Thu,
+            Weekday::Friday => Self::Fri,
+            Weekday::Saturday => Self::Sat,
+            Weekday::Sunday => Self::Sun,
         }
     }
 }
