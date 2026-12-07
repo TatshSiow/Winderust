@@ -73,8 +73,8 @@ pub(super) fn cpu_pressure_above_recovery_threshold(
         active_usage(foreground_cpu_usage_percent),
         active_usage(total_cpu_usage_percent),
         (
-            system_trigger.saturating_sub(ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT),
-            foreground_trigger.saturating_sub(ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT),
+            system_trigger.saturating_sub(RECOVERY_BAND_PERCENT),
+            foreground_trigger.saturating_sub(RECOVERY_BAND_PERCENT),
         ),
     )
 }
@@ -142,7 +142,7 @@ pub(super) fn adaptive_engine_process_candidate(
         usage_tenths: process.last_usage_tenths,
         score: u32::from(process.last_usage_tenths.unwrap_or_default())
             + if process.selected {
-                ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS
+                SELECTION_STICKINESS_TENTHS
             } else {
                 0
             },

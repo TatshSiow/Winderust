@@ -474,10 +474,7 @@ fn adaptive_engine_process_candidate_score_uses_only_cpu_and_selection_stickines
         &process(true),
         AdaptiveEngineProcessDecision::LowerPriority,
     );
-    assert_eq!(
-        selected.score,
-        first.score + ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS
-    );
+    assert_eq!(selected.score, first.score + SELECTION_STICKINESS_TENTHS);
 }
 
 #[test]

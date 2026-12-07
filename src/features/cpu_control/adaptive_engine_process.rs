@@ -58,10 +58,12 @@ use process_control::*;
 #[cfg(feature = "runtime-benchmark")]
 use crate::runtime::pressure_trace::{self, PressureEvent};
 
-const ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT: u8 = 5;
-const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_INTERVAL_SECS: u64 = 3;
-const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_IMPROVEMENT_PERCENT: f32 = 15.0;
-const ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS: u32 = 50;
+// Small utilization changes should not alternate between restraint and recovery.
+const RECOVERY_BAND_PERCENT: u8 = 5;
+// Avoid moving restrained work repeatedly for modest changes in load.
+const CORE_REBALANCE_INTERVAL: Duration = Duration::from_secs(3);
+const CORE_REBALANCE_IMPROVEMENT_PERCENT: f32 = 15.0;
+const SELECTION_STICKINESS_TENTHS: u32 = 50;
 const FOCUS_AND_LAUNCH_PROFILE_WINDOW: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdaptiveEngineProcessSnapshot {
@@ -1122,8 +1124,8 @@ impl AdaptiveEngineProcessManager {
                     .qualifies(settings, sample.sampled_at, usage)
                 {
                     let selected = state.pressure_restraint.selected_since.is_some();
-                    let score = u32::from(usage)
-                        + u32::from(selected) * ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS;
+                    let score =
+                        u32::from(usage) + u32::from(selected) * SELECTION_STICKINESS_TENTHS;
                     restraint_candidates.push((
                         score,
                         sample.sampled_at,
@@ -1882,7 +1884,7 @@ impl AdaptiveEngineProcessManager {
                 foreground_cpu_percent: foreground_cpu_usage_percent,
                 system_threshold,
                 foreground_threshold,
-                recovery_band: ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT,
+                recovery_band: RECOVERY_BAND_PERCENT,
                 was_active,
                 active,
                 decision,
@@ -2054,14 +2056,13 @@ impl AdaptiveEngineProcessManager {
                 && previous.percent == percent
                 && previous.domain == domain
                 && previous.mask.count_ones() == next_mask.count_ones();
-            let interval_elapsed = now.duration_since(previous.selected_at)
-                >= Duration::from_secs(ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_INTERVAL_SECS);
+            let interval_elapsed =
+                now.duration_since(previous.selected_at) >= CORE_REBALANCE_INTERVAL;
             let improves_load = || {
                 average_masked_core_load(previous.mask, usages)
                     .zip(average_masked_core_load(next_mask, usages))
                     .is_some_and(|(previous_load, next_load)| {
-                        previous_load - next_load
-                            >= ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_IMPROVEMENT_PERCENT
+                        previous_load - next_load >= CORE_REBALANCE_IMPROVEMENT_PERCENT
                     })
             };
             // A restrained worker can make any excluded CPU appear less busy.
