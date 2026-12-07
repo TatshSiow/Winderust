@@ -17,7 +17,10 @@ pub(super) static APP_LOGO: LazyLock<Option<Bitmap>> = LazyLock::new(|| {
 const ICON_RASTER_SIZE: u32 = 64;
 
 fn render_icon(svg: &str) -> Vec<u8> {
-    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::{
+        tiny_skia::{Pixmap, Transform},
+        usvg,
+    };
 
     let tree =
         usvg::Tree::from_str(svg, &usvg::Options::default()).expect("valid bundled icon SVG");
