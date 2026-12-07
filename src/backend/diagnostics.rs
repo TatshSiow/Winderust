@@ -17,8 +17,27 @@ const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
 static LOG: OnceLock<SyncSender<Command>> = OnceLock::new();
 
 enum Command {
-    Record(String, String),
+    Record(Record),
     Flush(SyncSender<()>),
+}
+
+struct Record {
+    captured_at: chrono::DateTime<chrono::Utc>,
+    level: &'static str,
+    message: String,
+    truncated: bool,
+}
+
+impl Record {
+    fn new(level: &'static str, message: &str) -> Self {
+        let end = message.floor_char_boundary(MAX_RECORD_BYTES);
+        Self {
+            captured_at: chrono::Utc::now(),
+            level,
+            message: message[..end].to_owned(),
+            truncated: end < message.len(),
+        }
+    }
 }
 
 pub(crate) fn initialize(name: &str) {
@@ -29,7 +48,7 @@ pub(crate) fn initialize(name: &str) {
             return;
         }
     };
-    let writer = match start_writer(move |header, message| append_record(&path, header, message)) {
+    let writer = match start_writer(move |record| append_record(&path, record)) {
         Ok(writer) => writer,
         Err(error) => {
             eprintln!("Cannot start diagnostic writer: {error}");
@@ -58,7 +77,7 @@ pub(crate) fn initialize(name: &str) {
 }
 
 fn start_writer(
-    mut write: impl FnMut(&str, &str) -> io::Result<()> + Send + 'static,
+    mut write: impl FnMut(&Record) -> io::Result<()> + Send + 'static,
 ) -> io::Result<SyncSender<Command>> {
     let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
     std::thread::Builder::new()
@@ -66,8 +85,8 @@ fn start_writer(
         .spawn(move || {
             while let Ok(command) = receiver.recv() {
                 match command {
-                    Command::Record(header, message) => {
-                        if let Err(error) = write(&header, &message) {
+                    Command::Record(record) => {
+                        if let Err(error) = write(&record) {
                             eprintln!("Cannot write diagnostic log: {error}");
                         }
                     }
@@ -87,23 +106,10 @@ pub(crate) fn event(message: &str) {
     record("INFO", message);
 }
 
-fn record(level: &str, message: &str) {
+fn record(level: &'static str, message: &str) {
     let Some(log) = LOG.get() else { return };
-    let header = format!(
-        "{} [{level}] pid={} ",
-        chrono::Utc::now().to_rfc3339(),
-        std::process::id()
-    );
-    let mut end = message.len().min(MAX_RECORD_BYTES);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut message_copy = message[..end].to_owned();
-    if end < message.len() {
-        message_copy.push_str("\n[truncated]");
-    }
     // Drop new records when full/disconnected; never wait for capacity or disk I/O.
-    let _ = log.try_send(Command::Record(header, message_copy));
+    let _ = log.try_send(Command::Record(Record::new(level, message)));
 }
 
 /// Called only at process exit or panic, never on recovery/UI submission paths.
@@ -121,23 +127,25 @@ fn flush(log: &SyncSender<Command>) {
     }
 }
 
-fn append_record(path: &Path, header: &str, message: &str) -> io::Result<()> {
-    let mut end = message.len().min(MAX_RECORD_BYTES);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    let suffix = if end < message.len() {
+fn append_record(path: &Path, record: &Record) -> io::Result<()> {
+    let suffix = if record.truncated {
         "\n[truncated]\n"
     } else {
         "\n"
     };
-    let record = format!("{header}{}{suffix}", &message[..end]);
+    let line = format!(
+        "{} [{}] pid={} {}{suffix}",
+        record.captured_at.to_rfc3339(),
+        record.level,
+        std::process::id(),
+        record.message,
+    );
     let size = match fs::metadata(path) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error),
     };
-    if size + record.len() as u64 > MAX_LOG_BYTES {
+    if size + line.len() as u64 > MAX_LOG_BYTES {
         let backup = path.with_extension("previous.log");
         match fs::remove_file(&backup) {
             Ok(()) => {}
@@ -147,7 +155,7 @@ fn append_record(path: &Path, header: &str, message: &str) -> io::Result<()> {
         fs::rename(path, backup)?;
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(record.as_bytes())?;
+    file.write_all(line.as_bytes())?;
     file.flush()
 }
 
@@ -159,14 +167,14 @@ mod tests {
     fn stalled_writer_keeps_submission_bounded_and_flush_has_a_deadline() {
         let (started, observed) = mpsc::sync_channel(1);
         let (release, blocked) = mpsc::sync_channel(1);
-        let writer = start_writer(move |_, _| {
+        let writer = start_writer(move |_| {
             let _ = started.try_send(());
             let _ = blocked.recv_timeout(Duration::from_secs(5));
             Ok(())
         })
         .unwrap();
         writer
-            .try_send(Command::Record(String::new(), "first".into()))
+            .try_send(Command::Record(Record::new("INFO", "first")))
             .unwrap();
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         // Even a queued flush returns while the sink remains blocked.
@@ -175,11 +183,11 @@ mod tests {
         assert!(before.elapsed() < Duration::from_secs(2));
         for _ in 1..QUEUE_CAPACITY {
             writer
-                .try_send(Command::Record(String::new(), "queued".into()))
+                .try_send(Command::Record(Record::new("INFO", "queued")))
                 .unwrap();
         }
         assert!(matches!(
-            writer.try_send(Command::Record(String::new(), "overflow".into())),
+            writer.try_send(Command::Record(Record::new("INFO", "overflow"))),
             Err(mpsc::TrySendError::Full(_))
         ));
         flush(&writer); // A full queue is also nonblocking.
@@ -191,14 +199,14 @@ mod tests {
     #[test]
     fn write_failures_do_not_prevent_later_records_or_flush() {
         let (seen, records) = mpsc::channel();
-        let writer = start_writer(move |_, message| {
-            seen.send(message.to_owned()).unwrap();
+        let writer = start_writer(move |record| {
+            seen.send(record.message.clone()).unwrap();
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture"))
         })
         .unwrap();
         for message in ["first", "second"] {
             writer
-                .try_send(Command::Record(String::new(), message.into()))
+                .try_send(Command::Record(Record::new("INFO", message)))
                 .unwrap();
         }
         flush(&writer);
@@ -245,16 +253,23 @@ mod tests {
         fs::write(&path, vec![b'x'; MAX_LOG_BYTES as usize]).unwrap();
         let backup = path.with_extension("previous.log");
         fs::write(&backup, "old backup").unwrap();
-        append_record(&path, "ERROR ", &"\u{1f980}".repeat(MAX_RECORD_BYTES)).unwrap();
+        let message = format!("a{}", "\u{1f980}".repeat(MAX_RECORD_BYTES / 4));
+        let record = Record::new("ERROR", &message);
+        assert_eq!(record.message.len(), MAX_RECORD_BYTES - 3);
+        append_record(&path, &record).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("ERROR "));
+        assert!(text.starts_with(&format!(
+            "{} [ERROR] pid={} ",
+            record.captured_at.to_rfc3339(),
+            std::process::id()
+        )));
         assert!(text.ends_with("[truncated]\n"));
         assert!(text.len() < MAX_RECORD_BYTES + 100);
         assert_eq!(fs::metadata(&backup).unwrap().len(), MAX_LOG_BYTES);
-        append_record(&path, "INFO ", "next entry").unwrap();
+        append_record(&path, &Record::new("INFO", "next entry")).unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
-            .ends_with("INFO next entry\n"));
+            .ends_with(" next entry\n"));
         fs::remove_file(path).unwrap();
         fs::remove_file(backup).unwrap();
         fs::remove_dir(dir).unwrap();
