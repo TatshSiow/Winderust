@@ -1155,13 +1155,10 @@ fn cpu_allocation_request_label(
     }
 }
 
-pub fn contains_process(list: &[String], executable_path: &str) -> bool {
-    list.iter().any(|path| {
-        crate::foreground::same_executable_path(
-            std::path::Path::new(path),
-            std::path::Path::new(executable_path),
-        )
-    })
+pub(crate) fn contains_process(list: &[&str], executable_path: &str) -> bool {
+    let executable_path = Path::new(executable_path);
+    list.iter()
+        .any(|path| same_executable_path(Path::new(path), executable_path))
 }
 
 pub(crate) fn zone_domain_supported(groups: u16, processors: &[LogicalProcessorInfo]) -> bool {

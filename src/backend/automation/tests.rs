@@ -1452,11 +1452,20 @@ fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
     settings.cpu_sets_soft.enabled = true;
     settings.cpu_sets_soft.rules.push(CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\soft.exe".to_owned(),
+        executable_path: r"  C:\Apps\soft.exe ".to_owned(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
     });
+    let mut alternate = Settings::default();
+    alternate.processor_affinity_hard.enabled = true;
+    alternate
+        .processor_affinity_hard
+        .rules
+        .push(CpuAllocationRule {
+            executable_path: r"C:\Apps\hard.exe".to_owned(),
+            ..settings.cpu_sets_soft.rules[0].clone()
+        });
     settings.processor_affinity_hard.enabled = true;
     settings
         .processor_affinity_hard
@@ -1481,8 +1490,21 @@ fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
 
     let paths = explicit_cpu_allocation_paths(&settings, None);
 
-    assert_eq!(paths.len(), 1);
-    assert!(paths.contains(&crate::foreground::process_failure_key(r"C:\Apps\soft.exe")));
+    let path = settings.cpu_sets_soft.rules[0].executable_path.trim_start();
+    assert_eq!(paths, [r"C:\Apps\soft.exe "]);
+    assert!(std::ptr::eq(paths[0], path));
+    assert!(cpu_allocation::contains_process(
+        &paths,
+        r"C:\Apps\soft.exe "
+    ));
+    assert!(!cpu_allocation::contains_process(
+        &paths,
+        r"C:\Apps\soft.exe"
+    ));
+    assert_eq!(
+        explicit_cpu_allocation_paths(&settings, Some(&alternate)),
+        [r"C:\Apps\soft.exe ", r"C:\Apps\hard.exe"]
+    );
 }
 
 #[test]

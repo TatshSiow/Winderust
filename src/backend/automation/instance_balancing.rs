@@ -13,13 +13,9 @@ use crate::{
     },
     cpu_topology::CpuTopology,
     features::cpu_control::instance_balancing::{Assignment, Cohort, PlanError, Policy},
-    foreground::same_executable_path,
 };
 use rust_i18n::t;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InstanceBalancingSnapshot {
@@ -413,12 +409,6 @@ fn target(member: &Member) -> Result<ProcessControlTarget, String> {
     ))
 }
 
-fn explicit_selection(explicit_paths: &[String], path: &str) -> bool {
-    explicit_paths
-        .iter()
-        .any(|selected| same_executable_path(Path::new(selected), Path::new(path)))
-}
-
 fn known_exclusion(error: &CpuAllocationApplyError) -> bool {
     matches!(
         error,
@@ -437,7 +427,7 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
     topology: &CpuTopology,
     rule: &Rule,
     settings: &Settings,
-    explicit_paths: &[String],
+    explicit_paths: &[&str],
 ) -> Result<(Cohort, Vec<InstanceBalancingExclusion>), String> {
     let generation = rule
         .generation
@@ -449,7 +439,7 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
             return Err(t!("instance_balancing.changed").to_string());
         }
         let target = target(member)?;
-        if explicit_selection(explicit_paths, &member.path) {
+        if cpu_allocation::contains_process(explicit_paths, &member.path) {
             excluded.push(InstanceBalancingExclusion::ExplicitSelection {
                 process_name: target.name,
                 pid: target.id,

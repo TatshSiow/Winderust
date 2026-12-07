@@ -913,7 +913,7 @@ fn scoped_placement_requires_current_verified_priority_on_the_exact_process() {
     let targets = verified_restraint_allocation_targets(
         audit.into_iter(),
         &successful,
-        &[r"C:\Pinned\worker.exe".into()],
+        &[r"C:\Pinned\worker.exe"],
         CpuAllocationMode::HardAffinity,
         &crate::cpu_topology::test_selection(1),
     );

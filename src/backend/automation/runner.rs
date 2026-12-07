@@ -3116,10 +3116,10 @@ pub(super) fn processor_affinity_hard_settings(settings: &Settings) -> CpuAlloca
     processor_affinity_hard
 }
 
-pub(super) fn explicit_cpu_allocation_paths(
-    settings: &Settings,
-    alternate: Option<&Settings>,
-) -> Vec<String> {
+pub(super) fn explicit_cpu_allocation_paths<'a>(
+    settings: &'a Settings,
+    alternate: Option<&'a Settings>,
+) -> Vec<&'a str> {
     std::iter::once(settings)
         .chain(alternate)
         .flat_map(|profile| [&profile.cpu_sets_soft, &profile.processor_affinity_hard])
@@ -3130,7 +3130,7 @@ pub(super) fn explicit_cpu_allocation_paths(
                 && rule.has_cpu_selection()
                 && Path::new(rule.executable_path.trim()).is_absolute()
         })
-        .map(|rule| rule.executable_path.trim_start().to_owned())
+        .map(|rule| rule.executable_path.trim_start())
         .collect()
 }
 

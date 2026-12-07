@@ -293,7 +293,7 @@ pub struct AdaptiveEngineProcessUpdate<'a> {
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
     pub excluded_process_id: Option<u32>,
-    pub explicit_cpu_allocation_paths: &'a [String],
+    pub explicit_cpu_allocation_paths: &'a [&'a str],
     pub observations: &'a mut CycleObservations,
 }
 
@@ -2150,7 +2150,7 @@ fn cached_executable_path_with<'a>(
 fn verified_restraint_allocation_targets<'a>(
     restraint_processes: impl Iterator<Item = (&'a ProcessIdentity, AdaptiveRestraintState)>,
     successful_priority_targets: &BTreeSet<ProcessTargetKey>,
-    explicit_cpu_allocation_paths: &[String],
+    explicit_cpu_allocation_paths: &[&str],
     mode: CpuAllocationMode,
     selection: &CpuSelection,
 ) -> Vec<CpuAllocationTarget> {
