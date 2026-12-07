@@ -37,6 +37,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::diagnostics;
 use crate::{
     platform::windows::message_loop::MessageLoop,
     win_util::{last_error, wide_null},
@@ -152,7 +153,7 @@ impl Drop for WindowsEventWatcher {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             if let Err(error) = self.message_loop.stop_and_join(thread) {
-                eprintln!("Windows event watcher shutdown failed: {error}");
+                diagnostics::error(&format!("Windows event watcher shutdown failed: {error}"));
             }
         }
     }
@@ -212,7 +213,9 @@ fn event_thread(
     ) {
         if sender.send(Ok(())).is_ok() {
             if let Err(error) = message_loop.run() {
-                eprintln!("Windows event watcher message loop failed: {error}");
+                diagnostics::error(&format!(
+                    "Windows event watcher message loop failed: {error}"
+                ));
             }
         }
     } else {
@@ -448,7 +451,7 @@ fn notify_event(event: WindowsAutomationEvent) {
     let callback = EVENT_CALLBACK.with(|slot| slot.borrow().clone());
     if let Some(callback) = callback {
         if catch_unwind(AssertUnwindSafe(|| callback(event))).is_err() {
-            eprintln!("Windows event callback panicked.");
+            diagnostics::error("Windows event callback panicked.");
         }
     }
 }

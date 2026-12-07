@@ -15,7 +15,10 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::config::{ShowWinderustShortcut, ShowWinderustShortcutKey};
+use crate::{
+    backend::diagnostics,
+    config::{ShowWinderustShortcut, ShowWinderustShortcutKey},
+};
 
 pub(super) const WM_UPDATE_SHOW_SHORTCUT: u32 = WM_APP + 3;
 pub(super) const FIRST_REGISTRATION_ID: i32 = 1;
@@ -65,7 +68,9 @@ impl PreparedShortcut {
     fn finish(&self, decision: Decision) {
         // Subsequent owner dispatch observes the decision even if the message queue is full.
         if self.decision.set(decision).is_ok() && !wake(self.hwnd) {
-            eprintln!("Could not wake the tray window to reconcile the Show Winderust shortcut.");
+            diagnostics::error(
+                "Could not wake the tray window to reconcile the Show Winderust shortcut.",
+            );
         }
     }
 }
@@ -160,7 +165,9 @@ impl Drop for Registration {
         if unsafe { UnregisterHotKey(self.hwnd, self.id) } == 0 {
             // SAFETY: GetLastError immediately follows the failed unregistration on its caller thread.
             let error = unsafe { GetLastError() };
-            eprintln!("Could not release the Show Winderust shortcut: {error}.");
+            diagnostics::error(&format!(
+                "Could not release the Show Winderust shortcut: {error}."
+            ));
         }
     }
 }

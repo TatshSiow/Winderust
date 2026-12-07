@@ -39,7 +39,7 @@ impl MessageLoop {
     pub(crate) fn run(&self) -> io::Result<()> {
         let stop = self.stop.as_raw_handle();
         let mut message = MSG::default();
-        while !self.stopping.load(Ordering::Acquire) {
+        while !self.is_stopping() {
             // SAFETY: message is writable. A null window selects this thread's message queue.
             if unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
                 if message.message == WM_QUIT {
@@ -70,14 +70,23 @@ impl MessageLoop {
         Ok(())
     }
 
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_stop(&self) -> io::Result<()> {
+        self.stopping.store(true, Ordering::Release);
+        // SAFETY: self owns a live event with EVENT_MODIFY_STATE access.
+        if unsafe { SetEvent(self.stop.as_raw_handle()) } == 0 {
+            // The worker retains the event and sees the stop request on its next wake.
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn stop_and_join(&self, worker: JoinHandle<()>) -> io::Result<()> {
         if !worker.is_finished() {
-            self.stopping.store(true, Ordering::Release);
-            // SAFETY: self owns a live event with EVENT_MODIFY_STATE access.
-            if unsafe { SetEvent(self.stop.as_raw_handle()) } == 0 {
-                // The worker retains the event and sees the stop request on its next wake.
-                return Err(io::Error::last_os_error());
-            }
+            self.request_stop()?;
         }
         worker
             .join()

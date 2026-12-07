@@ -22,7 +22,9 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{platform::windows::message_loop::MessageLoop, win_util::last_error};
+use crate::{
+    backend::diagnostics, platform::windows::message_loop::MessageLoop, win_util::last_error,
+};
 
 const KEYBOARD_EVENT: u8 = 0b01;
 const MOUSE_EVENT: u8 = 0b10;
@@ -102,7 +104,7 @@ impl Drop for InputHook {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             if let Err(error) = self.message_loop.stop_and_join(thread) {
-                eprintln!("Input hook shutdown failed: {error}");
+                diagnostics::error(&format!("Input hook shutdown failed: {error}"));
             }
         }
     }
@@ -178,7 +180,7 @@ fn hook_thread(
 
     if sender.send(Ok(())).is_ok() {
         if let Err(error) = message_loop.run() {
-            eprintln!("Input hook message loop failed: {error}");
+            diagnostics::error(&format!("Input hook message loop failed: {error}"));
         }
     }
 
@@ -274,7 +276,7 @@ fn record_input_event(event: u8) {
     INPUT_EVENT_CALLBACK.with(|slot| {
         if let Some(callback) = slot.borrow().as_ref() {
             if catch_unwind(AssertUnwindSafe(|| callback(events))).is_err() {
-                eprintln!("Input hook callback panicked.");
+                diagnostics::error("Input hook callback panicked.");
             }
         }
     });

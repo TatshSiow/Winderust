@@ -1,5 +1,8 @@
 use std::{
+    cell::OnceCell,
+    io,
     mem::size_of,
+    os::windows::io::AsRawHandle,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null,
     sync::{
@@ -12,9 +15,10 @@ use std::{
 use rust_i18n::t;
 use windows_sys::Win32::{
     Foundation::{
-        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM,
+        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, S_OK,
+        WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
     },
-    System::LibraryLoader::GetModuleHandleW,
+    System::{LibraryLoader::GetModuleHandleW, Threading::WaitForSingleObject},
     UI::{
         Shell::{
             Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
@@ -24,20 +28,23 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
-            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetCursorPos,
-            GetForegroundWindow, GetMessageW, IsIconic, LoadImageW, PostMessageW, PostQuitMessage,
-            RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, ShowWindow,
-            TrackPopupMenuEx, TranslateMessage, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-            LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-            MSG, MSGFLT_ALLOW, PBT_APMPOWERSTATUSCHANGE, SW_RESTORE, SW_SHOW, TPMPARAMS,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_VERTICAL, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-            WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_SETICON,
-            WNDCLASSW,
+            DefWindowProcW, DestroyMenu, DestroyWindow, EndMenu, GetCursorPos, GetForegroundWindow,
+            IsIconic, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
+            RegisterWindowMessageW, SendMessageW, SendNotifyMessageW, SetForegroundWindow,
+            ShowWindow, TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE,
+            LR_SHARED, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
+            PBT_APMPOWERSTATUSCHANGE, SW_RESTORE, SW_SHOW, TPMPARAMS, TPM_RETURNCMD,
+            TPM_RIGHTBUTTON, TPM_VERTICAL, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY,
+            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_SETICON, WNDCLASSW,
         },
     },
 };
 
-use crate::{config::ShowWinderustShortcut, win_util::wide_null};
+use super::diagnostics;
+use crate::{
+    config::ShowWinderustShortcut, platform::windows::message_loop::MessageLoop,
+    win_util::wide_null,
+};
 
 mod show_winderust_shortcut;
 pub(crate) use show_winderust_shortcut::{PreparedShortcut, ShortcutError};
@@ -46,6 +53,7 @@ const TRAY_UID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_STOP_TRAY: u32 = WM_APP + 2;
+const TRAY_SHUTDOWN_TIMEOUT_MS: u32 = 1_000;
 const MENU_SHOW: usize = 1001;
 const MENU_EXIT: usize = 1002;
 const MENU_MASTER: usize = 1003;
@@ -77,6 +85,10 @@ pub struct MenuState {
 
 static UI_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
+thread_local! {
+    static TRAY_MESSAGE_LOOP: OnceCell<Arc<MessageLoop>> = const { OnceCell::new() };
+}
+
 pub(crate) fn set_ui_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) {
     *UI_WAKE
         .lock()
@@ -90,7 +102,7 @@ fn wake_ui() {
         .clone();
     if let Some(wake) = wake {
         if catch_unwind(AssertUnwindSafe(|| wake())).is_err() {
-            eprintln!("Tray UI wake callback panicked.");
+            diagnostics::error("Tray UI wake callback panicked.");
         }
     }
 }
@@ -212,10 +224,8 @@ impl Drop for TrayVisibilityWatcher {
 }
 
 pub struct TrayIcon {
-    hwnd: HWND,
-    thread: Option<JoinHandle<()>>,
+    window: TrayWindow,
     registered: bool,
-    shortcut_requests: mpsc::SyncSender<show_winderust_shortcut::Prepare>,
     shortcut_attempt: Option<(Option<ShowWinderustShortcut>, Result<(), ShortcutError>)>,
 }
 
@@ -228,12 +238,9 @@ impl TrayIcon {
             return Err("Failed to register the taskbar recreation message.".into());
         }
         TASKBAR_CREATED.store(message, Ordering::Relaxed);
-        let (hwnd, thread, shortcut_requests) = start_tray_window()?;
         let mut icon = Self {
-            hwnd,
-            thread: Some(thread),
+            window: start_tray_window()?,
             registered: false,
-            shortcut_requests,
             shortcut_attempt: None,
         };
         icon.register()?;
@@ -245,7 +252,8 @@ impl TrayIcon {
     }
 
     pub(crate) fn has_live_owner(&self) -> bool {
-        self.thread
+        self.window
+            .worker
             .as_ref()
             .is_some_and(|thread| !thread.is_finished())
     }
@@ -265,7 +273,7 @@ impl TrayIcon {
         &self,
         shortcut: Option<ShowWinderustShortcut>,
     ) -> Result<PreparedShortcut, ShortcutError> {
-        show_winderust_shortcut::prepare(self.hwnd, &self.shortcut_requests, shortcut)
+        show_winderust_shortcut::prepare(self.window.hwnd, &self.window.shortcut_requests, shortcut)
     }
 
     pub(crate) fn commit_show_shortcut(&mut self, prepared: PreparedShortcut) {
@@ -299,26 +307,18 @@ impl TrayIcon {
         NOTIFICATION_WINDOW.store(0, Ordering::Release);
         self.registered = false;
         if !self.has_live_owner() {
-            if let Some(thread) = self.thread.take() {
-                if thread.join().is_err() {
-                    eprintln!("Tray window thread panicked before registration retry.");
-                }
-            }
-            let (hwnd, thread, shortcut_requests) = start_tray_window()?;
-            self.hwnd = hwnd;
-            self.thread = Some(thread);
-            self.shortcut_requests = shortcut_requests;
+            self.window = start_tray_window()?;
             self.shortcut_attempt = None;
         }
+        let hwnd = self.window.hwnd;
         let message = TASKBAR_CREATED.load(Ordering::Relaxed);
         // SAFETY: hwnd is the live tray host; only the payload-free shell notification is allowed.
-        if unsafe {
-            ChangeWindowMessageFilterEx(self.hwnd, message, MSGFLT_ALLOW, std::ptr::null_mut())
-        } == 0
+        if unsafe { ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, std::ptr::null_mut()) }
+            == 0
         {
             return Err("Failed to allow taskbar recreation notifications.".into());
         }
-        let mut data = notify_data(self.hwnd);
+        let mut data = notify_data(hwnd);
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = WM_TRAYICON;
         data.hIcon = load_app_icon();
@@ -327,7 +327,7 @@ impl TrayIcon {
         if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
             return Err("Failed to add Winderust to the system tray.".into());
         }
-        let mut data = notify_data(self.hwnd);
+        let mut data = notify_data(hwnd);
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         // SAFETY: data identifies the icon just added and initializes the version union field.
         if unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) } == 0 {
@@ -336,30 +336,26 @@ impl TrayIcon {
             return Err(t!("tray.keyboard_access_unavailable").into_owned());
         }
         self.registered = true;
-        NOTIFICATION_WINDOW.store(self.hwnd as isize, Ordering::Release);
+        NOTIFICATION_WINDOW.store(hwnd as isize, Ordering::Release);
         Ok(())
     }
 }
 
 impl Drop for TrayIcon {
     fn drop(&mut self) {
-        NOTIFICATION_WINDOW.store(0, Ordering::Release);
-        let data = notify_data(self.hwnd);
-        // SAFETY: data identifies the tray icon installed for this live window and deletion does
-        // not transfer ownership.
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &data);
-        }
-        // SAFETY: hwnd belongs to our live tray thread, and the stop message carries no pointers.
-        let stopped = unsafe { PostMessageW(self.hwnd, WM_STOP_TRAY, 0, 0) } != 0;
-        if let Some(thread) = self.thread.take() {
-            if stopped || thread.is_finished() {
-                if thread.join().is_err() {
-                    eprintln!("Tray window thread panicked during shutdown.");
-                }
-            } else {
-                eprintln!("Failed to stop the tray window thread.");
-            }
+        let hwnd = self.window.hwnd;
+        // A replacement host may have registered before the previous icon is dropped.
+        let _ = NOTIFICATION_WINDOW.compare_exchange(
+            hwnd as isize,
+            0,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+        if self.has_live_owner() {
+            let data = notify_data(hwnd);
+            // SAFETY: data identifies the tray icon installed for this live window and deletion
+            // does not transfer ownership.
+            unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
         }
     }
 }
@@ -448,24 +444,90 @@ fn load_app_icon() -> HICON {
     }
 }
 
-type ShortcutRequests = mpsc::SyncSender<show_winderust_shortcut::Prepare>;
+struct TrayWindow {
+    hwnd: HWND,
+    worker: Option<JoinHandle<()>>,
+    shortcut_requests: mpsc::SyncSender<show_winderust_shortcut::Prepare>,
+    message_loop: Arc<MessageLoop>,
+}
 
-fn start_tray_window() -> Result<(HWND, JoinHandle<()>, ShortcutRequests), String> {
+impl TrayWindow {
+    fn stop(&mut self) -> io::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let cancel_error = if worker.is_finished() {
+            None
+        } else {
+            if let Err(error) = self.message_loop.request_stop() {
+                diagnostics::error(&format!(
+                    "Could not signal the tray window stop event: {error}"
+                ));
+            }
+            // SAFETY: the HWND identifies the worker's own hidden window and the message carries
+            // no pointers. Calls to the separate owner thread return without waiting for dispatch.
+            (unsafe { SendNotifyMessageW(self.hwnd, WM_STOP_TRAY, 0, 0) } == 0)
+                .then(io::Error::last_os_error)
+        };
+        // SAFETY: worker owns the thread handle until this bounded wait completes.
+        match unsafe { WaitForSingleObject(worker.as_raw_handle(), TRAY_SHUTDOWN_TIMEOUT_MS) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => {
+                if let Some(error) = cancel_error {
+                    diagnostics::error(&format!("Could not cancel the tray menu: {error}"));
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The tray window thread did not exit.",
+                ));
+            }
+            WAIT_FAILED => return Err(io::Error::last_os_error()),
+            status => {
+                return Err(io::Error::other(format!(
+                    "Unexpected tray wait status {status}."
+                )))
+            }
+        }
+        worker
+            .join()
+            .map_err(|_| io::Error::other("The tray window thread panicked."))
+    }
+}
+
+impl Drop for TrayWindow {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            diagnostics::error(&format!("Tray window shutdown failed: {error}"));
+        }
+    }
+}
+
+fn start_tray_window() -> Result<TrayWindow, String> {
+    let message_loop = Arc::new(
+        MessageLoop::new()
+            .map_err(|error| format!("Failed to create the tray window stop event: {error}"))?,
+    );
+    let worker_loop = Arc::clone(&message_loop);
     let (sender, receiver) = mpsc::sync_channel(1);
     let (requests, inbox) = mpsc::sync_channel(1);
-    let thread = thread::Builder::new()
+    let worker = thread::Builder::new()
         .name("tray-window".into())
-        .spawn(move || tray_window_thread(sender, inbox))
+        .spawn(move || tray_window_thread(sender, inbox, worker_loop))
         .map_err(|error| format!("Failed to start the tray window thread: {error}"))?;
     match receiver
         .recv()
         .map_err(|error| format!("Tray window did not start: {error}"))
         .and_then(std::convert::identity)
     {
-        Ok(hwnd) => Ok((hwnd as HWND, thread, requests)),
+        Ok(hwnd) => Ok(TrayWindow {
+            hwnd: hwnd as HWND,
+            worker: Some(worker),
+            shortcut_requests: requests,
+            message_loop,
+        }),
         Err(error) => {
-            if thread.join().is_err() {
-                eprintln!("Tray window thread panicked during startup.");
+            if worker.join().is_err() {
+                diagnostics::error("Tray window thread panicked during startup.");
             }
             Err(error)
         }
@@ -475,34 +537,25 @@ fn start_tray_window() -> Result<(HWND, JoinHandle<()>, ShortcutRequests), Strin
 fn tray_window_thread(
     sender: mpsc::SyncSender<Result<usize, String>>,
     shortcut_requests: mpsc::Receiver<show_winderust_shortcut::Prepare>,
+    message_loop: Arc<MessageLoop>,
 ) {
+    TRAY_MESSAGE_LOOP.with(|slot| {
+        slot.get_or_init(|| Arc::clone(&message_loop));
+    });
     let hwnd = match create_tray_window() {
         Ok(hwnd) => hwnd,
         Err(error) => {
             if sender.send(Err(error)).is_err() {
-                eprintln!("Tray window startup receiver disconnected.");
+                diagnostics::error("Tray window startup receiver disconnected.");
             }
             return;
         }
     };
     show_winderust_shortcut::start(shortcut_requests);
     if sender.send(Ok(hwnd as usize)).is_ok() {
-        let mut message = MSG::default();
-        loop {
-            // SAFETY: message is writable; this thread owns the tray host and message queue.
-            let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
-            if result <= 0 {
-                if result < 0 {
-                    eprintln!("Tray window message loop failed.");
-                    request_restore();
-                }
-                break;
-            }
-            // SAFETY: message was initialized by GetMessageW and is dispatched on its owner thread.
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+        if let Err(error) = message_loop.run() {
+            diagnostics::error(&format!("Tray window message loop failed: {error}"));
+            request_restore();
         }
     }
     show_winderust_shortcut::stop();
@@ -563,7 +616,16 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if matches!(message, WM_CLOSE | WM_STOP_TRAY) {
+    if message == WM_CLOSE || (message == WM_STOP_TRAY && tray_is_stopping()) {
+        if message == WM_CLOSE {
+            let stop = TRAY_MESSAGE_LOOP
+                .try_with(|slot| slot.get().map(|message_loop| message_loop.request_stop()));
+            if let Ok(Some(Err(error))) = stop {
+                diagnostics::error(&format!(
+                    "Could not signal the tray window stop event: {error}"
+                ));
+            }
+        }
         // The message loop releases shortcuts before destroying the native window.
         // SAFETY: this callback runs on the tray owner thread; both calls retain no pointers.
         unsafe {
@@ -571,6 +633,10 @@ unsafe extern "system" fn tray_wnd_proc(
             PostQuitMessage(0);
         }
         return 0;
+    }
+    if tray_is_stopping() {
+        // SAFETY: the owner forwards native lifecycle messages with their original arguments.
+        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
     if message == show_winderust_shortcut::WM_UPDATE_SHOW_SHORTCUT {
         show_winderust_shortcut::update(hwnd);
@@ -607,6 +673,15 @@ unsafe extern "system" fn tray_wnd_proc(
 
     // SAFETY: unhandled messages are forwarded with the unchanged window callback arguments.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn tray_is_stopping() -> bool {
+    TRAY_MESSAGE_LOOP
+        .try_with(|slot| {
+            slot.get()
+                .is_some_and(|message_loop| message_loop.is_stopping())
+        })
+        .unwrap_or(true)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -678,7 +753,11 @@ fn show_tray_menu(hwnd: HWND) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_default();
-    match track_tray_menu(hwnd, &state) {
+    let command = track_tray_menu(hwnd, &state);
+    if tray_is_stopping() {
+        return;
+    }
+    match command {
         MENU_SHOW => request_restore(),
         // The app restores its window and owns confirmation and shutdown.
         MENU_EXIT => {
@@ -750,28 +829,36 @@ fn track_tray_menu(hwnd: HWND, state: &MenuState) -> usize {
         })
         && append_menu(menu, 0, "", MF_SEPARATOR)
         && append_menu(menu, MENU_EXIT, &t!("tray.exit"), MF_STRING);
-    if !built {
+    if !built || tray_is_stopping() {
         // SAFETY: this call owns the menu and any successfully attached submenus.
         unsafe { DestroyMenu(menu) };
         return 0;
     }
 
-    // SAFETY: hwnd and menu are live. The optional exclusion rectangle stays alive through
-    // tracking, after which this call destroys the owned menu and posts a pointer-free WM_NULL.
+    // SAFETY: the hidden HWND remains live while its owner dispatches this callback.
+    unsafe { SetForegroundWindow(hwnd) };
+    // Foreground activation can dispatch a pending stop before nested tracking begins.
+    let command = if tray_is_stopping() {
+        0
+    } else {
+        // SAFETY: hwnd and menu are live, and the exclusion rectangle outlives tracking.
+        unsafe {
+            TrackPopupMenuEx(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_VERTICAL,
+                point.x,
+                point.y,
+                hwnd,
+                exclusion.as_ref().map_or(null(), std::ptr::from_ref),
+            )
+        }
+    };
+    // SAFETY: this call owns menu, tracking has ended, and WM_NULL carries no pointers.
     unsafe {
-        SetForegroundWindow(hwnd);
-        let command = TrackPopupMenuEx(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_VERTICAL,
-            point.x,
-            point.y,
-            hwnd,
-            exclusion.as_ref().map_or(null(), std::ptr::from_ref),
-        );
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
-        command as usize
     }
+    command as usize
 }
 
 fn tray_menu_placement(hwnd: HWND) -> Option<(POINT, Option<TPMPARAMS>)> {
@@ -818,7 +905,7 @@ pub(crate) fn set_hidden_to_tray(hidden: bool) {
         .clone();
     if let Some(callback) = callback {
         if catch_unwind(AssertUnwindSafe(|| callback(hidden))).is_err() {
-            eprintln!("Tray visibility callback panicked.");
+            diagnostics::error("Tray visibility callback panicked.");
         }
     }
 }
@@ -881,7 +968,8 @@ mod tests {
     #[test]
     #[ignore = "Exercises the restore mailbox on a private tray window without installing a shell icon"]
     fn tray_keyboard_activation_requests_restore_on_native_owner() {
-        let (hwnd, thread, _) = start_tray_window().expect("start independent tray host");
+        let mut window = start_tray_window().expect("start independent tray host");
+        let hwnd = window.hwnd;
         take_restore_requested();
         let activate = |icon| {
             // SAFETY: hwnd is this test's live hidden window, and the callback is pointer-free.
@@ -898,10 +986,7 @@ mod tests {
         let wrong_icon = activate(TRAY_UID + 1);
         let correct_icon = activate(TRAY_UID);
         let duplicate_restore = take_restore_requested();
-        // SAFETY: WM_STOP_TRAY carries no pointers and stops the test's tray owner.
-        let stopped = unsafe { PostMessageW(hwnd, WM_STOP_TRAY, 0, 0) } != 0;
-        assert!(stopped);
-        assert!(thread.join().is_ok());
+        window.stop().expect("stop private tray owner");
         assert!(!wrong_icon && correct_icon && !duplicate_restore);
     }
 
@@ -953,7 +1038,8 @@ mod tests {
     fn tray_host_lives_independently_of_the_gui_window() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, IsWindow, IsWindowVisible};
 
-        let (host, thread, _) = start_tray_window().expect("start independent tray host");
+        let mut window = start_tray_window().expect("start independent tray host");
+        let host = window.hwnd;
         let class = wide_null("STATIC");
         // SAFETY: STATIC is a built-in class; this test owns the hidden GUI stand-in window.
         let gui = unsafe {
@@ -981,42 +1067,26 @@ mod tests {
                 GetParent(host).is_null(),
             )
         };
-        // SAFETY: the host is live; this pointer-free message asks its owner thread to stop.
-        let posted = unsafe { PostMessageW(host, WM_STOP_TRAY, 0, 0) } != 0;
-        let joined = thread.join();
+        window.stop().expect("stop private tray owner");
         // SAFETY: IsWindow accepts an old handle and only queries whether it remains valid.
         let host_destroyed = unsafe { IsWindow(host) == 0 };
         assert!(!gui.is_null());
         assert!(gui_destroyed && host_exists && host_hidden && host_top_level);
-        assert!(posted && joined.is_ok() && host_destroyed);
+        assert!(host_destroyed);
     }
 
     #[test]
     #[ignore = "Uses three system-wide function-key shortcuts on the current Windows desktop"]
     fn show_winderust_shortcut_owner_delivers_and_releases_registrations() {
         use crate::config::KeyboardShortcut;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0,
-            System::Threading::WaitForSingleObject,
-            UI::Input::KeyboardAndMouse::{
-                MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F22, VK_F23, VK_F24,
-            },
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F22, VK_F23, VK_F24,
         };
 
-        struct Host {
-            hwnd: HWND,
-            thread: Option<JoinHandle<()>>,
-            requests: ShortcutRequests,
-        }
+        struct Host(TrayWindow);
         impl Host {
             fn start() -> Self {
-                let (hwnd, thread, requests) = start_tray_window().unwrap();
-                Self {
-                    hwnd,
-                    thread: Some(thread),
-                    requests,
-                }
+                Self(start_tray_window().unwrap())
             }
 
             fn prepare(&self, key: &str) -> Result<PreparedShortcut, ShortcutError> {
@@ -1028,35 +1098,29 @@ mod tests {
                     shift: true,
                 })
                 .unwrap();
-                show_winderust_shortcut::prepare(self.hwnd, &self.requests, Some(shortcut))
+                show_winderust_shortcut::prepare(
+                    self.0.hwnd,
+                    &self.0.shortcut_requests,
+                    Some(shortcut),
+                )
             }
 
             fn dispatch(&self, id: usize, key: u16) -> bool {
                 let _ = take_restore_requested();
                 let combination = (u32::from(key) << 16) | MOD_ALT | MOD_CONTROL | MOD_SHIFT;
                 // SAFETY: hwnd is this live test's tray window; WM_HOTKEY carries only numbers.
-                unsafe { SendMessageW(self.hwnd, WM_HOTKEY, id, combination as LPARAM) };
+                unsafe { SendMessageW(self.0.hwnd, WM_HOTKEY, id, combination as LPARAM) };
                 take_restore_requested()
             }
 
             fn close(mut self) {
-                let thread = self.thread.take().unwrap();
+                let worker = self.0.worker.as_ref().unwrap();
                 // SAFETY: the owned test window is live and WM_CLOSE carries no pointers.
-                assert_ne!(unsafe { PostMessageW(self.hwnd, WM_CLOSE, 0, 0) }, 0);
+                assert_ne!(unsafe { PostMessageW(self.0.hwnd, WM_CLOSE, 0, 0) }, 0);
                 // SAFETY: the owned JoinHandle keeps the native thread handle open while waiting.
-                let wait = unsafe { WaitForSingleObject(thread.as_raw_handle(), 5_000) };
+                let wait = unsafe { WaitForSingleObject(worker.as_raw_handle(), 5_000) };
                 assert_eq!(wait, WAIT_OBJECT_0, "WM_CLOSE did not stop the tray owner");
-                thread.join().unwrap();
-            }
-        }
-
-        impl Drop for Host {
-            fn drop(&mut self) {
-                if let Some(thread) = self.thread.take() {
-                    // SAFETY: hwnd is this live test's tray window; the stop message carries no pointers.
-                    unsafe { PostMessageW(self.hwnd, WM_STOP_TRAY, 0, 0) };
-                    thread.join().unwrap();
-                }
+                self.0.stop().unwrap();
             }
         }
 
@@ -1083,7 +1147,7 @@ mod tests {
         assert!(app.dispatch(4, VK_F22));
         drop(blocker.prepare("f23").unwrap());
 
-        show_winderust_shortcut::prepare(app.hwnd, &app.requests, None)
+        show_winderust_shortcut::prepare(app.0.hwnd, &app.0.shortcut_requests, None)
             .unwrap()
             .commit();
         assert!(!app.dispatch(4, VK_F22));
