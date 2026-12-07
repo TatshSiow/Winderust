@@ -138,7 +138,7 @@ pub(crate) fn load_population(
     let (processes, samples, gpu_memory, gpu_usage) =
         if sample_gpu_memory || gpu_usage_query.is_some() {
             let processes = foreground::list_processes_with_paths()?;
-            let gpu_usage = gpu_usage_query
+            let mut gpu_usage = gpu_usage_query
                 .and_then(sample_gpu_usage)
                 .unwrap_or_default();
             let mut gpu_memory = if sample_gpu_memory {
@@ -150,8 +150,7 @@ pub(crate) fn load_population(
                 &processes,
                 foreground::ProcessResourceSampling::WithEfficiencyMode,
             );
-            // Verify that the catalog process still owns its PID after the GPU counter snapshot.
-            gpu_memory.retain(|pid, _| samples.contains_key(pid));
+            retain_verified_gpu_samples(&samples, &mut gpu_usage, &mut gpu_memory);
             (processes, samples, gpu_memory, gpu_usage)
         } else {
             let (processes, samples) = foreground::process_list::list_processes_with_resources()?;
@@ -164,6 +163,16 @@ pub(crate) fn load_population(
         gpu_memory,
         gpu_usage,
     })
+}
+
+fn retain_verified_gpu_samples(
+    samples: &BTreeMap<u32, ProcessResourceSample>,
+    gpu_usage: &mut HashMap<u32, f32>,
+    gpu_memory: &mut BTreeMap<u32, GpuMemorySample>,
+) {
+    // Resource sampling after the GPU reads verifies the catalog's PID and creation time.
+    gpu_usage.retain(|pid, _| samples.contains_key(pid));
+    gpu_memory.retain(|pid, _| samples.contains_key(pid));
 }
 
 pub(crate) type CurrentControls = (Vec<Value>, Option<bool>);
@@ -270,4 +279,41 @@ pub(crate) fn is_default(v: Value) -> bool {
             | Value::Memory(ProcessMemoryPrioritySetting::Default)
             | Value::DynamicBoost(ProcessDynamicPriorityBoostSetting::Default)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::ProcessCpuSample;
+    use std::time::Instant;
+
+    #[test]
+    fn both_gpu_metrics_require_a_verified_catalog_process() {
+        let current = 24;
+        let unverified = 48;
+        let samples = BTreeMap::from([(
+            current,
+            ProcessResourceSample {
+                cpu: ProcessCpuSample {
+                    cpu_time_100ns: 0,
+                    sampled_at: Instant::now(),
+                },
+                creation_time: 10,
+                working_set_bytes: None,
+                private_commit_bytes: None,
+                efficiency_mode: None,
+            },
+        )]);
+        let memory = GpuMemorySample {
+            dedicated_bytes: Some(32_768),
+            shared_bytes: Some(4_096),
+        };
+        let mut gpu_usage = HashMap::from([(current, 12.5), (unverified, 90.0)]);
+        let mut gpu_memory = BTreeMap::from([(current, memory), (unverified, memory)]);
+
+        retain_verified_gpu_samples(&samples, &mut gpu_usage, &mut gpu_memory);
+
+        assert_eq!(gpu_usage, HashMap::from([(current, 12.5)]));
+        assert_eq!(gpu_memory, BTreeMap::from([(current, memory)]));
+    }
 }
