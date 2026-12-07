@@ -2917,15 +2917,26 @@ fn automation_feature_execution_order_is_characterized() {
 
 #[test]
 fn cpu_allocation_handoffs_bypass_release_retry_deadlines() {
-    let source = include_str!("../automation.rs");
-    let route = source_scope(
-        source,
-        "let immediate_cpu_allocation_reconciliation =",
-        "if by_running_app_due {",
+    let now = Instant::now();
+    let delay = Duration::from_secs(1);
+    let mut scheduler = RefreshScheduler::new(now);
+    scheduler.schedule_after(RefreshDomain::CpuAllocationReconciliation, now, delay);
+
+    let dispatch = |immediate, retry, time| {
+        CpuAllocationReconciliation::for_pass(immediate, retry, &scheduler, time)
+    };
+    assert_eq!(dispatch(false, true, now), None);
+    assert_eq!(
+        dispatch(true, true, now),
+        Some(CpuAllocationReconciliation::Immediate)
     );
-    assert!(route.contains("runner.cpu_allocation_immediate_reconciliation_pending()"));
-    assert!(route.contains("cpu_allocation_release_retry_pending_at_pass_start"));
-    assert!(route.contains("cpu_allocation_release_retry_due"));
+    for immediate in [false, true] {
+        assert_eq!(
+            dispatch(immediate, true, now + delay),
+            Some(CpuAllocationReconciliation::IncludeReleaseRetries)
+        );
+    }
+    assert_eq!(dispatch(false, false, now + delay), None);
 }
 
 #[test]

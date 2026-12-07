@@ -2051,20 +2051,22 @@ fn run_background_automation(
             }
             scheduler.schedule_after(RefreshDomain::CpuLimiter, now, cpu_limiter_refresh_interval);
         }
-        let immediate_cpu_allocation_reconciliation =
-            runner.cpu_allocation_immediate_reconciliation_pending();
-        let cpu_allocation_release_retry_due = cpu_allocation_release_retry_pending_at_pass_start
-            && scheduler.is_due(RefreshDomain::CpuAllocationReconciliation, now);
-        if immediate_cpu_allocation_reconciliation || cpu_allocation_release_retry_due {
+        let reconciliation = CpuAllocationReconciliation::for_pass(
+            runner.cpu_allocation_immediate_reconciliation_pending(),
+            cpu_allocation_release_retry_pending_at_pass_start,
+            &scheduler,
+            now,
+        );
+        if let Some(reconciliation) = reconciliation {
             runner.run_cpu_allocation_reconciliation(
                 &shared,
                 settings,
                 &mut observations,
-                cpu_allocation_release_retry_due,
+                reconciliation,
             );
         }
         let cpu_allocation_release_retry_pending = runner.cpu_allocation_release_retry_pending();
-        if cpu_allocation_release_retry_due {
+        if reconciliation == Some(CpuAllocationReconciliation::IncludeReleaseRetries) {
             if cpu_allocation_release_retry_pending {
                 scheduler.schedule_after(
                     RefreshDomain::CpuAllocationReconciliation,
@@ -2726,6 +2728,29 @@ fn ensure_temporary_sleep_watcher(
         ));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuAllocationReconciliation {
+    Immediate,
+    IncludeReleaseRetries,
+}
+
+impl CpuAllocationReconciliation {
+    fn for_pass(
+        immediate_pending: bool,
+        release_retry_pending_at_start: bool,
+        scheduler: &RefreshScheduler,
+        now: Instant,
+    ) -> Option<Self> {
+        if release_retry_pending_at_start
+            && scheduler.is_due(RefreshDomain::CpuAllocationReconciliation, now)
+        {
+            Some(Self::IncludeReleaseRetries)
+        } else {
+            immediate_pending.then_some(Self::Immediate)
+        }
+    }
 }
 
 fn next_cpu_allocation_reconciliation_retry_interval(current: Duration) -> Duration {

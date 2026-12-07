@@ -1256,13 +1256,13 @@ impl RuntimeCore {
         shared: &SharedAutomationState,
         settings: &Settings,
         observations: &mut CycleObservations,
-        include_release_retries: bool,
+        reconciliation: CpuAllocationReconciliation,
     ) {
         let topology = observations.cpu_topology();
         let summary = self.cpu_allocation_coordinator.reconcile_pending(
             topology.as_deref().map_err(String::as_str),
             settings.general.allow_cross_session_process_control,
-            include_release_retries,
+            reconciliation == CpuAllocationReconciliation::IncludeReleaseRetries,
         );
         record_cpu_allocation_reconciliation(summary, &mut self.action_log);
         if let Some(status) = self.cpu_sets_soft_manager.take_settled_release_status(
