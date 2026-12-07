@@ -69,7 +69,7 @@ pub(crate) fn plan(
         }
     }
     let mut added = remaining.into_values().collect::<Vec<_>>();
-    added.sort_by_key(|target| (target.creation_time, target.id, target.key()));
+    added.sort_unstable_by_key(|target| (target.creation_time, target.id));
     ordered.extend(added);
 
     let mut cores = BTreeMap::<ProcessorId, (u8, Vec<ProcessorId>)>::new();
