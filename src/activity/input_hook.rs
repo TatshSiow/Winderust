@@ -65,7 +65,10 @@ impl InputHook {
         }
 
         let (sender, receiver) = mpsc::channel();
-        let thread = thread::spawn(move || hook_thread(config, callback, sender));
+        let thread = thread::Builder::new()
+            .name("winderust-input-hooks".into())
+            .spawn(move || hook_thread(config, callback, sender))
+            .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
 
         match receiver.recv() {
             Ok(Ok(thread_id)) => Ok(Self {

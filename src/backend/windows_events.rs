@@ -98,14 +98,19 @@ impl WindowsEventWatcher {
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
-        let notification = WatcherStopped {
-            stopped: Arc::clone(&stopped),
-            callback: on_stopped,
-        };
-        let thread = thread::spawn(move || {
-            let _notification = notification;
-            event_thread(sender, callback, mode);
-        });
+        let worker_stopped = Arc::clone(&stopped);
+        let thread = thread::Builder::new()
+            .name("winderust-windows-events".into())
+            .spawn(move || {
+                let _notification = WatcherStopped {
+                    stopped: worker_stopped,
+                    callback: on_stopped,
+                };
+                event_thread(sender, callback, mode);
+            })
+            .map_err(|error| {
+                format!("Could not start the Windows event watcher thread: {error}")
+            })?;
 
         match receiver.recv() {
             Ok(Ok(thread_id)) => Ok(Self {

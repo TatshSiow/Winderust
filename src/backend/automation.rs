@@ -1121,12 +1121,14 @@ impl RuntimeHandle {
         if let Some(mode) = mode.filter(|_| watcher.is_none()) {
             let shared = Arc::clone(&self.shared);
             let stopped_shared = Arc::clone(&self.shared);
-            *watcher = WindowsEventWatcher::start(
+            match WindowsEventWatcher::start(
                 mode,
                 Arc::new(move |event| notify_windows_event(&shared, event)),
                 Arc::new(move || set_windows_event_watcher_active(&stopped_shared, false)),
-            )
-            .ok();
+            ) {
+                Ok(started) => *watcher = Some(started),
+                Err(error) => update_worker_error(&self.shared, Some(error)),
+            }
         }
 
         // Event-driven safety gates and polling fallbacks require full watcher coverage.
