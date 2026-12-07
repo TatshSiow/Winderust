@@ -460,6 +460,9 @@ fn preset_values(
 
 fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
     let base = &mut draft.base_processor_policy;
+    let effective = base.normalized();
+    let mut performance_min = effective.performance_min;
+    let mut performance_max = effective.performance_max;
     ui.text(t!("adaptive_processor_power.base_processor_policy_help"))
         .muted();
     let mut restraint = u32::from(draft.restraint_core_parking_min);
@@ -506,20 +509,25 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                     ui,
                     "processor_power.processor_min",
                     Some("adaptive_processor_power.processor_min_help"),
-                    &mut base.performance_min,
-                    0..=base.performance_max,
+                    &mut performance_min,
+                    0..=performance_max,
                 );
                 ui.separator();
                 percent(
                     ui,
                     "processor_power.processor_max",
                     Some("adaptive_processor_power.processor_max_help"),
-                    &mut base.performance_max,
-                    base.performance_min..=100,
+                    &mut performance_max,
+                    performance_min..=100,
                 );
             });
         },
     );
+    if (performance_min, performance_max) != (effective.performance_min, effective.performance_max)
+    {
+        base.performance_min = performance_min;
+        base.performance_max = performance_max;
+    }
     settings_section(
         ui,
         &t!("adaptive_processor_power.processor_boost_section"),
@@ -593,6 +601,8 @@ fn percent(
 ) {
     let label = format!("{} (%)", t!(key));
     let help = help.map(|key| t!(key));
+    let effective = (*value).clamp(*range.start(), *range.end());
+    let mut edited = effective;
     setting_row(ui, &label, help.as_deref(), |ui| {
         ui.row()
             .w_fill()
@@ -600,13 +610,16 @@ fn percent(
             .gap(8)
             .items_center()
             .children(|ui| {
-                ui.slider(value, range.clone()).aria_label(&label);
-                ui.number_input(value, range)
+                ui.slider(&mut edited, range.clone()).aria_label(&label);
+                ui.number_input(&mut edited, range)
                     .steppers_around()
                     .w(112)
                     .aria_label(&label);
             });
     });
+    if edited != effective {
+        *value = edited;
+    }
 }
 
 fn boost_label(mode: ProcessorBoostMode) -> String {
@@ -629,6 +642,200 @@ fn boost_label(mode: ProcessorBoostMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::Settings;
+    use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    use cpui::{App, Context, Offscreen, Theme};
+
+    struct Fixture {
+        editor: Editor,
+        settings: SettingsEditor,
+        show_presets: bool,
+    }
+
+    impl App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if self.show_presets {
+                self.editor.presets(ui, &mut self.settings);
+            } else {
+                self.editor.view(ui, &mut self.settings);
+            }
+            self.editor.dialogs(ui, &mut self.settings);
+        }
+    }
+
+    impl Fixture {
+        fn new(settings: Settings, source: PowerSourceProfile) -> Self {
+            let mut settings = SettingsEditor::with_settings(settings);
+            settings.select_power_source(source);
+            Self {
+                editor: Editor::default(),
+                settings,
+                show_presets: false,
+            }
+        }
+    }
+
+    fn invoke(context: &mut Context, role: Role, label: &str, value: Option<f64>) {
+        let tree = context.accessibility();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {role:?} for {label}"));
+        assert!(context.accessibility_action(ActionRequest {
+            action: if value.is_some() {
+                Action::SetValue
+            } else {
+                Action::Click
+            },
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: value.map(ActionData::NumericValue),
+        }));
+    }
+
+    #[test]
+    fn processor_power_controls_normalize_display_and_commit_only_edited_values() {
+        let mut saved = Settings::default();
+        let battery = saved.battery_profile_mut();
+        battery
+            .adaptive_engine
+            .base_processor_policy
+            .performance_min = 80;
+        battery
+            .adaptive_engine
+            .base_processor_policy
+            .performance_max = 35;
+        battery
+            .adaptive_engine
+            .background_pressure_profile
+            .battery_policy = 177;
+        saved.adaptive_engine.base_processor_policy.performance_min = 90;
+        saved.adaptive_engine.base_processor_policy.performance_max = 40;
+        saved.adaptive_engine.base_processor_policy.boost_policy = 145;
+        saved.adaptive_engine.background_pressure_profile.ac_policy = 167;
+
+        for (source, minimum) in [
+            (PowerSourceProfile::PluggedIn, 90),
+            (PowerSourceProfile::OnBattery, 80),
+        ] {
+            let mut fixture = Fixture::new(saved.clone(), source);
+            let mut expected = fixture.settings.adaptive_engine.clone();
+            let mut surface = Offscreen::new(760.0, 1200.0, 1.0).expect("processor power settings");
+            let mut context = Context::new(Theme::dark());
+            let minimum_label = format!("{} (%)", t!("processor_power.processor_min"));
+            let maximum_label = format!("{} (%)", t!("processor_power.processor_max"));
+            let boost_label = format!("{} (%)", t!("processor_power.boost_policy"));
+
+            context.frame(&mut surface, &mut fixture);
+            let tree = context.accessibility();
+            for role in [Role::Slider, Role::SpinButton] {
+                for (label, value, min, max) in [
+                    (&minimum_label, minimum, 0, minimum),
+                    (&maximum_label, minimum, minimum, 100),
+                    (
+                        &boost_label,
+                        expected.base_processor_policy.boost_policy.min(100),
+                        0,
+                        100,
+                    ),
+                ] {
+                    let (_, field) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                        .expect("base processor power control");
+                    assert_eq!(field.numeric_value(), Some(f64::from(value)));
+                    assert_eq!(field.min_numeric_value(), Some(f64::from(min)));
+                    assert_eq!(field.max_numeric_value(), Some(f64::from(max)));
+                }
+            }
+            assert!(!fixture.settings.has_unsaved_changes());
+
+            invoke(
+                &mut context,
+                Role::Switch,
+                &t!("adaptive_processor_power.enable"),
+                None,
+            );
+            context.frame(&mut surface, &mut fixture);
+            expected.adaptive_processor_power_enabled = true;
+            assert_eq!(fixture.settings.adaptive_engine, expected);
+
+            let raw =
+                toml::to_string(fixture.settings.global()).expect("serialize the editor draft");
+            let reloaded: Settings = toml::from_str(&raw).expect("reload the saved values");
+            reloaded
+                .validate()
+                .expect("keep the accepted portable settings");
+            fixture = Fixture::new(reloaded, source);
+            fixture.editor.tab = Tab::DemandProfiles;
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.settings.adaptive_engine, expected);
+            assert!(!fixture.settings.has_unsaved_changes());
+
+            invoke(&mut context, Role::SpinButton, &boost_label, Some(73.0));
+            context.frame(&mut surface, &mut fixture);
+            match source {
+                PowerSourceProfile::PluggedIn => {
+                    expected.background_pressure_profile.ac_policy = 73
+                }
+                PowerSourceProfile::OnBattery => {
+                    expected.background_pressure_profile.battery_policy = 73;
+                }
+            }
+            assert_eq!(fixture.settings.adaptive_engine, expected);
+
+            fixture.editor.tab = Tab::BasePolicy;
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::SpinButton, &maximum_label, Some(95.0));
+            context.frame(&mut surface, &mut fixture);
+            expected.base_processor_policy.performance_min = minimum;
+            expected.base_processor_policy.performance_max = 95;
+            assert_eq!(fixture.settings.adaptive_engine, expected);
+            match source {
+                PowerSourceProfile::PluggedIn => assert_eq!(
+                    &fixture.settings.global().battery_profile().adaptive_engine,
+                    &saved.battery_profile().adaptive_engine
+                ),
+                PowerSourceProfile::OnBattery => assert_eq!(
+                    fixture.settings.global().adaptive_engine,
+                    saved.adaptive_engine
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn using_a_preset_explicitly_restores_its_values_and_is_repeatable() {
+        let mut saved = Settings::default();
+        let name = "Quiet workload";
+        let preset = AdaptiveProcessorPowerPreset::capture(
+            name.to_owned(),
+            &saved.adaptive_engine,
+            PowerSourceProfile::PluggedIn,
+        );
+        let expected = saved.adaptive_engine.clone();
+        saved.adaptive_processor_power_presets.push(preset);
+        saved.adaptive_engine.base_processor_policy.performance_max = 120;
+        let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
+        fixture.show_presets = true;
+        let mut surface = Offscreen::new(760.0, 1200.0, 1.0).expect("processor power presets");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut fixture);
+
+        for _ in 0..2 {
+            invoke(&mut context, Role::Button, name, None);
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::Button, &t!("common.use_preset"), None);
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.settings.adaptive_engine, expected);
+            assert!(
+                active_preset(&fixture.settings, PowerSourceProfile::PluggedIn) == Preset::Saved(0)
+            );
+        }
+    }
 
     #[test]
     fn preset_preview_names_each_parking_floor_and_the_selected_source() {
