@@ -43,8 +43,8 @@ use crate::{
         navigation::{feature_page_enabled, Page},
         SettingsEditor,
     },
-    backend::{power_source, tray},
-    config::{PowerSourceProfile, Settings, ShowWinderustShortcut},
+    backend::tray,
+    config::{Settings, ShowWinderustShortcut},
     platform::windows::window_dpi,
 };
 
@@ -60,7 +60,7 @@ pub(super) struct Events {
 pub(super) struct Lifecycle {
     hwnd: HWND,
     icon: Option<tray::TrayIcon>,
-    profile: Option<PowerSourceProfile>,
+    menu_synced: bool,
     registration_attempt: Option<Instant>,
     startup_complete: bool,
     window_style: Option<isize>,
@@ -71,7 +71,7 @@ impl Default for Lifecycle {
         Self {
             hwnd: std::ptr::null_mut(),
             icon: None,
-            profile: None,
+            menu_synced: false,
             registration_attempt: None,
             startup_complete: false,
             window_style: None,
@@ -102,8 +102,9 @@ impl Lifecycle {
 
         let icon_error = self.sync_icon(editor);
         events.error = events.error.or(icon_error);
-        if self.icon.is_some() {
-            self.sync_menu(saved);
+        if self.icon.is_some() && !self.menu_synced {
+            tray::set_menu_state(tray_menu_state(saved));
+            self.menu_synced = true;
         }
 
         let restore = tray::take_restore_requested();
@@ -211,7 +212,7 @@ impl Lifecycle {
     }
 
     pub(super) fn settings_changed(&mut self) {
-        self.profile = None;
+        self.menu_synced = false;
         self.registration_attempt = None;
     }
 
@@ -382,57 +383,43 @@ impl Lifecycle {
             .sync_show_shortcut(shortcut)
             .map(tray::ShortcutError::localized)
     }
+}
 
-    fn sync_menu(&mut self, saved: &Settings) {
-        let profile = if power_source::is_plugged_in() == Some(false) {
-            PowerSourceProfile::OnBattery
-        } else {
-            PowerSourceProfile::PluggedIn
-        };
-        if self.profile == Some(profile) {
-            return;
-        }
-        self.profile = Some(profile);
-        let active = if profile == PowerSourceProfile::OnBattery {
-            saved.battery_profile()
-        } else {
-            saved
-        };
-        tray::set_menu_state(tray::MenuState {
-            enabled: saved.general.enabled,
-            profile,
-            groups: Page::sections()
-                .iter()
-                .filter(|section| {
-                    section.landing_page != Page::AdvancedControls
-                        || saved.advanced.show_advanced_controls
-                })
-                .filter_map(|section| {
-                    let items: Vec<_> = section
-                        .pages
-                        .iter()
-                        .copied()
-                        .filter(|page| *page != Page::AdaptiveProcessorPower)
-                        .filter_map(|page| {
-                            feature_page_enabled(
-                                if page.supports_power_source_profiles() {
-                                    active
-                                } else {
-                                    saved
-                                },
-                                page,
-                            )
-                            .map(|enabled| tray::FeatureToggle {
-                                id: page as usize,
-                                label: page.label(),
-                                enabled,
-                            })
+fn tray_menu_state(saved: &Settings) -> tray::MenuState {
+    tray::MenuState {
+        enabled: saved.general.enabled,
+        groups: Page::sections()
+            .iter()
+            .filter(|section| {
+                section.landing_page != Page::AdvancedControls
+                    || saved.advanced.show_advanced_controls
+            })
+            .filter_map(|section| {
+                let items: Vec<_> = section
+                    .pages
+                    .iter()
+                    .copied()
+                    .filter(|page| *page != Page::AdaptiveProcessorPower)
+                    .filter_map(|page| {
+                        let enabled = feature_page_enabled(saved, page)?;
+                        let state = if page.supports_power_source_profiles() {
+                            tray::FeatureState::PerProfile {
+                                plugged_in: enabled,
+                                on_battery: feature_page_enabled(saved.battery_profile(), page)?,
+                            }
+                        } else {
+                            tray::FeatureState::Shared(enabled)
+                        };
+                        Some(tray::FeatureToggle {
+                            id: page as usize,
+                            label: page.label(),
+                            state,
                         })
-                        .collect();
-                    (!items.is_empty()).then(|| (section.landing_page.label(), items))
-                })
-                .collect(),
-        });
+                    })
+                    .collect();
+                (!items.is_empty()).then(|| (section.landing_page.label(), items))
+            })
+            .collect(),
     }
 }
 
@@ -895,6 +882,37 @@ fn find_window(title: &str) -> HWND {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_menu_captures_saved_profile_and_shared_values() {
+        let mut saved = Settings::default();
+        saved.cpu_limiter.enabled = true;
+        saved.memory_trim.enabled = true;
+        let battery = saved.battery_profile_mut();
+        battery.cpu_limiter.enabled = false;
+        battery.memory_trim.enabled = false;
+
+        let menu = tray_menu_state(&saved);
+        let state_for = |page: Page| {
+            menu.groups
+                .iter()
+                .flat_map(|(_, items)| items)
+                .find(|item| item.id == page as usize)
+                .map(|item| item.state)
+        };
+        assert_eq!(
+            state_for(Page::CpuLimiter),
+            Some(tray::FeatureState::PerProfile {
+                plugged_in: true,
+                on_battery: false,
+            })
+        );
+        assert_eq!(
+            state_for(Page::MemoryTrim),
+            Some(tray::FeatureState::Shared(true))
+        );
+        assert_eq!(state_for(Page::AdaptiveProcessorPower), None);
+    }
 
     #[test]
     fn custom_frame_preserves_native_geometry_and_activation() {

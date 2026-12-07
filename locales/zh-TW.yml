@@ -1278,6 +1278,7 @@ power_source:
   editing_profile: "目前編輯的設定檔"
   plugged_in: "已插電"
   on_battery: "使用電池"
+  unavailable: "無法取得電源來源"
 exit_prompt:
   exiting: "正在結束..."
   title: "結束 Winderust？"

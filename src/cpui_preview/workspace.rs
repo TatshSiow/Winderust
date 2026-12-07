@@ -16,7 +16,7 @@ use crate::application::navigation::{
 use crate::application::SettingsEditor;
 use crate::backend::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::backend::crash_recovery::RecoveryClient;
-use crate::backend::tray::MenuAction;
+use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
@@ -1092,25 +1092,25 @@ impl Workspace {
     fn tray_action(&mut self, action: MenuAction) {
         let changed = match action {
             MenuAction::MasterSwitch(enabled) => self.settings.set_master_enabled(enabled),
-            MenuAction::Feature {
-                id,
-                profile,
-                enabled,
-            } => {
+            MenuAction::Feature { id, scope, enabled } => {
                 let Some(page) = lifecycle::feature_page_for_id(id) else {
                     return;
                 };
                 let Some(field) = feature_toggle(page) else {
                     return;
                 };
-                if page == Page::AdaptiveEngine {
-                    self.settings.patch_feature_profile(profile, |settings| {
-                        crate::application::adaptive_presets::set_enabled(settings, enabled)
-                    })
-                } else if page.supports_power_source_profiles() {
-                    self.settings.set_feature_enabled(profile, field, enabled)
-                } else {
-                    self.settings.set_shared_feature_enabled(field, enabled)
+                match scope {
+                    FeatureScope::Profile(profile) if page == Page::AdaptiveEngine => {
+                        self.settings.patch_feature_profile(profile, |settings| {
+                            crate::application::adaptive_presets::set_enabled(settings, enabled)
+                        })
+                    }
+                    FeatureScope::Profile(profile) => {
+                        self.settings.set_feature_enabled(profile, field, enabled)
+                    }
+                    FeatureScope::Shared => {
+                        self.settings.set_shared_feature_enabled(field, enabled)
+                    }
                 }
             }
         };

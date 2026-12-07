@@ -1275,6 +1275,7 @@ power_source:
   editing_profile: "Editing profile"
   plugged_in: "Plugged In"
   on_battery: "On Battery"
+  unavailable: "Power source unavailable"
 exit_prompt:
   exiting: "Exiting..."
   title: "Exit Winderust?"

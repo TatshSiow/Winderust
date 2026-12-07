@@ -40,9 +40,10 @@ use windows_sys::Win32::{
     },
 };
 
-use super::diagnostics;
+use super::{diagnostics, power_source};
 use crate::{
-    config::ShowWinderustShortcut, platform::windows::message_loop::MessageLoop,
+    config::{PowerSourceProfile, ShowWinderustShortcut},
+    platform::windows::message_loop::MessageLoop,
     win_util::wide_null,
 };
 
@@ -64,22 +65,52 @@ pub enum MenuAction {
     MasterSwitch(bool),
     Feature {
         id: usize,
-        profile: crate::config::PowerSourceProfile,
+        scope: FeatureScope,
         enabled: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureScope {
+    Shared,
+    Profile(PowerSourceProfile),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureState {
+    Shared(bool),
+    PerProfile { plugged_in: bool, on_battery: bool },
+}
+
+impl FeatureState {
+    fn selected(self, profile: Option<PowerSourceProfile>) -> Option<(FeatureScope, bool)> {
+        match self {
+            Self::Shared(enabled) => Some((FeatureScope::Shared, enabled)),
+            Self::PerProfile {
+                plugged_in,
+                on_battery,
+            } => {
+                let profile = profile?;
+                let enabled = match profile {
+                    PowerSourceProfile::PluggedIn => plugged_in,
+                    PowerSourceProfile::OnBattery => on_battery,
+                };
+                Some((FeatureScope::Profile(profile), enabled))
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct FeatureToggle {
     pub id: usize,
     pub label: String,
-    pub enabled: bool,
+    pub state: FeatureState,
 }
 
 #[derive(Clone, Default)]
 pub struct MenuState {
     pub enabled: bool,
-    pub profile: crate::config::PowerSourceProfile,
     pub groups: Vec<(String, Vec<FeatureToggle>)>,
 }
 
@@ -124,21 +155,26 @@ pub fn take_menu_actions() -> Vec<MenuAction> {
     )
 }
 
-fn menu_action(command: usize, state: &MenuState) -> Option<MenuAction> {
+fn menu_action(
+    command: usize,
+    state: &MenuState,
+    profile: Option<PowerSourceProfile>,
+) -> Option<MenuAction> {
     if command == MENU_MASTER {
         return Some(MenuAction::MasterSwitch(!state.enabled));
     }
     let id = command.checked_sub(MENU_FEATURE_BASE)?;
-    state
+    let item = state
         .groups
         .iter()
         .flat_map(|(_, items)| items)
-        .find(|item| item.id == id)
-        .map(|item| MenuAction::Feature {
-            id,
-            profile: state.profile,
-            enabled: !item.enabled,
-        })
+        .find(|item| item.id == id)?;
+    let (scope, enabled) = item.state.selected(profile)?;
+    Some(MenuAction::Feature {
+        id,
+        scope,
+        enabled: !enabled,
+    })
 }
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -753,7 +789,14 @@ fn show_tray_menu(hwnd: HWND) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_default();
-    let command = track_tray_menu(hwnd, &state);
+    let profile = power_source::is_plugged_in().map(|plugged_in| {
+        if plugged_in {
+            PowerSourceProfile::PluggedIn
+        } else {
+            PowerSourceProfile::OnBattery
+        }
+    });
+    let command = track_tray_menu(hwnd, &state, profile);
     if tray_is_stopping() {
         return;
     }
@@ -768,7 +811,7 @@ fn show_tray_menu(hwnd: HWND) {
             let data = notify_data(hwnd);
             // SAFETY: data identifies this tray host's icon; the shell validates registration.
             unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &data) };
-            if let Some(action) = menu_action(command, &state) {
+            if let Some(action) = menu_action(command, &state, profile) {
                 MENU_ACTIONS
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -779,7 +822,7 @@ fn show_tray_menu(hwnd: HWND) {
     }
 }
 
-fn track_tray_menu(hwnd: HWND, state: &MenuState) -> usize {
+fn track_tray_menu(hwnd: HWND, state: &MenuState, profile: Option<PowerSourceProfile>) -> usize {
     let Some((point, exclusion)) = tray_menu_placement(hwnd) else {
         return 0;
     };
@@ -801,24 +844,35 @@ fn track_tray_menu(hwnd: HWND, state: &MenuState) -> usize {
         && append_menu(
             menu,
             0,
-            &match state.profile {
-                crate::config::PowerSourceProfile::PluggedIn => t!("power_source.plugged_in"),
-                crate::config::PowerSourceProfile::OnBattery => t!("power_source.on_battery"),
+            &match profile {
+                Some(PowerSourceProfile::PluggedIn) => t!("power_source.plugged_in"),
+                Some(PowerSourceProfile::OnBattery) => t!("power_source.on_battery"),
+                None => t!("power_source.unavailable"),
             },
             MF_GRAYED,
         )
         && state.groups.iter().all(|(label, items)| {
+            let mut items = items
+                .iter()
+                .filter_map(|item| {
+                    let (_, enabled) = item.state.selected(profile)?;
+                    Some((item, enabled))
+                })
+                .peekable();
+            if items.peek().is_none() {
+                return true;
+            }
             // SAFETY: CreatePopupMenu takes no pointers and returns an owned handle or null.
             let submenu = unsafe { CreatePopupMenu() };
             if submenu.is_null() {
                 return false;
             }
-            let built = items.iter().all(|item| {
+            let built = items.all(|(item, enabled)| {
                 append_menu(
                     submenu,
                     MENU_FEATURE_BASE + item.id,
                     &item.label,
-                    if item.enabled { MF_CHECKED } else { MF_STRING },
+                    if enabled { MF_CHECKED } else { MF_STRING },
                 )
             }) && append_menu(menu, submenu as usize, label, MF_POPUP);
             if !built {
@@ -1169,39 +1223,55 @@ mod tests {
 
     #[test]
     fn menu_toggles_target_the_displayed_profile_and_state() {
-        for enabled in [false, true] {
-            for profile in [
-                crate::config::PowerSourceProfile::PluggedIn,
-                crate::config::PowerSourceProfile::OnBattery,
-            ] {
-                let state = MenuState {
-                    enabled,
-                    profile,
-                    groups: vec![(
-                        "CPU".into(),
-                        vec![FeatureToggle {
-                            id: 7,
-                            label: "Limiter".into(),
-                            enabled,
-                        }],
-                    )],
-                };
-                assert_eq!(
-                    menu_action(MENU_MASTER, &state),
-                    Some(MenuAction::MasterSwitch(!enabled))
-                );
-                assert_eq!(
-                    menu_action(MENU_FEATURE_BASE + 7, &state),
-                    Some(MenuAction::Feature {
+        let state = MenuState {
+            enabled: true,
+            groups: vec![(
+                "Features".into(),
+                vec![
+                    FeatureToggle {
                         id: 7,
-                        profile,
-                        enabled: !enabled
-                    })
-                );
-                assert_eq!(menu_action(0, &state), None);
-                assert_eq!(menu_action(MENU_FEATURE_BASE + 8, &state), None);
-            }
+                        label: "CPU Limiter".into(),
+                        state: FeatureState::PerProfile {
+                            plugged_in: true,
+                            on_battery: false,
+                        },
+                    },
+                    FeatureToggle {
+                        id: 8,
+                        label: "Memory Trim".into(),
+                        state: FeatureState::Shared(false),
+                    },
+                ],
+            )],
+        };
+        for (profile, enabled) in [
+            (PowerSourceProfile::PluggedIn, false),
+            (PowerSourceProfile::OnBattery, true),
+        ] {
+            assert_eq!(
+                menu_action(MENU_FEATURE_BASE + 7, &state, Some(profile)),
+                Some(MenuAction::Feature {
+                    id: 7,
+                    scope: FeatureScope::Profile(profile),
+                    enabled,
+                })
+            );
         }
+        assert_eq!(menu_action(MENU_FEATURE_BASE + 7, &state, None), None);
+        assert_eq!(
+            menu_action(MENU_FEATURE_BASE + 8, &state, None),
+            Some(MenuAction::Feature {
+                id: 8,
+                scope: FeatureScope::Shared,
+                enabled: true,
+            })
+        );
+        assert_eq!(
+            menu_action(MENU_MASTER, &state, None),
+            Some(MenuAction::MasterSwitch(false))
+        );
+        assert_eq!(menu_action(0, &state, None), None);
+        assert_eq!(menu_action(MENU_FEATURE_BASE + 9, &state, None), None);
     }
 
     #[test]
