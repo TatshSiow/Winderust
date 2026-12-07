@@ -716,6 +716,7 @@ fn run_worker(
                     .collect::<BTreeSet<_>>();
                 match thread_suspension::thread_ids_by_process(&process_ids) {
                     Ok(inventory) => {
+                        let empty_thread_ids = BTreeSet::new();
                         for (key, process_id) in fallback_freezes {
                             let Some(target) = worker_state.targets.get_mut(&key) else {
                                 continue;
@@ -724,8 +725,8 @@ fn run_worker(
                                 continue;
                             };
                             let thread_ids =
-                                inventory.get(&process_id).cloned().unwrap_or_default();
-                            match fallback.adopt_new_threads(&thread_ids) {
+                                inventory.get(&process_id).unwrap_or(&empty_thread_ids);
+                            match fallback.adopt_new_threads(thread_ids) {
                                 Ok(()) => target.applied_frozen = true,
                                 Err(error) => failed.push((key, error)),
                             }
@@ -862,16 +863,21 @@ impl DutySchedule {
     }
 
     fn advance(&mut self, now: Instant) -> bool {
-        while now >= self.next_deadline {
-            if self.frozen {
-                self.frozen = false;
-                self.cycle_started += CYCLE;
-                self.next_deadline = self.cycle_started + self.awake;
-            } else {
-                self.frozen = true;
-                self.next_deadline = self.cycle_started + CYCLE;
-            }
+        if now < self.next_deadline {
+            return self.frozen;
         }
+        if self.frozen {
+            self.cycle_started += CYCLE;
+        }
+        let mut elapsed = now.duration_since(self.cycle_started);
+        if elapsed >= CYCLE {
+            // Skip whole missed cycles while preserving the original phase boundaries.
+            let offset_nanos = elapsed.as_nanos() % CYCLE.as_nanos();
+            elapsed = Duration::from_nanos(offset_nanos as u64);
+            self.cycle_started = now - elapsed;
+        }
+        self.frozen = elapsed >= self.awake;
+        self.next_deadline = self.cycle_started + if self.frozen { CYCLE } else { self.awake };
         self.frozen
     }
 
@@ -1022,6 +1028,79 @@ mod tests {
 
         assert!(schedule.advance(start + Duration::from_millis(225)));
         assert_eq!(schedule.next_deadline, start + Duration::from_millis(300));
+    }
+
+    #[test]
+    fn phase_jumps_match_stepwise_deadlines_at_boundaries() {
+        let start = Instant::now();
+        let tick = Duration::from_nanos(1);
+        for percent in 1..=99 {
+            let mut schedule = DutySchedule::new(start, percent).unwrap();
+            let mut reference = DutySchedule::new(start, percent).unwrap();
+            let awake = schedule.awake;
+            for offset in [
+                Duration::ZERO,
+                awake - tick,
+                awake,
+                awake + tick,
+                CYCLE - tick,
+                CYCLE,
+                CYCLE * 3 + awake - tick,
+                CYCLE * 3 + awake,
+                CYCLE * 3 + awake + tick,
+                CYCLE * 4,
+            ] {
+                let now = start + offset;
+                while now >= reference.next_deadline {
+                    if reference.frozen {
+                        reference.frozen = false;
+                        reference.cycle_started += CYCLE;
+                        reference.next_deadline = reference.cycle_started + reference.awake;
+                    } else {
+                        reference.frozen = true;
+                        reference.next_deadline = reference.cycle_started + CYCLE;
+                    }
+                }
+                assert_eq!(
+                    (
+                        schedule.advance(now),
+                        schedule.cycle_started,
+                        schedule.next_deadline
+                    ),
+                    (
+                        reference.frozen,
+                        reference.cycle_started,
+                        reference.next_deadline
+                    ),
+                    "{percent}% CPU time at {offset:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_eight_hour_gap_preserves_phase_and_deadline() {
+        let start = Instant::now();
+        let later_cycle = start + Duration::from_secs(8 * 60 * 60);
+        let tick = Duration::from_nanos(1);
+        for percent in 1..=99 {
+            for initially_frozen in [false, true] {
+                let mut schedule = DutySchedule::new(start, percent).unwrap();
+                let awake = schedule.awake;
+                if initially_frozen {
+                    assert!(schedule.advance(start + awake));
+                }
+
+                let freeze_at = later_cycle + awake;
+                assert!(!schedule.advance(freeze_at - tick));
+                assert_eq!(schedule.next_deadline, freeze_at);
+                assert!(schedule.advance(freeze_at));
+                assert!(schedule.advance(freeze_at + tick));
+                assert_eq!(schedule.next_deadline, later_cycle + CYCLE);
+                assert!(!schedule.advance(later_cycle + CYCLE));
+                assert_eq!(schedule.next_deadline, later_cycle + CYCLE + awake);
+            }
+        }
     }
 
     #[test]
