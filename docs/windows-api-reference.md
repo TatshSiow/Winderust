@@ -1443,12 +1443,13 @@ determine the source.
 `src/features/cpu_control/adaptive_engine_process.rs` and `src/features/cpu_control/cpu_allocation.rs` compose complementary foreground/background CPU Sets (Soft) through the existing coordinator. Zoning declines topology unless `GetActiveProcessorGroupCount` returns exactly one and native topology discovery succeeds; it does not use fallback topology. Existing baseline restoration preserves an empty process-default list as empty, rather than an explicit All list. No new native setter or undocumented contract is introduced.
 
 `src/platform/windows/cpu_allocation/topology.rs` queries `RelationAll` with a
-bounded buffer retry. It advances by each record's declared size, validates
-relationship-specific array extents before unaligned reads, and rejects partial,
-empty, duplicate, or inconsistent core/group membership. Unknown relationship
-records are skipped only after their bounds are verified. Group-qualified
-processor numbers are retained; Processor Affinity (Hard) and Adaptive Engine
-mask consumers receive an explicit group-0 projection, never flattened indices.
+bounded buffer retry and checks the returned byte count. Unaligned reads are
+limited to native structures whose integer fields accept every byte pattern.
+The parser advances by each record's declared size, checks variable arrays, and
+rejects partial, empty, duplicate, or inconsistent core/group membership. Unknown
+relationship records are skipped only after their bounds are verified. Processor
+numbers stay group-qualified. Processor Affinity (Hard) and Adaptive Engine mask
+consumers receive an explicit group-0 projection.
 
 Cache records supply cache level, byte size, type, and full processor membership.
 CPU Sets (Soft) offers complete L3 unified/data cache domains across discovered
