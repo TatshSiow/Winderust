@@ -1,5 +1,6 @@
 use std::{
-    collections::BTreeMap,
+    collections::{btree_map::Entry, BTreeMap},
+    ptr::NonNull,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -12,7 +13,9 @@ use crate::{
 };
 use windows_sys::Win32::{
     NetworkManagement::{
-        IpHelper::{FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_TABLE2},
+        IpHelper::{
+            FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, MIB_IF_TABLE2,
+        },
         Ndis::{IfOperStatusUp, MediaConnectStateConnected},
     },
     System::{
@@ -140,6 +143,7 @@ struct IoCounterSample {
 struct IoProcess {
     handle: WinHandle,
     creation_time: u64,
+    sampled: bool,
 }
 
 #[derive(Debug)]
@@ -375,25 +379,31 @@ fn read_system_io_counters(
     handles: &mut BTreeMap<u32, IoProcess>,
     process_ids: Vec<u32>,
 ) -> Option<IoCounterSample> {
-    let mut previous_handles = std::mem::take(handles);
     let mut processes = BTreeMap::new();
     for process_id in process_ids {
-        let Some(process) = previous_handles
-            .remove(&process_id)
-            .or_else(|| IoProcess::open(process_id))
-        else {
-            continue;
+        let process = match handles.entry(process_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(process) = IoProcess::open(process_id) else {
+                    continue;
+                };
+                entry.insert(process)
+            }
         };
+        if process.sampled {
+            continue;
+        }
         let Some(counters) = process.counters() else {
             continue;
         };
+        process.sampled = true;
         processes.insert(
             (process_id, process.creation_time),
             (counters.ReadTransferCount, counters.WriteTransferCount),
         );
-        // Keeping the handle open pins this PID to the sampled process generation.
-        handles.insert(process_id, process);
     }
+    // Retaining successful handles in place pins each PID to its sampled generation.
+    handles.retain(|_, process| std::mem::take(&mut process.sampled));
     (!processes.is_empty()).then_some(IoCounterSample {
         processes,
         sampled_at: Instant::now(),
@@ -415,6 +425,7 @@ impl IoProcess {
         Some(Self {
             handle,
             creation_time,
+            sampled: false,
         })
     }
 
@@ -429,30 +440,15 @@ impl IoProcess {
 fn read_system_network_counters() -> Option<NetworkCounterSample> {
     let mut table = std::ptr::null_mut::<MIB_IF_TABLE2>();
     // SAFETY: table is a writable out-pointer that is either left null or populated with a
-    // Windows-owned allocation released below with FreeMibTable.
+    // Windows allocation released with FreeMibTable.
     let result = unsafe { GetIfTable2(&mut table) };
-    if result != 0 || table.is_null() {
+    if result != 0 {
         return None;
     }
-
-    let counters = network_counters_from_table(table);
-    // SAFETY: table was allocated successfully by GetIfTable2 and is released exactly once.
-    unsafe {
-        FreeMibTable(table.cast());
-    }
-    counters
-}
-
-fn network_counters_from_table(table: *const MIB_IF_TABLE2) -> Option<NetworkCounterSample> {
-    // SAFETY: The only caller passes a non-null GetIfTable2 allocation that remains live until
-    // this function returns.
-    let table = unsafe { &*table };
-    // SAFETY: GetIfTable2 allocated NumEntries contiguous table rows.
-    let rows =
-        unsafe { std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize) };
+    let table = InterfaceTable(NonNull::new(table)?);
     let mut interfaces = BTreeMap::new();
 
-    for row in rows {
+    for row in table.rows() {
         if row.Type == IF_TYPE_SOFTWARE_LOOPBACK
             || row.OperStatus != IfOperStatusUp
             || row.MediaConnectState != MediaConnectStateConnected
@@ -469,6 +465,29 @@ fn network_counters_from_table(table: *const MIB_IF_TABLE2) -> Option<NetworkCou
         interfaces,
         sampled_at: Instant::now(),
     })
+}
+
+struct InterfaceTable(NonNull<MIB_IF_TABLE2>);
+
+impl InterfaceTable {
+    fn rows(&self) -> &[MIB_IF_ROW2] {
+        let table = self.0.as_ptr();
+        // SAFETY: GetIfTable2 returned this live allocation with an initialized header.
+        let count = unsafe { (*table).NumEntries } as usize;
+        if count == 0 || count > isize::MAX as usize / std::mem::size_of::<MIB_IF_ROW2>() {
+            return &[];
+        }
+        // SAFETY: Windows initialized count aligned rows. Project the flexible array
+        // directly from the allocation, without borrowing its fixed-size binding.
+        unsafe { std::slice::from_raw_parts((&raw const (*table).Table).cast(), count) }
+    }
+}
+
+impl Drop for InterfaceTable {
+    fn drop(&mut self) {
+        // SAFETY: this allocation came from GetIfTable2 and the owner frees it once.
+        unsafe { FreeMibTable(self.0.as_ptr().cast()) };
+    }
 }
 
 #[cfg(test)]
@@ -542,11 +561,12 @@ mod tests {
         let handle = tracked.handle.raw();
         assert!(first.processes.contains_key(&(pid, creation_time)));
 
-        let second = read_system_io_counters(&mut monitor.handles, vec![pid]).unwrap();
+        let second = read_system_io_counters(&mut monitor.handles, vec![pid, pid]).unwrap();
+        assert_eq!(second.processes.len(), 1);
         assert!(second.processes.contains_key(&(pid, creation_time)));
         assert_eq!(monitor.handles[&pid].handle.raw(), handle);
 
-        assert!(read_system_io_counters(&mut monitor.handles, Vec::new()).is_none());
+        assert!(read_system_io_counters(&mut monitor.handles, vec![0]).is_none());
         assert!(monitor.handles.is_empty());
     }
 
