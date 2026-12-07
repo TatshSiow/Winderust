@@ -220,8 +220,11 @@ The watcher also notifies its owner when its thread stops, including startup
 failure or unwinding. Its exit guard marks liveness false before invoking that
 notification, so `is_running` cannot report an already-stopping source as active
 while the thread finishes. The owner checks liveness again after publishing
-startup availability. Losing full watcher coverage wakes automation to release Sleep
-Prevention requests. Ordinary feature polling remains available.
+startup availability. If a subscriber panics during native dispatch, the watcher
+removes it immediately and posts a quit message to its own queue. It publishes
+lost coverage before unregistering its event sources. Losing full coverage wakes
+automation to release Sleep Prevention requests. Ordinary feature polling
+remains available.
 
 The watcher classifies A/C source and power-scheme personality notifications and
 suspend/resume broadcasts without dereferencing their payloads. These events
@@ -237,6 +240,7 @@ held state through the controller's active-GUID observation.
 | API | Used for | Reference |
 | --- | --- | --- |
 | `SetWinEventHook` | Receives foreground changes, including transitions to a Winderust window. The top-level window creation hook excludes events from Winderust's own process. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook |
+| `PostQuitMessage` | Shuts down the watcher message loop after a subscriber panic. The hidden window and out-of-context hooks dispatch on the watcher thread, so the quit request affects only that thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage |
 | `RegisterPowerSettingNotification` | Delivers A/C source and power-scheme personality changes to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerpowersettingnotification |
 | `RegisterSuspendResumeNotification` | Delivers suspend and resume notifications to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification |
 | `WTSRegisterSessionNotification` | Delivers current-session lock, unlock, logon, logoff, and related session changes. | https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification |
