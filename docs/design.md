@@ -642,6 +642,9 @@ hover/press; background shading supplies feedback.
 - Keep the title and footer in place when tabs switch, controls expand, or
   live results and validation messages appear. Give changing content a
   scrollable area sized to fit the window. Keep static confirmations compact.
+- Use Add rule throughout rule creation, including when a details dialog
+  follows the app picker. Use Edit rule for the full editor. Name the field
+  in dialogs that edit one setting, such as Edit arguments.
 - Use the shared app target form in `src/cpui_preview/rule_picker.rs`.
   Show Executable path and Executable name as tabs and default to Executable
   path. Use the same input and footer layout on both tabs. Keep By Time and By

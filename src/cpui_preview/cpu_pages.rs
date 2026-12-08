@@ -462,11 +462,11 @@ impl Editor {
         }
         remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
-        if let Some(target) = self
-            .path
-            .add_rule_dialog(ui, add_rule, None, Some(guard), |target| {
-                can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
-            })
+        if let Some(target) =
+            self.path
+                .add_rule_dialog(ui, add_rule, false, Some(guard), |target| {
+                    can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
+                })
         {
             rules.push(new_cpu_limiter_rule(target));
         }
@@ -645,7 +645,7 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) =
             self.path
-                .add_rule_dialog(ui, add_rule, None, Some(guard), |target| {
+                .add_rule_dialog(ui, add_rule, false, Some(guard), |target| {
                     topology.is_some()
                         && can_add_process_target(
                             target,
@@ -750,7 +750,7 @@ impl Editor {
         }
         if let Some(selector) = self
             .path
-            .add_rule_dialog(ui, add_rule, None, None, |target| {
+            .add_rule_dialog(ui, add_rule, false, None, |target| {
                 valid_balancing_target(&rules, target, None)
             })
         {
@@ -760,16 +760,12 @@ impl Editor {
             });
         }
         if let Some((index, input)) = &mut self.instance_edit {
-            let (selector, finished) = stateful_dialog(
-                ui,
-                INSTANCE_EDIT,
-                t!("instance_balancing.edit_rule"),
-                |ui, open| {
+            let (selector, finished) =
+                stateful_dialog(ui, INSTANCE_EDIT, t!("common.edit_rule"), |ui, open| {
                     input.target_editor(ui, INSTANCE_EDIT, open, "common.save", None, |target| {
                         valid_balancing_target(&rules, target, Some(*index))
                     })
-                },
-            );
+                });
             if let (Some(rule), Some(Some(selector))) = (rules.get_mut(*index), selector) {
                 rule.selector = selector;
             }

@@ -216,26 +216,20 @@ impl Editor {
 
         let new_rule = self
             .path
-            .add_rule_dialog(
-                ui,
-                add,
-                Some("resource_thresholds.add_rule"),
-                None,
-                |selector| {
-                    !match selector {
-                        Selector::ExactName { executable_name } => {
-                            executable_name.eq_ignore_ascii_case("winderust.exe")
-                        }
-                        Selector::ExactPath { executable_path } => {
-                            super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
-                        }
-                        Selector::NamePattern { .. } => false,
-                    } && !draft
-                        .rules
-                        .iter()
-                        .any(|rule| rule.selector.same_target(selector))
-                },
-            )
+            .add_rule_dialog(ui, add, true, None, |selector| {
+                !match selector {
+                    Selector::ExactName { executable_name } => {
+                        executable_name.eq_ignore_ascii_case("winderust.exe")
+                    }
+                    Selector::ExactPath { executable_path } => {
+                        super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
+                    }
+                    Selector::NamePattern { .. } => false,
+                } && !draft
+                    .rules
+                    .iter()
+                    .any(|rule| rule.selector.same_target(selector))
+            })
             .map(ResourceThresholdsRule::with_selector);
         if let Some(rule) = new_rule {
             self.draft = Some(RuleDraft::new(None, rule));
@@ -314,9 +308,9 @@ impl RuleDraft {
     fn view(&mut self, ui: &mut Ui<'_>) -> (Option<ResourceThresholdsRule>, bool) {
         let editing = self.index.is_some();
         let title = t!(if editing {
-            "resource_thresholds.edit_rule"
+            "common.edit_rule"
         } else {
-            "resource_thresholds.add_rule"
+            "common.add_rule"
         });
         let tabs = [
             (
@@ -859,20 +853,22 @@ mod tests {
                     && node.is_disabled() == empty
             }));
         };
-        let has_tab = |context: &Context, title: &str| {
+        let has_control = |context: &Context, role, title: &str| {
             context
                 .accessibility()
                 .nodes
                 .iter()
-                .any(|(_, node)| node.role() == Role::Tab && node.label() == Some(title))
+                .any(|(_, node)| node.role() == role && node.label() == Some(title))
         };
+        let add = t!("common.add_rule");
         let preview = t!("common.preview_matches");
         context.frame(&mut surface, &mut app);
         assert_rules_view(&context, true);
 
         for (action, staged) in [("common.cancel", false), ("common.add_rule", true)] {
-            invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
+            invoke(&mut context, Role::Button, &add, None);
             context.frame(&mut surface, &mut app);
+            assert!(has_control(&context, Role::Dialog, &add));
             invoke(
                 &mut context,
                 Role::TextInput,
@@ -884,9 +880,18 @@ mod tests {
             context.frame(&mut surface, &mut app);
 
             assert!(app.settings.rules.is_empty());
-            assert!(has_tab(&context, &t!("resource_thresholds.cpu_tab")));
-            assert!(has_tab(&context, &t!("resource_thresholds.memory_tab")));
-            assert!(!has_tab(&context, &preview));
+            assert!(has_control(&context, Role::Dialog, &add));
+            assert!(has_control(
+                &context,
+                Role::Tab,
+                &t!("resource_thresholds.cpu_tab")
+            ));
+            assert!(has_control(
+                &context,
+                Role::Tab,
+                &t!("resource_thresholds.memory_tab")
+            ));
+            assert!(!has_control(&context, Role::Tab, &preview));
             assert_eq!(
                 app.editor
                     .draft
@@ -905,7 +910,8 @@ mod tests {
 
         invoke(&mut context, Role::Button, &t!("common.edit"), None);
         context.frame(&mut surface, &mut app);
-        assert!(has_tab(&context, &preview));
+        assert!(has_control(&context, Role::Dialog, &t!("common.edit_rule")));
+        assert!(has_control(&context, Role::Tab, &preview));
         invoke(&mut context, Role::Button, &t!("common.save"), None);
         context.frame(&mut surface, &mut app);
         assert!(app.editor.draft.is_none());
@@ -923,7 +929,7 @@ mod tests {
                 .and_then(|(_, node)| node.bounds())
                 .expect("visible rule dialog control")
         };
-        let title = t!("resource_thresholds.edit_rule");
+        let title = t!("common.edit_rule");
         let save = t!("common.save");
         let cpu = t!("resource_thresholds.cpu_tab");
         let memory = t!("resource_thresholds.memory_tab");

@@ -332,7 +332,7 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.exclusions, remove);
-            let selector = field.add_rule_dialog(ui, add, None, Some(guard), |selector| {
+            let selector = field.add_rule_dialog(ui, add, false, Some(guard), |selector| {
                 process_rules::can_add_process_target(
                     selector,
                     draft.exclusions.iter().map(|rule| &rule.selector),
@@ -504,7 +504,7 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.rules, remove);
-            let selector = field.add_rule_dialog(ui, add, None, Some(guard), |selector| {
+            let selector = field.add_rule_dialog(ui, add, false, Some(guard), |selector| {
                 selector
                     .exact_path()
                     .is_none_or(|path| validate_path(path).is_ok())
@@ -675,17 +675,16 @@ impl Editor {
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
-        let selector =
-            field.add_rule_dialog(ui, add, Some("keep_running.add_rule"), None, |selector| {
-                process_rules::can_add_process_target(
-                    selector,
-                    draft.rules.iter().map(|rule| &rule.selector),
-                    |name| name.eq_ignore_ascii_case("winderust.exe"),
-                ) && (selector.exact_path().is_none()
-                    || KeepRunningRule::with_selector(selector.clone())
-                        .validate()
-                        .is_ok())
-            });
+        let selector = field.add_rule_dialog(ui, add, true, None, |selector| {
+            process_rules::can_add_process_target(
+                selector,
+                draft.rules.iter().map(|rule| &rule.selector),
+                |name| name.eq_ignore_ascii_case("winderust.exe"),
+            ) && (selector.exact_path().is_none()
+                || KeepRunningRule::with_selector(selector.clone())
+                    .validate()
+                    .is_ok())
+        });
         if let Some(selector) = selector {
             self.keep_rule = Some(KeepRunningEdit {
                 index: None,
@@ -705,9 +704,9 @@ impl Editor {
             let title = t!(if *arguments_only {
                 "keep_running.edit_arguments"
             } else if index.is_some() {
-                "keep_running.edit_rule"
+                "common.edit_rule"
             } else {
-                "keep_running.add_rule"
+                "common.add_rule"
             });
             let (save, finished) = stateful_dialog(ui, dialog, title, |ui, open| {
                 rule_target(ui, &rule.selector);
@@ -834,24 +833,18 @@ impl Editor {
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
-        let selector = field.add_rule_dialog(
-            ui,
-            add,
-            Some("instance_limits.add_rule"),
-            Some(guard),
-            |selector| {
-                selector
-                    .exact_path()
-                    .is_none_or(|path| !guard.excludes(path))
-                    && InstanceLimitsRule::with_selector(selector.clone())
-                        .validate()
-                        .is_ok()
-                    && draft
-                        .rules
-                        .iter()
-                        .all(|rule| matches!(rule.same_target(selector), Ok(false)))
-            },
-        );
+        let selector = field.add_rule_dialog(ui, add, true, Some(guard), |selector| {
+            selector
+                .exact_path()
+                .is_none_or(|path| !guard.excludes(path))
+                && InstanceLimitsRule::with_selector(selector.clone())
+                    .validate()
+                    .is_ok()
+                && draft
+                    .rules
+                    .iter()
+                    .all(|rule| matches!(rule.same_target(selector), Ok(false)))
+        });
         if let Some(selector) = selector {
             self.limits_rule = Some(InstanceLimitsEdit {
                 index: None,
@@ -867,9 +860,9 @@ impl Editor {
         }) = &mut self.limits_rule
         {
             let title = t!(if index.is_some() {
-                "instance_limits.edit_rule"
+                "common.edit_rule"
             } else {
-                "instance_limits.add_rule"
+                "common.add_rule"
             });
             let (save, finished) = stateful_dialog(ui, dialog, title, |ui, _| {
                 rule_target(ui, &rule.selector);
@@ -1267,29 +1260,24 @@ mod tests {
             let mut context = cpui::Context::new(theme);
             let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("rule dialog surface");
             context.frame(&mut surface, &mut form);
-            let control = |context: &cpui::Context, role, label: Option<&str>| {
+            let control = |context: &cpui::Context, role, label: &str| {
                 context
                     .accessibility()
                     .nodes
                     .into_iter()
-                    .find(|(_, node)| {
-                        node.role() == role && label.is_none_or(|label| node.label() == Some(label))
-                    })
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
                     .expect("rule dialog control")
             };
-            let frame = control(&context, Role::Dialog, None).1.bounds().unwrap();
             let add = t!("common.add_rule");
-            let footer = control(&context, Role::Button, Some(&add))
-                .1
-                .bounds()
-                .unwrap();
+            let frame = control(&context, Role::Dialog, &add).1.bounds().unwrap();
+            let footer = control(&context, Role::Button, &add).1.bounds().unwrap();
             assert!(frame.y0 >= 16.0 && footer.y1 <= 454.0);
             for (text, displayed, disabled) in [
                 (invalid, invalid, true),
                 (malformed, invalid, true),
                 (valid, valid, false),
             ] {
-                let input = control(&context, Role::TextInput, Some(&t!(label))).0;
+                let input = control(&context, Role::TextInput, &t!(label)).0;
                 assert!(context.accessibility_action(ActionRequest {
                     action: Action::SetValue,
                     target_tree: TreeId::ROOT,
@@ -1301,16 +1289,14 @@ mod tests {
                     context.frame(&mut surface, &mut form);
                 }
                 assert_eq!(
-                    control(&context, Role::TextInput, Some(&t!(label)))
-                        .1
-                        .value(),
+                    control(&context, Role::TextInput, &t!(label)).1.value(),
                     Some(displayed)
                 );
                 assert_eq!(
-                    control(&context, Role::Dialog, None).1.bounds(),
+                    control(&context, Role::Dialog, &add).1.bounds(),
                     Some(frame)
                 );
-                let button = control(&context, Role::Button, Some(&add)).1;
+                let button = control(&context, Role::Button, &add).1;
                 assert_eq!(button.bounds(), Some(footer));
                 assert_eq!(button.is_disabled(), disabled);
             }
@@ -1441,6 +1427,7 @@ mod tests {
         for (action, staged) in [("common.cancel", false), ("common.save", true)] {
             invoke(&mut context, Role::Button, &edit, None);
             context.frame(&mut surface, &mut app);
+            assert!(input(&context, Role::Dialog, &t!("keep_running.edit_arguments")).is_some());
             assert!(input(&context, Role::TextInput, &t!("keep_running.launch_path")).is_none());
             invoke(&mut context, Role::TextInput, &arguments, Some(quoted));
             context.frame(&mut surface, &mut app);

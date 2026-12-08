@@ -333,7 +333,7 @@ impl Editor {
 
         let added = self
             .path
-            .add_rule_dialog(ui, add, None, Some(guard), |selector| {
+            .add_rule_dialog(ui, add, false, Some(guard), |selector| {
                 process_rules::can_add_process_target(
                     selector,
                     draft.suspendable_apps.iter().map(|rule| &rule.selector),

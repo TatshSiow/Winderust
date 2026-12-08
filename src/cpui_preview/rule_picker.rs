@@ -82,7 +82,7 @@ impl PathField {
         &mut self,
         ui: &mut Ui<'_>,
         open: bool,
-        details_title: Option<&'static str>,
+        details_follow: bool,
         guard: Option<&ProcessGuardSettings>,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
@@ -93,13 +93,15 @@ impl PathField {
             };
             ui.open_dialog(ADD_RULE_DIALOG);
         }
-        let (title, confirm) = match details_title {
-            Some(title) => (title, "common.continue"),
-            None => ("common.add_rule", "common.add_rule"),
+        let confirm = if details_follow {
+            "common.continue"
+        } else {
+            "common.add_rule"
         };
-        let (target, finished) = stateful_dialog(ui, ADD_RULE_DIALOG, t!(title), |ui, open| {
-            self.target_editor(ui, ADD_RULE_DIALOG, open, confirm, guard, valid)
-        });
+        let (target, finished) =
+            stateful_dialog(ui, ADD_RULE_DIALOG, t!("common.add_rule"), |ui, open| {
+                self.target_editor(ui, ADD_RULE_DIALOG, open, confirm, guard, valid)
+            });
         if finished {
             self.job = Job::default();
         }
@@ -820,11 +822,14 @@ mod tests {
                 ui.open_dialog(ADD_RULE_DIALOG);
                 self.opened = true;
             }
-            if let Some(target) = self.field.add_rule_dialog(ui, false, None, None, |target| {
-                target
-                    .exact_path()
-                    .is_none_or(|path| Path::new(path).is_absolute())
-            }) {
+            if let Some(target) = self
+                .field
+                .add_rule_dialog(ui, false, false, None, |target| {
+                    target
+                        .exact_path()
+                        .is_none_or(|path| Path::new(path).is_absolute())
+                })
+            {
                 self.added = Some(target);
             }
         }

@@ -613,7 +613,7 @@ impl Editor {
         let guard = (!focus).then(|| &settings.global().advanced.process_guard);
         let selector = self
             .executable
-            .add_rule_dialog(ui, add_rule, None, guard, |selector| {
+            .add_rule_dialog(ui, add_rule, false, guard, |selector| {
                 if focus {
                     process_rules::can_add_by_focus_target(settings, selector)
                 } else {
@@ -712,7 +712,6 @@ impl Editor {
             RuleTableStatus::new(settings, status, DecisionState::ByTime, enabled, |s| {
                 &s.by_time.rules
             }),
-            &t!("by_time.new_rule"),
             |rule| {
                 let configured = !rule.days.is_empty() && rule.start_time != rule.end_time;
                 ScheduleRuleFields {
@@ -745,7 +744,6 @@ impl Editor {
             RuleTableStatus::new(settings, status, DecisionState::ByCpuLoad, enabled, |s| {
                 &s.by_cpu_load.rules
             }),
-            &t!("by_cpu_load.new_rule"),
             |rule| ScheduleRuleFields {
                 name: &rule.name,
                 enabled: &mut rule.enabled,
@@ -864,7 +862,6 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
     rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
     status: RuleTableStatus<'_>,
-    add_title: &str,
     identity: impl Fn(&mut T) -> ScheduleRuleFields<'_>,
     fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> Result<(), String>,
 ) -> Option<Vec<T>> {
@@ -919,7 +916,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         &mut edited,
         draft,
         source,
-        Some(add_title),
+        true,
         |rule| identity(rule).name,
         fields,
     );
@@ -1013,7 +1010,7 @@ fn rule_editor<T: Clone>(
     rules: &mut Vec<T>,
     draft: &mut Option<RuleDraft<T>>,
     source: PowerSourceProfile,
-    schedule_add_title: Option<&str>,
+    fixed_height: bool,
     rule_name: impl FnOnce(&mut T) -> &str,
     fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> Result<(), String>,
 ) {
@@ -1024,19 +1021,19 @@ fn rule_editor<T: Clone>(
         ui.close_dialog(RULE_EDITOR);
         return;
     };
-    let title = match (active_draft.index, schedule_add_title) {
-        (None, Some(title)) => Cow::Borrowed(title),
-        _ => t!("common.edit_rule"),
-    };
+    let editing = active_draft.index.is_some();
+    let title = t!(if editing {
+        "common.edit_rule"
+    } else {
+        "common.add_rule"
+    });
     let maximum = (ui.window_size().1 - 152.0).max(100.0);
     let (save, finished) = stateful_dialog(ui, RULE_EDITOR, title, |ui, _| {
         let validation = ui
             .scroll()
             .w_fill()
             .max_h(maximum)
-            .when(schedule_add_title.is_some(), |body| {
-                body.h(maximum.min(460.0))
-            })
+            .when(fixed_height, |body| body.h(maximum.min(460.0)))
             .gap(8)
             .children(|ui| {
                 let validation = fields(ui, &mut active_draft.rule, &mut active_draft.inputs);
@@ -1047,7 +1044,7 @@ fn rule_editor<T: Clone>(
             });
         let name = rule_name(&mut active_draft.rule);
         let valid = validation.is_ok() && !name.trim().is_empty();
-        rule_editor_buttons(ui, RULE_EDITOR, valid, active_draft.index.is_some())
+        rule_editor_buttons(ui, RULE_EDITOR, valid, editing)
     });
     if save == Some(true) {
         if let Some(index) = active_draft.index {
@@ -1601,7 +1598,7 @@ fn app_rules<T: Clone + PartialEq>(
         &mut edited,
         draft,
         source,
-        None,
+        false,
         |rule| fields(rule).name.as_str(),
         |ui, rule, _| {
             let AppRuleFields { name, selector, .. } = fields(rule);
@@ -2360,16 +2357,17 @@ mod tests {
             click(&mut context, &t!("common.add_rule"));
             context.frame(&mut surface, &mut app);
             let tree = context.accessibility();
-            let dialog_bounds = |context: &Context| {
+            let add = t!("common.add_rule");
+            let dialog_bounds = |context: &Context, title: &str| {
                 context
                     .accessibility()
                     .nodes
                     .into_iter()
-                    .find(|(_, node)| node.role() == Role::Dialog)
+                    .find(|(_, node)| node.role() == Role::Dialog && node.label() == Some(title))
                     .and_then(|(_, node)| node.bounds())
                     .expect("schedule rule dialog bounds")
             };
-            let opened = dialog_bounds(&context);
+            let opened = dialog_bounds(&context, &add);
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
                     && node.label() == Some(&t!("common.add_rule"))
@@ -2418,7 +2416,7 @@ mod tests {
             };
             enter_text(&mut context, &label, invalid);
             context.frame(&mut surface, &mut app);
-            assert_eq!(dialog_bounds(&context), opened);
+            assert_eq!(dialog_bounds(&context, &add), opened);
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
                     && node.label() == Some(&t!("common.add_rule"))
@@ -2426,8 +2424,15 @@ mod tests {
             }));
             enter_text(&mut context, &label, valid);
             context.frame(&mut surface, &mut app);
-            assert_eq!(dialog_bounds(&context), opened);
+            assert_eq!(dialog_bounds(&context, &add), opened);
             click(&mut context, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut app);
+            assert_eq!(rule_count(&app), 1);
+
+            click(&mut context, &t!("common.edit"));
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog_bounds(&context, &t!("common.edit_rule")), opened);
+            context.input.push_key(Key::Escape);
             context.frame(&mut surface, &mut app);
             assert_eq!(rule_count(&app), 1);
 

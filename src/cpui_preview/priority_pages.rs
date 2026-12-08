@@ -172,7 +172,7 @@ impl Editor {
         if let Some(target) = self.path.add_rule_dialog(
             ui,
             add,
-            None,
+            false,
             Some(&settings.advanced.process_guard),
             |target| kind.can_add(settings, target),
         ) {
@@ -280,7 +280,7 @@ impl Editor {
         if let Some(target) = self.path.add_rule_dialog(
             ui,
             add,
-            None,
+            false,
             Some(&settings.advanced.process_guard),
             |target| efficiency_mode::can_add(settings, target),
         ) {
