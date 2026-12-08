@@ -56,15 +56,14 @@ fn tab_index(page: Page) -> Option<usize> {
         Page::ResourceThresholds => Some(0),
         Page::MemoryTrim => Some(1),
         Page::SleepPrevention => Some(2),
-        Page::InstanceLimits => Some(3),
-        Page::AppSuspension => Some(4),
+        Page::AppSuspension => Some(3),
         _ => None,
     }
 }
 
 #[derive(Default)]
 pub(super) struct Editor {
-    tabs: [Tab; 5],
+    tabs: [Tab; 4],
     paths: [PathField; 4],
     numbers: NumberFields,
     keep_rule: Option<(Option<usize>, KeepRunningRule)>,
@@ -145,7 +144,7 @@ impl Editor {
             Page::MemoryTrim => self.memory_trim(ui, tab, settings, runtime),
             Page::KeepRunning => self.keep_running(ui, settings, runtime, status),
             Page::SleepPrevention => self.sleep_prevention(ui, tab, settings, runtime, status),
-            Page::InstanceLimits => self.instance_limits(ui, tab, settings),
+            Page::InstanceLimits => self.instance_limits(ui, settings),
             Page::AppSuspension => self.suspension.view(ui, tab, settings, runtime, status),
             _ => unreachable!("only Watchdog feature pages reach the editor"),
         }
@@ -644,79 +643,77 @@ impl Editor {
         }
     }
 
-    fn instance_limits(&mut self, ui: &mut Ui<'_>, tab: Tab, settings: &mut SettingsEditor) {
+    fn instance_limits(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let dialog = INSTANCE_LIMITS_DIALOG;
         let mut draft = settings.global().instance_limits.clone();
-        if tab == Tab::Setup {
-            enable_card(
-                ui,
-                "instance_limits.enable",
-                Some("instance_limits.enable_help"),
-                &mut draft.enabled,
-            );
-        } else {
-            let field = &mut self.paths[3];
-            let guard = &settings.global().advanced.process_guard;
-            let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
-                query.matches(rule.selector.value())
-            });
-            let mut remove = None;
-            let app = t!("process_list.app_name");
-            let enable = t!("common.enable");
-            let notify = t!("common.notify");
-            let maximum = t!("instance_limits.maximum");
-            let actions = t!("common.actions");
-            let columns = [
-                TableColumn::new(&app),
-                TableColumn::new(&enable).w(68).align(Align::Center),
-                TableColumn::new(&notify).w(68).align(Align::Center),
-                TableColumn::new(&maximum).w(134).align(Align::Center),
-                TableColumn::new(&actions).w(88).align(Align::Center),
-            ];
-            let mut edit_rule = None;
-            rule_table(ui, &columns, rows, 600, 50, |row, index| {
-                let rule = &mut draft.rules[index];
-                row.cell(|ui| rule_target(ui, &rule.selector));
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| rule_notify(ui, &mut rule.notify));
-                row.text(rule.max_instances);
-                let (edit, deleted) = row.cell(rule_actions);
-                if edit {
-                    edit_rule = Some(index);
-                }
-                if deleted {
-                    remove = Some(index);
-                }
-            });
-            if let Some(index) = edit_rule {
-                self.limits_rule = Some((Some(index), draft.rules[index].clone()));
-                self.numbers.0.remove("instance_limits.maximum");
-                ui.open_dialog(dialog);
+        enable_card(
+            ui,
+            "instance_limits.enable",
+            Some("instance_limits.enable_help"),
+            &mut draft.enabled,
+        );
+        settings_heading(ui, &t!("common.rules"));
+        let field = &mut self.paths[3];
+        let guard = &settings.global().advanced.process_guard;
+        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+            query.matches(rule.selector.value())
+        });
+        let mut remove = None;
+        let app = t!("process_list.app_name");
+        let enable = t!("common.enable");
+        let notify = t!("common.notify");
+        let maximum = t!("instance_limits.maximum");
+        let actions = t!("common.actions");
+        let columns = [
+            TableColumn::new(&app),
+            TableColumn::new(&enable).w(68).align(Align::Center),
+            TableColumn::new(&notify).w(68).align(Align::Center),
+            TableColumn::new(&maximum).w(134).align(Align::Center),
+            TableColumn::new(&actions).w(88).align(Align::Center),
+        ];
+        let mut edit_rule = None;
+        rule_table(ui, &columns, rows, 600, 50, |row, index| {
+            let rule = &mut draft.rules[index];
+            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            row.text(rule.max_instances);
+            let (edit, deleted) = row.cell(rule_actions);
+            if edit {
+                edit_rule = Some(index);
             }
-            remove_rule(&mut draft.rules, remove);
-            let selector = field.add_rule_dialog(
-                ui,
-                add,
-                Some("instance_limits.add_rule"),
-                Some(guard),
-                |selector| {
-                    selector
-                        .exact_path()
-                        .is_none_or(|path| !guard.excludes(path))
-                        && InstanceLimitsRule::with_selector(selector.clone())
-                            .validate()
-                            .is_ok()
-                        && draft
-                            .rules
-                            .iter()
-                            .all(|rule| matches!(rule.same_target(selector), Ok(false)))
-                },
-            );
-            if let Some(selector) = selector {
-                self.limits_rule = Some((None, InstanceLimitsRule::with_selector(selector)));
-                self.numbers.0.remove("instance_limits.maximum");
-                ui.open_dialog(dialog);
+            if deleted {
+                remove = Some(index);
             }
+        });
+        if let Some(index) = edit_rule {
+            self.limits_rule = Some((Some(index), draft.rules[index].clone()));
+            self.numbers.0.remove("instance_limits.maximum");
+            ui.open_dialog(dialog);
+        }
+        remove_rule(&mut draft.rules, remove);
+        let selector = field.add_rule_dialog(
+            ui,
+            add,
+            Some("instance_limits.add_rule"),
+            Some(guard),
+            |selector| {
+                selector
+                    .exact_path()
+                    .is_none_or(|path| !guard.excludes(path))
+                    && InstanceLimitsRule::with_selector(selector.clone())
+                        .validate()
+                        .is_ok()
+                    && draft
+                        .rules
+                        .iter()
+                        .all(|rule| matches!(rule.same_target(selector), Ok(false)))
+            },
+        );
+        if let Some(selector) = selector {
+            self.limits_rule = Some((None, InstanceLimitsRule::with_selector(selector)));
+            self.numbers.0.remove("instance_limits.maximum");
+            ui.open_dialog(dialog);
         }
         if let Some((index, rule)) = &mut self.limits_rule {
             let mut save = false;
@@ -1260,7 +1257,7 @@ mod tests {
             .push(ResourceThresholdsRule::new(path.into()));
         let mut content = Content {
             editor: Editor {
-                tabs: [Tab::Rules; 5],
+                tabs: [Tab::Rules; 4],
                 ..Editor::default()
             },
             settings: SettingsEditor::with_settings(settings),

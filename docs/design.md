@@ -464,8 +464,8 @@ hover/press; background shading supplies feedback.
   editor beside the Watchdog page list.
 - Each Watchdog feature uses shared settings across power sources and omits the
   Plugged In and On Battery selector.
-- Resource Thresholds and Instance Limits keep shared options under Settings
-  below their enable switches. Settings remain editable while the feature is off.
+- Resource Thresholds keeps shared options under Settings below its enable
+  switch. Settings remain editable while the feature is off.
 - App Suspension Setup puts Background Suspension Delay and Auto resume when focused
   under Settings. Follow with TCP detection, Audio detection, and Temporary resume
   sections. Group Detect TCP activity and Detect audio playback with their own
@@ -496,9 +496,10 @@ hover/press; background shading supplies feedback.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
-- Put the Instance Limits enable switch in Setup and the app
-  picker and rule table in Custom Rules. Keep the table focused on the configured maximum and rule
-  controls. Report detected incidents and notification outcomes in the Action Log.
+- Put Custom Rules directly below the Instance Limits enable switch on one
+  page. Keep the table focused on the configured maximum and rule controls, and
+  leave rules editable while the feature is off. Report detected incidents and
+  notification outcomes in the Action Log.
 - Use shared inline help for the rule picker when its tab already names the task.
 - Keep Instance Balancing under CPU Control. Advanced Controls contains Timer
   Resolution and Win32 Priority Separation.

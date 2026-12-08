@@ -2108,6 +2108,37 @@ mod tests {
                             "page heading for {title} at {width}px"
                         );
                     }
+                    if page == Page::InstanceLimits {
+                        let tree = context.accessibility();
+                        let node = |role, label: Option<&str>| {
+                            tree.nodes
+                                .iter()
+                                .map(|(_, node)| node)
+                                .find(|node| {
+                                    node.role() == role
+                                        && label.is_none_or(|label| node.label() == Some(label))
+                                })
+                                .unwrap_or_else(|| {
+                                    panic!("missing {role:?} {label:?} at {width}px")
+                                })
+                        };
+                        let switch = node(Role::Switch, Some(&t!("instance_limits.enable")));
+                        let heading = node(Role::Heading, Some(&t!("common.rules")));
+                        let search = node(Role::TextInput, Some(&t!("common.search_rules")));
+                        let add = node(Role::Button, Some(&t!("common.add_rule")));
+                        let table = node(Role::Table, None).bounds().unwrap();
+                        assert!(!content.0.settings.global().instance_limits.enabled);
+                        assert!(!add.is_disabled());
+                        assert!(switch.bounds().unwrap().y1 <= heading.bounds().unwrap().y0);
+                        assert!(heading.bounds().unwrap().y1 <= search.bounds().unwrap().y0);
+                        assert!(search.bounds().unwrap().x1 <= add.bounds().unwrap().x0);
+                        assert!(add.bounds().unwrap().y1 <= table.y0);
+                        assert!(table.y1 >= f64::from(height) - 26.0);
+                        assert!(!tree.nodes.iter().any(|(_, node)| {
+                            (node.role() == Role::Tab && node.label() == Some(&t!("common.rules")))
+                                || node.label() == Some(&t!("nav.feature_view"))
+                        }));
+                    }
                     if page == Page::Dashboard {
                         let tree = context.accessibility();
                         let navigation = if width >= WORKSPACE_TABS_MIN_WIDTH {
