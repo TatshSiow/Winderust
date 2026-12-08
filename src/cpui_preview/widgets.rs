@@ -4,6 +4,15 @@ use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Ui};
 use rust_i18n::t;
 
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
+    reveal_progress_with_exit(ui, key, visible, Motion::new(0.0))
+}
+
+pub(super) fn reveal_progress_with_exit(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    visible: bool,
+    exit: Motion,
+) -> f32 {
     if !ui.local_mut(key, || false, |seeded| std::mem::replace(seeded, true)) {
         ui.animate_with(key, 0.0, Motion::new(0.0));
     }
@@ -14,7 +23,7 @@ pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool)
             Motion::new(0.167).cubic_bezier(0.0, 0.0, 0.0, 1.0),
         )
     } else {
-        ui.animate_with(key, 0.0, Motion::new(0.0))
+        ui.animate_with(key, 0.0, exit)
     }
 }
 

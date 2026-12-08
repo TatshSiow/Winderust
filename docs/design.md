@@ -208,8 +208,10 @@ hover/press; background shading supplies feedback.
   With motion off, show and hide the dialog immediately.
 - Use the same fast timing for the entrance of floating Save and update notices,
   function search, and the Process List context menu. Keep the notice and search
-  movement short and the menu anchored to the pointer. Dismiss these surfaces
-  immediately so their hit targets and dismissal layers go away with them.
+  movement short and the menu anchored to the pointer. After Save or Discard,
+  disable both actions immediately and fade the card downward over 125 ms.
+  Dismiss the card immediately with motion off or when a modal or Search opens.
+  Dismiss the update notice, search, and context menu immediately.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
 - Use CPUI scroll offsets for horizontal keyboard scrolling in shared tables.
   Keep Process List and Log virtualized and independent of animation

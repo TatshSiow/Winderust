@@ -1,7 +1,9 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::table::SCROLLBAR_GUTTER;
-use super::widgets::{dialog_footer, reveal_progress, settings_heading, CARD_RADIUS};
+use super::widgets::{
+    dialog_footer, reveal_progress, reveal_progress_with_exit, settings_heading, CARD_RADIUS,
+};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -23,7 +25,7 @@ use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
     App, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, IconName, Key, KeyCode,
-    Locale, Mods, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
+    Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
 use std::{
@@ -1164,8 +1166,11 @@ impl Workspace {
     fn settings_notice(&mut self, ui: &mut Ui<'_>) {
         let available = self.navigation_available(ui);
         let unsaved = available && self.pending_changes();
-        let update = available && !unsaved && self.settings_pages.has_update_notice();
-        let save_reveal = reveal_progress(ui, "unsaved-settings-notice", unsaved);
+        let exit =
+            Motion::new(if available { 0.125 } else { 0.0 }).cubic_bezier(0.4, 0.0, 1.0, 1.0);
+        let save_reveal = reveal_progress_with_exit(ui, "unsaved-settings-notice", unsaved, exit);
+        let show_save = unsaved || save_reveal > 0.0;
+        let update = available && !show_save && self.settings_pages.has_update_notice();
         let update_reveal = reveal_progress(ui, "startup-update-notice", update);
         if update {
             notifications::action_card(ui, update_reveal, 3, |ui| {
@@ -1173,7 +1178,7 @@ impl Workspace {
             });
             return;
         }
-        if !unsaved {
+        if !show_save {
             notifications::position(ui, 0.0);
             return;
         }
@@ -1195,16 +1200,22 @@ impl Workspace {
                     if inline {
                         notifications::action_title(ui, IconName::Save, &title);
                     }
-                    if ui.button(t!("common.discard")).outline().clicked() {
+                    if ui
+                        .button(t!("common.discard"))
+                        .outline()
+                        .disabled(!unsaved)
+                        .clicked()
+                    {
                         self.discard(ui);
                     }
                     if ui
                         .button(t!("common.save"))
                         .primary()
-                        .disabled(!self.can_save())
+                        .disabled(!unsaved || !self.can_save())
                         .clicked()
                     {
                         self.request_save(ui, false);
+                        ui.request_repaint();
                     }
                 });
         });
@@ -1992,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_save_notice_reveals_locally_and_dismisses_immediately() {
+    fn floating_save_notice_animates_out_with_inactive_buttons() {
         use cpui::accesskit::{Action, ActionRequest, TreeId};
         use std::time::{Duration, Instant};
 
@@ -2089,9 +2100,39 @@ mod tests {
                 data: None,
             }));
             frame(&mut context, &mut surface, &mut app, 288);
-            frame(&mut context, &mut surface, &mut app, 304);
+            let closing = frame(&mut context, &mut surface, &mut app, 304);
             assert!(!app.0.pending_changes());
+            assert_eq!(closing.repaint, motion > 0.0);
+            if motion > 0.0 {
+                let (_, exiting) = button(&context, &discard).expect("discard during exit");
+                assert!(exiting.y0 > settled.y0);
+                let save = t!("common.save");
+                let accessibility = context.accessibility();
+                for label in [&discard, &save] {
+                    let (_, node) = accessibility
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::Button && node.label() == Some(label.as_ref())
+                        })
+                        .expect("button during exit");
+                    assert!(node.is_disabled());
+                    assert!(!node.supports_action(Action::Click));
+                }
+                let toast = accessibility
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some("Action complete"))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("toast during exit");
+                assert!(toast.y1 <= settled.y0 - f64::from(theme.spacing * 1.5));
+                for ms in (320..=448).step_by(16) {
+                    frame(&mut context, &mut surface, &mut app, ms);
+                }
+                assert!(!frame(&mut context, &mut surface, &mut app, 464).repaint);
+            }
             assert!(button(&context, &discard).is_none());
+            assert_eq!(button(&context, "Page action"), Some(page));
             let unloaded_plan = t!("processor_power.no_active_plan");
             assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Status && node.label() == Some(unloaded_plan.as_ref())
