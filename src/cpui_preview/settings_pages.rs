@@ -1011,6 +1011,44 @@ pub(super) fn setting_row<'a, R>(
         })
 }
 
+pub(super) fn preset_select<V: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    label: &str,
+    fallback: &str,
+    width: i32,
+    mut selected: Option<V>,
+    choices: &[(Option<V>, impl std::fmt::Display)],
+) -> Option<V> {
+    ui.stack().w(width).children(|ui| {
+        let unmatched = selected.is_none();
+        let changed = ui
+            .select(&mut selected, choices)
+            .w_fill()
+            .aria_label(label)
+            .when(unmatched, |select| select.aria_value(fallback))
+            .changed();
+        if selected.is_none() {
+            // shortcut: CPUI Select has no placeholder, remove this label when it supports one.
+            let theme = ui.theme();
+            ui.row()
+                .w_fill()
+                .h(theme.control_height)
+                .pl(theme.spacing * 1.5)
+                .pr(theme.spacing * 1.5 + 18.0)
+                .items_center()
+                .children(|ui| {
+                    ui.text(fallback).muted().truncate();
+                });
+        }
+        if changed {
+            ui.request_repaint();
+            selected
+        } else {
+            None
+        }
+    })
+}
+
 pub(super) fn percentage_input(
     ui: &mut Ui<'_>,
     raw: &mut String,
@@ -1440,6 +1478,79 @@ fn notification_settings_stage_feature_choices_while_master_is_off() {
     let draft = fixture.1.global();
     assert!(draft.general.windows_notifications && draft.general.keep_running_notifications);
     assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
+}
+
+#[test]
+fn preset_select_displays_unmatched_tuning_and_opens_on_click() {
+    struct Fixture(Option<u8>);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if let Some(preset) = preset_select(
+                ui,
+                "Preset",
+                "Custom tuning",
+                204,
+                self.0,
+                &[(Some(0), "Balanced"), (Some(1), "My saved preset")],
+            ) {
+                self.0 = Some(preset);
+            }
+        }
+    }
+
+    let mut fixture = Fixture(None);
+    let mut surface = cpui::Offscreen::new(430.0, 250.0, 1.0).expect("preset select surface");
+    let mut theme = Theme::dark();
+    theme.motion = 0.0;
+    let mut context = cpui::Context::new(theme);
+    context.frame(&mut surface, &mut fixture);
+
+    let tree = context.accessibility();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::ComboBox
+            && node.label() == Some("Preset")
+            && node.value() == Some("Custom tuning")
+    }));
+    let fallback = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Label && node.value() == Some("Custom tuning"))
+        .and_then(|(_, node)| node.bounds())
+        .expect("visible fallback label");
+
+    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, bounds| {
+        let bounds: cpui::accesskit::Rect = bounds;
+        context.input.pointer = Some((
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        ));
+        (context.input.pressed, context.input.down) = (true, true);
+        context.frame(&mut surface, fixture);
+        (context.input.released, context.input.down) = (true, false);
+        context.frame(&mut surface, fixture);
+    };
+    click(&mut context, &mut fixture, fallback);
+    assert_eq!(fixture.0, None);
+
+    let tree = context.accessibility();
+    let options: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| (node.role() == Role::ListBoxOption).then_some(node))
+        .collect();
+    let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+    assert_eq!(labels, ["Balanced", "My saved preset"]);
+    click(
+        &mut context,
+        &mut fixture,
+        options[1].bounds().expect("saved preset option"),
+    );
+    assert_eq!(fixture.0, Some(1));
+    context.frame(&mut surface, &mut fixture);
+    assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+        node.role() == Role::ComboBox && node.value() == Some("My saved preset")
+    }));
 }
 
 #[test]

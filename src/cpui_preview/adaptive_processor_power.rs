@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::settings_pages::{
-    percentage_number_input, setting_row, settings_card, settings_heading, settings_section,
-    toggle_card,
+    percentage_number_input, preset_select, setting_row, settings_card, settings_heading,
+    settings_section, toggle_card,
 };
 
 const PREVIEW: &str = "cpui-processor-power-preset-preview";
@@ -29,7 +29,6 @@ enum Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preset {
-    CustomTuning,
     BuiltIn(BuiltInPreset),
     Saved(usize),
 }
@@ -74,9 +73,10 @@ impl Editor {
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let source = settings.selected_power_source();
         let mut draft = settings.adaptive_engine.clone();
-        let mut selected = active_preset(settings, source);
-        let mut choices = vec![(Preset::CustomTuning, t!("common.custom").into_owned())];
-        choices.extend(BuiltInPreset::ALL.map(|preset| (Preset::BuiltIn(preset), preset.label())));
+        let selected = active_preset(settings, source);
+        let mut choices = Vec::from(
+            BuiltInPreset::ALL.map(|preset| (Some(Preset::BuiltIn(preset)), preset.label())),
+        );
         choices.extend(
             settings
                 .global()
@@ -85,7 +85,7 @@ impl Editor {
                 .enumerate()
                 .map(|(index, preset)| {
                     (
-                        Preset::Saved(index),
+                        Some(Preset::Saved(index)),
                         t!(
                             "adaptive_processor_power.custom_preset_option",
                             name = preset.name
@@ -103,16 +103,13 @@ impl Editor {
         settings_section(ui, &t!("common.presets"), |ui| {
             settings_card(ui).children(|ui| {
                 let label = t!("adaptive_processor_power.preset");
-                let changed = setting_row(ui, &label, None, |ui| {
-                    ui.select(&mut selected, &choices)
-                        .w(204)
-                        .aria_label(&label)
-                        .changed()
+                let picked = setting_row(ui, &label, None, |ui| {
+                    preset_select(ui, &label, &t!("common.custom"), 204, selected, &choices)
                 });
-                if changed {
-                    if let Some(preset) = preset_values(settings, selected, source) {
-                        preset.apply(&mut draft, source);
-                    }
+                if let Some(preset) =
+                    picked.and_then(|preset| preset_values(settings, preset, source))
+                {
+                    preset.apply(&mut draft, source);
                 }
             });
         });
@@ -423,19 +420,19 @@ fn parking_floor_label(percent: u8) -> String {
     }
 }
 
-fn active_preset(settings: &SettingsEditor, source: PowerSourceProfile) -> Preset {
+fn active_preset(settings: &SettingsEditor, source: PowerSourceProfile) -> Option<Preset> {
     if let Some(index) = settings
         .global()
         .adaptive_processor_power_presets
         .iter()
         .position(|preset| preset.matches(&settings.adaptive_engine, source))
     {
-        return Preset::Saved(index);
+        return Some(Preset::Saved(index));
     }
     BuiltInPreset::ALL
         .into_iter()
         .find(|preset| preset.matches(&settings.adaptive_engine, source))
-        .map_or(Preset::CustomTuning, Preset::BuiltIn)
+        .map(Preset::BuiltIn)
 }
 
 fn preset_values(
@@ -444,7 +441,6 @@ fn preset_values(
     source: PowerSourceProfile,
 ) -> Option<AdaptiveProcessorPowerPreset> {
     match preset {
-        Preset::CustomTuning => None,
         Preset::Saved(index) => settings
             .global()
             .adaptive_processor_power_presets
@@ -813,6 +809,7 @@ mod tests {
         saved.adaptive_processor_power_presets.push(preset);
         saved.adaptive_engine.base_processor_policy.performance_max = 120;
         let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
+        assert!(active_preset(&fixture.settings, PowerSourceProfile::PluggedIn).is_none());
         fixture.show_presets = true;
         let mut surface = Offscreen::new(760.0, 1200.0, 1.0).expect("processor power presets");
         let mut context = Context::new(Theme::dark());
@@ -825,7 +822,8 @@ mod tests {
             context.frame(&mut surface, &mut fixture);
             assert_eq!(fixture.settings.adaptive_engine, expected);
             assert!(
-                active_preset(&fixture.settings, PowerSourceProfile::PluggedIn) == Preset::Saved(0)
+                active_preset(&fixture.settings, PowerSourceProfile::PluggedIn)
+                    == Some(Preset::Saved(0))
             );
         }
     }

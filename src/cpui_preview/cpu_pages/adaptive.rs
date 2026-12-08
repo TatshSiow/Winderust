@@ -31,7 +31,7 @@ use super::{
 };
 use crate::cpui_preview::{
     rule_table,
-    settings_pages::{setting_row, settings_card, settings_heading, CARD_RADIUS},
+    settings_pages::{preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS},
     table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_enabled, rule_remove},
 };
@@ -82,34 +82,31 @@ impl Editor {
                     let comparable = comparable_adaptive_engine_process_tuning(
                         &settings.adaptive_engine_process,
                     );
-                    let mut selected = choices
-                        .iter()
-                        .position(|(preset, _)| {
-                            preset.as_ref().is_some_and(|preset| *preset == comparable)
-                        })
-                        .unwrap_or_default();
+                    let selected = choices.iter().position(|(preset, _)| *preset == comparable);
                     let labels: Vec<_> = choices
                         .iter()
                         .enumerate()
-                        .map(|(index, (_, name))| (index, name))
+                        .map(|(index, (_, name))| (Some(index), name))
                         .collect();
                     let help = selected
-                        .checked_sub(1)
                         .and_then(|index| BuiltInAdaptiveEnginePreset::ALL.get(index))
                         .map(|preset| t!(preset.help_key()));
                     let label = t!("adaptive_engine.preset");
-                    if setting_row(ui, &label, help.as_deref(), |ui| {
-                        ui.select(&mut selected, &labels)
-                            .w(204)
-                            .aria_label(&label)
-                            .changed()
-                    }) {
-                        if let Some((Some(preset), _)) = choices.get(selected) {
-                            numbers.clear();
-                            adaptive_profile(settings)
-                                .adaptive_engine_process
-                                .copy_cpu_behaviour_from(preset);
-                        }
+                    let next = setting_row(ui, &label, help.as_deref(), |ui| {
+                        preset_select(
+                            ui,
+                            &label,
+                            &t!("adaptive_engine.custom_tuning"),
+                            204,
+                            selected,
+                            &labels,
+                        )
+                    });
+                    if let Some((preset, _)) = next.and_then(|index| choices.get(index)) {
+                        numbers.clear();
+                        adaptive_profile(settings)
+                            .adaptive_engine_process
+                            .copy_cpu_behaviour_from(preset);
                     }
                     if enabled && !settings.adaptive_engine_process.has_enabled_policies() {
                         ui.separator();
@@ -234,27 +231,20 @@ fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {
     settings
 }
 
-fn adaptive_choices(
-    settings: &SettingsEditor,
-) -> Vec<(Option<AdaptiveEngineProcessSettings>, String)> {
-    let mut result = vec![(None, t!("adaptive_engine.custom_tuning").into_owned())];
+fn adaptive_choices(settings: &SettingsEditor) -> Vec<(AdaptiveEngineProcessSettings, String)> {
+    let mut result = Vec::new();
     for preset in BuiltInAdaptiveEnginePreset::ALL {
         let label = built_in_adaptive_engine_preset_label(preset);
         let mut tuning = AdaptiveEngineProcessSettings::default();
         apply_adaptive_engine_process_preset(&mut tuning, preset);
-        result.push((Some(tuning), label));
+        result.push((tuning, label));
     }
     result.extend(
         settings
             .global()
             .adaptive_engine_presets
             .iter()
-            .map(|preset| {
-                (
-                    Some(preset.adaptive_engine_process.clone()),
-                    preset.name.clone(),
-                )
-            }),
+            .map(|preset| (preset.adaptive_engine_process.clone(), preset.name.clone())),
     );
     result
 }

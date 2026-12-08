@@ -22,7 +22,8 @@ use crate::{
 use super::{
     notifications,
     settings_pages::{
-        percentage_input, setting_row, settings_card, settings_heading, settings_section,
+        percentage_input, preset_select, setting_row, settings_card, settings_heading,
+        settings_section,
     },
     watchdog::slider_stepper,
 };
@@ -274,19 +275,17 @@ impl Editor {
             };
             ui.key(source.label(), |ui| {
                 settings_card(ui).children(|ui| {
-                    let mut selected = self.model.selected_preset(source, values, &options);
-                    let choices: Vec<_> = std::iter::once((None, t!("common.custom").into_owned()))
-                        .chain(options.iter().cloned().map(|p| (Some(p.clone()), p.0)))
+                    let selected = self.model.selected_preset(source, values, &options);
+                    let choices: Vec<_> = options
+                        .iter()
+                        .map(|preset| (Some(preset.clone()), preset.0.as_str()))
                         .collect();
                     let label = t!(choice_label);
                     setting_row(ui, &label, None, |ui| {
-                        if ui
-                            .select(&mut selected, &choices)
-                            .w(216)
-                            .aria_label(&label)
-                            .changed()
+                        if let Some(preset) =
+                            preset_select(ui, &label, &t!("common.custom"), 216, selected, &choices)
                         {
-                            action = selected.map(|preset| Message::Load(source, preset));
+                            action = Some(Message::Load(source, preset));
                         }
                     });
                 });

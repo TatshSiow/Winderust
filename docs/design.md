@@ -648,6 +648,8 @@ hover/press; background shading supplies feedback.
   Save commits and Discard restores; do not add a second removal confirmation.
 - Side panels follow tabs (when present), main title, subtitle, then content. Subtitles stay outside cards. Put primary panel actions in the bottom footer.
 - Presets tabs share a scrollable list and pinned Add preset footer. Names wrap in neutral rows with hover feedback. Selecting a name opens a read-only preview; custom rows have separate edit and delete icons and the custom section has an empty state. Use the shared dialog frame, with each editor grouping its own fields. Page and group preset dropdowns stage settings for the current editor. Save or the feature's Apply review confirms the change.
+- Preset dropdowns list built-in and named saved presets. When current settings
+  match no preset, show Custom as the current value outside the options list.
 - Put concise explanations in the relevant feature cards and keep extended
   reference in the documentation. When both Status and Presets are available,
   show them in that order and open Status on navigation. Show a single panel
