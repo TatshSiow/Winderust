@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use cpui::{Align, CursorIcon, IconName, Sizing, TableColumn, Ui};
 use rust_i18n::t;
 
@@ -45,6 +47,16 @@ struct RuleDraft {
 struct ThresholdFields {
     warning: String,
     critical: String,
+}
+
+impl ThresholdFields {
+    fn pair(&self, metric: ResourceThresholdsMetric) -> Option<(u64, u64)> {
+        let warning = self.warning.parse().ok()?;
+        let critical = self.critical.parse().ok()?;
+        metric
+            .thresholds_valid(warning, critical)
+            .then_some((warning, critical))
+    }
 }
 
 #[derive(Default)]
@@ -220,24 +232,41 @@ impl RuleDraft {
         rule.memory_unit = self.memory_unit;
         for (resource, fields) in Resource::ALL.into_iter().zip(&self.fields) {
             let metric = rule.metric(resource);
-            let requires_values =
-                resource == Resource::Memory && rule.memory_unit != self.rule.memory_unit;
             let monitor = rule.monitor_mut(resource);
-            if let (Ok(warning), Ok(critical)) = (fields.warning.parse(), fields.critical.parse()) {
-                let mut edited = monitor.clone();
-                edited.warning.threshold = warning;
-                edited.critical.threshold = critical;
-                if edited.thresholds_valid(metric) {
-                    *monitor = edited;
-                    continue;
-                }
-            }
-            if monitor.enabled || requires_values {
+            if let Some((warning, critical)) = fields.pair(metric) {
+                monitor.warning.threshold = warning;
+                monitor.critical.threshold = critical;
+            } else if self.requires_values(resource) {
                 return None;
             }
         }
         rule.validate().ok()?;
         Some(rule)
+    }
+
+    fn requires_values(&self, resource: Resource) -> bool {
+        self.rule.monitor(resource).enabled
+            || (resource == Resource::Memory && self.memory_unit != self.rule.memory_unit)
+    }
+
+    fn metric(&self, resource: Resource) -> ResourceThresholdsMetric {
+        match resource {
+            Resource::Cpu => self.rule.metric(resource),
+            Resource::Memory => self.memory_unit.metric(),
+        }
+    }
+
+    fn monitor_tab_label(&self, resource: Resource, key: &'static str) -> Cow<'static, str> {
+        let label = t!(key);
+        if self.requires_values(resource)
+            && self.fields[resource as usize]
+                .pair(self.metric(resource))
+                .is_none()
+        {
+            t!("resource_thresholds.check_thresholds_tab", tab = label)
+        } else {
+            label
+        }
     }
 
     fn view(&mut self, ui: &mut Ui<'_>) -> Option<ResourceThresholdsRule> {
@@ -250,11 +279,11 @@ impl RuleDraft {
         let tabs = [
             (
                 RuleTab::Monitor(Resource::Cpu),
-                t!("resource_thresholds.cpu_tab"),
+                self.monitor_tab_label(Resource::Cpu, "resource_thresholds.cpu_tab"),
             ),
             (
                 RuleTab::Monitor(Resource::Memory),
-                t!("resource_thresholds.memory_tab"),
+                self.monitor_tab_label(Resource::Memory, "resource_thresholds.memory_tab"),
             ),
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
@@ -265,7 +294,7 @@ impl RuleDraft {
         ui.dialog(DIALOG).title(title).children(|ui| {
             rule_target(ui, &self.rule.selector);
             ui.tabs(&mut self.tab, tabs);
-            let validated = ui.column().w_fill().h(body_height).gap(8).children(|ui| {
+            ui.column().w_fill().h(body_height).gap(8).children(|ui| {
                 let tab_key = match self.tab {
                     RuleTab::Monitor(resource) => Some(resource as usize),
                     RuleTab::Preview => None,
@@ -282,12 +311,12 @@ impl RuleDraft {
                             RuleTab::Preview => self.preview.view(ui, &self.rule.selector, 200.0),
                         });
                 });
-                let validated = self.validated();
-                if validated.is_none() {
-                    ui.alert(t!("resource_thresholds.invalid")).danger();
+                if !self.rule.cpu.enabled && !self.rule.memory.enabled {
+                    ui.alert(t!("resource_thresholds.monitor_required"))
+                        .danger();
                 }
-                validated
             });
+            let validated = self.validated();
             if rule_editor_buttons(ui, DIALOG, validated.is_some(), editing) {
                 saved = validated;
             }
@@ -375,12 +404,13 @@ impl RuleDraft {
                     );
                 }
             }
-            let metric = match resource {
-                Resource::Cpu => current_metric,
-                Resource::Memory => self.memory_unit.metric(),
-            };
+            let metric = self.metric(resource);
+            let requires_values = self.requires_values(resource);
+            let monitor = self.rule.monitor_mut(resource);
             let unit = metric.unit();
+            let range = 1..=metric.maximum();
             let fields = &mut self.fields[resource as usize];
+            let mut warning_value = None;
             for (threshold, text, action, response) in [
                 (
                     warning,
@@ -396,17 +426,47 @@ impl RuleDraft {
                 ),
             ] {
                 ui.separator();
-                let label = format!("{} ({unit})", t!(threshold));
-                setting_row(ui, &label, None, |ui| {
-                    if metric == ResourceThresholdsMetric::MemoryMb {
-                        ui.text_input(text).w(90).aria_label(&label);
-                    } else {
-                        let previous = if metric == current_metric {
-                            response.threshold
+                let field = t!(threshold);
+                let label = format!("{field} ({unit})");
+                ui.column().w_fill().gap(4).children(|ui| {
+                    setting_row(ui, &label, None, |ui| {
+                        if metric == ResourceThresholdsMetric::MemoryMb {
+                            ui.text_input(text).w(90).aria_label(&label);
                         } else {
-                            1
-                        };
-                        slider_stepper(ui, text, previous, &(1..=metric.maximum()), &label);
+                            let previous = if metric == current_metric {
+                                response.threshold
+                            } else {
+                                1
+                            };
+                            slider_stepper(ui, text, previous, &range, &label);
+                        }
+                    });
+                    if !requires_values {
+                        return;
+                    }
+                    let value = text.parse().ok().filter(|n| range.contains(n));
+                    let problem = match (warning_value, value) {
+                        (_, None) => Some(t!(
+                            "resource_thresholds.threshold_range",
+                            field = field,
+                            maximum = range.end(),
+                        )),
+                        (Some(warning_value), Some(critical_value))
+                            if !metric.thresholds_valid(warning_value, critical_value) =>
+                        {
+                            Some(t!(
+                                "resource_thresholds.critical_above_warning",
+                                critical = field,
+                                warning = t!(warning),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if threshold == warning {
+                        warning_value = value;
+                    }
+                    if let Some(problem) = problem {
+                        ui.alert(problem).danger();
                     }
                 });
                 ui.separator();
@@ -595,6 +655,103 @@ mod tests {
                 assert_eq!(bounds(&context, Role::Button, &save), footer, "{tab}");
             }
         }
+    }
+
+    #[test]
+    fn rule_validation_reports_only_the_affected_thresholds() {
+        let mut rule = ResourceThresholdsRule::new(r"C:\Apps\sample.exe".into());
+        rule.memory.enabled = true;
+        let mut fixture = RuleDialog(RuleDraft::new(Some(0), rule));
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(800.0, 700.0, 1.0).expect("rule dialog surface");
+        let warning = t!("resource_thresholds.memory_warning");
+        let critical = t!("resource_thresholds.memory_critical");
+        let memory = t!("resource_thresholds.memory_tab");
+        let memory_needs_attention = t!("resource_thresholds.check_thresholds_tab", tab = memory);
+        let save = t!("common.save");
+        let check = |context: &Context, expected: Option<&str>, disabled| {
+            let tree = context.accessibility();
+            let alerts: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Alert)
+                .filter_map(|(_, node)| node.value())
+                .collect();
+            assert_eq!(alerts, expected.into_iter().collect::<Vec<_>>());
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(&save)
+                    && node.is_disabled() == disabled
+            }));
+        };
+        context.frame(&mut surface, &mut fixture);
+        invoke(&mut context, Role::Tab, &memory, None);
+        context.frame(&mut surface, &mut fixture);
+
+        let warning_label = format!("{warning} (%)");
+        invoke(&mut context, Role::TextInput, &warning_label, Some("95"));
+        context.frame(&mut surface, &mut fixture);
+        let order_error = t!(
+            "resource_thresholds.critical_above_warning",
+            critical = critical,
+            warning = warning,
+        );
+        check(&context, Some(&order_error), true);
+
+        invoke(
+            &mut context,
+            Role::Tab,
+            &t!("resource_thresholds.cpu_tab"),
+            None,
+        );
+        context.frame(&mut surface, &mut fixture);
+        check(&context, None, true);
+        invoke(&mut context, Role::Tab, &memory_needs_attention, None);
+        context.frame(&mut surface, &mut fixture);
+        check(&context, Some(&order_error), true);
+
+        invoke(&mut context, Role::TextInput, &warning_label, Some("101"));
+        context.frame(&mut surface, &mut fixture);
+        check(
+            &context,
+            Some(&t!(
+                "resource_thresholds.threshold_range",
+                field = warning,
+                maximum = 100
+            )),
+            true,
+        );
+
+        invoke(&mut context, Role::TextInput, &warning_label, Some("80"));
+        context.frame(&mut surface, &mut fixture);
+        check(&context, None, false);
+        assert_eq!(fixture.0.validated().unwrap().memory.warning.threshold, 80);
+
+        fixture.0.memory_unit = ResourceThresholdsMemoryUnit::Megabytes;
+        fixture.0.fields[1].warning = "1000".into();
+        fixture.0.fields[1].critical = "1000001".into();
+        context.frame(&mut surface, &mut fixture);
+        check(
+            &context,
+            Some(&t!(
+                "resource_thresholds.threshold_range",
+                field = critical,
+                maximum = 1_000_000
+            )),
+            true,
+        );
+
+        fixture.0.memory_unit = ResourceThresholdsMemoryUnit::Percent;
+        fixture.0.rule.cpu.enabled = false;
+        fixture.0.rule.memory.enabled = false;
+        context.frame(&mut surface, &mut fixture);
+        check(
+            &context,
+            Some(&t!("resource_thresholds.monitor_required")),
+            true,
+        );
     }
 
     #[test]

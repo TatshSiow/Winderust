@@ -529,6 +529,8 @@ hover/press; background shading supplies feedback.
   thresholds for the new unit and preserves each unit's inputs while the rule
   dialog is open. The action choices are No action, Alert, Restart, and Terminate,
   with Trim memory available for Working Set.
+- Show a specific message beside each invalid threshold and mark the affected
+  tab. Ask users to enable CPU or memory monitoring when both are off.
 - Notifications lead with the action result, including cooldown skips, then trigger
   details. Keep the registered tray icon for enabled notifications independently of
   hide-on-close and respect Windows notification suppression. Runtime sequencing

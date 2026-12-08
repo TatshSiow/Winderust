@@ -42,6 +42,10 @@ impl ResourceThresholdsMetric {
         }
     }
 
+    pub(crate) fn thresholds_valid(self, warning: u64, critical: u64) -> bool {
+        0 < warning && warning < critical && critical <= self.maximum()
+    }
+
     pub(crate) fn label_key(self) -> &'static str {
         match self {
             Self::CpuPercent => "resource_thresholds.cpu",
@@ -129,12 +133,6 @@ impl ResourceThresholdsMonitor {
                 action: ResourceThresholdsAction::Alert,
             },
         }
-    }
-
-    pub(crate) fn thresholds_valid(&self, metric: ResourceThresholdsMetric) -> bool {
-        let warning = self.warning.threshold;
-        let critical = self.critical.threshold;
-        0 < warning && warning < critical && critical <= metric.maximum()
     }
 }
 
@@ -362,7 +360,9 @@ impl ResourceThresholdsRule {
         for resource in ResourceThresholdsResource::ALL {
             let monitor = self.monitor(resource);
             let metric = self.metric(resource);
-            if monitor.enabled && !monitor.thresholds_valid(metric) {
+            if monitor.enabled
+                && !metric.thresholds_valid(monitor.warning.threshold, monitor.critical.threshold)
+            {
                 return Err(format!(
                     "Resource Thresholds requires 0 < warning < critical <= {} for {} thresholds.",
                     metric.maximum(),
