@@ -509,6 +509,8 @@ hover/press; background shading supplies feedback.
   picker and rule table. CPU and Memory columns show warning and critical
   thresholds in their configured units. The main page owns Sustained time.
   The rule details dialog shows the app identity and CPU and Memory tabs.
+  Give the tabs the same scrollable area and keep the footer in place when
+  switching tabs or expanding a monitor.
   Editing an existing rule also shows Preview matches. Add rule and Save stage
   the draft. Cancel, Close, and Escape discard it, including when a numeric
   field has focus. If a picker is open, Escape closes it first.

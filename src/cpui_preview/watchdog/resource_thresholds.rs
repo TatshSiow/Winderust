@@ -1,4 +1,4 @@
-use cpui::{Align, CursorIcon, IconName, TableColumn, Ui};
+use cpui::{Align, CursorIcon, IconName, Sizing, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -259,21 +259,35 @@ impl RuleDraft {
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
         let tabs = if editing { &tabs[..] } else { &tabs[..2] };
+        // Leave room for the title, target, tabs, and footer at the minimum window height.
+        let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 400.0);
         let mut saved = None;
         ui.dialog(DIALOG).title(title).children(|ui| {
             rule_target(ui, &self.rule.selector);
             ui.tabs(&mut self.tab, tabs);
-            match self.tab {
-                RuleTab::Monitor(resource) => {
-                    self.preview = MatchPreview::default();
-                    ui.key(resource as usize, |ui| self.monitor(ui, resource));
+            let validated = ui.column().w_fill().h(body_height).gap(8).children(|ui| {
+                let tab_key = match self.tab {
+                    RuleTab::Monitor(resource) => Some(resource as usize),
+                    RuleTab::Preview => None,
+                };
+                ui.key(tab_key, |ui| {
+                    ui.scroll()
+                        .w_fill()
+                        .h(Sizing::FILL)
+                        .children(|ui| match self.tab {
+                            RuleTab::Monitor(resource) => {
+                                self.preview = MatchPreview::default();
+                                self.monitor(ui, resource);
+                            }
+                            RuleTab::Preview => self.preview.view(ui, &self.rule.selector, 200.0),
+                        });
+                });
+                let validated = self.validated();
+                if validated.is_none() {
+                    ui.alert(t!("resource_thresholds.invalid")).danger();
                 }
-                RuleTab::Preview => self.preview.view(ui, &self.rule.selector, 200.0),
-            }
-            let validated = self.validated();
-            if validated.is_none() {
-                ui.alert(t!("resource_thresholds.invalid")).danger();
-            }
+                validated
+            });
             if rule_editor_buttons(ui, DIALOG, validated.is_some(), editing) {
                 saved = validated;
             }
@@ -537,6 +551,50 @@ mod tests {
         context.frame(&mut surface, &mut app);
         assert!(app.editor.draft.is_none());
         assert_eq!(app.settings.rules.len(), 1);
+    }
+
+    #[test]
+    fn switching_rule_tabs_keeps_the_dialog_and_footer_in_place() {
+        let bounds = |context: &Context, role, label| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .expect("visible rule dialog control")
+        };
+        let title = t!("resource_thresholds.edit_rule");
+        let save = t!("common.save");
+        let cpu = t!("resource_thresholds.cpu_tab");
+        let memory = t!("resource_thresholds.memory_tab");
+        let preview = t!("common.preview_matches");
+        for (width, height, mut theme) in [
+            (560.0, 470.0, Theme::light()),
+            (800.0, 700.0, Theme::dark()),
+        ] {
+            theme.motion = 0.0;
+            let mut surface = Offscreen::new(width, height, 1.0).expect("rule dialog surface");
+            let mut context = Context::new(theme);
+            let rule = ResourceThresholdsRule::new(r"C:\Apps\sample.exe".into());
+            let mut fixture = RuleDialog(RuleDraft::new(Some(0), rule));
+            context.frame(&mut surface, &mut fixture);
+
+            let dialog = bounds(&context, Role::Dialog, &title);
+            let footer = bounds(&context, Role::Button, &save);
+            assert!(dialog.y0 >= 16.0 && footer.y1 <= f64::from(height) - 16.0);
+            for (tab, expected) in [
+                (&memory, RuleTab::Monitor(Resource::Memory)),
+                (&preview, RuleTab::Preview),
+                (&cpu, RuleTab::Monitor(Resource::Cpu)),
+            ] {
+                invoke(&mut context, Role::Tab, tab, None);
+                context.frame(&mut surface, &mut fixture);
+                assert!(fixture.0.tab == expected);
+                assert_eq!(bounds(&context, Role::Dialog, &title), dialog, "{tab}");
+                assert_eq!(bounds(&context, Role::Button, &save), footer, "{tab}");
+            }
+        }
     }
 
     #[test]
