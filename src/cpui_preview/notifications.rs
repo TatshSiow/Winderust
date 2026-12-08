@@ -1,4 +1,4 @@
-use cpui::{Edges, IconName, Place, Side, ToastPosition, Tone, Ui};
+use cpui::{Edges, IconName, Motion, Place, Side, ToastPosition, Tone, Ui};
 use std::{borrow::Cow, fmt::Display, time::Duration};
 
 use super::table::SCROLLBAR_GUTTER;
@@ -15,7 +15,7 @@ fn width(ui: &Ui<'_>) -> f32 {
         .min((ui.window_size().0 - 2.0 * TOAST_MARGIN).max(0.0))
 }
 
-pub(super) fn position(ui: &mut Ui<'_>, action_card_height: f32) {
+pub(super) fn position(ui: &mut Ui<'_>, action_card_height: f32, slide_down: bool) {
     let side = ((ui.window_size().0 - width(ui)) * 0.5 - TOAST_MARGIN).max(0.0);
     let stack_gap = if action_card_height == 0.0 {
         0.0
@@ -25,9 +25,24 @@ pub(super) fn position(ui: &mut Ui<'_>, action_card_height: f32) {
     } else {
         ui.theme().spacing
     };
+    let occupied = action_card_height > 0.0;
+    let reserved = ui.local_mut(
+        "toast-stack-reserve",
+        || 0.0,
+        |reserved| {
+            if occupied {
+                *reserved = action_card_height + stack_gap;
+            }
+            *reserved
+        },
+    );
+    // Reserve space immediately for a visible card, then release it once the card is gone.
+    let duration = if slide_down && !occupied { 0.167 } else { 0.0 };
+    let motion = Motion::new(duration).cubic_bezier(0.0, 0.0, 0.0, 1.0);
+    let reservation = ui.animate_with("toast-stack-reservation", f32::from(occupied), motion);
     ui.set_toast_position(ToastPosition::BottomCenter);
     ui.set_toast_insets(Edges {
-        bottom: BOTTOM_INSET - TOAST_MARGIN + action_card_height + stack_gap,
+        bottom: BOTTOM_INSET - TOAST_MARGIN + reserved * reservation,
         left: side,
         right: side,
         ..Edges::default()
@@ -51,7 +66,7 @@ pub(super) fn action_card(
     let height = rows * theme.control_height + (rows - 1.0) * theme.spacing + 2.0 * padding;
     let width = width(ui);
     let x = (ui.window_size().0 - width) * 0.5;
-    position(ui, height);
+    position(ui, height, false);
     ui.overlay(Place::Edge(Side::Bottom))
         .w(width)
         .h(height)
@@ -153,7 +168,7 @@ fn toasts_expire_after_five_seconds() {
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            position(ui, 0.0);
+            position(ui, 0.0, false);
             if let Some(tone) = self.0.take() {
                 report(ui, "Test message", tone);
             }

@@ -1179,7 +1179,7 @@ impl Workspace {
             return;
         }
         if !show_save {
-            notifications::position(ui, 0.0);
+            notifications::position(ui, 0.0, available);
             return;
         }
         let inline = notifications::inline_actions(ui);
@@ -2003,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_save_notice_animates_out_with_inactive_buttons() {
+    fn floating_save_notice_fades_before_the_toast_stack_slides_down() {
         use cpui::accesskit::{Action, ActionRequest, TreeId};
         use std::time::{Duration, Instant};
 
@@ -2053,6 +2053,17 @@ mod tests {
                             .flatten()
                     })
             };
+            let toast_bounds = |context: &cpui::Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Status && node.label() == Some("Action complete")
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("action toast bounds")
+            };
             let discard = t!("common.discard");
             frame(&mut context, &mut surface, &mut app, 0);
             let page = button(&context, "Page action").expect("page action");
@@ -2068,21 +2079,14 @@ mod tests {
             for ms in (32..=256).step_by(16) {
                 frame(&mut context, &mut surface, &mut app, ms);
                 let (_, discard) = button(&context, &discard).expect("discard during entrance");
-                let toast = context
-                    .accessibility()
-                    .nodes
-                    .into_iter()
-                    .find(|(_, node)| {
-                        node.role() == Role::Status && node.label() == Some("Action complete")
-                    })
-                    .and_then(|(_, node)| node.bounds())
-                    .expect("toast during entrance");
+                let toast = toast_bounds(&context);
                 if toast.height() > 0.0 {
                     assert!(toast.y1 <= discard.y0 - f64::from(theme.spacing * 1.5));
                 }
             }
             let idle = frame(&mut context, &mut surface, &mut app, 272);
             let (id, settled) = button(&context, &discard).expect("discard at rest");
+            let stacked = toast_bounds(&context);
             assert_eq!(opened.repaint, motion > 0.0);
             assert_eq!(entering.x0, settled.x0);
             if motion > 0.0 {
@@ -2119,19 +2123,24 @@ mod tests {
                     assert!(node.is_disabled());
                     assert!(!node.supports_action(Action::Click));
                 }
-                let toast = accessibility
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| node.label() == Some("Action complete"))
-                    .and_then(|(_, node)| node.bounds())
-                    .expect("toast during exit");
-                assert!(toast.y1 <= settled.y0 - f64::from(theme.spacing * 1.5));
-                for ms in (320..=448).step_by(16) {
+                assert_eq!(toast_bounds(&context), stacked);
+                let mut previous = stacked.y1;
+                let mut steps = 0;
+                for ms in (320..=608).step_by(16) {
                     frame(&mut context, &mut surface, &mut app, ms);
+                    let bottom = toast_bounds(&context).y1;
+                    if button(&context, &discard).is_some() {
+                        assert_eq!(bottom, stacked.y1);
+                    }
+                    assert!(bottom >= previous, "the toast moved upward at {ms} ms");
+                    steps += usize::from(bottom > previous);
+                    previous = bottom;
                 }
-                assert!(!frame(&mut context, &mut surface, &mut app, 464).repaint);
+                assert!(steps >= 3, "the toast jumped instead of sliding");
+                assert!(!frame(&mut context, &mut surface, &mut app, 624).repaint);
             }
             assert!(button(&context, &discard).is_none());
+            assert!(toast_bounds(&context).y1 > stacked.y1);
             assert_eq!(button(&context, "Page action"), Some(page));
             let unloaded_plan = t!("processor_power.no_active_plan");
             assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
