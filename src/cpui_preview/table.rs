@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::HashMap,
+    fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -284,6 +285,20 @@ pub(super) fn scroll_table<'a>(
     (result, viewport)
 }
 
+pub(super) fn table_empty_state(ui: &mut Ui<'_>, row_height: f32, message: impl Display) {
+    // Position the message under the header in viewport coordinates.
+    ui.row()
+        .w_fill()
+        .px(12)
+        .pt(row_height + 2.0)
+        .min_h(2.0 * row_height + 2.0)
+        .items_center()
+        .justify_center()
+        .children(|ui| {
+            ui.text(message).muted();
+        });
+}
+
 pub(super) fn fitted_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
@@ -345,16 +360,7 @@ pub(super) fn rule_table<'a>(
                         } else {
                             t!("common.no_custom_rules")
                         };
-                        // Keep the message below the header in viewport coordinates.
-                        ui.row()
-                            .w_fill()
-                            .pt(row_height + 2)
-                            .h(2 * row_height + 2)
-                            .items_center()
-                            .justify_center()
-                            .children(|ui| {
-                                ui.text(message).muted();
-                            });
+                        table_empty_state(ui, row_height as f32, message);
                     }
                 });
             });

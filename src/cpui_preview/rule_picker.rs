@@ -446,7 +446,7 @@ impl PathField {
             } else {
                 "process_list.no_filter_matches"
             };
-            ui.text(t!(label)).muted();
+            empty_list(ui, label, Sizing::FILL);
             return (None, false);
         }
 
@@ -615,17 +615,23 @@ impl MatchPreview {
                 ui.text(t!("common.unavailable")).muted();
             }
             Some(Ok(matches)) if matches.is_empty() => {
-                ui.text(t!("common.no_process_matches")).muted();
+                empty_list(
+                    ui,
+                    "common.no_process_matches",
+                    PREVIEW_ROW_HEIGHT.min(max_height),
+                );
             }
             Some(Ok(matches)) => {
                 let height = (matches.len() as f32 * PREVIEW_ROW_HEIGHT).min(max_height);
                 ui.list(matches.len())
                     .row_height(PREVIEW_ROW_HEIGHT)
                     .h(height)
+                    .bordered()
+                    .rounded_md()
                     .show(|ui, index| {
                         let entry = &matches[index];
                         ui.key(entry.pid, |ui| {
-                            ui.column().w_fill().gap(0).children(|ui| {
+                            ui.column().w_fill().gap(0).px(8).children(|ui| {
                                 ui.row().items_center().gap(8).children(|ui| {
                                     if let Some(icon) = &entry.icon {
                                         ui.image(icon).size(20, 20);
@@ -658,6 +664,18 @@ impl MatchPreview {
         }
         self.result = Some((target, result));
     }
+}
+
+fn empty_list(ui: &mut Ui<'_>, label: &str, height: impl Into<Sizing>) {
+    ui.column()
+        .w_fill()
+        .h(height)
+        .bordered()
+        .rounded_md()
+        .p(8)
+        .children(|ui| {
+            ui.text(t!(label)).muted();
+        });
 }
 
 fn load_matches(
@@ -785,6 +803,18 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {role:?} {label}"))
     }
 
+    fn text_node(context: &Context, text: &str) -> Option<Node> {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.role() == Role::Label
+                    && (node.value() == Some(text) || node.label() == Some(text)))
+                .then_some(node)
+            })
+    }
+
     fn activate(context: &mut Context, role: Role, label: &str) {
         let (id, _) = picker_node(context, role, label);
         activate_node(context, id);
@@ -907,6 +937,14 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.value() == Some("worker.exe")));
+
+        preview.0.result.as_mut().expect("cached preview").1 = Ok(Vec::new());
+        surface.invalidate();
+        context.frame(&mut surface, &mut preview);
+        let empty = text_node(&context, &t!("common.no_process_matches"))
+            .and_then(|node| node.bounds())
+            .expect("empty preview row");
+        assert!(empty.x0 >= 8.0);
     }
 
     #[test]
@@ -1044,6 +1082,13 @@ mod tests {
                 picker_node(&context, Role::Button, &add).1.bounds(),
                 Some(footer)
             );
+            set_input(&mut context, &query_label, "not-matching");
+            context.frame(&mut surface, &mut editor);
+            assert!(text_node(&context, &t!("process_list.no_filter_matches")).is_some());
+            assert_eq!(
+                picker_node(&context, Role::Button, &add).1.bounds(),
+                Some(footer)
+            );
             let query = if by_name { "WRIT" } else { "pRoGraMS" };
             let field = set_input(&mut context, &query_label, query);
             context.frame(&mut surface, &mut editor);
@@ -1158,12 +1203,7 @@ mod tests {
             }
             visible
         };
-        let has_text = |context: &Context, text: &str| {
-            context.accessibility().nodes.iter().any(|(_, node)| {
-                node.role() == Role::Label
-                    && (node.value() == Some(text) || node.label() == Some(text))
-            })
-        };
+        let has_text = |context: &Context, text: &str| text_node(context, text).is_some();
         let for_pid = |context: &Context, pid: u32| {
             has_text(context, &t!("common.match_preview_pid", pid = pid))
         };
@@ -1212,7 +1252,13 @@ mod tests {
         assert_groups(&context, &[SECOND]);
         set_input(&mut context, &path, ABSENT);
         context.frame(&mut surface, &mut editor);
-        assert!(has_text(&context, &t!("common.no_process_matches")));
+        let empty = text_node(&context, &t!("common.no_process_matches"))
+            .and_then(|node| node.bounds())
+            .expect("empty match row");
+        let heading = text_node(&context, &t!("common.matching_apps"))
+            .and_then(|node| node.bounds())
+            .expect("visible match heading");
+        assert!(empty.x0 >= heading.x0 + 8.0);
         let add = t!("common.add_rule");
         assert!(!picker_node(&context, Role::Button, &add).1.is_disabled());
         activate(&mut context, Role::Button, &add);

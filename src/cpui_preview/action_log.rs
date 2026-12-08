@@ -16,14 +16,15 @@ use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
 
 use super::{
-    table::scroll_table,
-    widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
+    table::{scroll_table, table_empty_state},
+    widgets::{dialog_footer, setting_row, stateful_dialog},
 };
 
 const SETTINGS_DIALOG: &str = "action-log-settings";
 const CLEAR_DIALOG: &str = "action-log-clear";
 const AFFECTED_PROCESSES: &str = "action-log-processes";
 const TABLE_WIDTH: i32 = 1024;
+const TABLE_ROW_HEIGHT: f32 = 36.0;
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     [SETTINGS_DIALOG, CLEAR_DIALOG, AFFECTED_PROCESSES]
@@ -201,18 +202,11 @@ impl Editor {
         ];
         let mut detail = None;
         let theme = ui.theme();
-        let height = if groups.is_empty() {
-            Sizing::Fit
-        } else {
-            Sizing::FILL
-        };
-        scroll_table(ui, TABLE_WIDTH as f32, height, !modal_open(ui), |ui| {
-            let table = ui.table(&columns, groups.len()).row_height(36);
-            let table = if groups.is_empty() {
-                table
-            } else {
-                table.h_fill()
-            };
+        let render_table = |ui: &mut Ui<'_>| {
+            let table = ui
+                .table(&columns, groups.len())
+                .row_height(TABLE_ROW_HEIGHT)
+                .h_fill();
             table.show(|row, index| {
                 let group = &groups[index];
                 let entry = group.first;
@@ -250,17 +244,24 @@ impl Editor {
                 }
                 row.text(&entry.reason).truncate().tooltip(&entry.reason);
             })
-        });
-        if groups.is_empty() {
-            settings_card(ui).children(|ui| {
-                ui.text(t!(if entries.is_empty() {
+        };
+        ui.stack().w_fill().h_fill().children(|ui| {
+            scroll_table(
+                ui,
+                TABLE_WIDTH as f32,
+                Sizing::FILL,
+                !modal_open(ui),
+                render_table,
+            );
+            if groups.is_empty() {
+                let message = t!(if entries.is_empty() {
                     "action_log.empty"
                 } else {
                     "action_log.no_filter_matches"
-                }))
-                .muted();
-            });
-        }
+                });
+                table_empty_state(ui, TABLE_ROW_HEIGHT, message);
+            }
+        });
         if let Some(group) = detail {
             self.affected = group.iter().map(action_log_process_label).collect();
             ui.open_dialog(AFFECTED_PROCESSES);
@@ -354,7 +355,7 @@ fn filters<T: Copy + PartialEq>(
 #[cfg(test)]
 mod tests {
     use cpui::{
-        accesskit::{Action, ActionRequest, Role, TreeId},
+        accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
 
@@ -522,6 +523,60 @@ mod tests {
             &t!("action_log.clear"),
         );
         assert!(matches!(log.action, Some(super::Action::Clear)));
+    }
+
+    #[test]
+    fn log_search_keeps_the_table_and_headers_when_no_entries_match() {
+        let mut log = Log::new(Arc::from([entry(1, "One.exe", ActionLogResult::Applied)]));
+        let mut surface = Offscreen::new(560.0, 430.0, 1.0).expect("compact log surface");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut log);
+
+        let bounds = |context: &Context, role, value: Option<&str>| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.role() == role && node.value() == value)
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("visible log node")
+        };
+        let table = bounds(&context, Role::Table, None);
+        let time = t!("action_log.time");
+        let header = bounds(&context, Role::Label, Some(&time));
+        let search = t!("action_log.search_placeholder");
+        let (id, _) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
+            .expect("log search field");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: Some(ActionData::Value("no-such-process.exe".into())),
+        }));
+        context.frame(&mut surface, &mut log);
+
+        for (key, entries) in [
+            (
+                "action_log.no_filter_matches",
+                Arc::clone(&log.status.action_log_entries),
+            ),
+            ("action_log.empty", Arc::from([])),
+        ] {
+            log.status.action_log_entries = entries;
+            surface.invalidate();
+            context.frame(&mut surface, &mut log);
+            assert_eq!(bounds(&context, Role::Table, None), table);
+            assert_eq!(bounds(&context, Role::Label, Some(&time)), header);
+            let message = bounds(&context, Role::Label, Some(&t!(key)));
+            assert!(message.y0 >= header.y1 && message.y1 <= table.y1);
+        }
     }
 
     #[test]

@@ -94,6 +94,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 - Use rows and columns with explicit sizing and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
+- Keep table headers and the table frame visible when filters return no results.
+  Place the empty-state message inside the table body below the header.
 - Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
 - CPUI rule tables fill the space below their controls. Long lists scroll under
   a fixed header. At short window heights, the page can scroll to a table that

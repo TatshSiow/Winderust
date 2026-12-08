@@ -14,7 +14,7 @@ use crate::{
     foreground::process_list::list_process_entries,
 };
 
-use super::notifications::Observed;
+use super::{notifications::Observed, table::table_empty_state};
 
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
@@ -150,25 +150,26 @@ impl ProcessList {
             Some(Snapshot(Ok(processes))) => processes,
         };
 
-        if self.matches.is_empty() {
-            ui.text(t!("process_list.no_filter_matches")).muted();
-            return;
-        }
-
         let name = t!("process_list.process_name");
         let pid = t!("process_list.pid");
         let columns = [
             TableColumn::new(&name),
             TableColumn::new(&pid).w(104).align(Align::End),
         ];
-        ui.table(&columns, self.matches.len())
-            .row_height(36)
-            .h_fill()
-            .show(|row, index| {
-                let process = &processes[self.matches[index]];
-                row.text(&process.name).truncate();
-                row.text(process.pid);
-            });
+        const ROW_HEIGHT: f32 = 36.0;
+        ui.stack().w_fill().h_fill().children(|ui| {
+            ui.table(&columns, self.matches.len())
+                .row_height(ROW_HEIGHT)
+                .h_fill()
+                .show(|row, index| {
+                    let process = &processes[self.matches[index]];
+                    row.text(&process.name).truncate();
+                    row.text(process.pid);
+                });
+            if self.matches.is_empty() {
+                table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
+            }
+        });
     }
 
     fn update_matches(&mut self) {

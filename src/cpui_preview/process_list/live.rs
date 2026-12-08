@@ -26,7 +26,7 @@ use crate::{
     cpu::process_cpu_usage_batch,
     cpui_preview::{
         notifications::Observed,
-        table::{scroll_table, ExecutableIcons},
+        table::{scroll_table, table_empty_state, ExecutableIcons},
         widgets::{dialog_footer, reveal_progress},
     },
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
@@ -397,8 +397,10 @@ impl List {
         let mut expand = None;
         if rows.is_empty() {
             self.context = None;
-            ui.text(t!("process_list.no_filter_matches")).muted();
-        } else {
+            self.reveal_selection = false;
+        }
+        let table_interactive = !self.overlay_open(ui);
+        ui.stack().w_fill().h_fill().children(|ui| {
             let previous_selection = selected;
             let mut selected_icon = None;
             let mut child_secondary = None;
@@ -411,7 +413,6 @@ impl List {
                     child_activated = Some(index);
                 }
             };
-            let keyboard_scroll = !self.overlay_open(ui);
             let icons = &mut self.icons;
             let render_table = |ui: &mut Ui<'_>| {
                 ui.table(&headings, rows.len())
@@ -499,14 +500,23 @@ impl List {
                     })
             };
             let (result, viewport) = ui.key(self.table_key, |ui| {
-                scroll_table(ui, table_width, Sizing::FILL, keyboard_scroll, render_table)
+                scroll_table(
+                    ui,
+                    table_width,
+                    Sizing::FILL,
+                    table_interactive,
+                    render_table,
+                )
             });
+            if rows.is_empty() {
+                table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
+            }
             icons.start_queued(ui);
             let table = result.response();
             if std::mem::take(&mut self.reveal_selection) {
                 ui.focus(&table);
                 ui.request_repaint();
-            } else if !self.overlay_open(ui) {
+            } else if table_interactive {
                 // Buttons and icons own their clicks instead of forwarding them to the row.
                 let right_clicked = if table.secondary_clicked() {
                     result.hovered()
@@ -616,7 +626,7 @@ impl List {
             for (&column, width) in columns.iter().zip(widths) {
                 self.column_widths[column as usize] = width;
             }
-        }
+        });
         self.selected = selected.map(|index| rows[index].key.clone());
         if let Some(expand) = expand {
             if !self.expanded.remove(&expand) {
@@ -1596,6 +1606,59 @@ mod interaction_tests {
                 .is_some());
             test.stop();
         }
+    }
+
+    #[test]
+    fn process_search_keeps_the_table_and_header_when_no_rows_match() {
+        use cpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+
+        let mut test = Harness::new(560.0, 470.0);
+        let search = t!("process_list.search_placeholder");
+        let name = Column::Name.label();
+        let empty = t!("process_list.no_filter_matches");
+        let table_bounds = |test: &Harness| {
+            test.context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .and_then(|(_, node)| node.bounds())
+                .expect("process table")
+        };
+        let table = table_bounds(&test);
+        let header = test
+            .bounds(Role::ColumnHeader, &name)
+            .expect("process name header");
+        let search_id = test
+            .context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
+            .expect("process search")
+            .0;
+        for query in ["missing.exe", ""] {
+            assert!(test.context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: search_id,
+                data: Some(ActionData::Value(query.into())),
+            }));
+            test.frame();
+            assert_eq!(table_bounds(&test), table);
+            assert_eq!(test.bounds(Role::ColumnHeader, &name), Some(header));
+            if query.is_empty() {
+                assert!(test.bounds(Role::Label, &empty).is_none());
+                assert!(test.bounds(Role::Label, "grouped.exe (2)").is_some());
+            } else {
+                let message = test
+                    .bounds(Role::Label, &empty)
+                    .expect("empty table message");
+                assert!(message.y0 >= header.y1 && message.y1 <= table.y1);
+                assert!(test.bounds(Role::Label, "grouped.exe (2)").is_none());
+            }
+        }
+        test.stop();
     }
 
     #[test]
