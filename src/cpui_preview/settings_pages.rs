@@ -164,23 +164,31 @@ impl Editor {
         let Some(update) = release.available_update.as_ref() else {
             return;
         };
-        ui.text(t!("about.update_available")).font_semibold();
-        ui.text(format!(
-            "{} {}",
-            t!("about.latest_version"),
-            release.latest_version
-        ))
-        .text_sm()
-        .muted();
-        ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            if ui.button(t!("about.ignore_update")).outline().clicked() {
-                self.show_update_notice = false;
-            }
-            if ui.button(t!("about.update")).primary().clicked() {
-                open_link(ui, &update.url);
-                self.show_update_notice = false;
-            }
+        notifications::action_title(ui, IconName::Download, &t!("about.update_available"));
+        let height = ui.theme().control_height;
+        let version = format!("{} {}", t!("about.latest_version"), release.latest_version);
+        ui.row().w_fill().h(height).items_center().children(|ui| {
+            ui.text(&version)
+                .text_sm()
+                .muted()
+                .truncate()
+                .tooltip(&version);
         });
+        ui.row()
+            .w_fill()
+            .h(height)
+            .gap(8)
+            .items_center()
+            .justify_end()
+            .children(|ui| {
+                if ui.button(t!("about.ignore_update")).outline().clicked() {
+                    self.show_update_notice = false;
+                }
+                if ui.button(t!("about.update")).primary().clicked() {
+                    open_link(ui, &update.url);
+                    self.show_update_notice = false;
+                }
+            });
     }
 
     pub(super) fn view(
@@ -1380,7 +1388,7 @@ fn startup_update_remains_available_after_dismissing_the_notice() {
     impl cpui::App for Notice {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             if self.0.has_update_notice() {
-                self.0.update_notice(ui);
+                notifications::action_card(ui, 1.0, 3, |ui| self.0.update_notice(ui));
             }
         }
     }
@@ -1402,7 +1410,7 @@ fn startup_update_remains_available_after_dismissing_the_notice() {
     });
     fixture.0.receive_check();
     let mut context = cpui::Context::new(Theme::dark());
-    let mut surface = cpui::Offscreen::new(360.0, 160.0, 1.0).expect("update notice");
+    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("update notice");
     context.frame(&mut surface, &mut fixture);
     let ignore = t!("about.ignore_update");
     let node = context

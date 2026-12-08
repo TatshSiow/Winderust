@@ -1,20 +1,82 @@
-use cpui::{Edges, ToastPosition, Tone, Ui};
+use cpui::{Edges, IconName, Place, Side, ToastPosition, Tone, Ui};
 use std::{borrow::Cow, fmt::Display, time::Duration};
 
+use super::table::SCROLLBAR_GUTTER;
+
+const TOAST_WIDTH: f32 = 360.0;
 const MAX_TOAST_WIDTH: f32 = 420.0;
 const TOAST_MARGIN: f32 = 16.0;
 const TOAST_ENTRANCE: f32 = 24.0;
+const BOTTOM_INSET: f32 = TOAST_MARGIN + SCROLLBAR_GUTTER as f32;
 
-pub(super) fn position(ui: &mut Ui<'_>, chrome_height: f32) {
-    let side = ((ui.window_size().0 - MAX_TOAST_WIDTH) * 0.5 - TOAST_MARGIN).max(0.0);
-    ui.set_toast_position(ToastPosition::TopCenter);
+fn width(ui: &Ui<'_>) -> f32 {
+    (TOAST_WIDTH * ui.theme().text_scale)
+        .min(MAX_TOAST_WIDTH)
+        .min((ui.window_size().0 - 2.0 * TOAST_MARGIN).max(0.0))
+}
+
+pub(super) fn position(ui: &mut Ui<'_>, action_card_height: f32) {
+    let side = ((ui.window_size().0 - width(ui)) * 0.5 - TOAST_MARGIN).max(0.0);
+    let stack_gap = if action_card_height == 0.0 {
+        0.0
+    } else if ui.theme().motion > 0.0 {
+        // A native toast enters from below its resting position.
+        TOAST_ENTRANCE
+    } else {
+        ui.theme().spacing
+    };
+    ui.set_toast_position(ToastPosition::BottomCenter);
     ui.set_toast_insets(Edges {
-        // CPUI adds its own margin and slides the card in from 24 px above it.
-        top: chrome_height + TOAST_ENTRANCE - TOAST_MARGIN,
+        bottom: BOTTOM_INSET - TOAST_MARGIN + action_card_height + stack_gap,
         left: side,
         right: side,
         ..Edges::default()
     });
+}
+
+pub(super) fn inline_actions(ui: &Ui<'_>) -> bool {
+    width(ui) >= 300.0 * ui.theme().text_scale
+}
+
+pub(super) fn action_card(
+    ui: &mut Ui<'_>,
+    shown: f32,
+    rows: u8,
+    content: impl FnOnce(&mut Ui<'_>),
+) {
+    let theme = ui.theme();
+    let padding = theme.spacing * 1.5;
+    let rows = f32::from(rows);
+    // Reserve the card height on its first frame, before CPUI has measured the overlay.
+    let height = rows * theme.control_height + (rows - 1.0) * theme.spacing + 2.0 * padding;
+    let width = width(ui);
+    let x = (ui.window_size().0 - width) * 0.5;
+    position(ui, height);
+    ui.overlay(Place::Edge(Side::Bottom))
+        .w(width)
+        .h(height)
+        .p(padding)
+        .gap(theme.spacing)
+        .bg_surface()
+        .bordered()
+        .rounded_lg()
+        .shadow_lg()
+        .opacity(shown)
+        .offset(x, -BOTTOM_INSET + 8.0 * (1.0 - shown))
+        .children(content);
+}
+
+pub(super) fn action_title(ui: &mut Ui<'_>, icon: IconName, title: &str) {
+    let theme = ui.theme();
+    ui.row()
+        .w_fill()
+        .h(theme.control_height)
+        .gap(theme.spacing)
+        .items_center()
+        .children(|ui| {
+            ui.icon(icon).text_color(theme.muted_foreground);
+            ui.text(title).font_semibold().truncate();
+        });
 }
 
 pub(super) fn error(ui: &mut Ui<'_>, message: impl Display) {
@@ -30,7 +92,7 @@ pub(super) fn report(ui: &mut Ui<'_>, message: &str, tone: Tone) {
 }
 
 fn show(ui: &mut Ui<'_>, message: &str, tone: Tone, source: Option<&'static str>) {
-    ui.set_toast_position(ToastPosition::TopCenter);
+    ui.set_toast_position(ToastPosition::BottomCenter);
     let (title, detail) = message.split_once('\n').unwrap_or((message, ""));
     let toast = ui
         .toast(compact(title, 150))
@@ -89,11 +151,9 @@ fn toasts_expire_after_five_seconds() {
 
     struct Fixture(Option<Tone>);
 
-    const CHROME_HEIGHT: f32 = 96.0;
-
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            position(ui, CHROME_HEIGHT);
+            position(ui, 0.0);
             if let Some(tone) = self.0.take() {
                 report(ui, "Test message", tone);
             }
@@ -120,7 +180,7 @@ fn toasts_expire_after_five_seconds() {
             if let Some((_, toast)) = found.filter(|_| ms == 4_999) {
                 let bounds = toast.bounds().expect("visible toast bounds");
                 assert!(((bounds.x0 + bounds.x1) / 2.0 - 280.0).abs() <= 1.0);
-                assert!(bounds.y0 >= f64::from(CHROME_HEIGHT) && bounds.y1 < 235.0);
+                assert_eq!(bounds.y1, 470.0 - f64::from(BOTTOM_INSET));
             }
         }
     }

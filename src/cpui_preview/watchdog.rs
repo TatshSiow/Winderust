@@ -1133,7 +1133,7 @@ mod tests {
         let bounds = toast.bounds().unwrap();
         let center_x = (bounds.x0 + bounds.x1) / 2.0;
         assert!(
-            (center_x - 300.0).abs() < 1.0 && bounds.y0 >= 0.0 && bounds.y1 < 110.0,
+            (center_x - 300.0).abs() < 1.0 && bounds.y1 > 400.0,
             "{bounds:?}"
         );
         assert_eq!(toast.live(), Some(Live::Assertive));

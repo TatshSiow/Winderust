@@ -43,12 +43,13 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   first and reveal advanced options where users need them.
 - Distinguish a switch's configured state, an unsaved edit, and the last verified
   result from Windows. Direct commands apply when invoked. Configuration edits
-  use the Save / Discard card floating at the bottom center of the window.
-  Save commits the draft. Discard clears pending edits.
-- Show action results and recoverable warnings in a top-center toast once per
-  event. Anchor it below workspace navigation and the compact page picker when
-  present. Cap its width so enlarged text wraps within the floating card. Let
-  users dismiss a toast early, and close it automatically after
+  use the Save / Discard card floating at the bottom center of the window. Style
+  it like a toast with persistent actions. Save commits the draft. Discard clears
+  pending edits.
+- Show action results and recoverable warnings in a bottom-center toast once per
+  event. Stack temporary toasts above Save / Discard or the startup update card
+  while either is visible. Cap the width so enlarged text wraps inside the
+  floating card. Let users dismiss a toast early, and close it automatically after
   five seconds. Hover or keyboard focus pauses the countdown. Keep field
   validation beside its inputs and consequences inside their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
@@ -108,9 +109,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   columns and Up and Down move between rows. Focused controls and open menus
   handle their own keys.
 - Keep the last rule reachable with the dock open at the minimum window size,
-  including when both scrollbars are needed. Float the two-row Save card at
-  the bottom center with standard-height actions and room for the horizontal
-  scrollbar. The card and toasts leave the page height, scroll range, and
+  including when both scrollbars are needed. Float the Save card at the bottom
+  center with standard-height actions and room for the horizontal scrollbar.
+  Move the buttons beneath the title when text size requires more room. The card
+  and toasts leave the page height, scroll range, and
   scroll position unchanged. Process List hides the card when its context menu
   or dialog opens and keeps the draft.
 - Constrain long process names, labels, and status values so they do not resize adjacent columns.
@@ -221,7 +223,7 @@ hover/press; background shading supplies feedback.
   per second while Dashboard is visible. In CPUI, show the running-process count
   in the search placeholder and place the labeled Process List Settings button
   at the end of the row.
-- Show Process List action results in a top-center toast. Use the same toast
+- Show Process List action results in a bottom-center toast. Use the same toast
   for actions in process details.
 - Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
 - Rulesets shows the power profile that receives its edits.
@@ -352,7 +354,7 @@ hover/press; background shading supplies feedback.
   or reports an error. Choosing a different plan requests a
   switch immediately. Keep showing the verified active plan and disable the
   selector until the switch finishes. Unsaved automation settings remain in the
-  draft. If a read fails, report it in the top-center toast.
+  draft. If a read fails, report it in a bottom-center toast.
   When Adaptive Processor Power owns the active plan, show Winderust Adaptive
   in the disabled selector next to its settings shortcut. Enable manual selection
   after Windows confirms the plan release. Keep restoration status in the Status rail.

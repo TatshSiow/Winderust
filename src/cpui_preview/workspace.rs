@@ -46,9 +46,6 @@ const TITLE_SIDE_SPACE: f32 = 148.0;
 const SEARCH_CAPTION_GAP: f32 = 16.0;
 const DESTINATION_CARD_HEIGHT: i32 = 72;
 const PAGE_HEADER_HEIGHT: i32 = 48;
-const NOTICE_PADDING: i32 = 16;
-const NOTICE_GAP: i32 = 12;
-const NOTICE_BOTTOM_INSET: i32 = 20 + SCROLLBAR_GUTTER;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PowerPlanTab {
@@ -385,7 +382,6 @@ impl Workspace {
 
     fn workspace_body(&mut self, ui: &mut Ui<'_>, navbar_height: f32) {
         let gap = if self.page == Page::Dashboard { 8 } else { 12 };
-        let mut chrome_height = 2.0 * navbar_height;
         ui.column()
             .w_fill()
             .h_fill()
@@ -408,8 +404,8 @@ impl Workspace {
                             self.side_panel_toggle(ui);
                         }
                     });
-                if !self.page_list_visible(ui) && self.compact_section_links(ui) {
-                    chrome_height += ui.theme().control_height + gap as f32;
+                if !self.page_list_visible(ui) {
+                    self.compact_section_links(ui);
                 }
                 let page_list = self.page_list_visible(ui);
                 let dock_width = self.dock_width(ui);
@@ -452,7 +448,6 @@ impl Workspace {
                     }
                 });
             });
-        notifications::position(ui, chrome_height);
         if self.panel_is_sheet && self.has_side_panel() {
             ui.sheet(SIDE_PANEL)
                 .size(PANEL_WIDTH)
@@ -648,10 +643,10 @@ impl Workspace {
             });
     }
 
-    fn compact_section_links(&mut self, ui: &mut Ui<'_>) -> bool {
+    fn compact_section_links(&mut self, ui: &mut Ui<'_>) {
         let section = self.page.section_landing_page();
         let Some(pages) = section.child_pages().filter(|pages| pages.len() > 1) else {
-            return false;
+            return;
         };
         let destinations: Vec<_> = std::iter::once(section)
             .chain(pages.iter().copied())
@@ -662,7 +657,6 @@ impl Workspace {
             .w_fill()
             .aria_label(t!("nav.feature_page"));
         self.navigate(page);
-        true
     }
 
     fn page_header(&mut self, ui: &mut Ui<'_>, compact: bool) {
@@ -1173,44 +1167,46 @@ impl Workspace {
         let update = available && !unsaved && self.settings_pages.has_update_notice();
         let save_reveal = reveal_progress(ui, "unsaved-settings-notice", unsaved);
         let update_reveal = reveal_progress(ui, "startup-update-notice", update);
-        if !unsaved && !update {
+        if update {
+            notifications::action_card(ui, update_reveal, 3, |ui| {
+                self.settings_pages.update_notice(ui);
+            });
             return;
         }
-        let shown = if unsaved { save_reveal } else { update_reveal };
-        let (width, height) = ui.window_size();
-        let anchor = cpui::Rect::new(width * 0.5, height - NOTICE_BOTTOM_INSET as f32, 0.0, 0.0);
-        ui.overlay(cpui::Place::Anchored {
-            anchor,
-            side: cpui::Side::Top,
-            align: cpui::Align::Center,
-        })
-        .w(320)
-        .p(NOTICE_PADDING)
-        .gap(NOTICE_GAP)
-        .bg_surface()
-        .bordered()
-        .rounded(CARD_RADIUS)
-        .opacity(shown)
-        .offset(0, 8.0 * (1.0 - shown))
-        .children(|ui| {
-            if !unsaved {
-                self.settings_pages.update_notice(ui);
-                return;
+        if !unsaved {
+            notifications::position(ui, 0.0);
+            return;
+        }
+        let inline = notifications::inline_actions(ui);
+        let rows = if inline { 1 } else { 2 };
+        notifications::action_card(ui, save_reveal, rows, |ui| {
+            let title = t!("unsaved.title");
+            let height = ui.theme().control_height;
+            if !inline {
+                notifications::action_title(ui, IconName::Save, &title);
             }
-            ui.text(t!("unsaved.title")).font_semibold();
-            ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button(t!("common.discard")).outline().clicked() {
-                    self.discard(ui);
-                }
-                if ui
-                    .button(t!("common.save"))
-                    .primary()
-                    .disabled(!self.can_save())
-                    .clicked()
-                {
-                    self.request_save(ui, false);
-                }
-            });
+            ui.row()
+                .w_fill()
+                .h(height)
+                .gap(8)
+                .items_center()
+                .justify_end()
+                .children(|ui| {
+                    if inline {
+                        notifications::action_title(ui, IconName::Save, &title);
+                    }
+                    if ui.button(t!("common.discard")).outline().clicked() {
+                        self.discard(ui);
+                    }
+                    if ui
+                        .button(t!("common.save"))
+                        .primary()
+                        .disabled(!self.can_save())
+                        .clicked()
+                    {
+                        self.request_save(ui, false);
+                    }
+                });
         });
     }
 
@@ -1728,7 +1724,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_settings_notice_is_a_dismissible_top_toast() {
+    fn malformed_settings_notice_is_a_dismissible_bottom_toast() {
         struct Visible(Workspace, bool);
 
         impl App for Visible {
@@ -1794,7 +1790,7 @@ mod tests {
         assert!(description.ends_with(details.trim_end().lines().last().unwrap()));
         let bounds = toast.bounds().expect("toast bounds");
         assert!(((bounds.x0 + bounds.x1) / 2.0 - 280.0).abs() <= 1.0);
-        assert!(bounds.y0 >= 16.0 && bounds.y1 < 235.0, "{bounds:?}");
+        assert_eq!(bounds.y1, 454.0, "{bounds:?}");
         assert!(app.0.pending_toasts.is_empty());
 
         context.input.pointer = Some((280.0, (bounds.y0 + bounds.y1) as f32 / 2.0));
@@ -2000,12 +1996,15 @@ mod tests {
         use cpui::accesskit::{Action, ActionRequest, TreeId};
         use std::time::{Duration, Instant};
 
-        struct Notice(Workspace);
+        struct Notice(Workspace, bool);
 
         impl App for Notice {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.button("Page action");
                 self.0.settings_notice(ui);
+                if std::mem::take(&mut self.1) {
+                    notifications::report(ui, "Action complete", Tone::Success);
+                }
             }
         }
 
@@ -2014,13 +2013,10 @@ mod tests {
             saved.general.enabled = false;
             let mut settings = SettingsEditor::with_settings(saved);
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Notice(Workspace::new(
-                "Test".into(),
-                settings,
-                runtime,
-                vec![],
-                None,
-            ));
+            let mut app = Notice(
+                Workspace::new("Test".into(), settings, runtime, vec![], None),
+                false,
+            );
             let mut theme = cpui::Theme::dark();
             theme.motion = motion;
             let mut context = cpui::Context::new(theme);
@@ -2054,11 +2050,25 @@ mod tests {
             app.0
                 .settings
                 .edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+            app.1 = true;
             let opened = frame(&mut context, &mut surface, &mut app, 16);
             let (_, entering) =
                 button(&context, &discard).expect("discard is immediately available");
             for ms in (32..=256).step_by(16) {
                 frame(&mut context, &mut surface, &mut app, ms);
+                let (_, discard) = button(&context, &discard).expect("discard during entrance");
+                let toast = context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Status && node.label() == Some("Action complete")
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("toast during entrance");
+                if toast.height() > 0.0 {
+                    assert!(toast.y1 <= discard.y0 - f64::from(theme.spacing * 1.5));
+                }
             }
             let idle = frame(&mut context, &mut surface, &mut app, 272);
             let (id, settled) = button(&context, &discard).expect("discard at rest");
@@ -2276,6 +2286,7 @@ mod tests {
         );
 
         let notice_title = t!("unsaved.title");
+        let padding = f64::from(theme.spacing * 1.5);
         let notice = context
             .accessibility()
             .nodes
@@ -2283,14 +2294,16 @@ mod tests {
             .find(|(_, node)| node.value() == Some(notice_title.as_ref()))
             .and_then(|(_, node)| node.bounds())
             .expect("floating Save title bounds");
-        let notice_top = notice.y0 - f64::from(NOTICE_PADDING);
-        assert_eq!(notice.x0, 700.0 - 160.0 + f64::from(NOTICE_PADDING));
         let (_, toast) = find(&context, Role::Status, Some("Test toast"));
         let toast = toast.bounds().expect("toast bounds");
         assert_eq!((toast.x0 + toast.x1) / 2.0, 700.0);
-        let (_, about) = find(&context, Role::Tab, Some(&Page::About.label()));
-        assert!(about.bounds().expect("workspace tab bounds").y1 < toast.y0);
-        assert!(toast.y1 < notice_top);
+        assert!(
+            toast.y1 <= notice.y0 - padding,
+            "{toast:?} overlaps {notice:?}"
+        );
+        let (_, save) = find(&context, Role::Button, Some(&t!("common.save")));
+        let save = save.bounds().expect("save action bounds");
+        assert!(save.x0 >= notice.x1 && save.y0 < notice.y1);
 
         act(&mut context, Action::Focus, table_id);
         context.frame(&mut surface, &mut app);
@@ -2310,18 +2323,23 @@ mod tests {
         context.frame(&mut surface, &mut app);
         assert!(!app.0.pending_changes());
         assert_eq!(find(&context, Role::Table, None).1.bounds(), Some(initial));
+        let (_, remaining) = find(&context, Role::Status, Some("Test toast"));
+        let remaining = remaining.bounds().expect("toast after discarding");
+        assert!(remaining.y1 > toast.y1);
 
         app.0.navigate(Page::Dashboard);
         surface.invalidate();
         context.frame(&mut surface, &mut app);
         assert_eq!(
             find(&context, Role::Status, Some("Test toast")).1.bounds(),
-            Some(toast)
+            Some(remaining)
         );
         app.0.navigate(Page::AppSuspension);
 
         let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact editor surface");
-        let mut context = cpui::Context::new(theme);
+        let mut compact_theme = cpui::Theme::light();
+        compact_theme.motion = 0.0;
+        let mut context = cpui::Context::new(compact_theme);
         context.set_system_text_scale(2.25);
         app.0.settings.edit_global(|settings| {
             settings.general.show_feature_status_on_cards = false;
@@ -2333,8 +2351,6 @@ mod tests {
         context.frame(&mut surface, &mut app);
         let (_, toast) = find(&context, Role::Status, Some("Test toast"));
         let toast = toast.bounds().expect("compact toast bounds");
-        let (_, pages) = find(&context, Role::ComboBox, Some(&t!("nav.feature_page")));
-        assert!(pages.bounds().expect("feature picker bounds").y1 < toast.y0);
         assert!(toast.width() <= 420.0 && toast.x0 >= 70.0, "{toast:?}");
         let notice = context
             .accessibility()
@@ -2344,9 +2360,12 @@ mod tests {
             .and_then(|(_, node)| node.bounds())
             .expect("compact Save title bounds");
         assert!(
-            toast.y1 <= notice.y0 - f64::from(NOTICE_PADDING),
+            toast.y1 <= notice.y0 - padding,
             "{toast:?} overlaps {notice:?}"
         );
+        let (_, save) = find(&context, Role::Button, Some(&t!("common.save")));
+        let save = save.bounds().expect("compact save action bounds");
+        assert!(save.y0 >= notice.y1, "the actions wrap below the title");
     }
 
     #[test]
