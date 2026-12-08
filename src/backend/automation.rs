@@ -1349,20 +1349,19 @@ fn run_background_automation(
                 .instance_limits
                 .reset_paths(&snapshot.instance_limits_resets.paths);
         }
-        if snapshot.instance_limits_resets.notification_opt_in
-            && configured_settings.instance_limits.notify
-        {
-            runner.instance_limits.requalify_notifications();
-        }
-        if configured_settings.instance_limits.notify
-            && !snapshot
+        if instance_limits::notifications_enabled(&configured_settings) {
+            if snapshot.instance_limits_resets.notification_opt_in {
+                runner.instance_limits.requalify_notifications();
+            }
+            if !snapshot
                 .instance_limits_resets
                 .notification_paths
                 .is_empty()
-        {
-            runner
-                .instance_limits
-                .requalify_rule_notifications(&snapshot.instance_limits_resets.notification_paths);
+            {
+                runner.instance_limits.requalify_rule_notifications(
+                    &snapshot.instance_limits_resets.notification_paths,
+                );
+            }
         }
         runner.instance_limits.sync(
             &configured_settings.instance_limits,
@@ -2609,7 +2608,9 @@ fn current_resource_thresholds_settings(
         && state.settings.general.allow_cross_session_process_control
             == expected.general.allow_cross_session_process_control
         && notification_rule.is_none_or(|index| {
-            current.notify && current.rules.get(index).is_some_and(|rule| rule.notify)
+            state.settings.general.windows_notifications
+                && current.notify
+                && current.rules.get(index).is_some_and(|rule| rule.notify)
         });
     allowed.then(|| Arc::clone(&state.settings))
 }
@@ -2638,7 +2639,9 @@ fn keep_running_notification_is_current(
     rule: &crate::config::KeepRunningRule,
     expected_watcher_active: bool,
 ) -> bool {
-    keep_running_context_is_current(state, expected_watcher_active)
+    state.settings.general.windows_notifications
+        && state.settings.general.keep_running_notifications
+        && keep_running_context_is_current(state, expected_watcher_active)
         && !state
             .pending_keep_running_resets
             .affects(rule.launch_executable())
@@ -2877,7 +2880,19 @@ mod keep_running_intake_tests {
         let rule = &settings.keep_running.rules[0];
         let shared = shared(&settings);
         let mut state = lock_unpoisoned(&shared.state);
-        assert!(keep_running_notification_is_current(&state, rule, true));
+        for (master, feature, allowed) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let general = &mut Arc::make_mut(&mut state.settings).general;
+            general.windows_notifications = master;
+            general.keep_running_notifications = feature;
+            assert_eq!(
+                keep_running_notification_is_current(&state, rule, true),
+                allowed
+            );
+        }
 
         state.pending_events.settings_changed = true;
         Arc::make_mut(&mut state.settings).memory_trim.enabled = true;

@@ -139,16 +139,22 @@ impl InstanceLimitsManager {
                 absent: CountObservation::Complete(0),
             })
             .collect();
-        self.observe_groups(&counts, now)
+        self.observe_groups(&counts, now, true)
             .into_iter()
             .map(|entry| entry.event)
             .collect()
     }
 
-    pub(crate) fn observe_groups(&mut self, counts: &[PathCounts], now: Instant) -> Vec<PathEvent> {
+    pub(crate) fn observe_groups(
+        &mut self,
+        counts: &[PathCounts],
+        now: Instant,
+        windows_notifications: bool,
+    ) -> Vec<PathEvent> {
         if !self.enabled {
             return Vec::new();
         }
+        let notify = windows_notifications && self.settings.notify;
         let mut events = Vec::new();
         let mismatch = PathCounts::no_sample("Instance Limits received a mismatched rule count.");
         for (index, (rule, states)) in self.settings.rules.iter().zip(&mut self.rules).enumerate() {
@@ -184,7 +190,7 @@ impl InstanceLimitsManager {
                 };
                 events.extend(
                     state
-                        .observe(rule, index, self.settings.notify, count, now)
+                        .observe(rule, index, notify, count, now)
                         .into_iter()
                         .map(|event| PathEvent {
                             event,

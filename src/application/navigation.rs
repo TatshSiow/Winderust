@@ -655,10 +655,11 @@ fn page_search_text(page: Page) -> String {
             t!("cpu_allocation.rules_help"),
         ),
         Page::WinderustBehaviour => format!(
-            "{label} {section} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
+            "{label} {section} {} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
             t!("settings.intro_1"),
             t!("settings.intro_2"),
             t!("settings.failure_suppression_threshold_help"),
+            t!("settings.windows_notifications"),
         ),
         Page::LanguageAndAppearance => format!(
             "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui sidebar enabled feature counts status cards pills",

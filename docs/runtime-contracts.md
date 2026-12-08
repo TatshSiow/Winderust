@@ -90,8 +90,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   of unchanged rules. Rapid edits and reverts still reset affected rules.
   Notify edits preserve retry state and status. An opted-in rule may request one
   Windows notification when retries are exhausted. The pending alert is consumed
-  once and checked against the saved rule, pending resets, and current Windows
-  context before delivery. Manual Resume starts a new retry episode. Alert
+  once and checked against the saved global and Keep Running notification
+  switches, the saved rule, pending resets, and current Windows context before
+  delivery. Manual Resume starts a new retry episode. Alert
   outcomes go to Action Log.
 - This is a fresh launch, not crash diagnosis, saved-session recovery, or the
   Restart in Resource Thresholds. Winderust never reads another app's arguments or
@@ -176,8 +177,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   notification attempt, including failures. Acceptance confirms delivery to Windows.
 - Rule edits reset only that rule, while feature/master disable clears all state.
   Notify-only edits and power-source changes preserve incidents. Delivery requires
-  both the feature-wide switch and the rule's Notify setting. Enabling Notify
-  requires fresh excess evidence before an unattempted notification, including
+  the global and feature-wide notification switches and the rule's Notify setting.
+  Turning on delivery requires fresh excess evidence before an unattempted notification, including
   when the setting is turned off and on between worker snapshots. Notification
   outcomes are recorded in the Action Log. Pending reset intents survive rapid
   edits and toggles between worker snapshots. Suspend/session
@@ -327,9 +328,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   accept up to 100 and MB thresholds accept up to 1,000,000.
 - Warning action and Critical action default to Alert in new rules. Alert
   records the threshold event in Action Log and can send a Windows notification.
-  No action suppresses the response. The feature defaults off. Editing either
-  notification switch preserves sustained samples, incident state, and actions.
-  Windows delivery checks the saved notification settings. When both response levels are
+  No action suppresses the response. The feature defaults off. Editing the
+  notification settings preserves sustained samples, incident state, and actions.
+  Windows delivery checks the saved global, feature-wide, and rule notification
+  settings. When both response levels are
   enabled, a critical response subsumes a simultaneous warning for the same
   resource. Each response fires once per incident. Missing samples break only
   the affected resource's sustained interval. Collection gaps, complete
@@ -394,8 +396,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   level, and enabled notifications include the reason. Restart becomes eligible on
   a new incident after the cooldown expires. Independently configured Terminate
   actions can still run during the cooldown.
-- Windows notifications use the existing registered tray icon. Saved enabled rules
-  that can send alerts keep the icon available independently of hide-on-close.
+- Windows notifications use the existing registered tray icon. With the saved
+  global switch on, enabled features and rules that can send alerts keep the
+  icon available independently of hide-on-close.
   Resource Thresholds notification text leads with the actual action outcome.
   Windows accepts the request and applies its own display and quiet-time settings.
   Settings stay portable and Action Log entries stay in memory.

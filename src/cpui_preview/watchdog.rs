@@ -653,11 +653,6 @@ impl Editor {
                 Some("instance_limits.enable_help"),
                 &mut draft.enabled,
             );
-            settings_section(ui, &t!("nav.settings"), |ui| {
-                settings_card(ui).children(|ui| {
-                    toggle(ui, &mut draft.notify, "instance_limits.notify", None);
-                });
-            });
         } else {
             let field = &mut self.paths[3];
             let guard = &settings.global().advanced.process_guard;

@@ -224,6 +224,30 @@ impl Editor {
             toggle(ui, &mut general.hide_to_tray, "settings.hide_to_tray", None);
         });
 
+        let mut resource_thresholds_notifications = settings.global().resource_thresholds.notify;
+        let mut instance_limits_notifications = settings.global().instance_limits.notify;
+        settings_section(ui, &t!("settings.notifications"), |ui| {
+            settings_card(ui).children(|ui| {
+                toggle(
+                    ui,
+                    &mut general.windows_notifications,
+                    "settings.windows_notifications",
+                    Some("settings.windows_notifications_help"),
+                );
+                for (value, label) in [
+                    (&mut general.keep_running_notifications, "nav.keep_running"),
+                    (
+                        &mut resource_thresholds_notifications,
+                        "nav.resource_thresholds",
+                    ),
+                    (&mut instance_limits_notifications, "nav.instance_limits"),
+                ] {
+                    ui.separator();
+                    toggle(ui, value, label, None);
+                }
+            });
+        });
+
         settings_heading(ui, &t!("settings.advanced"));
         settings_card(ui).children(|ui| {
             toggle(
@@ -294,8 +318,15 @@ impl Editor {
         settings_card(ui).children(|ui| {
             self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
         });
-        if general != settings.global().general {
-            settings.edit_global(|draft| draft.general = general);
+        if general != settings.global().general
+            || resource_thresholds_notifications != settings.global().resource_thresholds.notify
+            || instance_limits_notifications != settings.global().instance_limits.notify
+        {
+            settings.edit_global(|draft| {
+                draft.general = general;
+                draft.resource_thresholds.notify = resource_thresholds_notifications;
+                draft.instance_limits.notify = instance_limits_notifications;
+            });
         }
 
         settings_heading(ui, &t!("settings.settings_files"));
@@ -1243,6 +1274,68 @@ fn toggle_card_has_one_switch_and_accepts_clicks_on_its_surface() {
         context.frame(&mut surface, &mut fixture);
         assert_eq!(fixture.0, expected);
     }
+}
+
+#[test]
+fn notification_settings_stage_feature_choices_while_master_is_off() {
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+    struct Fixture(Editor, SettingsEditor);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = self.0.view(ui, Page::WinderustBehaviour, &mut self.1);
+        }
+    }
+
+    let mut fixture = Fixture(
+        Editor::default(),
+        SettingsEditor::with_settings(crate::config::Settings::default()),
+    );
+    let mut surface = cpui::Offscreen::new(560.0, 720.0, 1.0).expect("settings surface");
+    let mut context = cpui::Context::new(Theme::dark());
+    context.frame(&mut surface, &mut fixture);
+    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, key: &str| {
+        let label = t!(key);
+        let switch = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(id, node)| {
+                (node.role() == Role::Switch && node.label() == Some(&label)).then_some(id)
+            })
+            .expect(&label);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: switch,
+            data: None,
+        }));
+        context.frame(&mut surface, fixture);
+    };
+
+    click(&mut context, &mut fixture, "settings.windows_notifications");
+    let draft = fixture.1.global();
+    assert!(!draft.general.windows_notifications);
+    assert!(draft.general.keep_running_notifications);
+    assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
+
+    for key in [
+        "nav.keep_running",
+        "nav.resource_thresholds",
+        "nav.instance_limits",
+    ] {
+        click(&mut context, &mut fixture, key);
+    }
+    let draft = fixture.1.global();
+    assert!(!draft.general.keep_running_notifications);
+    assert!(!draft.resource_thresholds.notify && !draft.instance_limits.notify);
+    assert!(fixture.1.has_unsaved_changes());
+
+    fixture.1.cancel();
+    let draft = fixture.1.global();
+    assert!(draft.general.windows_notifications && draft.general.keep_running_notifications);
+    assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
 }
 
 #[test]

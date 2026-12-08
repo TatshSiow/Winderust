@@ -400,6 +400,16 @@ fn cross_session_process_control_is_enabled_by_default() {
 }
 
 #[test]
+fn omitted_notification_switches_leave_existing_notifications_enabled() {
+    let general: GeneralSettings =
+        toml::from_str("enabled = true\nstartup_with_windows = false\ncheck_interval_ms = 1000")
+            .unwrap();
+
+    assert!(general.windows_notifications);
+    assert!(general.keep_running_notifications);
+}
+
+#[test]
 fn appearance_indicators_are_enabled_by_default() {
     let general = Settings::default().general;
 

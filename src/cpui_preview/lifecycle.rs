@@ -347,9 +347,11 @@ impl Lifecycle {
         let saved = editor.persisted();
         let shortcut = saved.general.show_winderust_shortcut;
         let notifications = saved.general.enabled
+            && saved.general.windows_notifications
             && (saved.resource_thresholds.notifications_required()
                 || saved.instance_limits.notifications_required()
-                || saved.keep_running.notifications_required());
+                || saved.general.keep_running_notifications
+                    && saved.keep_running.notifications_required());
         if !editor.global().general.hide_to_tray
             && !saved.general.start_minimized
             && shortcut.is_none()

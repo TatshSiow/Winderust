@@ -260,6 +260,10 @@ pub struct GeneralSettings {
     #[serde(default = "default_true")]
     pub allow_cross_session_process_control: bool,
     #[serde(default = "default_true")]
+    pub windows_notifications: bool,
+    #[serde(default = "default_true")]
+    pub keep_running_notifications: bool,
+    #[serde(default = "default_true")]
     pub check_for_updates: bool,
     #[serde(default)]
     pub update_channel: UpdateChannel,
@@ -2279,6 +2283,8 @@ impl Default for Settings {
                 start_minimized: false,
                 hide_to_tray: false,
                 allow_cross_session_process_control: true,
+                windows_notifications: true,
+                keep_running_notifications: true,
                 check_for_updates: true,
                 update_channel: UpdateChannel::PreRelease,
                 theme_mode: AppThemeMode::System,

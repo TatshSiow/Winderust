@@ -3569,6 +3569,15 @@ fn resource_thresholds_notification_rechecks_saved_flags_without_blocking_action
         .notify = false;
     assert!(current_resource_thresholds_settings(&shared, &settings, Some(1)).is_none());
     assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
+
+    {
+        let mut state = lock_unpoisoned(&shared.state);
+        let current = Arc::make_mut(&mut state.settings);
+        current.resource_thresholds.notify = true;
+        current.general.windows_notifications = false;
+    }
+    assert!(current_resource_thresholds_settings(&shared, &settings, Some(1)).is_none());
+    assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
 }
 
 #[test]

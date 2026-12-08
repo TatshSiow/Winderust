@@ -182,7 +182,8 @@ matching on local files, not atomic process counts or universal filesystem suppo
 The ignored runtime check enables a limit of one for an exact fixture path and
 observes an excess with two workers alive. It then closes one worker and observes
 recovery with the surviving worker still running. It uses the production worker
-and Windows event watcher with notifications off.
+and Windows event watcher with the global notification switch off and both the
+feature and rule notification switches on.
 
 ```powershell
 cargo test --locked --bin winderust native_instance_limits_reports_excess_and_recovery_without_stopping_workers -- --ignored --nocapture --test-threads=1

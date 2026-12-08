@@ -244,6 +244,43 @@ fn notification_opt_in_during_an_unattempted_incident_needs_fresh_proof() {
 }
 
 #[test]
+fn windows_notifications_mute_preserves_incidents_and_attempts() {
+    let mut manager = manager();
+    let start = Instant::now();
+    let counts = [PathCounts {
+        present: vec![(r"C:\Apps\app.exe".into(), CountObservation::Complete(2))],
+        absent: CountObservation::Complete(0),
+    }];
+    let tick = |manager: &mut InstanceLimitsManager, seconds, notify| {
+        manager
+            .observe_groups(&counts, start + Duration::from_secs(seconds), notify)
+            .into_iter()
+            .map(|entry| entry.event)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(tick(&mut manager, 0, true).is_empty());
+    assert_eq!(
+        tick(&mut manager, 1, false),
+        [InstanceLimitsEvent::Excess(0)]
+    );
+    assert!(manager.rules[0][0].1.incident);
+    assert!(!manager.rules[0][0].1.notification_attempted);
+
+    manager.requalify_notifications();
+    assert!(tick(&mut manager, 2, true).is_empty());
+    assert_eq!(
+        tick(&mut manager, 3, true),
+        [InstanceLimitsEvent::Notify(0)]
+    );
+    assert!(tick(&mut manager, 4, false).is_empty());
+    manager.requalify_notifications();
+    assert!(tick(&mut manager, 5, true).is_empty());
+    assert!(tick(&mut manager, 6, true).is_empty());
+    assert!(manager.rules[0][0].1.notification_attempted);
+}
+
+#[test]
 fn rule_notify_changes_preserve_incidents_and_do_not_repeat_attempts() {
     let mut manager = manager();
     let mut settings = manager.settings.clone();
@@ -296,6 +333,7 @@ fn pattern_matches_track_excess_and_recovery_by_installation_path() {
                 absent: CountObservation::Complete(0),
             }],
             start + Duration::from_secs(second_offset),
+            true,
         )
     };
 

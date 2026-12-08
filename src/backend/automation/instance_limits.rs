@@ -13,13 +13,17 @@ pub(super) struct PendingResets {
     pub(super) paths: Vec<String>,
 }
 
+pub(super) fn notifications_enabled(settings: &Settings) -> bool {
+    settings.general.windows_notifications && settings.instance_limits.notify
+}
+
 pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, settings: &Settings) {
     let previous = &state.settings;
     let pending = &mut state.pending_instance_limits_resets;
     pending.all |= previous.general.enabled != settings.general.enabled
         || previous.instance_limits.enabled != settings.instance_limits.enabled;
-    pending.notification_opt_in |=
-        !previous.instance_limits.notify && settings.instance_limits.notify;
+    let notify = notifications_enabled(settings);
+    pending.notification_opt_in |= !notifications_enabled(previous) && notify;
     for (rules, other) in [
         (
             &previous.instance_limits.rules,
@@ -43,7 +47,7 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
             }
         }
     }
-    if settings.instance_limits.notify {
+    if notify {
         for rule in settings
             .instance_limits
             .rules
@@ -108,7 +112,11 @@ impl RuntimeCore {
         let events = {
             let state = lock_unpoisoned(&shared.state);
             if sample_is_current(&state, settings, watcher_active) {
-                self.instance_limits.observe_groups(&counts, Instant::now())
+                self.instance_limits.observe_groups(
+                    &counts,
+                    Instant::now(),
+                    state.settings.general.windows_notifications,
+                )
             } else {
                 self.instance_limits.invalidate();
                 Vec::new()
@@ -319,42 +327,47 @@ mod tests {
 
     #[test]
     fn notify_opt_in_between_worker_snapshots_restarts_qualification() {
-        let runtime = runtime();
-        let mut state = lock_unpoisoned(&runtime.shared.state);
-        let mut settings = (*state.settings).clone();
-        settings.instance_limits.enabled = true;
-        settings.instance_limits.notify = true;
-        settings.instance_limits.rules = vec![crate::config::InstanceLimitsRule::new(
-            r"C:\Apps\app.exe".into(),
-        )];
-        state.settings = Arc::new(settings.clone());
-        let mut manager = InstanceLimitsManager::default();
-        manager.sync(&settings.instance_limits, true);
-        let now = Instant::now();
-        let counts = [CountObservation::Complete(2)];
-        assert!(manager.observe(&counts, now).is_empty());
-
-        for notify in [false, true] {
-            settings.instance_limits.notify = notify;
-            record_settings_changes(&mut state, &settings);
+        for toggle_master in [false, true] {
+            let runtime = runtime();
+            let mut state = lock_unpoisoned(&runtime.shared.state);
+            let mut settings = (*state.settings).clone();
+            settings.instance_limits.enabled = true;
+            settings.instance_limits.notify = true;
+            settings.instance_limits.rules = vec![crate::config::InstanceLimitsRule::new(
+                r"C:\Apps\app.exe".into(),
+            )];
             state.settings = Arc::new(settings.clone());
-        }
-        let pending = std::mem::take(&mut state.pending_instance_limits_resets);
-        assert!(!pending.all && pending.paths.is_empty());
-        if pending.notification_opt_in {
+            let mut manager = InstanceLimitsManager::default();
+            manager.sync(&settings.instance_limits, true);
+            let now = Instant::now();
+            let counts = [CountObservation::Complete(2)];
+            assert!(manager.observe(&counts, now).is_empty());
+
+            for notify in [false, true] {
+                if toggle_master {
+                    settings.general.windows_notifications = notify;
+                } else {
+                    settings.instance_limits.notify = notify;
+                }
+                record_settings_changes(&mut state, &settings);
+                state.settings = Arc::new(settings.clone());
+            }
+            let pending = std::mem::take(&mut state.pending_instance_limits_resets);
+            assert!(!pending.all && pending.paths.is_empty());
+            assert!(pending.notification_opt_in);
             manager.requalify_notifications();
+            manager.sync(&settings.instance_limits, true);
+            assert!(manager
+                .observe(&counts, now + Duration::from_secs(1))
+                .is_empty());
+            assert_eq!(
+                manager.observe(&counts, now + Duration::from_secs(2)),
+                [
+                    InstanceLimitsEvent::Excess(0),
+                    InstanceLimitsEvent::Notify(0)
+                ]
+            );
         }
-        manager.sync(&settings.instance_limits, true);
-        assert!(manager
-            .observe(&counts, now + Duration::from_secs(1))
-            .is_empty());
-        assert_eq!(
-            manager.observe(&counts, now + Duration::from_secs(2)),
-            [
-                InstanceLimitsEvent::Excess(0),
-                InstanceLimitsEvent::Notify(0)
-            ]
-        );
     }
 
     #[test]

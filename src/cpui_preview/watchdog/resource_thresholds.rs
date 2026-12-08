@@ -95,8 +95,6 @@ impl Editor {
                     RESOURCE_THRESHOLDS_DURATION_RANGE,
                     "s",
                 );
-                ui.separator();
-                super::toggle(ui, &mut draft.notify, "resource_thresholds.notify", None);
             });
         });
     }

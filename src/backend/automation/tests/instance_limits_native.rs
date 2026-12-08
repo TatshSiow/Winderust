@@ -86,16 +86,15 @@ fn native_instance_limits_reports_excess_and_recovery_without_stopping_workers()
     let image = FixtureImage(directory.join(format!("{name}.exe")));
     fs::hard_link(std::env::current_exe().unwrap(), &image.0).unwrap();
     let path = image.0.to_str().unwrap();
-    let mut rule = InstanceLimitsRule::new(path.into());
-    rule.notify = false;
-    let settings = Settings {
+    let mut settings = Settings {
         instance_limits: InstanceLimitsSettings {
             enabled: true,
-            notify: false,
-            rules: vec![rule],
+            notify: true,
+            rules: vec![InstanceLimitsRule::new(path.into())],
         },
         ..Settings::default()
     };
+    settings.general.windows_notifications = false;
 
     let mut first = Worker::start(&image.0);
     let mut survivor = Worker::start(&image.0);

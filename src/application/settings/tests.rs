@@ -131,6 +131,37 @@ fn resource_thresholds_is_global_when_editing_or_toggling_from_battery() {
 }
 
 #[test]
+fn notification_preferences_apply_after_save_for_both_power_sources() {
+    let mut settings = Settings::default();
+    settings.battery_profile_mut();
+    let storage = FakeStorage::new(settings, Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, _, _) = editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(())));
+    editor.select_power_source(PowerSourceProfile::OnBattery);
+    editor.edit_global(|draft| {
+        draft.general.windows_notifications = false;
+        draft.general.keep_running_notifications = false;
+        draft.resource_thresholds.notify = false;
+        draft.instance_limits.notify = false;
+    });
+    let snapshot = editor.runtime_settings_snapshot();
+    let switches = |settings: &Settings| {
+        [
+            settings.general.windows_notifications,
+            settings.general.keep_running_notifications,
+            settings.resource_thresholds.notify,
+            settings.instance_limits.notify,
+        ]
+    };
+    assert_eq!(switches(&snapshot.value), [true; 4]);
+    assert_eq!(switches(snapshot.value.battery_profile()), [true; 4]);
+
+    editor.save().unwrap();
+    let snapshot = editor.runtime_settings_snapshot();
+    assert_eq!(switches(&snapshot.value), [false; 4]);
+    assert_eq!(switches(snapshot.value.battery_profile()), [false; 4]);
+}
+
+#[test]
 fn keep_running_edits_and_tray_toggle_are_global_from_either_profile() {
     let mut settings = Settings::default();
     settings.battery_profile_mut();

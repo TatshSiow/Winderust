@@ -1564,6 +1564,8 @@ fn toml_round_trip_preserves_settings() {
             start_minimized: true,
             hide_to_tray: true,
             allow_cross_session_process_control: false,
+            windows_notifications: false,
+            keep_running_notifications: false,
             check_for_updates: true,
             update_channel: crate::config::UpdateChannel::PreRelease,
             theme_mode: AppThemeMode::Dark,

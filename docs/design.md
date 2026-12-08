@@ -482,9 +482,12 @@ hover/press; background shading supplies feedback.
   to automatic trimming and Trim now.
 - Place Notify beside Enable in the Resource Thresholds, Instance Limits, and
   Keep Running rule tables. Enable controls whether the rule runs. Notify
-  controls Windows alert delivery. Resource Thresholds and Instance Limits
-  also retain their feature-wide notification switches. For Keep Running,
-  Notify opts the rule into a single alert when retries run out and Resume is needed.
+  controls Windows alert delivery for that rule. For Keep Running, Notify opts
+  the rule into a single alert when retries run out and Resume is needed.
+- Put the Windows notifications master switch and the three feature switches in
+  Winderust Behaviour under Notifications. Keep the feature switches editable
+  while Windows notifications are off. The shared Save flow applies the switches
+  to both power sources.
 - Put the Keep Running enable switch and Custom Rules on one page. Open the
   shared app target form from Add rule above the table. The rule editor shows
   the target and optional arguments. For a name rule, show Launch path and
@@ -493,7 +496,7 @@ hover/press; background shading supplies feedback.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
-- Put the Instance Limits enable and notification switches in Setup and the app
+- Put the Instance Limits enable switch in Setup and the app
   picker and rule table in Custom Rules. Keep the table focused on the configured maximum and rule
   controls. Report detected incidents and notification outcomes in the Action Log.
 - Use shared inline help for the rule picker when its tab already names the task.
@@ -504,8 +507,8 @@ hover/press; background shading supplies feedback.
 
 - Keep Resource Thresholds global across power sources, with the shared app
   picker and rule table. CPU and Memory columns show warning and critical
-  thresholds in their configured units. The main page owns Sustained time and Windows
-  notification. The rule details dialog shows the app identity and CPU, Memory,
+  thresholds in their configured units. The main page owns Sustained time.
+  The rule details dialog shows the app identity and CPU, Memory,
   and Preview matches tabs. OK stages the draft. Cancel, Close, and Escape
   discard it, including when a numeric field has focus. If a picker is open,
   Escape closes it first.

@@ -774,6 +774,8 @@ pub fn runtime_settings_for(current: &Settings, persisted: &Settings) -> Setting
     let mut projected = persisted.clone();
     projected.general = current.general.clone();
     projected.general.enabled = persisted.general.enabled;
+    projected.general.windows_notifications = persisted.general.windows_notifications;
+    projected.general.keep_running_notifications = persisted.general.keep_running_notifications;
     projected.advanced = current.advanced.clone();
     projected.advanced.process_guard = persisted.advanced.process_guard.clone();
     projected.adaptive_engine_presets.clear();
