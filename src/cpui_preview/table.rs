@@ -6,12 +6,10 @@ use std::{
     rc::Rc,
 };
 
-use cpui::{
-    Bitmap, IconName, Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui,
-};
+use cpui::{Bitmap, IconName, Key, Response, Sizing, TableColumn, TableResponse, TableRow, Ui};
 use rust_i18n::t;
 
-use super::{icons::executable_icon, job::Job, workspace::settings_notice_clearance};
+use super::{icons::executable_icon, job::Job};
 use crate::{backend::diagnostics, config::ExecutableSelector};
 
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
@@ -286,22 +284,6 @@ pub(super) fn scroll_table<'a>(
     (result, viewport)
 }
 
-pub(super) fn reveal_table_edge(ui: &mut Ui<'_>, table: &Response) {
-    let offset = if ui.key_pressed_on(table, Key::End) {
-        settings_notice_clearance(ui)
-    } else if ui.key_pressed_on(table, Key::Home) {
-        -table.rect().h - SCROLLBAR_GUTTER as f32
-    } else {
-        return;
-    };
-    // The marker is outside the table, so only the enclosing page scrolls.
-    let (_, edge) = ui
-        .row()
-        .style(Style::row().w(0).h(0).offset(0, offset))
-        .children_with_response(|_| ());
-    ui.scroll_into_view(&edge);
-}
-
 pub(super) fn fitted_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
@@ -343,8 +325,8 @@ pub(super) fn rule_table<'a>(
             .h_fill()
             .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
             .children(|ui| {
-                let table = ui.stack().w_fill().h_fill().children(|ui| {
-                    let table = viewport_table(
+                ui.stack().w_fill().h_fill().children(|ui| {
+                    viewport_table(
                         ui,
                         columns,
                         count,
@@ -356,8 +338,7 @@ pub(super) fn rule_table<'a>(
                                 indices.map_or(visible_index, |indices| indices[visible_index]);
                             render(row, source_index);
                         },
-                    )
-                    .response();
+                    );
                     if count == 0 {
                         let message = if search.is_some() {
                             t!("common.no_matching_rules")
@@ -375,11 +356,7 @@ pub(super) fn rule_table<'a>(
                                 ui.text(message).muted();
                             });
                     }
-                    table
                 });
-                if count > 0 {
-                    reveal_table_edge(ui, &table);
-                }
             });
     });
 }

@@ -50,14 +50,6 @@ const NOTICE_PADDING: i32 = 16;
 const NOTICE_GAP: i32 = 12;
 const NOTICE_BOTTOM_INSET: i32 = 20 + SCROLLBAR_GUTTER;
 
-pub(super) fn settings_notice_clearance(ui: &Ui<'_>) -> f32 {
-    let theme = ui.theme();
-    // Include the taller update notice and its gap above the horizontal scrollbar.
-    (2 * (NOTICE_PADDING + NOTICE_GAP) + NOTICE_BOTTOM_INSET) as f32
-        + theme.control_height
-        + 3.0 * theme.font_size
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PowerPlanTab {
     #[default]
@@ -747,22 +739,6 @@ impl Workspace {
     }
 
     fn content(&mut self, ui: &mut Ui<'_>) {
-        let clearance = settings_notice_clearance(ui);
-        ui.scroll()
-            .w_fill()
-            .h_fill()
-            .pr(SCROLLBAR_GUTTER)
-            .children(|ui| {
-                ui.column()
-                    .w_fill()
-                    .h(Sizing::Percent(1.0))
-                    .children(|ui| self.page_content(ui));
-                // Keep the scroll range stable when either floating card appears or closes.
-                ui.column().h(clearance);
-            });
-    }
-
-    fn page_content(&mut self, ui: &mut Ui<'_>) {
         match self.page {
             Page::Dashboard => {
                 self.dashboard.view(ui);
@@ -793,7 +769,8 @@ impl Workspace {
     fn editor_content(&mut self, ui: &mut Ui<'_>) {
         ui.scroll()
             .w_fill()
-            .h(Sizing::Percent(1.0))
+            .h_fill()
+            .pr(SCROLLBAR_GUTTER)
             .gap(12)
             .children(|ui| {
                 match self.page.section_landing_page() {
@@ -2206,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    fn app_suspension_rules_fill_the_editor_and_scroll_above_save() {
+    fn floating_notices_leave_the_editor_viewport_and_scroll_range_intact() {
         use crate::application::process_rules::new_app_suspension_rule;
         use cpui::accesskit::{Action, ActionRequest, TreeId};
 
@@ -2294,10 +2271,10 @@ mod tests {
             .1
             .bounds()
             .expect("table bounds");
-        assert_eq!(scrolled.height(), initial.height());
-        assert!(scrolled.y1 < initial.y1, "outer scroll clears Save");
-        context.input.scroll = -256.0;
-        context.frame(&mut surface, &mut app);
+        assert_eq!(
+            scrolled, initial,
+            "the notice must add no page scroll range"
+        );
 
         let notice_title = t!("unsaved.title");
         let notice = context
@@ -2328,18 +2305,12 @@ mod tests {
             .find(|(_, node)| node.value() == Some(LAST_RULE))
             .and_then(|(_, node)| node.bounds())
             .expect("last rule visible after pressing End");
-        assert!(
-            last.y1 <= notice_top,
-            "{last:?} overlaps Save at {notice_top}"
-        );
-        let table_above_save = find(&context, Role::Table, None).1.bounds();
-        app.0.settings.cancel();
-        surface.invalidate();
+        assert!(last.y0 >= initial.y0 && last.y1 <= initial.y1);
+        let discard = find(&context, Role::Button, Some(&t!("common.discard"))).0;
+        act(&mut context, Action::Click, discard);
         context.frame(&mut surface, &mut app);
-        assert_eq!(
-            find(&context, Role::Table, None).1.bounds(),
-            table_above_save
-        );
+        assert!(!app.0.pending_changes());
+        assert_eq!(find(&context, Role::Table, None).1.bounds(), Some(initial));
 
         let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact editor surface");
         let mut context = cpui::Context::new(theme.with_text_scale(2.25));

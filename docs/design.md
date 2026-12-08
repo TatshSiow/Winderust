@@ -108,10 +108,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Keep the last rule reachable with the dock open at the minimum window size,
   including when both scrollbars are needed. Float the two-row Save card at
   the bottom center with standard-height actions and room for the horizontal
-  scrollbar. The workspace keeps permanent scroll clearance below the page
-  so showing or dismissing the card preserves the viewport and scroll position.
-  End on a focused table reveals the last row above the card. Process List
-  hides the card when its context menu or dialog opens and keeps the draft.
+  scrollbar. The card and toasts leave the page height, scroll range, and
+  scroll position unchanged. Process List hides the card when its context menu
+  or dialog opens and keeps the draft.
 - Constrain long process names, labels, and status values so they do not resize adjacent columns.
 - Group related settings in one card with shared internal dividers between complete rows. The main toggle card uses its own title. Use Settings for basic behavior and task-specific headings for distinct controls. Keep a heading visually attached to its own group. A tab may serve as the heading for its rule editor. Independent collapsible groups use their own headers. Keep each label, description, and control together.
 - Avoid nested cards. Cards are for repeated rows, setting groups, status blocks, popovers, and tool surfaces.
@@ -496,10 +495,9 @@ hover/press; background shading supplies feedback.
   under Settings. Follow with TCP detection, Audio detection, and Temporary resume
   sections. Group Detect TCP activity and Detect audio playback with their own
   delays. Put Resume periodically, Resume every, and Resume duration together in
-  Temporary resume. Keep the timers editable while their switches are off and allow
-  the last timer to scroll above the floating Save card. Per-app policies live in
-  Custom Rules, with a Status column for observed app state. Show one warning
-  on both tabs when Windows suspension support is unavailable.
+  Temporary resume. Keep the timers editable while their switches are off.
+  Per-app policies live in Custom Rules, with a Status column for observed app
+  state. Show one warning on both tabs when Windows suspension support is unavailable.
 - Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
   sits on the right, uses saved settings, and shows the running state while a request
   is pending. Show the last completed trim in the same card, with the observed
