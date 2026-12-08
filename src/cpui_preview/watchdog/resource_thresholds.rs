@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use cpui::{Align, CursorIcon, IconName, Sizing, TableColumn, Ui};
 use rust_i18n::t;
 
@@ -11,7 +9,7 @@ use crate::{
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::table::rule_target,
+    cpui_preview::{editor_tabs_with_errors, table::rule_target},
 };
 
 use super::{
@@ -256,17 +254,11 @@ impl RuleDraft {
         }
     }
 
-    fn monitor_tab_label(&self, resource: Resource, key: &'static str) -> Cow<'static, str> {
-        let label = t!(key);
-        if self.requires_values(resource)
+    fn monitor_invalid(&self, resource: Resource) -> bool {
+        self.requires_values(resource)
             && self.fields[resource as usize]
                 .pair(self.metric(resource))
                 .is_none()
-        {
-            t!("resource_thresholds.check_thresholds_tab", tab = label)
-        } else {
-            label
-        }
     }
 
     fn view(&mut self, ui: &mut Ui<'_>) -> Option<ResourceThresholdsRule> {
@@ -279,11 +271,11 @@ impl RuleDraft {
         let tabs = [
             (
                 RuleTab::Monitor(Resource::Cpu),
-                self.monitor_tab_label(Resource::Cpu, "resource_thresholds.cpu_tab"),
+                t!("resource_thresholds.cpu_tab"),
             ),
             (
                 RuleTab::Monitor(Resource::Memory),
-                self.monitor_tab_label(Resource::Memory, "resource_thresholds.memory_tab"),
+                t!("resource_thresholds.memory_tab"),
             ),
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
@@ -293,7 +285,14 @@ impl RuleDraft {
         let mut saved = None;
         ui.dialog(DIALOG).title(title).children(|ui| {
             rule_target(ui, &self.rule.selector);
-            ui.tabs(&mut self.tab, tabs);
+            let invalid = Resource::ALL.map(|resource| self.monitor_invalid(resource));
+            editor_tabs_with_errors(
+                ui,
+                &mut self.tab,
+                tabs,
+                false,
+                |tab| matches!(tab, RuleTab::Monitor(resource) if invalid[*resource as usize]),
+            );
             ui.column().w_fill().h(body_height).gap(8).children(|ui| {
                 let tab_key = match self.tab {
                     RuleTab::Monitor(resource) => Some(resource as usize),
@@ -316,6 +315,9 @@ impl RuleDraft {
                         .danger();
                 }
             });
+            if Resource::ALL.map(|resource| self.monitor_invalid(resource)) != invalid {
+                ui.request_repaint();
+            }
             let validated = self.validated();
             if rule_editor_buttons(ui, DIALOG, validated.is_some(), editing) {
                 saved = validated;
@@ -669,7 +671,7 @@ mod tests {
         let warning = t!("resource_thresholds.memory_warning");
         let critical = t!("resource_thresholds.memory_critical");
         let memory = t!("resource_thresholds.memory_tab");
-        let memory_needs_attention = t!("resource_thresholds.check_thresholds_tab", tab = memory);
+        let memory_needs_attention = crate::cpui_preview::tab_label(&memory, true);
         let save = t!("common.save");
         let check = |context: &Context, expected: Option<&str>, disabled| {
             let tree = context.accessibility();
@@ -708,11 +710,36 @@ mod tests {
         );
         context.frame(&mut surface, &mut fixture);
         check(&context, None, true);
+        let tab_bounds = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Tab && node.label() == Some(&memory_needs_attention)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("invalid Memory tab");
+        let snapshot = surface.snapshot();
+        assert!(
+            (tab_bounds.y0.ceil() as usize..tab_bounds.y1.floor() as usize).any(|y| {
+                (tab_bounds.x0.ceil() as usize..tab_bounds.x1.floor() as usize).any(|x| {
+                    let pixel = snapshot.pixels[y * snapshot.width as usize + x];
+                    let (red, green, blue) = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255);
+                    red > green + 50 && red > blue + 50
+                })
+            })
+        );
+
         invoke(&mut context, Role::Tab, &memory_needs_attention, None);
         context.frame(&mut surface, &mut fixture);
         check(&context, Some(&order_error), true);
 
         invoke(&mut context, Role::TextInput, &warning_label, Some("101"));
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.0.fields[1].warning, "100");
+        check(&context, Some(&order_error), true);
+
+        invoke(&mut context, Role::TextInput, &warning_label, Some("0"));
         context.frame(&mut surface, &mut fixture);
         check(
             &context,
@@ -777,7 +804,7 @@ mod tests {
             .iter()
             .any(|(_, node)| { node.role() == Role::Slider && node.label() == Some(&warning) }));
 
-        invoke(&mut context, Role::TextInput, &warning, Some("101"));
+        invoke(&mut context, Role::TextInput, &warning, Some("0"));
         context.frame(&mut surface, &mut fixture);
         invoke(&mut context, Role::Button, &monitor, None);
         context.frame(&mut surface, &mut fixture);
@@ -785,7 +812,7 @@ mod tests {
         invoke(&mut context, Role::Switch, &monitor, None);
         context.frame(&mut surface, &mut fixture);
         assert!(fixture.0.expanded[1] && fixture.0.rule.memory.enabled);
-        assert_eq!(fixture.0.fields[1].warning, "101");
+        assert_eq!(fixture.0.fields[1].warning, "0");
         assert!(fixture.0.validated().is_none());
 
         invoke(&mut context, Role::TextInput, &warning, Some("35"));

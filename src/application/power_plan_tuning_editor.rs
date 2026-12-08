@@ -347,6 +347,11 @@ impl Editor {
         self.invalid_percentages.iter().any(InvalidPercentages::any)
     }
 
+    pub(crate) fn invalid_profile(&self, source: Source) -> bool {
+        self.invalid_percentages[source as usize].any()
+            || self.invalid_processor_minimum(source).is_some()
+    }
+
     fn invalid_processor_minimum(&self, source: Source) -> Option<u32> {
         let values = self.values?;
         let processor = match source {

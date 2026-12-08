@@ -1284,7 +1284,6 @@ resource_thresholds:
   monitor_required: "請啟用 CPU 或記憶體監控。"
   threshold_range: "%{field}必須是 1 到 %{maximum} 之間的整數。"
   critical_above_warning: "%{critical}必須高於%{warning}。"
-  check_thresholds_tab: "%{tab}（檢查門檻）"
   notification_sent: "Windows 已接受通知要求。"
   notification_body: "動作：%{action}\n%{detail}"
   termination_failed: "終止失敗：%{error}"

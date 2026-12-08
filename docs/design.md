@@ -150,7 +150,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   and other ranges users may want to explore. Use a compact stepper for precise
   integers and a numeric input for decimal entries.
   Match the height, neutral fill, and outline of the step buttons and value field.
+- Limit editable percentages to their allowed maximum of 100% or lower,
+  including typed and pasted values.
 - Group the two endpoints of an editable range and show validation beside the pair.
+- Mark tabs that contain invalid fields with a red error icon. Use the same
+  marker in compact view selectors and explain the problem beside the field.
 - Use dropdowns for bounded option sets.
 - Use icon buttons for compact repeated actions; text buttons are fine for clear primary commands such as save/import/export.
 
@@ -529,8 +533,8 @@ hover/press; background shading supplies feedback.
   thresholds for the new unit and preserves each unit's inputs while the rule
   dialog is open. The action choices are No action, Alert, Restart, and Terminate,
   with Trim memory available for Working Set.
-- Show a specific message beside each invalid threshold and mark the affected
-  tab. Ask users to enable CPU or memory monitoring when both are off.
+- Show a specific message beside each invalid threshold. Ask users to enable CPU
+  or memory monitoring when both are off.
 - Notifications lead with the action result, including cooldown skips, then trigger
   details. Keep the registered tray icon for enabled notifications independently of
   hide-on-close and respect Windows notification suppression. Runtime sequencing

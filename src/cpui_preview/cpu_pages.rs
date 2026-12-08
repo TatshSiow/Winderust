@@ -40,7 +40,10 @@ use crate::{
 use super::{
     notifications::{self, Observed},
     rule_table,
-    settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
+    settings_pages::{
+        percentage_input, percentage_number_input, setting_row, settings_card, settings_heading,
+        step_button, toggle_card,
+    },
     table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
 };
@@ -158,6 +161,15 @@ impl Editor {
             .any(|drafts| !drafts.is_empty())
     }
 
+    pub(super) fn invalid_profiles(&self, page: Page) -> [bool; 2] {
+        let drafts = match page {
+            Page::AdaptiveEngine => &self.adaptive_numbers,
+            Page::CpuLimiter => &self.limiter_numbers,
+            _ => return [false; 2],
+        };
+        drafts.each_ref().map(|drafts| !drafts.is_empty())
+    }
+
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
         let tabs = match page {
             Page::AdaptiveEngine => &[
@@ -171,7 +183,17 @@ impl Editor {
             ],
             _ => return,
         };
-        super::editor_tabs(ui, self.tabs.entry(page).or_default(), tabs, compact);
+        let setup_invalid = self
+            .invalid_profiles(page)
+            .into_iter()
+            .any(|invalid| invalid);
+        super::editor_tabs_with_errors(
+            ui,
+            self.tabs.entry(page).or_default(),
+            tabs,
+            compact,
+            |tab| *tab == Tab::Setup && setup_invalid,
+        );
     }
 
     fn tab(&self, page: Page) -> Tab {
@@ -195,6 +217,7 @@ impl Editor {
             self.limiter_numbers = limiter_numbers;
         }
         let features = &status.feature_status;
+        let invalid = self.invalid_profiles(page);
         match page {
             Page::AdaptiveEngine => {
                 self.adaptive_error.update(
@@ -234,6 +257,9 @@ impl Editor {
             }
             _ => {}
         }
+        if self.invalid_profiles(page) != invalid {
+            ui.request_repaint();
+        }
     }
 
     fn load_topology(&mut self, ui: &mut Ui<'_>) {
@@ -243,7 +269,11 @@ impl Editor {
 
     pub(super) fn presets(&mut self, ui: &mut Ui<'_>, page: Page, settings: &mut SettingsEditor) {
         if page == Page::AdaptiveEngine {
+            let invalid = self.invalid_profiles(page);
             self.adaptive_preset_panel(ui, settings);
+            if self.invalid_profiles(page) != invalid {
+                ui.request_repaint();
+            }
         } else {
             let topology = self
                 .topology
@@ -1435,13 +1465,16 @@ fn percentage_setting(
                     if slider {
                         numbers.remove(key);
                     }
-                    limit_number(ui, key, &label, value, range, numbers)
+                    let maximum = u64::from(*range.end());
+                    limit_number(ui, key, &label, value, range, numbers, |ui, raw| {
+                        percentage_input(ui, raw, &label, 72, maximum);
+                    })
                 } else {
-                    ui.number_input(value, range)
-                        .steppers_around()
-                        .w(112)
-                        .aria_label(&label)
-                        .changed()
+                    let mut changed = u32::from(*value);
+                    let range = u32::from(*range.start())..=u32::from(*range.end());
+                    let edited = percentage_number_input(ui, &mut changed, &range, &label);
+                    *value = changed as u8;
+                    edited
                 };
                 slider || entry
             })
@@ -1462,7 +1495,9 @@ fn numeric_setting<
     };
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
-        limit_number(ui, key, &label, value, range, numbers)
+        limit_number(ui, key, &label, value, range, numbers, |ui, raw| {
+            ui.text_input(raw).w(72).aria_label(&label);
+        })
     })
 }
 
@@ -1476,34 +1511,18 @@ fn limit_number<
     value: &mut N,
     range: RangeInclusive<N>,
     numbers: &mut LimitDrafts,
+    input: impl FnOnce(&mut Ui<'_>, &mut String),
 ) -> bool {
     let original = *value;
     let mut raw = numbers
         .remove(key)
         .map_or_else(|| value.to_string(), |draft| draft.text);
     ui.row().gap(4).items_center().children(|ui| {
-        let locale = ui.locale();
-        if ui
-            .button(locale.decrease)
-            .icon(IconName::Minus)
-            .icon_only()
-            .outline()
-            .tooltip(locale.decrease)
-            .disabled(*value <= *range.start())
-            .clicked()
-        {
+        if step_button(ui, false, *value > *range.start()) {
             raw = (*value - N::from(1)).to_string();
         }
-        ui.text_input(&mut raw).w(72).aria_label(label);
-        if ui
-            .button(locale.increase)
-            .icon(IconName::Plus)
-            .icon_only()
-            .outline()
-            .tooltip(locale.increase)
-            .disabled(*value >= *range.end())
-            .clicked()
-        {
+        input(ui, &mut raw);
+        if step_button(ui, true, *value < *range.end()) {
             raw = (*value + N::from(1)).to_string();
         }
     });
@@ -1815,7 +1834,12 @@ mod tests {
                     }
                 }
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
-                for (raw, valid) in [("abc", false), ("101", false), ("57", true)] {
+                for (raw, displayed, valid) in [
+                    ("abc", "abc", false),
+                    ("0", "0", false),
+                    ("101", "100", true),
+                    ("57", "57", true),
+                ] {
                     let tree = context.accessibility();
                     let (id, _) = tree
                         .nodes
@@ -1831,6 +1855,9 @@ mod tests {
                         data: Some(ActionData::Value(raw.into())),
                     }));
                     context.frame(&mut surface, &mut fixture);
+                    if raw != displayed {
+                        context.frame(&mut surface, &mut fixture);
+                    }
                     let tree = context.accessibility();
                     let save_label = t!("common.save");
                     let (_, save_button) = tree
@@ -1845,7 +1872,7 @@ mod tests {
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.role() == Role::TextInput
                             && node.label() == Some(&label)
-                            && node.value() == Some(raw)
+                            && node.value() == Some(displayed)
                     }));
                     assert_eq!(
                         fixture.1.cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
@@ -1913,7 +1940,12 @@ mod tests {
             assert!(sliders.windows(2).all(|pair| pair[0].y1 < pair[1].y0));
             let label = format!("{} (%)", t!(LIMIT_LABELS[0]));
             let initial = fixture.1.cpu_limiter.focus_allowed_cpu_time_percent;
-            for (input, valid) in [("101", false), ("57", true)] {
+            for (input, display, expected) in [
+                ("0", "0", None),
+                ("18446744073709551616000x", "18446744073709551616000x", None),
+                ("18446744073709551616000", "100", Some(100)),
+                ("57", "57", Some(57)),
+            ] {
                 let tree = context.accessibility();
                 let (id, _) = tree
                     .nodes
@@ -1929,15 +1961,18 @@ mod tests {
                     data: Some(ActionData::Value(input.into())),
                 }));
                 context.frame(&mut surface, &mut fixture);
-                assert_eq!(fixture.0.has_invalid_inputs(), !valid);
+                if input != display {
+                    context.frame(&mut surface, &mut fixture);
+                }
+                assert_eq!(fixture.0.has_invalid_inputs(), expected.is_none());
                 assert_eq!(
                     fixture.1.cpu_limiter.focus_allowed_cpu_time_percent,
-                    if valid { 57 } else { initial },
+                    expected.unwrap_or(initial),
                 );
                 assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                     node.role() == Role::TextInput
                         && node.label() == Some(&label)
-                        && node.value() == Some(input)
+                        && node.value() == Some(display)
                 }));
             }
         }

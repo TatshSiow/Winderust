@@ -1171,7 +1171,7 @@ mod tests {
             .1
             .adaptive_engine_process
             .foreground_or_system_cpu_threshold_percent;
-        for (raw, valid) in [("101", false), ("67", true)] {
+        for (raw, valid) in [("0", false), ("67", true)] {
             let tree = context.accessibility();
             let (id, _) = tree
                 .nodes

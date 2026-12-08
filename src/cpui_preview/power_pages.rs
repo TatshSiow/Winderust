@@ -47,7 +47,7 @@ use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
     table::rule_toolbar,
-    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, Job, PathField},
+    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, slider_stepper, Job, PathField},
 };
 
 const PREVIEW: &str = "cpui-preview-power-rules";
@@ -107,7 +107,19 @@ impl Editor {
     }
 
     pub(super) fn has_invalid_inputs(&self) -> bool {
-        self.fallback_interval.is_some() || self.activity_timeout.iter().any(Option::is_some)
+        self.invalid_setup()
+            || self
+                .invalid_activity_profiles()
+                .into_iter()
+                .any(|invalid| invalid)
+    }
+
+    pub(super) fn invalid_setup(&self) -> bool {
+        self.fallback_interval.is_some()
+    }
+
+    pub(super) fn invalid_activity_profiles(&self) -> [bool; 2] {
+        self.activity_timeout.each_ref().map(Option::is_some)
     }
 
     fn reset_rule_drafts(&mut self) {
@@ -138,13 +150,24 @@ impl Editor {
             self.load_plans(ui);
         }
 
+        if page == Page::PowerPlanControl {
+            let invalid = self.invalid_setup();
+            let action = self.overview(ui, settings, runtime, status);
+            if self.invalid_setup() != invalid {
+                ui.request_repaint();
+            }
+            return action;
+        }
+        let invalid = self.invalid_activity_profiles();
         match page {
-            Page::PowerPlanControl => return self.overview(ui, settings, runtime, status),
             Page::ByActivity => self.by_activity(ui, settings),
             Page::ByFocus | Page::ByRunningApp => self.by_app(ui, page, settings, status),
             Page::ByCpuLoad => self.by_cpu_load(ui, settings, status),
             Page::ByTime => self.by_time(ui, settings, status),
             _ => unreachable!("Power Plan Control route received a different page"),
+        }
+        if self.invalid_activity_profiles() != invalid {
+            ui.request_repaint();
         }
         None
     }
@@ -1910,7 +1933,10 @@ fn percent_field(
     let label = format!("{} (%)", t!(key));
     let mut number = u64::from(value.get());
     setting_row(ui, &label, None, |ui| {
-        slider_value(ui, &label, &mut number, 0..=100, 1, invalid);
+        let range = 0..=100;
+        let mut raw = invalid.take().unwrap_or_else(|| number.to_string());
+        slider_stepper(ui, &mut raw, number, &range, &label);
+        update_number(&mut number, &range, invalid, raw);
     });
     if let Some(percent) = u8::try_from(number)
         .ok()
@@ -2325,7 +2351,7 @@ mod tests {
             let (label, invalid, valid) = if page == Page::ByTime {
                 (t!("by_time.start").into_owned(), "24:01", "09:15")
             } else {
-                (format!("{} (%)", t!("by_cpu_load.threshold")), "101", "60")
+                (format!("{} (%)", t!("by_cpu_load.threshold")), "abc", "60")
             };
             enter_text(&mut context, &label, invalid);
             context.frame(&mut surface, &mut app);

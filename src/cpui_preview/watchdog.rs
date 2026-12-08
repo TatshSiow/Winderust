@@ -19,7 +19,8 @@ use super::{
     notifications::{self, Observed},
     rule_table,
     settings_pages::{
-        setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
+        percentage_input, setting_row, settings_card, settings_heading, settings_section,
+        step_button, toggle, toggle_card,
     },
     table::{rule_target, rule_toolbar},
 };
@@ -111,7 +112,32 @@ impl Editor {
                 }),
             ),
         ];
-        super::editor_tabs(ui, &mut self.tabs[index], &tabs, compact);
+        let [setup_invalid, rules_invalid] = self.invalid_tabs(page);
+        super::editor_tabs_with_errors(
+            ui,
+            &mut self.tabs[index],
+            &tabs,
+            compact,
+            |tab| match tab {
+                Tab::Setup => setup_invalid,
+                Tab::Rules => rules_invalid,
+            },
+        );
+    }
+
+    fn invalid_tabs(&self, page: Page) -> [bool; 2] {
+        match page {
+            Page::ResourceThresholds => [self.thresholds.has_invalid_inputs(), false],
+            Page::MemoryTrim => [
+                self.numbers
+                    .0
+                    .keys()
+                    .any(|key| key.starts_with("memory_trim.")),
+                false,
+            ],
+            Page::AppSuspension => self.suspension.invalid_tabs(),
+            _ => [false; 2],
+        }
     }
 
     pub(super) fn poll_actions(&mut self, ui: &mut Ui<'_>) {
@@ -142,6 +168,7 @@ impl Editor {
         runtime: Option<&RuntimeHandle>,
         status: &RuntimeFeatureStatus,
     ) {
+        let invalid = self.invalid_tabs(page);
         let tab = tab_index(page).map_or(Tab::Setup, |index| self.tabs[index]);
         match page {
             Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
@@ -151,6 +178,9 @@ impl Editor {
             Page::InstanceLimits => self.instance_limits(ui, settings),
             Page::AppSuspension => self.suspension.view(ui, tab, settings, runtime, status),
             _ => unreachable!("only Watchdog feature pages reach the editor"),
+        }
+        if self.invalid_tabs(page) != invalid {
+            ui.request_repaint();
         }
     }
 
@@ -901,7 +931,9 @@ pub(super) fn slider_stepper(
             if moved {
                 *text = value.to_string();
             }
-            stepper(ui, text, allowed, label) || moved
+            stepper_with_input(ui, text, allowed, |ui, text| {
+                percentage_input(ui, text, label, 80, *allowed.end())
+            }) || moved
         })
 }
 
@@ -911,33 +943,26 @@ pub(super) fn stepper(
     allowed: &RangeInclusive<u64>,
     label: &str,
 ) -> bool {
+    stepper_with_input(ui, text, allowed, |ui, text| {
+        ui.text_input(text).aria_label(label).w(80).changed()
+    })
+}
+
+fn stepper_with_input(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    allowed: &RangeInclusive<u64>,
+    input: impl FnOnce(&mut Ui<'_>, &mut String) -> bool,
+) -> bool {
     let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
-    let locale = ui.locale();
-    let step = |ui: &mut Ui<'_>, icon, name, next: Option<u64>| {
-        let clicked = ui
-            .button(name)
-            .icon(icon)
-            .icon_only()
-            .outline()
-            .tooltip(name)
-            .disabled(next.is_none())
-            .clicked();
-        next.filter(|_| clicked)
-    };
     ui.row().gap(4).items_center().children(|ui| {
-        let decrease = step(
-            ui,
-            IconName::Minus,
-            locale.decrease,
-            value.filter(|n| n > allowed.start()).map(|n| n - 1),
-        );
-        let edited = ui.text_input(text).aria_label(label).w(80).changed();
-        let increase = step(
-            ui,
-            IconName::Plus,
-            locale.increase,
-            value.filter(|n| n < allowed.end()).map(|n| n + 1),
-        );
+        let decrease = value.filter(|n| n > allowed.start()).map(|n| n - 1);
+        let clicked = step_button(ui, false, decrease.is_some());
+        let decrease = decrease.filter(|_| clicked);
+        let edited = input(ui, text);
+        let increase = value.filter(|n| n < allowed.end()).map(|n| n + 1);
+        let clicked = step_button(ui, true, increase.is_some());
+        let increase = increase.filter(|_| clicked);
         if let Some(next) = decrease.or(increase) {
             *text = next.to_string();
             true

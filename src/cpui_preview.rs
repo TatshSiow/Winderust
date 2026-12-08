@@ -55,6 +55,33 @@ fn editor_tabs<T: Clone + PartialEq>(
     }
 }
 
+fn tab_label(label: impl std::fmt::Display, invalid: bool) -> String {
+    if invalid {
+        format!("{label} ❗")
+    } else {
+        label.to_string()
+    }
+}
+
+fn editor_tabs_with_errors<T: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    selected: &mut T,
+    tabs: &[(T, impl std::fmt::Display)],
+    compact: bool,
+    invalid: impl Fn(&T) -> bool,
+) {
+    if tabs.iter().any(|(tab, _)| invalid(tab)) {
+        // CPUI's native tabs use text labels and retain keyboard and screen-reader selection.
+        let labels: Vec<_> = tabs
+            .iter()
+            .map(|(tab, label)| (tab.clone(), tab_label(label, invalid(tab))))
+            .collect();
+        editor_tabs(ui, selected, &labels, compact);
+    } else {
+        editor_tabs(ui, selected, tabs, compact);
+    }
+}
+
 const READ_INTERVAL: Duration = Duration::from_secs(1);
 // A fallback also refreshes system observations that have no runtime generation.
 const STATUS_REFRESH_FALLBACK: Duration = Duration::from_secs(5);

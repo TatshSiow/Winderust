@@ -21,7 +21,10 @@ use crate::{
 
 use super::{
     notifications,
-    settings_pages::{setting_row, settings_card, settings_heading, settings_section},
+    settings_pages::{
+        percentage_input, setting_row, settings_card, settings_heading, settings_section,
+    },
+    watchdog::slider_stepper,
 };
 
 const REVIEW: &str = "advanced-power-plan-review";
@@ -84,6 +87,7 @@ impl Editor {
         settings: &mut SettingsEditor,
         status: &RuntimeStatusSnapshot,
     ) {
+        let invalid = self.invalid_profiles();
         if !self.loaded {
             self.loaded = true;
             self.mode = EffectivePowerModeMonitor::new().ok();
@@ -96,6 +100,13 @@ impl Editor {
                 self.report_model_error(ui);
             }
         }
+        if self.invalid_profiles() != invalid {
+            ui.request_repaint();
+        }
+    }
+
+    pub(super) fn invalid_profiles(&self) -> [bool; 2] {
+        [Source::Ac, Source::Battery].map(|source| self.model.invalid_profile(source))
     }
 
     pub(super) fn preset_panel(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
@@ -541,7 +552,13 @@ impl Editor {
                                     .draft(Field::EnergyPreference)
                                     .unwrap_or_default()
                                     .to_owned();
-                                if ui.text_input(&mut value).w(120).changed() {
+                                if percentage_input(
+                                    ui,
+                                    &mut value,
+                                    &t!(ENERGY_PREFERENCE_LABEL),
+                                    120,
+                                    100,
+                                ) {
                                     message = Some(Message::PresetValueText(
                                         Field::EnergyPreference,
                                         value,
@@ -685,7 +702,7 @@ fn percentages<B>(
             )
         }));
     let mut changed = None;
-    for (index, (field, key, mut value)) in rows.enumerate() {
+    for (index, (field, key, value)) in rows.enumerate() {
         if index > 0 {
             ui.separator();
         }
@@ -701,19 +718,9 @@ fn percentages<B>(
         setting_row(ui, &label, None, |ui| {
             if editable {
                 let mut raw = draft.map_or_else(|| value.to_string(), str::to_owned);
-                ui.row()
-                    .w_fill()
-                    .max_w(320)
-                    .items_center()
-                    .gap(8)
-                    .children(|ui| {
-                        if ui.slider(&mut value, 0..=100).aria_label(&label).changed() {
-                            changed = Some((field, value.to_string()));
-                        }
-                        if ui.text_input(&mut raw).w(64).aria_label(&label).changed() {
-                            changed = Some((field, raw));
-                        }
-                    });
+                if slider_stepper(ui, &mut raw, u64::from(value), &(0..=100), &label) {
+                    changed = Some((field, raw));
+                }
             } else {
                 ui.text(format!("{value}%"));
             }

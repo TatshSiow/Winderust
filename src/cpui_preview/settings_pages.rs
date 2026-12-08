@@ -1,4 +1,6 @@
 use std::{
+    num::IntErrorKind,
+    ops::RangeInclusive,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
@@ -1005,6 +1007,110 @@ pub(super) fn setting_row<'a, R>(
             });
             control(ui)
         })
+}
+
+pub(super) fn percentage_input(
+    ui: &mut Ui<'_>,
+    raw: &mut String,
+    label: &str,
+    width: i32,
+    maximum: u64,
+) -> bool {
+    let changed = ui.text_input(raw).w(width).aria_label(label).changed();
+    if changed {
+        cap_percentage_input(ui, raw, maximum);
+    }
+    changed
+}
+
+fn cap_percentage_input(ui: &mut Ui<'_>, raw: &mut String, maximum: u64) {
+    let exceeds_maximum = match raw.trim().parse::<u64>() {
+        Ok(value) => value > maximum,
+        Err(error) => {
+            let trimmed = raw.trim();
+            *error.kind() == IntErrorKind::PosOverflow
+                && trimmed
+                    .strip_prefix('+')
+                    .unwrap_or(trimmed)
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit())
+        }
+    };
+    if exceeds_maximum {
+        *raw = maximum.to_string();
+        ui.request_repaint();
+    }
+}
+
+pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
+    let locale = ui.locale();
+    let (label, icon) = if increase {
+        (locale.increase, IconName::Plus)
+    } else {
+        (locale.decrease, IconName::Minus)
+    };
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .outline()
+        .tooltip(label)
+        .disabled(!enabled)
+        .clicked()
+}
+
+pub(super) fn percentage_number_input(
+    ui: &mut Ui<'_>,
+    value: &mut u32,
+    range: &RangeInclusive<u32>,
+    label: &str,
+) -> bool {
+    let before = *value;
+    let (min, max) = (*range.start(), *range.end());
+    let mut raw = ui
+        .local("percent-input", || None::<String>)
+        .unwrap_or_else(|| before.to_string());
+    let response = ui.row().gap(4).items_center().children(|ui| {
+        if step_button(ui, false, before > min) {
+            *value = before.saturating_sub(1).max(min);
+            raw = value.to_string();
+        }
+        let response = ui
+            .text_input(&mut raw)
+            .w(112)
+            .aria_label(label)
+            .aria_role(Role::SpinButton)
+            .aria_range(f64::from(*value), f64::from(min), f64::from(max))
+            .response();
+        if response.changed() {
+            cap_percentage_input(ui, &mut raw, u64::from(max));
+            if let Some(typed) = <u32 as cpui::Num>::parse(raw.trim()) {
+                *value = typed.clamp(min, max);
+                if raw.trim().parse::<f64>().is_ok_and(|n| n > f64::from(max)) {
+                    raw = max.to_string();
+                    ui.request_repaint();
+                }
+            }
+        }
+        if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {
+            *value = value.saturating_add(1).min(max);
+            raw = value.to_string();
+        } else if ui.key_pressed_on(&response, Key::Down) {
+            *value = value.saturating_sub(1).max(min);
+            raw = value.to_string();
+        }
+        response
+    });
+    ui.local_mut(
+        "percent-input",
+        || None::<String>,
+        |draft| {
+            *draft = response.focused().then_some(raw);
+        },
+    );
+    if *value != before {
+        ui.request_repaint();
+    }
+    *value != before
 }
 
 pub(super) fn settings_card<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {

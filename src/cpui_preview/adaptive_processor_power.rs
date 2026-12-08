@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::settings_pages::{
-    setting_row, settings_card, settings_heading, settings_section, toggle_card,
+    percentage_number_input, setting_row, settings_card, settings_heading, settings_section,
+    toggle_card,
 };
 
 const PREVIEW: &str = "cpui-processor-power-preset-preview";
@@ -606,10 +607,7 @@ fn percent(
             .items_center()
             .children(|ui| {
                 ui.slider(&mut edited, range.clone()).aria_label(&label);
-                ui.number_input(&mut edited, range)
-                    .steppers_around()
-                    .w(112)
-                    .aria_label(&label);
+                percentage_number_input(ui, &mut edited, &range, &label);
             });
     });
     if edited != effective {

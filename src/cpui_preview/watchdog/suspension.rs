@@ -35,7 +35,14 @@ impl Editor {
     }
 
     pub(super) fn has_invalid_inputs(&self) -> bool {
-        !self.delays.0.is_empty() || self.traffic.values().flatten().any(|field| field.invalid)
+        self.invalid_tabs().into_iter().any(|invalid| invalid)
+    }
+
+    pub(super) fn invalid_tabs(&self) -> [bool; 2] {
+        [
+            !self.delays.0.is_empty(),
+            self.traffic.values().flatten().any(|field| field.invalid),
+        ]
     }
 
     pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
@@ -522,6 +529,7 @@ mod tests {
                 );
                 context.frame(&mut surface, &mut rules);
                 assert_eq!(rules.editor.has_invalid_inputs(), !valid);
+                assert_eq!(rules.editor.invalid_tabs(), [false, !valid]);
                 let staged = &rules.settings.global().app_suspension.suspendable_apps[0];
                 let wanted = if valid {
                     staged

@@ -84,12 +84,16 @@ fn inverted_processor_ranges_block_review_until_corrected() {
             editor.review_apply(&plans, ApplyOrigin::Save),
             Err(processor_range_error(90))
         );
+        for profile in [Source::Ac, Source::Battery] {
+            assert_eq!(editor.invalid_profile(profile), profile == source);
+        }
         assert!(editor.review.is_none());
         editor.update(
             &mut settings,
             &plans,
             Message::ValueText(source, Field::Maximum, "90".into()),
         );
+        assert!(!editor.invalid_profile(source));
         assert!(editor.review_apply(&plans, ApplyOrigin::Save).is_ok());
         assert!(store.requests().is_empty());
     }
@@ -170,6 +174,8 @@ fn invalid_percentages_block_review_and_confirmation_until_resolved_or_reset() {
     );
     assert!(!editor.invalid_percentages[0].any());
     assert!(editor.invalid_percentages[1].any());
+    assert!(!editor.invalid_profile(Source::Ac));
+    assert!(editor.invalid_profile(Source::Battery));
     editor.update(
         &mut settings,
         &[],

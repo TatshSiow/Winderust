@@ -692,19 +692,23 @@ impl Workspace {
                         Page::AdaptiveProcessorPower => {
                             self.adaptive_processor_power.tabs(ui, compact)
                         }
-                        Page::PowerPlanControl => super::editor_tabs(
-                            ui,
-                            &mut self.power_plan_tab,
-                            &[
-                                (PowerPlanTab::Setup, t!("common.setup")),
-                                (
-                                    PowerPlanTab::Automation,
-                                    t!("power_plan_control.automation"),
-                                ),
-                                (PowerPlanTab::Advanced, t!("settings.advanced")),
-                            ],
-                            compact,
-                        ),
+                        Page::PowerPlanControl => {
+                            let invalid = self.power_pages.invalid_setup();
+                            super::editor_tabs_with_errors(
+                                ui,
+                                &mut self.power_plan_tab,
+                                &[
+                                    (PowerPlanTab::Setup, t!("common.setup")),
+                                    (
+                                        PowerPlanTab::Automation,
+                                        t!("power_plan_control.automation"),
+                                    ),
+                                    (PowerPlanTab::Advanced, t!("settings.advanced")),
+                                ],
+                                compact,
+                                |tab| *tab == PowerPlanTab::Setup && invalid,
+                            )
+                        }
                         _ => {}
                     },
                 }
@@ -714,14 +718,19 @@ impl Workspace {
 
     fn profile_selector(&mut self, ui: &mut Ui<'_>, compact: bool) {
         if self.page == Page::AdvancedPowerPlanTuning {
-            power_profile_control(ui, &mut self.advanced_power_plan.profile, false);
+            let invalid = self.advanced_power_plan.invalid_profiles();
+            power_profile_control(ui, &mut self.advanced_power_plan.profile, false, invalid);
             return;
         }
         if !self.page.supports_power_source_profiles() {
             return;
         }
         let mut profile = self.settings.selected_power_source();
-        power_profile_control(ui, &mut profile, compact);
+        let invalid = match self.page {
+            Page::ByActivity => self.power_pages.invalid_activity_profiles(),
+            _ => self.cpu.invalid_profiles(self.page),
+        };
+        power_profile_control(ui, &mut profile, compact, invalid);
         self.settings.select_power_source(profile);
     }
 
@@ -1243,6 +1252,7 @@ impl Workspace {
         self.settings.cancel();
         self.advanced_power_plan.discard(ui);
         self.reset_editors();
+        ui.request_repaint();
     }
 
     fn publish_settings(&mut self) {
@@ -1518,8 +1528,13 @@ impl Drop for Workspace {
     }
 }
 
-fn power_profile_control(ui: &mut Ui<'_>, profile: &mut PowerSourceProfile, compact: bool) {
-    let profiles = power_profile_options(crate::backend::power_source::is_plugged_in());
+fn power_profile_control(
+    ui: &mut Ui<'_>,
+    profile: &mut PowerSourceProfile,
+    compact: bool,
+    invalid: [bool; 2],
+) {
+    let profiles = power_profile_options(crate::backend::power_source::is_plugged_in(), invalid);
     if compact {
         ui.select(profile, &profiles)
             .w(124)
@@ -1532,7 +1547,10 @@ fn power_profile_control(ui: &mut Ui<'_>, profile: &mut PowerSourceProfile, comp
     }
 }
 
-fn power_profile_options(plugged_in: Option<bool>) -> [(PowerSourceProfile, String); 2] {
+fn power_profile_options(
+    plugged_in: Option<bool>,
+    invalid: [bool; 2],
+) -> [(PowerSourceProfile, String); 2] {
     [
         (
             PowerSourceProfile::PluggedIn,
@@ -1551,7 +1569,11 @@ fn power_profile_options(plugged_in: Option<bool>) -> [(PowerSourceProfile, Stri
         } else {
             ""
         };
-        (profile, format!("{label}{indicator}"))
+        let index = usize::from(profile == PowerSourceProfile::OnBattery);
+        (
+            profile,
+            super::tab_label(format_args!("{label}{indicator}"), invalid[index]),
+        )
     })
 }
 
@@ -1818,10 +1840,15 @@ mod tests {
             (None, [false, false]),
         ] {
             assert_eq!(
-                power_profile_options(source).map(|(_, label)| label.ends_with('•')),
+                power_profile_options(source, [false; 2]).map(|(_, label)| label.ends_with('•')),
                 expected
             );
         }
+        let labels = power_profile_options(Some(true), [false; 2]);
+        let invalid = power_profile_options(Some(true), [false, true]);
+        assert_eq!(invalid[0], labels[0]);
+        assert_eq!(invalid[1].0, labels[1].0);
+        assert_eq!(invalid[1].1, super::super::tab_label(&labels[1].1, true));
     }
 
     #[test]
