@@ -485,7 +485,8 @@ hover/press; background shading supplies feedback.
   delays. Put Resume periodically, Resume every, and Resume duration together in
   Temporary resume. Keep the timers editable while their switches are off and allow
   the last timer to scroll above the floating Save card. Per-app policies live in
-  Custom Rules.
+  Custom Rules, with a Status column for observed app state. Show one warning
+  on both tabs when Windows suspension support is unavailable.
 - Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
   sits on the right, uses saved settings, and shows the running state while a request
   is pending. Show the last completed trim in the same card, with the observed
@@ -510,6 +511,8 @@ hover/press; background shading supplies feedback.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
+- Show the active Windows sleep and display requests in a Status card on Sleep
+  Prevention Setup. Use the observed requests from rules and temporary timers.
 - Put Custom Rules directly below the Instance Limits enable switch on one
   page. Keep the table focused on the configured maximum and rule controls, and
   edit Maximum processes directly in the row even while the feature is off.

@@ -361,6 +361,26 @@ impl Editor {
         let mut draft = settings.global().sleep_prevention.clone();
         if tab == Tab::Setup {
             enable_card(ui, "sleep_prevention.enable", None, &mut draft.enabled);
+            let live = &status.sleep_prevention;
+            let (state, tone) = if live.display_requested {
+                ("sleep_prevention.status_system_and_display", Tone::Success)
+            } else if live.system_requested {
+                ("sleep_prevention.status_system", Tone::Success)
+            } else if live.last_error.is_some() {
+                ("common.unavailable", Tone::Warning)
+            } else if live.enabled && !live.observation_known {
+                ("common.unknown", Tone::Neutral)
+            } else {
+                ("sleep_prevention.status_no_request", Tone::Neutral)
+            };
+            settings_card(ui).children(|ui| {
+                setting_row(ui, &t!("common.status"), None, |ui| {
+                    let badge = ui.badge(t!(state)).tone(tone);
+                    if let Some(error) = &live.last_error {
+                        badge.tooltip(error);
+                    }
+                });
+            });
             settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
                 settings_card(ui).children(|ui| {
                     for (index, (kind, title)) in [
@@ -1152,6 +1172,84 @@ mod tests {
     use super::*;
     use crate::config::{ResourceThresholdsRule, Settings};
     use crate::features::watchdog::keep_running::{KeepRunningRuleSnapshot, PauseReason};
+
+    #[test]
+    fn sleep_prevention_status_reports_live_windows_requests() {
+        use crate::sleep_prevention::SleepPreventionSnapshot;
+
+        struct Setup(Editor, SettingsEditor, RuntimeFeatureStatus);
+
+        impl cpui::App for Setup {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0
+                    .sleep_prevention(ui, Tab::Setup, &mut self.1, None, &self.2);
+            }
+        }
+
+        let mut setup = Setup(
+            Editor::default(),
+            SettingsEditor::with_settings(Settings::default()),
+            RuntimeFeatureStatus::default(),
+        );
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(440.0, 500.0, 1.0).expect("setup surface");
+        for (key, enabled, known, system, display, error) in [
+            (
+                "sleep_prevention.status_no_request",
+                true,
+                true,
+                false,
+                false,
+                None,
+            ),
+            (
+                "sleep_prevention.status_system",
+                false,
+                true,
+                true,
+                false,
+                None,
+            ),
+            (
+                "sleep_prevention.status_system_and_display",
+                false,
+                true,
+                true,
+                true,
+                None,
+            ),
+            ("common.unknown", true, false, false, false, None),
+            (
+                "common.unavailable",
+                true,
+                false,
+                false,
+                false,
+                Some("Request rejected"),
+            ),
+        ] {
+            setup.2.sleep_prevention = SleepPreventionSnapshot {
+                enabled,
+                observation_known: known,
+                system_requested: system,
+                display_requested: display,
+                last_error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            surface.invalidate();
+            context.frame(&mut surface, &mut setup);
+            let state = t!(key);
+            let bounds = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.value() == Some(&state))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("missing Sleep Prevention status {state}"));
+            assert!(bounds.x0 >= 0.0 && bounds.x1 <= 440.0);
+        }
+        assert!(!setup.1.has_unsaved_changes());
+    }
 
     #[test]
     fn disabled_manual_memory_trim_is_reported_without_the_watchdog_page() {

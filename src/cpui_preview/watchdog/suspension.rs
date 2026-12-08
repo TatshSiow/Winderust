@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
-use cpui::{Align, IconName, TableColumn, Ui};
+use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -72,6 +72,13 @@ impl Editor {
         let mut draft = settings.global().app_suspension.clone();
         let status = &status.app_suspension;
         if tab == Tab::Setup {
+            enable_card(ui, "app_suspension.enable", None, &mut draft.enabled);
+        }
+        if status.unsupported {
+            ui.alert(t!("app_suspension.status.unsupported"))
+                .tone(Tone::Warning);
+        }
+        if tab == Tab::Setup {
             self.setup(ui, &mut draft);
         } else {
             self.rules(ui, &mut draft, runtime, status, settings);
@@ -82,7 +89,6 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui<'_>, draft: &mut AppSuspensionSettings) {
-        enable_card(ui, "app_suspension.enable", None, &mut draft.enabled);
         settings_section(ui, &t!("nav.settings"), |ui| {
             settings_card(ui).children(|ui| {
                 self.delays.uint(
@@ -459,17 +465,14 @@ mod tests {
     struct Rules {
         editor: Editor,
         settings: SettingsEditor,
+        tab: Tab,
+        status: RuntimeFeatureStatus,
     }
 
     impl App for Rules {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.editor.view(
-                ui,
-                Tab::Rules,
-                &mut self.settings,
-                None,
-                &RuntimeFeatureStatus::default(),
-            );
+            self.editor
+                .view(ui, self.tab, &mut self.settings, None, &self.status);
         }
     }
 
@@ -502,6 +505,8 @@ mod tests {
             let mut rules = Rules {
                 editor: Editor::default(),
                 settings: SettingsEditor::with_settings(settings),
+                tab: Tab::Rules,
+                status: RuntimeFeatureStatus::default(),
             };
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
             let mut context = Context::new(Theme::dark());
@@ -585,6 +590,43 @@ mod tests {
                 rules.settings.persisted().app_suspension.suspendable_apps,
                 [rule]
             );
+        }
+    }
+
+    #[test]
+    fn unsupported_suspension_is_explained_on_both_tabs() {
+        let mut fixture = Rules {
+            editor: Editor::default(),
+            settings: SettingsEditor::with_settings(crate::config::Settings::default()),
+            tab: Tab::Setup,
+            status: RuntimeFeatureStatus::default(),
+        };
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("suspension settings surface");
+        let mut context = Context::new(Theme::dark());
+        let warning = t!("app_suspension.status.unsupported");
+        let enable = t!("app_suspension.enable");
+        for tab in [Tab::Setup, Tab::Rules] {
+            fixture.tab = tab;
+            for unsupported in [true, false] {
+                fixture.status.app_suspension.unsupported = unsupported;
+                surface.invalidate();
+                context.frame(&mut surface, &mut fixture);
+                let tree = context.accessibility();
+                let mut notices = tree.nodes.iter().filter(|(_, node)| {
+                    node.role() == Role::Alert && node.value() == Some(&*warning)
+                });
+                let first = notices.next();
+                assert_eq!(first.is_some(), unsupported);
+                assert!(notices.next().is_none());
+                if let Some((_, first)) = first.filter(|_| tab == Tab::Setup) {
+                    let switch = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| node.label() == Some(&*enable));
+                    let switch = switch.and_then(|(_, node)| node.bounds()).unwrap();
+                    assert!(switch.y1 <= first.bounds().unwrap().y0);
+                }
+            }
         }
     }
 
