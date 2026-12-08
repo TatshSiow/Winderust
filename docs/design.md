@@ -205,8 +205,9 @@ hover/press; background shading supplies feedback.
   Keep a closing dialog visible through its fade and return focus immediately.
   With motion off, show and hide the dialog immediately.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
-- Use the shared table scrolling helpers. Keep Process List and Log virtualized
-  and independent of animation subscriptions.
+- Use CPUI scroll offsets for horizontal keyboard scrolling in shared tables.
+  Keep Process List and Log virtualized and independent of animation
+  subscriptions.
 - Shared expandable cards group their repaint regions. Preserve this when changing card composition.
 - Idle controls must not schedule continuous redraws. Hidden-to-tray mode retains the existing runtime sampling and power-management policy.
 

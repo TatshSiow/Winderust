@@ -258,47 +258,32 @@ pub(super) fn scroll_table<'a>(
     keyboard_scroll: bool,
     render: impl FnOnce(&mut Ui<'a>) -> TableResponse,
 ) -> (TableResponse, Response) {
-    ui.stack().w_fill().h(height).children_with_response(|ui| {
-        let (_, viewport) = ui.row().w_fill().h(0).children_with_response(|_| ());
+    let ((result, scroll), viewport) = ui.stack().w_fill().h(height).children_with_response(|ui| {
         ui.scroll()
             .flex_row()
             .w_fill()
             .h(height)
             .pb(SCROLLBAR_GUTTER)
-            .children(|ui| {
+            .children_with_response(|ui| {
                 ui.stack()
                     .w_fill()
                     .min_w(min_width)
                     .h(height)
-                    .children(|ui| {
-                        let result = render(ui);
-                        let table = result.response();
-                        let body = table.rect();
-                        let view = viewport.rect();
-                        if keyboard_scroll && view.w > 0.0 && body.w > view.w {
-                            let step = 96.0_f32.min(view.w * 0.5);
-                            let x = if ui.key_pressed_on(&table, Key::Left) {
-                                Some((view.x - body.x - step).max(0.0))
-                            } else if ui.key_pressed_on(&table, Key::Right) {
-                                Some((view.x + view.w - body.x + step).min(body.w))
-                            } else {
-                                None
-                            };
-                            if let Some(x) = x {
-                                // shortcut: CPUI reveals on both axes, keep the anchor near the visible
-                                // table body until CPUI exposes axis-specific scrolling.
-                                let y = (ui.window_size().1 * 0.5 - body.y).clamp(0.0, body.h);
-                                let (_, target) = ui
-                                    .row()
-                                    .style(Style::row().w(0).h(0).offset(x, y))
-                                    .children_with_response(|_| ());
-                                ui.scroll_into_view(&target);
-                            }
-                        }
-                        result
-                    })
+                    .children(render)
             })
-    })
+    });
+    let table = result.response();
+    let width = viewport.rect().w;
+    if keyboard_scroll && width > 0.0 && table.rect().w > width {
+        let step = 96.0_f32.min(width * 0.5);
+        let offset = ui.scroll_offset(&scroll);
+        if ui.key_pressed_on(&table, Key::Left) {
+            ui.set_scroll_offset(&scroll, offset - step);
+        } else if ui.key_pressed_on(&table, Key::Right) {
+            ui.set_scroll_offset(&scroll, offset + step);
+        }
+    }
+    (result, viewport)
 }
 
 pub(super) fn fitted_table<'a>(
@@ -309,7 +294,7 @@ pub(super) fn fitted_table<'a>(
     row_height: i32,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
-    selected_table(
+    viewport_table(
         ui,
         columns,
         rows,
@@ -343,7 +328,7 @@ pub(super) fn rule_table<'a>(
             .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
             .children(|ui| {
                 let table = ui.stack().w_fill().h_fill().children(|ui| {
-                    let table = selected_table(
+                    let table = viewport_table(
                         ui,
                         columns,
                         count,
@@ -407,7 +392,7 @@ pub(super) fn app_rule_table<'a>(
     icons.start_queued(ui);
 }
 
-fn selected_table<'a>(
+fn viewport_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: usize,
@@ -417,18 +402,11 @@ fn selected_table<'a>(
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) -> TableResponse {
     scroll_table(ui, min_width as f32, height, true, |ui| {
-        let mut selected = ui.local("selected-row", || None::<usize>);
-        selected = selected.filter(|&index| index < rows);
-        let mut table = ui
-            .table(columns, rows)
-            .row_height(row_height)
-            .selected(&mut selected);
+        let mut table = ui.table(columns, rows).row_height(row_height);
         if height != Sizing::Fit {
             table = table.h(height);
         }
-        let result = table.show(render);
-        ui.local_mut("selected-row", || None, |row| *row = selected);
-        result
+        table.show(render)
     })
     .0
 }

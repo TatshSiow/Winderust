@@ -1598,7 +1598,9 @@ The subclass uses the current position or size for values omitted by
 The existing subclass handles
 [WM_STYLECHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-stylechanging)
 because Winit 0.30.13 rebuilds regular style bits. It removes `WS_CAPTION` from the
-proposed `GWL_STYLE` value. CPUI 0.1.3's integrated title bar is macOS-only.
+proposed `GWL_STYLE` value. Winderust uses this Windows frame integration for
+Snap Layouts and monitor work-area bounds. CPUI 0.1.4 also supports
+[frameless windows](https://github.com/DEEIX-AI/cpui/releases/tag/v0.1.4).
 For the non-minimized custom frame, the subclass forwards
 [WM_NCACTIVATE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-ncactivate)
 with the original activation state and `lParam = -1`, which preserves Winit focus

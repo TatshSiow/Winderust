@@ -200,8 +200,6 @@ impl Editor {
             TableColumn::new(&reason),
         ];
         let mut detail = None;
-        let mut selected = ui.local("selected-log-row", || None::<usize>);
-        selected = selected.filter(|&index| index < groups.len());
         let theme = ui.theme();
         let height = if groups.is_empty() {
             Sizing::Fit
@@ -209,10 +207,7 @@ impl Editor {
             Sizing::FILL
         };
         scroll_table(ui, TABLE_WIDTH as f32, height, !modal_open(ui), |ui| {
-            let table = ui
-                .table(&columns, groups.len())
-                .row_height(36)
-                .selected(&mut selected);
+            let table = ui.table(&columns, groups.len()).row_height(36);
             let table = if groups.is_empty() {
                 table
             } else {
@@ -256,7 +251,6 @@ impl Editor {
                 row.text(&entry.reason).truncate().tooltip(&entry.reason);
             })
         });
-        ui.local_mut("selected-log-row", || None, |row| *row = selected);
         if groups.is_empty() {
             settings_card(ui).children(|ui| {
                 ui.text(t!(if entries.is_empty() {

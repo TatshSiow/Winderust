@@ -22,8 +22,8 @@ use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProf
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
-    App, Appearance, Color, CursorIcon, FileDialog, IconName, Key, KeyCode, Locale, Mods, Options,
-    Response, Shortcut, Sizing, Tone, Ui, Window,
+    App, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, IconName, Key, KeyCode,
+    Locale, Mods, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
 use std::{
@@ -43,6 +43,7 @@ const PANEL_DOCK_MIN_WIDTH: f32 = 1024.0;
 const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
 const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
+const SEARCH_CAPTION_GAP: f32 = 16.0;
 const DESTINATION_CARD_HEIGHT: i32 = 72;
 pub(super) const SETTINGS_NOTICE_CLEARANCE: i32 = 96;
 
@@ -262,8 +263,9 @@ impl Workspace {
     fn workspace(&mut self, ui: &mut Ui<'_>, custom_title_bar: bool) {
         self.sync_panel_layout(ui);
         let title_height = ui.theme().control_height_lg;
+        let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
         let search_width =
-            (ui.window_size().0 - 2.0 * TITLE_SIDE_SPACE).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
+            (ui.window_size().0 - 2.0 * side_space).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
         let input = ui.column().w_fill().h_fill().children(|ui| {
             let input = self.title_bar(ui, title_height, search_width, custom_title_bar);
             self.workspace_body(ui, title_height);
@@ -312,7 +314,7 @@ impl Workspace {
                 let search = self.search.field(ui, search_width, search_available);
                 ui.row()
                     .w(side_width)
-                    .pl(16)
+                    .pl(SEARCH_CAPTION_GAP)
                     .justify_end()
                     .items_center()
                     .children(|ui| {
@@ -1385,8 +1387,10 @@ impl Workspace {
                 notifications::error(ui, error);
             }
         }
-        if let Some(paths) = ui.file_dialog_result(LOG_EXPORT) {
-            if let (Some(csv), [path]) = (self.log_export.take(), paths) {
+        if let Some(outcome) = ui.file_dialog_outcome(LOG_EXPORT) {
+            if let (Some(csv), FileDialogOutcome::Chosen([path])) =
+                (self.log_export.take(), outcome)
+            {
                 if let Err(error) = crate::config::storage::export_bytes(path, csv.as_bytes()) {
                     notifications::error(ui, error);
                 }
@@ -1668,6 +1672,62 @@ fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_text_scaling_keeps_search_and_caption_controls_reachable() {
+        struct Fixture(Workspace);
+
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.workspace(ui, true);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut app = Fixture(Workspace::new(
+            "Test".into(),
+            settings,
+            runtime,
+            vec![],
+            None,
+        ));
+        let mut window = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact surface");
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        for scale in [1.5, 2.25] {
+            context.set_system_text_scale(scale);
+            window.invalidate();
+            context.frame(&mut window, &mut app);
+            let tree = context.accessibility();
+            let bounds = |role, label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("visible title bar control")
+            };
+            let search = bounds(Role::TextInput, &t!("dashboard.search_placeholder"));
+            let scaled_theme = theme.with_text_scale(scale);
+            let icon_and_gap =
+                f64::from(scaled_theme.font_size + 2.0 + scaled_theme.spacing * 0.75);
+            assert!(((search.x0 + search.x1 - icon_and_gap) * 0.5 - 280.0).abs() <= 1.0);
+            let mut left = search.x1;
+            for caption in [
+                t!("window.minimize"),
+                t!("window.maximize"),
+                t!("common.close"),
+            ] {
+                let button = bounds(Role::Button, &caption);
+                assert!(button.x0 >= left && button.x1 <= 560.0, "scale {scale}");
+                left = button.x1;
+            }
+            assert_eq!(left, 560.0);
+        }
+    }
 
     #[test]
     fn malformed_settings_notice_is_a_dismissible_bottom_toast() {
