@@ -20,10 +20,12 @@ use crate::{
 };
 
 use super::{
-    inputs::percentage_input,
-    inputs::slider_stepper,
+    inputs::{percentage_input, slider_stepper},
     notifications,
-    widgets::{preset_select, setting_row, settings_card, settings_heading, settings_section},
+    widgets::{
+        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
+        settings_section,
+    },
 };
 
 const REVIEW: &str = "advanced-power-plan-review";
@@ -458,7 +460,7 @@ impl Editor {
                     ui.text(t!(label)).muted();
                 }
             });
-            ui.row().gap(8).children(|ui| {
+            dialog_footer(ui, |ui| {
                 if ui.button(t!("common.cancel")).outline().clicked() {
                     ui.close_dialog(REVIEW);
                 }
@@ -590,7 +592,7 @@ impl Editor {
                         });
                     }
                 });
-            ui.row().gap(8).children(|ui| {
+            dialog_footer(ui, |ui| {
                 if ui
                     .button(t!(if editable {
                         "common.cancel"

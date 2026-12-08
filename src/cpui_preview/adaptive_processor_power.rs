@@ -11,7 +11,8 @@ use crate::{
 use super::{
     inputs::percentage_number_input,
     widgets::{
-        preset_select, setting_row, settings_card, settings_heading, settings_section, toggle_card,
+        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
+        settings_section, toggle_card,
     },
 };
 
@@ -241,8 +242,8 @@ impl Editor {
                             settings_heading(ui, &preset.name);
                             preset_preview(ui, &values, source);
                         });
-                    ui.row().gap(8).justify_end().children(|ui| {
-                        if ui.button(t!("common.cancel")).clicked() {
+                    dialog_footer(ui, |ui| {
+                        if ui.button(t!("common.cancel")).outline().clicked() {
                             ui.close_dialog(PREVIEW);
                         }
                         if ui.button(t!("common.use_preset")).primary().clicked() {
@@ -290,8 +291,8 @@ impl Editor {
                         }
                         duplicate
                     });
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button(t!("common.cancel")).clicked() {
+                    dialog_footer(ui, |ui| {
+                        if ui.button(t!("common.cancel")).outline().clicked() {
                             ui.close_dialog(EDIT);
                         }
                         if ui

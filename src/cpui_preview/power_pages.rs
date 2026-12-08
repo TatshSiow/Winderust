@@ -48,8 +48,8 @@ use super::{
     rule_table,
     table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar},
     widgets::{
-        rule_editor_buttons, setting_row, settings_card, settings_heading, settings_section,
-        toggle_card,
+        dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
+        settings_section, toggle_card,
     },
 };
 
@@ -681,7 +681,7 @@ impl Editor {
                         }
                     }
                 });
-                ui.button(t!("common.done")).primary().clicked()
+                dialog_footer(ui, |ui| ui.button(t!("common.done")).primary().clicked())
             })
             == Some(true)
         {

@@ -1,7 +1,7 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::table::SCROLLBAR_GUTTER;
-use super::widgets::{settings_heading, CARD_RADIUS};
+use super::widgets::{dialog_footer, settings_heading, CARD_RADIUS};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -1442,8 +1442,8 @@ impl Workspace {
                         "exit_prompt.message"
                     })));
                 });
-                ui.row().gap(8).children(|ui| {
-                    if ui.button(t!("common.cancel")).clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui.button(t!("common.cancel")).outline().clicked() {
                         ui.close_dialog(EXIT_DIALOG);
                     }
                     if pending

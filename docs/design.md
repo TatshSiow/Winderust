@@ -617,6 +617,11 @@ hover/press; background shading supplies feedback.
 
 ## Panels, rules, and dialogs
 
+- Centered dialogs use CPUI?s shared frame and the shared full-width footer.
+  Align actions right, with outlined Cancel or Close before the primary action.
+  Destructive actions keep the danger treatment. Keep editor actions outside
+  the scrolling body so they stay visible when the content changes.
+
 - Keep the title and footer in place when tabs switch, controls expand, or
   live results and validation messages appear. Give changing content a
   scrollable area sized to fit the window. Keep static confirmations compact.

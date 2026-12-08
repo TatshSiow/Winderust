@@ -27,6 +27,7 @@ use crate::{
     cpui_preview::{
         notifications::Observed,
         table::{scroll_table, ExecutableIcons},
+        widgets::dialog_footer,
     },
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
@@ -703,7 +704,7 @@ impl List {
                     .aria_label(&label)
                     .w(96);
             });
-            if ui.button(t!("common.close")).outline().self_end().clicked() {
+            if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                 ui.close_dialog(SETTINGS_DIALOG);
             }
         });

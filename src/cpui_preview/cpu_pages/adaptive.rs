@@ -32,7 +32,9 @@ use super::{
 use crate::cpui_preview::{
     table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, RuleRows},
     watchdog::remove_rule,
-    widgets::{preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS},
+    widgets::{
+        dialog_footer, preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS,
+    },
 };
 
 const PRESET_PREVIEW: &str = "adaptive-engine-preset-preview";
@@ -391,7 +393,7 @@ fn adaptive_presets(
                     }
                     !name.is_empty() && !conflict && invalid.is_none() && numbers.is_empty()
                 });
-                let (cancel, save) = ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                let (cancel, save) = dialog_footer(ui, |ui| {
                     let cancel = ui.button(t!("common.cancel")).outline().clicked();
                     let save = ui
                         .button(t!("common.save"))
@@ -449,7 +451,7 @@ fn adaptive_presets(
                         );
                     });
                 });
-                ui.row().gap(8).children(|ui| {
+                dialog_footer(ui, |ui| {
                     close = ui.button(t!("common.close")).outline().clicked();
                     apply = ui
                         .button(t!("common.use_preset"))

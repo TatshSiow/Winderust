@@ -17,7 +17,7 @@ use crate::config::ActionLogMode;
 
 use super::{
     table::scroll_table,
-    widgets::{setting_row, settings_card},
+    widgets::{dialog_footer, setting_row, settings_card},
 };
 
 const SETTINGS_DIALOG: &str = "action-log-settings";
@@ -148,7 +148,7 @@ impl Editor {
                             );
                         });
                     });
-                if ui.button(t!("common.close")).outline().self_end().clicked() {
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                     ui.close_dialog(SETTINGS_DIALOG);
                 }
             });
@@ -286,7 +286,7 @@ impl Editor {
                         process_label(ui, process);
                     }
                 });
-                if ui.button(t!("common.close")).outline().clicked() {
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                     ui.close_dialog(AFFECTED_PROCESSES);
                 }
             });

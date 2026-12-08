@@ -27,7 +27,7 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
-use super::job::Job;
+use super::{job::Job, widgets::dialog_footer};
 
 const BROWSE: &str = "cpui-rule-executable";
 const ADD_RULE_DIALOG: &str = "rule-add-target";
@@ -117,8 +117,8 @@ impl PathField {
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
         let (target, submitted) = self.target_input(ui, guard, &valid);
-        let (cancel, confirm) = ui.row().w_fill().justify_end().gap(8).children(|ui| {
-            let cancel = ui.button(t!("common.cancel")).clicked();
+        let (cancel, confirm) = dialog_footer(ui, |ui| {
+            let cancel = ui.button(t!("common.cancel")).outline().clicked();
             let confirm = ui
                 .button(t!(label))
                 .primary()

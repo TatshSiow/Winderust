@@ -1,9 +1,13 @@
 use cpui::{accesskit::Role, Color, Container, CursorIcon, Ui};
 use rust_i18n::t;
 
+pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui<'a>) -> R) -> R {
+    ui.row().w_fill().gap(8).justify_end().children(content)
+}
+
 pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
-    ui.row().gap(8).justify_end().children(|ui| {
-        let cancel = ui.button(t!("common.cancel")).clicked();
+    dialog_footer(ui, |ui| {
+        let cancel = ui.button(t!("common.cancel")).outline().clicked();
         let save = ui
             .button(t!(if editing {
                 "common.save"
@@ -181,6 +185,46 @@ mod tests {
     use cpui::Theme;
 
     use super::*;
+
+    #[test]
+    fn dialog_footer_places_actions_in_order_at_the_right_edge() {
+        struct Fixture;
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog("footer-test");
+                ui.dialog("footer-test").title("Edit").children(|ui| {
+                    ui.text("Dialog content");
+                    dialog_footer(ui, |ui| {
+                        ui.button("Cancel").outline();
+                        ui.button("Save").primary();
+                    });
+                });
+            }
+        }
+
+        for width in [380.0, 1080.0] {
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(width, 320.0, 1.0).expect("dialog surface");
+            context.frame(&mut surface, &mut Fixture);
+            let tree = context.accessibility();
+            let bounds = |role, label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("dialog element bounds")
+            };
+            let dialog = bounds(Role::Dialog, "Edit");
+            let cancel = bounds(Role::Button, "Cancel");
+            let save = bounds(Role::Button, "Save");
+            assert!(cancel.x1 < save.x0 && cancel.y0 == save.y0);
+            let padding = dialog.x1 - save.x1;
+            assert!((0.0..40.0).contains(&padding), "right padding {padding}");
+        }
+    }
 
     #[test]
     fn toggle_card_has_one_switch_and_accepts_clicks_on_its_surface() {

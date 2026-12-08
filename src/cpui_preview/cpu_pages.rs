@@ -43,7 +43,10 @@ use super::{
     rule_picker::PathField,
     table::{app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, RuleRows},
     watchdog::remove_rule,
-    widgets::{rule_editor_buttons, setting_row, settings_card, settings_heading, toggle_card},
+    widgets::{
+        dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
+        toggle_card,
+    },
 };
 
 const INSTANCE_EDIT: &str = "cpui-instance-balancing-rule";
@@ -554,7 +557,7 @@ impl Editor {
                                 )
                             }
                         };
-                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    dialog_footer(ui, |ui| {
                         close = ui.button(t!("common.cancel")).outline().clicked();
                         if ui
                             .button(t!("common.save"))
@@ -1360,7 +1363,7 @@ fn allocation_preset_preview(
                 }
                 ui.text(selection_text(&preset.selection)).w_fill();
             });
-            ui.row().w_fill().justify_end().children(|ui| {
+            dialog_footer(ui, |ui| {
                 close = ui.button(t!("common.close")).outline().clicked();
             });
         });
@@ -1414,8 +1417,8 @@ fn allocation_preset_editor(
                 }
             }
         });
-        ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            close = ui.button(t!("common.cancel")).ghost().clicked();
+        dialog_footer(ui, |ui| {
+            close = ui.button(t!("common.cancel")).outline().clicked();
             save = ui
                 .button(t!("common.save"))
                 .primary()

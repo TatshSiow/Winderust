@@ -23,7 +23,11 @@ use crate::{
 };
 
 use super::{
-    super::{job::Job, notifications, widgets::settings_heading},
+    super::{
+        job::Job,
+        notifications,
+        widgets::{dialog_footer, settings_heading},
+    },
     menu::{MenuItem, Submenu},
     rulesets::Controls,
 };
@@ -379,7 +383,7 @@ impl Panel {
                                 }
                             });
                 });
-                if ui.button(t!("common.close")).clicked() {
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                     ui.close_dialog(DETAILS);
                 }
             });
