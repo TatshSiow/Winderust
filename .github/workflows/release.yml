@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         run: |
@@ -26,12 +28,14 @@ jobs:
       - name: Validate tag and package version
         shell: pwsh
         run: |
-          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $metadata = cargo metadata --locked --no-deps --format-version 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata | ConvertFrom-Json).packages[0].version
           $tag = $env:GITHUB_REF_NAME
           if ("v$version" -cne $tag) {
               throw "Tag $tag does not match Cargo version $version"
           }
+          "WINDERUST_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Ensure ripgrep is available
         shell: pwsh
@@ -62,26 +66,24 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $bundle = "Winderust-$tag-windows-x64.zip"
           $bundlePath = Join-Path dist $bundle
-          New-Item -ItemType Directory -Path dist\Winderust | Out-Null
-          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = $env:WINDERUST_RELEASE_VERSION
           $pattern = "(?ms)^## $([regex]::Escape($version)) - [^\r\n]+\r?\n.*?(?=^## |\z)"
           $section = [regex]::Match((Get-Content CHANGELOG.md -Raw), $pattern)
           if (-not $section.Success) {
               throw "CHANGELOG.md has no release section for $version"
           }
-          git fetch --force --tags
+          $ancestorTags = git -c versionsort.suffix=- tag --merged $tag --no-contains $tag --sort=-version:refname --list 'v[0-9]*'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $previousTag = git tag --sort=-version:refname |
-              Where-Object { $_ -cne $tag } |
-              Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previousTag = $ancestorTags | Select-Object -First 1
           $notes = $section.Value.TrimEnd()
           if ($previousTag) {
               $notes += "`r`n`r`n**Full Changelog**: https://github.com/$env:GITHUB_REPOSITORY/compare/$previousTag...$tag"
           }
-          $notes | Set-Content -Encoding utf8 dist\release-notes.md
+          New-Item -ItemType Directory -Path dist\Winderust\image, dist\Winderust\resources | Out-Null
           Copy-Item target\release\winderust.exe, LICENSE, README.md, CHANGELOG.md dist\Winderust
+          Copy-Item image\icon-design.png dist\Winderust\image
+          Copy-Item resources\discord-button.svg, resources\Dashboard.png dist\Winderust\resources
+          $notes | Set-Content -Encoding utf8 dist\release-notes.md
           Compress-Archive -Path dist\Winderust -DestinationPath $bundlePath
           Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256 |
               ForEach-Object { "$($_.Hash.ToLowerInvariant())  $bundle" } |

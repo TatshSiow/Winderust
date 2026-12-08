@@ -96,8 +96,8 @@ Using developer **End Task**, system crash or power loss may not generate the lo
 ## Contributions
 
 Check:
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
+- [CONTRIBUTING.md](https://github.com/TatshSiow/Winderust/blob/main/CONTRIBUTING.md)
+- [SECURITY.md](https://github.com/TatshSiow/Winderust/blob/main/SECURITY.md)
 
 ## License
 

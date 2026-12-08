@@ -22,6 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'benchmark_power_counters.ps1')
 
 $cscriptPath = Join-Path $env:SystemRoot 'System32\cscript.exe'
 $workerScriptPath = Join-Path ([IO.Path]::GetTempPath()) "winderust-benchmark-worker-$PID.js"
@@ -77,53 +78,13 @@ $processorPolicySettings = @(
     [pscustomobject]@{ Name = 'boost_mode'; Guid = 'be337238-0d82-4146-a960-4f3749d470c7'; Saver = 0; Balanced = 3; Performance = 4; Speed = 2 }
 )
 
-function Get-CounterPaths {
-    param([string]$CounterSetName)
-    try {
-        return @(Get-Counter -ListSet $CounterSetName | Select-Object -ExpandProperty PathsWithInstances)
-    } catch {
-        return @()
-    }
-}
-
-function Resolve-PowerCounterPath {
-    if (-not [string]::IsNullOrWhiteSpace($PowerCounterPath)) {
-        [void](Get-Counter -Counter $PowerCounterPath -MaxSamples 1)
-        return $PowerCounterPath
-    }
-
-    $paths = @()
-    $paths += Get-CounterPaths 'Energy Meter'
-    $paths += Get-CounterPaths 'Power Meter'
-    $powerPaths = @($paths | Where-Object { $_ -match '\\Power$' })
-    foreach ($pattern in @(
-        '\\Energy Meter\(RAPL_Package\d+_PKG\)\\Power$',
-        '\\Energy Meter\(.*Package.*\)\\Power$',
-        '\\Energy Meter\(Current Socket Power\)\\Power$',
-        '\\Energy Meter\(Apu Power\)\\Power$',
-        '\\Energy Meter\(_Total\)\\Power$',
-        '\\Power Meter\(_Total\)\\Power$'
-    )) {
-        $match = @($powerPaths | Where-Object { $_ -match $pattern } | Select-Object -First 1)
-        if ($match.Length -gt 0) {
-            return $match[0]
-        }
-    }
-    if ($powerPaths.Length -gt 0) {
-        return $powerPaths[0]
-    }
-    return ''
-}
-
 function Initialize-PowerCounter {
     if ($SkipPower) {
         return
     }
     try {
-        $script:resolvedPowerCounterPath = Resolve-PowerCounterPath
-        if ($script:resolvedPowerCounterPath -match '\\Energy Meter\(') {
-            $script:powerWattsScale = 0.001
-        }
+        $script:resolvedPowerCounterPath = Resolve-PowerCounterPath $PowerCounterPath
+        $script:powerWattsScale = Get-PowerCounterScale $script:resolvedPowerCounterPath
     } catch {
         Write-Warning "Package power counter unavailable: $($_.Exception.Message)"
         $script:resolvedPowerCounterPath = ''
