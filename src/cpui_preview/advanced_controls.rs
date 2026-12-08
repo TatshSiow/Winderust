@@ -13,6 +13,7 @@ use crate::{
     },
     backend::automation::RuntimeFeatureStatus,
     config::{ExecutableSelector, PowerSourceProfile},
+    cpui_preview::inputs::{restrict, InputFormat},
     timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
 };
 
@@ -113,8 +114,11 @@ impl Editor {
                     );
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         let label = format!("{requested} · {}", target.value());
-                        let input = ui.text_input(&mut raw).aria_label(&label).w(112).response();
-                        if input.changed() || input.submitted() {
+                        let (input, changed) =
+                            restrict(ui, &mut raw, InputFormat::TimerResolution, |ui, text| {
+                                ui.text_input(text).aria_label(&label).w(112).response()
+                            });
+                        if changed || input.submitted() {
                             let parsed = parse_resolution(
                                 &raw,
                                 status.minimum_100ns.unwrap_or(1_000),
@@ -435,7 +439,11 @@ mod tests {
             .expect("per-app timer request is editable");
         assert!(node.bounds().is_some_and(|bounds| bounds.x1 <= 560.0));
 
-        for (text, expected, invalid) in [("0", 10_000, true), ("2", 20_000, false)] {
+        for (text, expected, invalid) in [
+            ("two", 10_000, false),
+            ("0", 10_000, true),
+            ("2.5 MS", 30_000, false),
+        ] {
             assert!(context.accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,

@@ -1,6 +1,6 @@
 use std::{
-    num::IntErrorKind,
     ops::RangeInclusive,
+    str::FromStr,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
@@ -13,6 +13,7 @@ use cpui::{
 use rust_i18n::t;
 
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
+use super::inputs::{restrict, InputFormat};
 use super::notifications;
 
 use crate::{
@@ -619,13 +620,14 @@ impl Editor {
                 .accent_hex
                 .clone()
                 .unwrap_or_else(|| format!("#{:06X}", accent.custom_color));
-            if ui
-                .text_input(&mut draft)
-                .placeholder("#RRGGBB")
-                .aria_label(&label)
-                .w(112)
-                .changed()
-            {
+            let (_, changed) = restrict(ui, &mut draft, InputFormat::HexColor, |ui, draft| {
+                ui.text_input(draft)
+                    .placeholder("#RRGGBB")
+                    .aria_label(&label)
+                    .w(112)
+                    .response()
+            });
+            if changed {
                 if let Some(value) = parse_color(&draft) {
                     self.select_accent(accent, value);
                 }
@@ -1016,30 +1018,14 @@ pub(super) fn percentage_input(
     width: i32,
     maximum: u64,
 ) -> bool {
-    let changed = ui.text_input(raw).w(width).aria_label(label).changed();
-    if changed {
-        cap_percentage_input(ui, raw, maximum);
-    }
-    changed
-}
-
-fn cap_percentage_input(ui: &mut Ui<'_>, raw: &mut String, maximum: u64) {
-    let exceeds_maximum = match raw.trim().parse::<u64>() {
-        Ok(value) => value > maximum,
-        Err(error) => {
-            let trimmed = raw.trim();
-            *error.kind() == IntErrorKind::PosOverflow
-                && trimmed
-                    .strip_prefix('+')
-                    .unwrap_or(trimmed)
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit())
-        }
-    };
-    if exceeds_maximum {
+    let (_, changed) = restrict(ui, raw, InputFormat::Unsigned, |ui, raw| {
+        ui.text_input(raw).w(width).aria_label(label).response()
+    });
+    if changed && !raw.is_empty() && raw.parse::<u64>().map_or(true, |value| value > maximum) {
         *raw = maximum.to_string();
         ui.request_repaint();
     }
+    changed
 }
 
 pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
@@ -1064,44 +1050,57 @@ pub(super) fn percentage_number_input(
     range: &RangeInclusive<u32>,
     label: &str,
 ) -> bool {
+    bounded_number_input(ui, value, range, label, 112, true, true)
+}
+
+pub(super) fn bounded_number_input<N: cpui::Num + FromStr + ToString>(
+    ui: &mut Ui<'_>,
+    value: &mut N,
+    range: &RangeInclusive<N>,
+    label: &str,
+    width: i32,
+    around: bool,
+    cap_upper: bool,
+) -> bool {
     let before = *value;
-    let (min, max) = (*range.start(), *range.end());
+    let (min, max) = N::bounds(range);
+    let step = N::from_f64(1.0);
     let mut raw = ui
-        .local("percent-input", || None::<String>)
+        .local("numeric-input", || None::<String>)
         .unwrap_or_else(|| before.to_string());
     let response = ui.row().gap(4).items_center().children(|ui| {
-        if step_button(ui, false, before > min) {
-            *value = before.saturating_sub(1).max(min);
+        if around && step_button(ui, false, before > min) {
+            *value = before.offset(step, false).clamp_to(min, max);
             raw = value.to_string();
         }
-        let response = ui
-            .text_input(&mut raw)
-            .w(112)
-            .aria_label(label)
-            .aria_role(Role::SpinButton)
-            .aria_range(f64::from(*value), f64::from(min), f64::from(max))
-            .response();
-        if response.changed() {
-            cap_percentage_input(ui, &mut raw, u64::from(max));
-            if let Some(typed) = <u32 as cpui::Num>::parse(raw.trim()) {
-                *value = typed.clamp(min, max);
-                if raw.trim().parse::<f64>().is_ok_and(|n| n > f64::from(max)) {
-                    raw = max.to_string();
-                    ui.request_repaint();
-                }
+        let (response, changed) = restrict(ui, &mut raw, InputFormat::Unsigned, |ui, raw| {
+            ui.text_input(raw)
+                .w(width)
+                .aria_label(label)
+                .aria_role(Role::SpinButton)
+                .aria_range(value.to_f64(), min.to_f64(), max.to_f64())
+                .response()
+        });
+        if changed && !raw.is_empty() {
+            let typed = raw.parse::<N>().ok();
+            if cap_upper && typed.is_none_or(|typed| typed > max) {
+                raw = max.to_string();
+                ui.request_repaint();
             }
+            *value = typed.unwrap_or(max).clamp_to(min, max);
         }
+        let decrease = !around && step_button(ui, false, *value > min);
         if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {
-            *value = value.saturating_add(1).min(max);
+            *value = value.offset(step, true).clamp_to(min, max);
             raw = value.to_string();
-        } else if ui.key_pressed_on(&response, Key::Down) {
-            *value = value.saturating_sub(1).max(min);
+        } else if decrease || ui.key_pressed_on(&response, Key::Down) {
+            *value = value.offset(step, false).clamp_to(min, max);
             raw = value.to_string();
         }
         response
     });
     ui.local_mut(
-        "percent-input",
+        "numeric-input",
         || None::<String>,
         |draft| {
             *draft = response.focused().then_some(raw);

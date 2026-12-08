@@ -34,6 +34,7 @@ use crate::{
         CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
     control::power_plan::{ManualPowerPlanError, PowerPlanStatus},
+    cpui_preview::inputs::{restrict, InputFormat},
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
     },
@@ -1417,7 +1418,9 @@ fn slider_value(
             {
                 raw = value.saturating_sub(step).max(*range.start()).to_string();
             }
-            ui.text_input(&mut raw).w(72).aria_label(label);
+            restrict(ui, &mut raw, InputFormat::Unsigned, |ui, text| {
+                ui.text_input(text).w(72).aria_label(label).response()
+            });
             let increase = ui.locale().increase;
             if ui
                 .button(increase)
@@ -1734,10 +1737,13 @@ fn time_field(ui: &mut Ui<'_>, key: &str, time: &mut RuleTime, invalid: &mut Opt
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
         let mut raw = invalid.take().unwrap_or_else(|| time.to_string());
-        ui.text_input(&mut raw)
-            .aria_label(&label)
-            .placeholder("HH:MM")
-            .w(120);
+        restrict(ui, &mut raw, InputFormat::ClockTime, |ui, text| {
+            ui.text_input(text)
+                .aria_label(&label)
+                .placeholder("HH:MM")
+                .w(120)
+                .response()
+        });
         match raw.parse() {
             Ok(valid) => *time = valid,
             Err(_) => *invalid = Some(raw),
@@ -1950,7 +1956,9 @@ fn duration_field(ui: &mut Ui<'_>, key: &str, value: &mut u64, invalid: &mut Opt
     let label = format!("{} (s)", t!(key));
     setting_row(ui, &label, None, |ui| {
         let mut raw = invalid.take().unwrap_or_else(|| value.to_string());
-        ui.text_input(&mut raw).w(120).aria_label(&label);
+        restrict(ui, &mut raw, InputFormat::Unsigned, |ui, text| {
+            ui.text_input(text).w(120).aria_label(&label).response()
+        });
         update_number(
             value,
             &(0..=ByCpuLoadRule::MAX_DURATION_SECONDS),
@@ -2351,7 +2359,7 @@ mod tests {
             let (label, invalid, valid) = if page == Page::ByTime {
                 (t!("by_time.start").into_owned(), "24:01", "09:15")
             } else {
-                (format!("{} (%)", t!("by_cpu_load.threshold")), "abc", "60")
+                (format!("{} (%)", t!("by_cpu_load.threshold")), "", "60")
             };
             enter_text(&mut context, &label, invalid);
             context.frame(&mut surface, &mut app);

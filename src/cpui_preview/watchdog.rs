@@ -29,6 +29,7 @@ use crate::{
     backend::automation::{RuntimeCommandError, RuntimeFeatureStatus, RuntimeHandle},
     config::{InstanceLimitsRule, KeepRunningRule, ProcessExclusionRule, SleepPreventionRule},
     control::instance_limits::validate_path,
+    cpui_preview::inputs::{restrict, InputFormat},
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
     memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
@@ -643,11 +644,19 @@ impl Editor {
                     if needs_launch_path {
                         let label = t!("keep_running.launch_path");
                         ui.text(&label);
-                        ui.text_input(rule.launch_path.get_or_insert_with(String::new))
-                            .aria_label(&label)
-                            .placeholder(t!("common.executable_path"))
-                            .clearable()
-                            .w_fill();
+                        restrict(
+                            ui,
+                            rule.launch_path.get_or_insert_with(String::new),
+                            InputFormat::ExecutablePath,
+                            |ui, text| {
+                                ui.text_input(text)
+                                    .aria_label(&label)
+                                    .placeholder(t!("common.executable_path"))
+                                    .clearable()
+                                    .w_fill()
+                                    .response()
+                            },
+                        );
                         ui.text(t!("keep_running.launch_path_help")).muted();
                     }
                     let label = t!("keep_running.arguments");
@@ -944,7 +953,10 @@ pub(super) fn stepper(
     label: &str,
 ) -> bool {
     stepper_with_input(ui, text, allowed, |ui, text| {
-        ui.text_input(text).aria_label(label).w(80).changed()
+        restrict(ui, text, InputFormat::Unsigned, |ui, text| {
+            ui.text_input(text).aria_label(label).w(80).response()
+        })
+        .1
     })
 }
 
@@ -1209,7 +1221,7 @@ mod tests {
         let selector = crate::config::ExecutableSelector::from_name("worker.exe").unwrap();
         let mut keep = KeepRunningRule::with_selector(selector);
         keep.launch_path = Some(path.into());
-        for (page, dialog, draft, label, invalid, valid) in [
+        for (page, dialog, draft, label, invalid, malformed, valid) in [
             (
                 Page::KeepRunning,
                 KEEP_RUNNING_DIALOG,
@@ -1219,6 +1231,7 @@ mod tests {
                 },
                 "keep_running.launch_path",
                 "relative.exe",
+                r"C:\Apps\worker?.exe",
                 path,
             ),
             (
@@ -1230,6 +1243,7 @@ mod tests {
                 },
                 "instance_limits.maximum",
                 "0",
+                "2x",
                 "2",
             ),
         ] {
@@ -1261,7 +1275,11 @@ mod tests {
                 .bounds()
                 .unwrap();
             assert!(frame.y0 >= 16.0 && footer.y1 <= 454.0);
-            for (text, disabled) in [(invalid, true), (valid, false)] {
+            for (text, displayed, disabled) in [
+                (invalid, invalid, true),
+                (malformed, invalid, true),
+                (valid, valid, false),
+            ] {
                 let input = control(&context, Role::TextInput, Some(&t!(label))).0;
                 assert!(context.accessibility_action(ActionRequest {
                     action: Action::SetValue,
@@ -1270,6 +1288,15 @@ mod tests {
                     data: Some(ActionData::Value(text.into())),
                 }));
                 context.frame(&mut surface, &mut form);
+                if text != displayed {
+                    context.frame(&mut surface, &mut form);
+                }
+                assert_eq!(
+                    control(&context, Role::TextInput, Some(&t!(label)))
+                        .1
+                        .value(),
+                    Some(displayed)
+                );
                 assert_eq!(
                     control(&context, Role::Dialog, None).1.bounds(),
                     Some(frame)

@@ -8,7 +8,11 @@ use crate::{
     application::SettingsEditor,
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
-    cpui_preview::{notifications, table::rule_target},
+    cpui_preview::{
+        inputs::{restrict, InputFormat},
+        notifications,
+        table::rule_target,
+    },
     foreground::is_builtin_process_excluded,
 };
 
@@ -359,7 +363,9 @@ fn traffic_field(
         .clone()
         .unwrap_or_else(|| unit.format_threshold(*bytes));
     ui.row().w_fill().gap(4).items_center().children(|ui| {
-        let edited = ui.text_input(&mut text).aria_label(label).w(60).changed();
+        let (_, edited) = restrict(ui, &mut text, InputFormat::Decimal, |ui, text| {
+            ui.text_input(text).aria_label(label).w(60).response()
+        });
         if ui
             .select(unit, &options)
             .w_fill()
@@ -520,7 +526,7 @@ mod tests {
                 node.label() == Some(&*t!("app_suspension.suspend")) && node.is_disabled()
             }));
 
-            for (raw, valid) in [("bad", false), ("28.5", true)] {
+            for (raw, valid) in [("-1", false), ("28.5", true)] {
                 invoke(
                     &mut context,
                     Role::TextInput,

@@ -170,10 +170,13 @@ impl ExecutableSelector {
 
 pub(crate) fn is_valid_executable_name(name: &str) -> bool {
     name.trim() == name
-        && !name
-            .chars()
-            .any(|character| character.is_ascii_control() || r#"<>:"/\|?*"#.contains(character))
+        && !name.contains(['?', '*'])
+        && name.chars().all(executable_pattern_character)
         && Path::new(name).file_name().is_some()
+}
+
+pub(crate) fn executable_pattern_character(character: char) -> bool {
+    !character.is_ascii_control() && !r#"<>:"/\|"#.contains(character)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,9 +190,7 @@ impl TryFrom<String> for ExecutableNamePattern {
         if value.trim() == value
             && value.contains(['*', '?'])
             && value.chars().take(256).count() <= 255
-            && !value
-                .chars()
-                .any(|character| character.is_ascii_control() || r#"<>:"/\|"#.contains(character))
+            && value.chars().all(executable_pattern_character)
         {
             Ok(Self(value))
         } else {

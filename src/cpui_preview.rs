@@ -8,6 +8,7 @@ mod cpu_pages;
 mod dashboard;
 mod feature_status;
 mod icons;
+mod inputs;
 mod lifecycle;
 mod notifications;
 mod power_pages;

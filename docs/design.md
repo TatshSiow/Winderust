@@ -152,6 +152,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Match the height, neutral fill, and outline of the step buttons and value field.
 - Limit editable percentages to their allowed maximum of 100% or lower,
   including typed and pasted values.
+- Reject edits that contain characters outside the field's format. Allow
+  incomplete numeric, time, and color values while users type. Preserve
+  Unicode and supported wildcards in executable names.
 - Group the two endpoints of an editable range and show validation beside the pair.
 - Mark tabs that contain invalid fields with a red error icon. Use the same
   marker in compact view selectors and explain the problem beside the field.

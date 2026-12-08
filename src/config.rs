@@ -6,7 +6,7 @@ pub use search_hotkeys::{KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut}
 mod rule_time;
 pub use rule_time::RuleTime;
 mod executable_selector;
-pub(crate) use executable_selector::is_valid_executable_name;
+pub(crate) use executable_selector::{executable_pattern_character, is_valid_executable_name};
 pub use executable_selector::{ExecutableNamePattern, ExecutableSelector};
 mod resource_thresholds;
 mod settings;

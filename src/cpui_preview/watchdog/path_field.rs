@@ -14,7 +14,11 @@ use crate::{
     application::process_rules::{exact_path_input, picked_path_input},
     config::{ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::validate_path,
-    cpui_preview::{notifications, process_list::executable_icon},
+    cpui_preview::{
+        inputs::{restrict, InputFormat},
+        notifications,
+        process_list::executable_icon,
+    },
     foreground::{
         executable_grouping_key, list_process_candidates,
         process_list::{normalize_path_slashes, verified_process_executable_path},
@@ -166,16 +170,24 @@ impl PathField {
             (&mut self.text, "common.search_running_apps")
         };
         let label = t!(key);
-        let input = ui.key(self.by_name, |ui| {
-            ui.text_input(value)
-                .aria_label(&label)
-                .placeholder(&label)
-                .icon(IconName::Search)
-                .w_fill()
-                .clearable()
-                .response()
+        let (input, changed) = ui.key(self.by_name, |ui| {
+            let field = |ui: &mut Ui<'_>, text: &mut String| {
+                ui.text_input(text)
+                    .aria_label(&label)
+                    .placeholder(&label)
+                    .icon(IconName::Search)
+                    .w_fill()
+                    .clearable()
+                    .response()
+            };
+            if self.by_name {
+                restrict(ui, value, InputFormat::ExecutableName, field)
+            } else {
+                let input = field(ui, value);
+                (input, input.changed())
+            }
         });
-        if input.changed() {
+        if changed {
             self.selected = None;
             self.expanded.clear();
             if !self.by_name {
@@ -979,6 +991,9 @@ mod tests {
             );
 
             if by_name {
+                set_input(&mut context, &query_label, AVAILABLE);
+                context.frame(&mut surface, &mut editor);
+                assert_eq!(editor.field.name, query);
                 activate(&mut context, Role::Button, "writable.exe");
                 context.frame(&mut surface, &mut editor);
             } else {

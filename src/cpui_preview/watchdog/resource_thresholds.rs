@@ -9,7 +9,11 @@ use crate::{
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::{editor_tabs_with_errors, table::rule_target},
+    cpui_preview::{
+        editor_tabs_with_errors,
+        inputs::{restrict, InputFormat},
+        table::rule_target,
+    },
 };
 
 use super::{
@@ -433,7 +437,9 @@ impl RuleDraft {
                 ui.column().w_fill().gap(4).children(|ui| {
                     setting_row(ui, &label, None, |ui| {
                         if metric == ResourceThresholdsMetric::MemoryMb {
-                            ui.text_input(text).w(90).aria_label(&label);
+                            restrict(ui, text, InputFormat::Unsigned, |ui, text| {
+                                ui.text_input(text).w(90).aria_label(&label).response()
+                            });
                         } else {
                             let previous = if metric == current_metric {
                                 response.threshold
@@ -758,7 +764,24 @@ mod tests {
 
         fixture.0.memory_unit = ResourceThresholdsMemoryUnit::Megabytes;
         fixture.0.fields[1].warning = "1000".into();
-        fixture.0.fields[1].critical = "1000001".into();
+        fixture.0.fields[1].critical = "2000".into();
+        context.frame(&mut surface, &mut fixture);
+        let critical_label = format!("{critical} (MB)");
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &critical_label,
+            Some("3000MB"),
+        );
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.0.fields[1].critical, "2000");
+        check(&context, None, false);
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &critical_label,
+            Some("1000001"),
+        );
         context.frame(&mut surface, &mut fixture);
         check(
             &context,

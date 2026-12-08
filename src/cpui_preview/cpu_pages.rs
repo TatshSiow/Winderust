@@ -32,6 +32,7 @@ use crate::{
     control::instance_limits::validate_path,
     cpu_allocation,
     cpu_topology::{CpuSelection, CpuTopology, SavedSelectionError},
+    cpui_preview::inputs::{restrict, InputFormat},
     features::cpu_control::{
         cpu_allocation::CpuAllocationSnapshot, cpu_limiter::CpuLimiterSnapshot,
     },
@@ -41,8 +42,8 @@ use super::{
     notifications::{self, Observed},
     rule_table,
     settings_pages::{
-        percentage_input, percentage_number_input, setting_row, settings_card, settings_heading,
-        step_button, toggle_card,
+        bounded_number_input, percentage_input, percentage_number_input, setting_row,
+        settings_card, settings_heading, step_button, toggle_card,
     },
     table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
@@ -1496,12 +1497,14 @@ fn numeric_setting<
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
         limit_number(ui, key, &label, value, range, numbers, |ui, raw| {
-            ui.text_input(raw).w(72).aria_label(&label);
+            restrict(ui, raw, InputFormat::Unsigned, |ui, raw| {
+                ui.text_input(raw).w(72).aria_label(&label).response()
+            });
         })
     })
 }
 
-// Keep rejected text visible so it cannot silently become a different saved limit.
+// Keep out-of-range drafts visible until corrected.
 fn limit_number<
     N: Copy + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
 >(
@@ -1541,7 +1544,7 @@ fn limit_number<
     *value != original
 }
 
-fn number<N: cpui::Num>(
+fn number<N: cpui::Num + FromStr + ToString>(
     ui: &mut Ui<'_>,
     key: &str,
     value: &mut N,
@@ -1549,10 +1552,7 @@ fn number<N: cpui::Num>(
 ) -> bool {
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
-        ui.number_input(value, range)
-            .w(144)
-            .aria_label(&label)
-            .changed()
+        bounded_number_input(ui, value, &range, &label, 144, false, false)
     })
 }
 
@@ -1835,7 +1835,7 @@ mod tests {
                 }
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
                 for (raw, displayed, valid) in [
-                    ("abc", "abc", false),
+                    ("abc", "90", true),
                     ("0", "0", false),
                     ("101", "100", true),
                     ("57", "57", true),
@@ -1942,7 +1942,7 @@ mod tests {
             let initial = fixture.1.cpu_limiter.focus_allowed_cpu_time_percent;
             for (input, display, expected) in [
                 ("0", "0", None),
-                ("18446744073709551616000x", "18446744073709551616000x", None),
+                ("18446744073709551616000x", "0", None),
                 ("18446744073709551616000", "100", Some(100)),
                 ("57", "57", Some(57)),
             ] {
