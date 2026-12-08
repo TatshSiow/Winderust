@@ -46,24 +46,12 @@ pub(crate) fn apply_built_in_adaptive_engine_preset(
 }
 
 pub(crate) fn capture_adaptive_engine_preset(
-    settings: &Settings,
+    process: &AdaptiveEngineProcessSettings,
     name: String,
 ) -> AdaptiveEnginePreset {
     AdaptiveEnginePreset {
         name,
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy.normalized(),
-        background_pressure_profile: settings
-            .adaptive_engine
-            .background_pressure_profile
-            .normalized(),
-        focus_and_launch_profile: settings
-            .adaptive_engine
-            .focus_and_launch_profile
-            .normalized(),
-        adaptive_engine_process: comparable_adaptive_engine_process_tuning(
-            &settings.adaptive_engine_process,
-        ),
+        adaptive_engine_process: comparable_adaptive_engine_process_tuning(process),
     }
 }
 
@@ -205,10 +193,11 @@ mod tests {
             apply_built_in_adaptive_engine_preset(&mut settings, built_in);
             assert_eq!(settings.adaptive_engine, before);
         }
-        let mut custom = capture_adaptive_engine_preset(&Settings::default(), "Saved".into());
-        custom.processor_power_policy_enabled = true;
-        custom.base_processor_policy.performance_min = 7;
-        custom.adaptive_engine_process.reaction_time_ms = 1700;
+        let mut source = Settings::default();
+        source.adaptive_engine.base_processor_policy.performance_min = 7;
+        source.adaptive_engine_process.reaction_time_ms = 1700;
+        let custom =
+            capture_adaptive_engine_preset(&source.adaptive_engine_process, "Saved".into());
         apply_adaptive_engine_preset(&mut settings, &custom);
         assert_eq!(settings.adaptive_engine, before);
         assert_eq!(settings.adaptive_engine_process.reaction_time_ms, 1700);
@@ -366,7 +355,8 @@ mod tests {
         settings
             .adaptive_engine_process
             .restraint_idle_timeout_seconds = 120;
-        let preset = capture_adaptive_engine_preset(&settings, "Custom".into());
+        let preset =
+            capture_adaptive_engine_preset(&settings.adaptive_engine_process, "Custom".into());
         let encoded = toml::to_string(&preset).unwrap();
         let decoded: AdaptiveEnginePreset = toml::from_str(&encoded).unwrap();
         let mut restored = Settings::default();
@@ -381,7 +371,8 @@ mod tests {
     fn presets_ignore_inactive_nested_priority_controls_and_keep_exclusions() {
         let mut settings = Settings::default();
         apply_built_in_adaptive_engine_preset(&mut settings, BuiltInAdaptiveEnginePreset::Balanced);
-        let original = capture_adaptive_engine_preset(&settings, "Custom".into());
+        let original =
+            capture_adaptive_engine_preset(&settings.adaptive_engine_process, "Custom".into());
         let live = &mut settings.adaptive_engine_process;
         live.process_priority_foreground_detection_enabled = false;
         live.thread_priority.enabled = true;
@@ -389,7 +380,10 @@ mod tests {
             .push(AdaptiveEngineExclusionRule::exact_name("worker.exe"));
         let expected = live.clone();
 
-        let captured = capture_adaptive_engine_preset(&settings, original.name.clone());
+        let captured = capture_adaptive_engine_preset(
+            &settings.adaptive_engine_process,
+            original.name.clone(),
+        );
         assert_eq!(original, captured);
 
         apply_adaptive_engine_preset(&mut settings, &original);

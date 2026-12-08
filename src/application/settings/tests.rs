@@ -877,12 +877,6 @@ fn preset_edits_survive_profile_switching_and_save() {
                 .adaptive_engine_presets
                 .push(crate::config::AdaptiveEnginePreset {
                     name: "Saved".into(),
-                    processor_power_policy_enabled: true,
-                    base_processor_policy: settings.adaptive_engine.base_processor_policy,
-                    background_pressure_profile: settings
-                        .adaptive_engine
-                        .background_pressure_profile,
-                    focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
                     adaptive_engine_process: settings.adaptive_engine_process.clone(),
                 });
             settings

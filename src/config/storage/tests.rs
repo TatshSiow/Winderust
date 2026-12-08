@@ -636,10 +636,6 @@ fn adaptive_custom_rules_keep_flat_selectors_for_profiles_and_presets() {
     settings.adaptive_engine_process.custom_rules = vec![path_rule, name_rule.clone()];
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Saved tuning".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: AdaptiveEngineProcessSettings {
             custom_rules: vec![name_rule],
             ..Default::default()
@@ -875,10 +871,6 @@ fn unresolved_cpu_selections_are_preserved_across_profiles_and_presets() {
         .specific_processors = unresolved.clone();
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Review selection".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: settings.adaptive_engine_process.clone(),
     });
     settings.battery_profile_mut();
@@ -1089,10 +1081,6 @@ fn independent_zone_settings_validate_root_battery_and_presets_without_rewriting
     assert!(value.try_into::<Settings>().is_err());
     let preset = AdaptiveEnginePreset {
         name: "invalid zone".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: settings.adaptive_engine_process.clone(),
     };
     let mut preset = toml::Value::try_from(preset).unwrap();
@@ -1224,10 +1212,6 @@ fn invalid_cpu_behaviour_values_are_rejected_for_live_profiles_and_presets() {
         let mut preset = Settings::default();
         preset.adaptive_engine_presets.push(AdaptiveEnginePreset {
             name: "Invalid tuning".into(),
-            processor_power_policy_enabled: false,
-            base_processor_policy: preset.adaptive_engine.base_processor_policy,
-            background_pressure_profile: preset.adaptive_engine.background_pressure_profile,
-            focus_and_launch_profile: preset.adaptive_engine.focus_and_launch_profile,
             adaptive_engine_process: process,
         });
         for settings in [root, battery, preset] {
@@ -1250,10 +1234,6 @@ fn restraint_hold_times_round_trip_as_seconds_for_live_profiles_and_presets() {
     battery.maximum_restraint_time_ms = 4_501;
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Hold time tuning".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: AdaptiveEngineProcessSettings {
             minimum_restraint_time_ms: 3_601_000,
             ..Default::default()
@@ -1613,17 +1593,6 @@ fn toml_round_trip_preserves_settings() {
         adaptive_engine,
         adaptive_engine_presets: vec![AdaptiveEnginePreset {
             name: "Quiet work".to_owned(),
-            processor_power_policy_enabled: true,
-            base_processor_policy: crate::power::plan::ProcessorPowerValues {
-                core_parking_min: 25,
-                performance_min: 5,
-                performance_max: 80,
-                boost_policy: 40,
-                boost_mode: crate::power::plan::ProcessorBoostMode::EfficientEnabled,
-            },
-            background_pressure_profile:
-                crate::power::AdaptivePowerBoostValues::BACKGROUND_PRESSURE,
-            focus_and_launch_profile: crate::power::AdaptivePowerBoostValues::FOCUS_AND_LAUNCH,
             adaptive_engine_process: AdaptiveEngineProcessSettings {
                 limit_background_processors_during_restraint: true,
                 ..Default::default()
@@ -2062,6 +2031,49 @@ fn toml_round_trip_preserves_settings() {
         assert_eq!(battery.sleep_prevention, parsed.sleep_prevention);
         assert_eq!(battery.instance_limits, parsed.instance_limits);
         assert_eq!(battery.app_suspension, parsed.app_suspension);
+    }
+}
+
+#[test]
+fn adaptive_engine_presets_store_only_process_tuning() {
+    let mut settings = Settings::default();
+    settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
+        name: "Quiet work".into(),
+        adaptive_engine_process: AdaptiveEngineProcessSettings::default(),
+    });
+    let file = toml::Value::try_from(&settings).unwrap();
+    let preset = file["adaptive_engine_presets"][0].as_table().unwrap();
+    assert_eq!(preset.len(), 2);
+    assert_eq!(preset["name"].as_str(), Some("Quiet work"));
+    assert!(preset.contains_key("adaptive_engine_process"));
+    assert_eq!(file.clone().try_into::<Settings>().unwrap(), settings);
+
+    let live_power = &file["adaptive_engine"];
+    for (key, value) in [
+        ("processor_power_policy_enabled", true.into()),
+        (
+            "base_processor_policy",
+            live_power["base_processor_policy"].clone(),
+        ),
+        (
+            "background_pressure_profile",
+            live_power["background_pressure_profile"].clone(),
+        ),
+        (
+            "focus_and_launch_profile",
+            live_power["focus_and_launch_profile"].clone(),
+        ),
+    ] {
+        let mut old_file = file.clone();
+        old_file["adaptive_engine_presets"][0]
+            .as_table_mut()
+            .unwrap()
+            .insert(key.into(), value);
+        assert!(old_file
+            .try_into::<Settings>()
+            .unwrap_err()
+            .to_string()
+            .contains(key));
     }
 }
 

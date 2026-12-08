@@ -5,10 +5,9 @@ use crate::{
     application::{
         adaptive_presets::{
             apply_adaptive_engine_preset, apply_adaptive_engine_process_preset,
-            apply_built_in_adaptive_engine_preset, background_processor_selection_label,
-            built_in_adaptive_engine_preset_label, capture_adaptive_engine_preset,
-            comparable_adaptive_engine_process_tuning, has_default_tuning, set_enabled,
-            BuiltInAdaptiveEnginePreset,
+            background_processor_selection_label, built_in_adaptive_engine_preset_label,
+            capture_adaptive_engine_preset, comparable_adaptive_engine_process_tuning,
+            has_default_tuning, set_enabled, BuiltInAdaptiveEnginePreset,
         },
         navigation::Page,
         process_rules::{can_add_exact_process_candidate, can_add_executable_name},
@@ -366,9 +365,9 @@ fn adaptive_presets(
             .tooltip(t!(preset.help_key()))
             .clicked()
         {
-            let mut profile = (**settings).clone();
-            apply_built_in_adaptive_engine_preset(&mut profile, preset);
-            *preview = Some((source, capture_adaptive_engine_preset(&profile, name)));
+            let mut process = settings.adaptive_engine_process.clone();
+            apply_adaptive_engine_process_preset(&mut process, preset);
+            *preview = Some((source, capture_adaptive_engine_preset(&process, name)));
             ui.open_dialog(PRESET_PREVIEW);
         }
     }
@@ -416,7 +415,7 @@ fn adaptive_presets(
         expanded.fill(false);
         *draft = Some((
             None,
-            capture_adaptive_engine_preset(settings, String::new()),
+            capture_adaptive_engine_preset(&settings.adaptive_engine_process, String::new()),
         ));
         ui.open_dialog(PRESET_EDIT);
     }
@@ -440,7 +439,10 @@ fn adaptive_presets(
                         .outline()
                         .clicked()
                     {
-                        *preset = capture_adaptive_engine_preset(settings, preset.name.clone());
+                        *preset = capture_adaptive_engine_preset(
+                            &settings.adaptive_engine_process,
+                            preset.name.clone(),
+                        );
                         numbers.clear();
                     }
                     tuning_switch(

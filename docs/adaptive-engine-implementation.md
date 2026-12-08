@@ -42,8 +42,7 @@ configurations, and Exclude service hosts. Applying a preset leaves Adaptive
 Processor Power, the master switch, and per-app exclusions under their own
 controls. Preset matching also uses those tuning values. Older nested Priority
 Control fields retain their settings-file representation and have no effect on
-preset selection or application. Existing custom preset records retain their
-stored power values when tuning is edited.
+preset selection or application.
 
 | Preset | Pressure source and threshold | Sample interval | Minimum hot duration | CPU policy |
 | --- | --- | ---: | ---: | --- |

@@ -565,10 +565,6 @@ fn read_retired_processor_power_switch<'de, D: serde::Deserializer<'de>>(
 #[serde(deny_unknown_fields)]
 pub struct AdaptiveEnginePreset {
     pub name: String,
-    pub processor_power_policy_enabled: bool,
-    pub base_processor_policy: ProcessorPowerValues,
-    pub background_pressure_profile: AdaptivePowerBoostValues,
-    pub focus_and_launch_profile: AdaptivePowerBoostValues,
     pub adaptive_engine_process: AdaptiveEngineProcessSettings,
 }
 
