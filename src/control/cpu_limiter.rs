@@ -338,24 +338,14 @@ impl CpuLimiterController {
                 if can_retain_target(current, &target) {
                     continue;
                 }
-            }
-            if state.targets.contains_key(&key) {
-                let Some((suspension_target, result)) =
-                    state.targets.get_mut(&key).map(|current| {
-                        current.retiring = true;
-                        let suspension_target = current.target.suspension_target.clone();
-                        let result = release_worker_target(current, &mut suspension, true);
-                        (suspension_target, result)
-                    })
-                else {
-                    continue;
-                };
-                match result {
+                current.retiring = true;
+                match release_worker_target(current, &mut suspension, true) {
                     Ok(true) => {
                         state.targets.remove(&key);
                     }
                     Ok(false) => continue,
                     Err(error) => {
+                        let suspension_target = current.target.suspension_target.clone();
                         state.failures.push(CpuLimiterFailure {
                             suspension_target,
                             error,

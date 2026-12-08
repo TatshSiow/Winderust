@@ -501,7 +501,6 @@ struct AutomationWakeEvents {
     session_changed: bool,
     temporary_sleep_prevention_interrupted_at: Option<Instant>,
     clock_changed: bool,
-    appearance_changed: bool,
     input_activity: bool,
     app_switch: bool,
     app_switch_mouse_click: bool,
@@ -523,7 +522,7 @@ impl AutomationWakeEvents {
                 self.temporary_sleep_prevention_interrupted_at = Some(Instant::now());
             }
             WindowsAutomationEvent::ClockChanged => self.clock_changed = true,
-            WindowsAutomationEvent::AppearanceChanged => self.appearance_changed = true,
+            WindowsAutomationEvent::AppearanceChanged => {}
         }
     }
 }

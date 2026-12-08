@@ -2540,6 +2540,21 @@ fn system_appearance_uses_windows_events_without_power_automation() {
         WindowsAutomationEvent::PowerChanged
     ));
 
+    let shared = shared_automation_state(settings.clone());
+    let before = lock_unpoisoned(&shared.state).change_generation;
+    let visible_generation = shared.status_generation.load(Ordering::Acquire);
+    notify_windows_event(&shared, WindowsAutomationEvent::AppearanceChanged);
+    assert_eq!(
+        shared.status_generation.load(Ordering::Acquire),
+        visible_generation + 1
+    );
+    {
+        let state = lock_unpoisoned(&shared.state);
+        assert_eq!(state.status.appearance_change_generation, 1);
+        assert_eq!(state.change_generation, before);
+        assert_eq!(state.pending_events, AutomationWakeEvents::default());
+    }
+
     settings.general.theme_mode = AppThemeMode::Amoled;
     assert!(appearance_events_required(&settings));
     settings.general.accent.source = AccentColorSource::Custom;

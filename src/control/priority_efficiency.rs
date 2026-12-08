@@ -894,13 +894,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let power_changed = current_power != desired_power;
         if power_changed {
             let sequence = self.next_sequence();
-            match apply_power_transition(
-                &mut self.platform,
-                &process,
-                current_power,
-                desired_power,
-                CommitFailureBehavior::KeepManagedTarget,
-            ) {
+            match apply_power_transition(&mut self.platform, &process, current_power, desired_power)
+            {
                 Ok(()) => {
                     self.managed_power.insert(
                         identity.clone(),
@@ -940,7 +935,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 &process,
                 current_priority,
                 desired_priority,
-                CommitFailureBehavior::KeepManagedTarget,
             ) {
                 Ok(()) => {
                     self.managed_priorities.insert(
@@ -991,7 +985,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                     &process,
                     desired_power,
                     current_power,
-                    CommitFailureBehavior::KeepManagedTarget,
                 );
                 match rollback {
                     Ok(()) => restore_managed_snapshot(
@@ -1086,13 +1079,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         }
 
         let sequence = self.next_sequence();
-        match apply_priority_transition(
-            &mut self.platform,
-            &process,
-            current,
-            desired,
-            CommitFailureBehavior::KeepManagedTarget,
-        ) {
+        match apply_priority_transition(&mut self.platform, &process, current, desired) {
             Ok(()) => {
                 self.managed_priorities.insert(
                     identity,
@@ -1159,13 +1146,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         }
 
         let sequence = self.next_sequence();
-        match apply_power_transition(
-            &mut self.platform,
-            process,
-            current,
-            desired,
-            CommitFailureBehavior::KeepManagedTarget,
-        ) {
+        match apply_power_transition(&mut self.platform, process, current, desired) {
             Ok(()) => {
                 self.managed_power.insert(
                     identity,
@@ -1197,17 +1178,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         owner: ControlOwner,
         sequence: u64,
         previous: Option<ManagedValue<u32>>,
-        mut failure: TransitionFailure,
+        failure: TransitionFailure,
     ) -> ProcessControlError {
-        if failure.relinquish_recovery {
-            if let Err(error) = self.platform.relinquish_priority(&identity) {
-                failure.error = ProcessControlError::Failed(format!(
-                    "{} Recovery journal relinquish failed: {error}.",
-                    failure.error
-                ));
-                failure.uncertain = true;
-            }
-        }
         if failure.uncertain {
             self.managed_priorities.insert(
                 identity,
@@ -1237,17 +1209,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         owner: ControlOwner,
         sequence: u64,
         previous: Option<ManagedValue<PowerThrottlingState>>,
-        mut failure: TransitionFailure,
+        failure: TransitionFailure,
     ) -> ProcessControlError {
-        if failure.relinquish_recovery {
-            if let Err(error) = self.platform.relinquish_power(&identity) {
-                failure.error = ProcessControlError::Failed(format!(
-                    "{} Recovery journal relinquish failed: {error}.",
-                    failure.error
-                ));
-                failure.uncertain = true;
-            }
-        }
         if failure.uncertain {
             self.managed_power.insert(
                 identity,
@@ -1678,13 +1641,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             self.platform.relinquish_priority(identity)?;
             return Ok(false);
         }
-        match apply_priority_transition(
-            &mut self.platform,
-            &process,
-            current,
-            managed.baseline,
-            CommitFailureBehavior::KeepRestoredBaseline,
-        ) {
+        match apply_priority_transition(&mut self.platform, &process, current, managed.baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -1727,13 +1684,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             self.platform.relinquish_power(identity)?;
             return Ok(false);
         }
-        match apply_power_transition(
-            &mut self.platform,
-            &process,
-            current,
-            managed.baseline,
-            CommitFailureBehavior::KeepRestoredBaseline,
-        ) {
+        match apply_power_transition(&mut self.platform, &process, current, managed.baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -2086,14 +2037,7 @@ enum ManagedProperty {
 struct TransitionFailure {
     error: ProcessControlError,
     uncertain: bool,
-    relinquish_recovery: bool,
     expected_preserved: bool,
-}
-
-#[derive(Clone, Copy)]
-enum CommitFailureBehavior {
-    KeepManagedTarget,
-    KeepRestoredBaseline,
 }
 
 fn apply_priority_transition<P: PriorityEfficiencyPlatform>(
@@ -2101,7 +2045,6 @@ fn apply_priority_transition<P: PriorityEfficiencyPlatform>(
     process: &P::Process,
     original: u32,
     expected: u32,
-    commit_failure_behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_priority_change(process, original, expected)
@@ -2130,7 +2073,7 @@ fn apply_priority_transition<P: PriorityEfficiencyPlatform>(
             ));
         }
     }
-    finish_transition_commit(intent, commit_failure_behavior)
+    finish_transition_commit(intent)
 }
 
 fn apply_power_transition<P: PriorityEfficiencyPlatform>(
@@ -2138,7 +2081,6 @@ fn apply_power_transition<P: PriorityEfficiencyPlatform>(
     process: &P::Process,
     original: PowerThrottlingState,
     expected: PowerThrottlingState,
-    commit_failure_behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_power_change(process, original, expected)
@@ -2167,31 +2109,21 @@ fn apply_power_transition<P: PriorityEfficiencyPlatform>(
             ));
         }
     }
-    finish_transition_commit(intent, commit_failure_behavior)
+    finish_transition_commit(intent)
 }
 
 fn finish_transition_commit<I: PriorityEfficiencyRecoveryIntent>(
     intent: I,
-    behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     if let Err(error) = intent.commit() {
         let message = format!("Crash recovery commit failed: {error}");
         // The helper may already have compacted an older baseline into this
         // verified target. Retain it rather than create an unjournaled rollback.
-        return match behavior {
-            CommitFailureBehavior::KeepManagedTarget => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: true,
-                relinquish_recovery: false,
-                expected_preserved: true,
-            }),
-            CommitFailureBehavior::KeepRestoredBaseline => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: false,
-                relinquish_recovery: true,
-                expected_preserved: true,
-            }),
-        };
+        return Err(TransitionFailure {
+            error: ProcessControlError::Failed(message),
+            uncertain: true,
+            expected_preserved: true,
+        });
     }
     Ok(())
 }
@@ -2207,7 +2139,6 @@ fn compensate_priority_with_intent<P: PriorityEfficiencyPlatform>(
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         },
         Err(compensation_error) => {
@@ -2215,7 +2146,6 @@ fn compensate_priority_with_intent<P: PriorityEfficiencyPlatform>(
             TransitionFailure {
                 error: transition_failure_error(primary_error, compensation_error, recovery_error),
                 uncertain: true,
-                relinquish_recovery: false,
                 expected_preserved: false,
             }
         }
@@ -2233,7 +2163,6 @@ fn compensate_power_with_intent<P: PriorityEfficiencyPlatform>(
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         },
         Err(compensation_error) => {
@@ -2241,7 +2170,6 @@ fn compensate_power_with_intent<P: PriorityEfficiencyPlatform>(
             TransitionFailure {
                 error: transition_failure_error(primary_error, compensation_error, recovery_error),
                 uncertain: true,
-                relinquish_recovery: false,
                 expected_preserved: false,
             }
         }
@@ -2284,7 +2212,6 @@ fn transition_begin_failure(error: ProcessControlError) -> TransitionFailure {
     TransitionFailure {
         error,
         uncertain: false,
-        relinquish_recovery: false,
         expected_preserved: false,
     }
 }

@@ -200,6 +200,12 @@ enum TemporaryThawReason {
     UserIntent,
 }
 
+#[derive(Clone, Copy)]
+enum WakeActivity {
+    Network,
+    Audio,
+}
+
 const USER_INTENT_THAW_SECONDS: u64 = 10;
 const MAX_SUSPENSION_DURATION_SECONDS: u64 = 3_600;
 const RULE_NO_LONGER_MATCHES: &str = "process no longer matches an App Suspension rule";
@@ -311,9 +317,7 @@ impl AppSuspensionManager {
         } else {
             let suspension_target = SuspensionTarget::from_action_target(target);
             let result = if controller.matches_target(&suspension_target) {
-                let result = controller
-                    .thaw_keep_target(&suspension_target, true)
-                    .map(|_| ());
+                let result = controller.thaw_keep_target(&suspension_target).map(|_| ());
                 if result.is_ok() || !controller.is_frozen_process(target.id) {
                     self.suspended.remove(&target.id);
                     let now = Instant::now();
@@ -845,22 +849,10 @@ impl AppSuspensionManager {
                 }
             }
         }
-        let network_wake_names = self.active_network_wake_names(now);
-        failed_actions += self.apply_network_wake(
-            controller,
-            &target_processes,
-            &network_wake_names,
-            now,
-            action_log,
-        );
-        let audio_wake_names = self.active_audio_wake_names(now);
-        failed_actions += self.apply_audio_wake(
-            controller,
-            &target_processes,
-            &audio_wake_names,
-            now,
-            action_log,
-        );
+        for activity in [WakeActivity::Network, WakeActivity::Audio] {
+            failed_actions +=
+                self.apply_activity_wake(controller, &target_processes, activity, now, action_log);
+        }
         self.network_snapshot = network_snapshot;
         failed_actions +=
             self.release_for_temporary_thaw(controller, settings, &target_ids, now, action_log);
@@ -1630,165 +1622,77 @@ impl AppSuspensionManager {
         failed
     }
 
-    fn apply_network_wake(
+    fn apply_activity_wake(
         &mut self,
         controller: &mut SuspensionController,
         target_processes: &BTreeMap<u32, TargetProcess>,
-        network_process_names: &BTreeSet<String>,
+        activity: WakeActivity,
         now: Instant,
         action_log: &mut ActionLog,
     ) -> usize {
-        let process_ids = target_processes
-            .iter()
-            .filter(|(_process_id, process)| network_process_names.contains(&process.key()))
-            .map(|(process_id, process)| (*process_id, process.clone()))
-            .collect::<Vec<_>>();
-
-        let mut failed = 0;
-        for (process_id, process) in process_ids {
-            let process_name = process.process_name.clone();
-            let Some(thaw_until) = self.active_network_wake_until(&process.executable_path, now)
-            else {
-                continue;
-            };
-
-            let was_suspended = self.suspended.contains_key(&process_id);
-            let mut cleanup_failed = false;
-            if was_suspended {
-                match controller.thaw_keep_process(process_id, false) {
-                    Ok(_) => {}
-                    Err(err) => {
-                        if controller.is_frozen_process(process_id) {
-                            if err.should_report() {
-                                failed += 1;
-                                action_log.record(
-                                    ActionLogFeature::AppSuspension,
-                                    Some(process_id),
-                                    process_name.clone(),
-                                    ActionLogResult::Failed,
-                                    suspension_error_message(&err),
-                                );
-                            }
-                            continue;
-                        } else {
-                            self.suspended.remove(&process_id);
-                            cleanup_failed = true;
-                        }
-                        if err.should_report() {
-                            failed += 1;
-                            action_log.record(
-                                ActionLogFeature::AppSuspension,
-                                Some(process_id),
-                                process_name.clone(),
-                                ActionLogResult::Failed,
-                                suspension_error_message(&err),
-                            );
-                        }
-                    }
-                }
-            }
-            self.suspended.remove(&process_id);
-
-            self.tracked.remove(&process.key());
-            if was_suspended && !cleanup_failed {
-                action_log.record(
-                    ActionLogFeature::AppSuspension,
-                    Some(process_id),
-                    process_name.clone(),
-                    ActionLogResult::Restored,
-                    "Resumed: network activity.",
-                );
-            }
-            self.set_temporary_thaw(
-                process_id,
-                process_name,
-                process.executable_path.into(),
-                thaw_until,
+        let (has_windows, reason, restored_message) = match activity {
+            WakeActivity::Network => (
+                !self.network_wake_windows.is_empty(),
                 TemporaryThawReason::NetworkWake,
-            );
+                "Resumed: network activity.",
+            ),
+            WakeActivity::Audio => (
+                !self.audio_wake_windows.is_empty(),
+                TemporaryThawReason::AudioWake,
+                "Resumed: audio activity.",
+            ),
+        };
+        if !has_windows {
+            return 0;
         }
 
-        failed
-    }
-
-    fn apply_audio_wake(
-        &mut self,
-        controller: &mut SuspensionController,
-        target_processes: &BTreeMap<u32, TargetProcess>,
-        audio_process_names: &BTreeSet<String>,
-        now: Instant,
-        action_log: &mut ActionLog,
-    ) -> usize {
-        let process_ids = target_processes
-            .iter()
-            .filter(|(_process_id, process)| audio_process_names.contains(&process.key()))
-            .map(|(process_id, process)| (*process_id, process.clone()))
-            .collect::<Vec<_>>();
-
         let mut failed = 0;
-        for (process_id, process) in process_ids {
-            let process_name = process.process_name.clone();
-            let Some(thaw_until) = self.active_audio_wake_until(&process.executable_path, now)
-            else {
+        for (&process_id, process) in target_processes {
+            let key = normalize_path_slashes(&process.executable_path);
+            let Some(thaw_until) = self.activity_wake_until(activity, key.as_ref(), now) else {
                 continue;
             };
-
-            let was_suspended = self.suspended.contains_key(&process_id);
-            let mut cleanup_failed = false;
-            if was_suspended {
-                match controller.thaw_keep_process(process_id, false) {
-                    Ok(_) => {}
-                    Err(err) => {
-                        if controller.is_frozen_process(process_id) {
-                            if err.should_report() {
-                                failed += 1;
-                                action_log.record(
-                                    ActionLogFeature::AppSuspension,
-                                    Some(process_id),
-                                    process_name.clone(),
-                                    ActionLogResult::Failed,
-                                    suspension_error_message(&err),
-                                );
-                            }
-                            continue;
-                        } else {
-                            self.suspended.remove(&process_id);
-                            cleanup_failed = true;
-                        }
-                        if err.should_report() {
+            if self.suspended.contains_key(&process_id) {
+                let thawed = match controller.thaw_keep_process(process_id, false) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        let still_frozen = controller.is_frozen_process(process_id);
+                        if error.should_report() {
                             failed += 1;
                             action_log.record(
                                 ActionLogFeature::AppSuspension,
                                 Some(process_id),
-                                process_name.clone(),
+                                &process.process_name,
                                 ActionLogResult::Failed,
-                                suspension_error_message(&err),
+                                suspension_error_message(&error),
                             );
                         }
+                        if still_frozen {
+                            continue;
+                        }
+                        false
                     }
+                };
+                self.suspended.remove(&process_id);
+                if thawed {
+                    action_log.record(
+                        ActionLogFeature::AppSuspension,
+                        Some(process_id),
+                        &process.process_name,
+                        ActionLogResult::Restored,
+                        restored_message,
+                    );
                 }
             }
-            self.suspended.remove(&process_id);
-
-            self.tracked.remove(&process.key());
-            if was_suspended && !cleanup_failed {
-                action_log.record(
-                    ActionLogFeature::AppSuspension,
-                    Some(process_id),
-                    process_name.clone(),
-                    ActionLogResult::Restored,
-                    "Resumed: audio activity.",
-                );
-            }
+            self.tracked.remove(key.as_ref());
             self.set_temporary_thaw(
                 process_id,
-                process_name,
-                process.executable_path.into(),
+                process.process_name.clone(),
+                PathBuf::from(&process.executable_path),
                 thaw_until,
-                TemporaryThawReason::AudioWake,
+                reason,
             );
         }
-
         failed
     }
 
@@ -1887,34 +1791,17 @@ impl AppSuspensionManager {
         });
     }
 
-    fn active_network_wake_names(&self, now: Instant) -> BTreeSet<String> {
-        self.network_wake_windows
-            .iter()
-            .filter(|(_process_name, window)| now < window.wake_until)
-            .map(|(process_name, _window)| process_name.clone())
-            .collect()
-    }
-
-    fn active_audio_wake_names(&self, now: Instant) -> BTreeSet<String> {
-        self.audio_wake_windows
-            .iter()
-            .filter(|(_process_name, window)| now < window.wake_until)
-            .map(|(process_name, _window)| process_name.clone())
-            .collect()
-    }
-
-    fn active_network_wake_until(&self, executable_path: &str, now: Instant) -> Option<Instant> {
-        let window = self
-            .network_wake_windows
-            .get(normalize_path_slashes(executable_path).as_ref())?;
-        (now < window.wake_until).then_some(window.wake_until)
-    }
-
-    fn active_audio_wake_until(&self, executable_path: &str, now: Instant) -> Option<Instant> {
-        let window = self
-            .audio_wake_windows
-            .get(normalize_path_slashes(executable_path).as_ref())?;
-        (now < window.wake_until).then_some(window.wake_until)
+    fn activity_wake_until(
+        &self,
+        activity: WakeActivity,
+        key: &str,
+        now: Instant,
+    ) -> Option<Instant> {
+        let wake_until = match activity {
+            WakeActivity::Network => self.network_wake_windows.get(key)?.wake_until,
+            WakeActivity::Audio => self.audio_wake_windows.get(key)?.wake_until,
+        };
+        (now < wake_until).then_some(wake_until)
     }
 
     fn temporary_thaw_state(
@@ -3796,8 +3683,12 @@ mod tests {
         assert_eq!(first_window.wake_until, now + Duration::from_secs(10));
         assert_eq!(second_window.wake_until, now + Duration::from_secs(15));
         assert_eq!(
-            manager.active_network_wake_names(now + Duration::from_secs(14)),
-            names
+            manager.activity_wake_until(
+                WakeActivity::Network,
+                "chrome.exe",
+                now + Duration::from_secs(14)
+            ),
+            Some(second_window.wake_until)
         );
 
         manager.extend_network_wake_windows(&settings, &names, now + Duration::from_secs(18));
@@ -3808,8 +3699,12 @@ mod tests {
         let suppressed_window = manager.network_wake_windows["chrome.exe"];
         assert_eq!(suppressed_window.wake_until, now + Duration::from_secs(20));
         assert!(manager
-            .active_network_wake_names(now + Duration::from_secs(21))
-            .is_empty());
+            .activity_wake_until(
+                WakeActivity::Network,
+                "chrome.exe",
+                now + Duration::from_secs(21)
+            )
+            .is_none());
 
         manager.prune_network_wake_windows(&names, now + Duration::from_secs(29));
         assert!(manager.network_wake_windows.contains_key("chrome.exe"));
@@ -3831,18 +3726,75 @@ mod tests {
 
         manager.extend_audio_wake_windows(&settings, &names, now);
         assert_eq!(
-            manager.active_audio_wake_names(now + Duration::from_secs(9)),
-            names
+            manager.activity_wake_until(
+                WakeActivity::Audio,
+                "music.exe",
+                now + Duration::from_secs(9)
+            ),
+            Some(now + Duration::from_secs(10))
         );
 
         manager.extend_audio_wake_windows(&settings, &names, now + Duration::from_secs(8));
         assert_eq!(
-            manager.active_audio_wake_names(now + Duration::from_secs(17)),
-            names
+            manager.activity_wake_until(
+                WakeActivity::Audio,
+                "music.exe",
+                now + Duration::from_secs(17)
+            ),
+            Some(now + Duration::from_secs(18))
         );
 
         manager.prune_audio_wake_windows(&names, now + Duration::from_secs(18));
         assert!(manager.audio_wake_windows.is_empty());
+    }
+
+    #[test]
+    fn activity_wake_thaws_once_and_extends_the_later_deadline() {
+        let mut manager = AppSuspensionManager::default();
+        let mut controller = SuspensionController::default();
+        let mut log = ActionLog::new(8);
+        let now = Instant::now();
+        let path = r"C:\Apps\music.exe";
+        let names = BTreeSet::from([path.to_owned()]);
+        let settings = AppSuspensionSettings {
+            network_wake_enabled: true,
+            network_wake_duration_seconds: 10,
+            audio_wake_enabled: true,
+            audio_wake_duration_seconds: 20,
+            ..Default::default()
+        };
+        manager.extend_network_wake_windows(&settings, &names, now);
+        manager.extend_audio_wake_windows(&settings, &names, now);
+        manager.suspended.insert(
+            7,
+            SuspendedProcess {
+                process_name: "music.exe".to_owned(),
+                executable_path: path.into(),
+                creation_time: 1,
+                suspended_since: now,
+                manual: false,
+            },
+        );
+        let targets = BTreeMap::from([
+            (7, target_process("music.exe", "C:/Apps/music.exe")),
+            (8, target_process("music.exe", "C:/Other/music.exe")),
+        ]);
+        for activity in [WakeActivity::Network, WakeActivity::Audio] {
+            assert_eq!(
+                manager.apply_activity_wake(&mut controller, &targets, activity, now, &mut log),
+                0
+            );
+        }
+
+        assert!(manager.suspended.is_empty());
+        assert_eq!(manager.temporary_thawed.len(), 1);
+        let temporary = &manager.temporary_thawed[&7];
+        assert_eq!(temporary.thaw_until, now + Duration::from_secs(20));
+        assert_eq!(temporary.reason, TemporaryThawReason::AudioWake);
+        let entries = log.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].result, ActionLogResult::Restored);
+        assert_eq!(entries[0].reason, "Resumed: network activity.");
     }
 
     #[test]

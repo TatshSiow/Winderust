@@ -623,33 +623,28 @@ fn windows_event_wake_required_for_profile(
     settings: &Settings,
     event: WindowsAutomationEvent,
 ) -> bool {
-    if event == WindowsAutomationEvent::AppearanceChanged {
-        return !settings.adaptive_engine.enabled && appearance_events_required(settings);
-    }
-
-    if settings.general.enabled {
-        match event {
-            WindowsAutomationEvent::ForegroundChanged => {
-                by_focus_required(settings)
-                    || event_driven_process_work_required(settings)
-                    // Preserve foreground work already scheduled when another plan rule keeps the watcher available.
-                    || (power_plan_checks_required(settings)
-                        && (process_appearance_scan_required(settings)
-                            || timer_resolution_required(settings)
-                            || adaptive_power_plan_required(settings)))
-            }
-            WindowsAutomationEvent::WindowCreated => event_driven_process_work_required(settings),
-            WindowsAutomationEvent::PowerChanged | WindowsAutomationEvent::SuspendResume => {
-                automation_worker_required_for_profile(settings)
-            }
-            WindowsAutomationEvent::SessionChanged => {
-                windows_event_watcher_required_for_profile(settings)
-            }
-            WindowsAutomationEvent::ClockChanged => by_time_rules_required(settings),
-            WindowsAutomationEvent::AppearanceChanged => false,
+    match event {
+        WindowsAutomationEvent::AppearanceChanged => {
+            !settings.adaptive_engine.enabled && appearance_events_required(settings)
         }
-    } else {
-        false
+        _ if !settings.general.enabled => false,
+        WindowsAutomationEvent::ForegroundChanged => {
+            by_focus_required(settings)
+                || event_driven_process_work_required(settings)
+                // Preserve foreground work already scheduled when another plan rule keeps the watcher available.
+                || (power_plan_checks_required(settings)
+                    && (process_appearance_scan_required(settings)
+                        || timer_resolution_required(settings)
+                        || adaptive_power_plan_required(settings)))
+        }
+        WindowsAutomationEvent::WindowCreated => event_driven_process_work_required(settings),
+        WindowsAutomationEvent::PowerChanged | WindowsAutomationEvent::SuspendResume => {
+            automation_worker_required_for_profile(settings)
+        }
+        WindowsAutomationEvent::SessionChanged => {
+            windows_event_watcher_required_for_profile(settings)
+        }
+        WindowsAutomationEvent::ClockChanged => by_time_rules_required(settings),
     }
 }
 

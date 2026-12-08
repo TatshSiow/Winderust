@@ -83,19 +83,18 @@ pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: Window
         return;
     }
 
-    let appearance_changed = event == WindowsAutomationEvent::AppearanceChanged;
-    if appearance_changed {
+    if event == WindowsAutomationEvent::AppearanceChanged {
         state.status.appearance_change_generation =
             state.status.appearance_change_generation.wrapping_add(1);
+        bump_status_generation(shared, &mut state);
+        return;
     }
     let placement_context_changed = matches!(
         event,
         WindowsAutomationEvent::SessionChanged | WindowsAutomationEvent::SuspendResume
     ) || (event == WindowsAutomationEvent::PowerChanged
         && cpu_allocation_source_difference(&state.settings).is_some());
-    if appearance_changed
-        || (placement_context_changed && instance_balancing::clear_rule_status(&mut state))
-    {
+    if placement_context_changed && instance_balancing::clear_rule_status(&mut state) {
         bump_status_generation(shared, &mut state);
     }
     state.pending_events.insert_windows_event(event);

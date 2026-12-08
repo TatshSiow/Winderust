@@ -477,14 +477,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
 
         let sequence = self.next_apply_sequence;
         self.next_apply_sequence = self.next_apply_sequence.wrapping_add(1).max(1);
-        match apply_transition(
-            &mut self.platform,
-            process,
-            thread,
-            current,
-            desired,
-            CommitFailureBehavior::RetainOwnership,
-        ) {
+        match apply_transition(&mut self.platform, process, thread, current, desired) {
             Ok(()) => {
                 self.pending_releases.remove(&identity);
                 self.managed.insert(
@@ -498,16 +491,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
                 );
                 Ok(ThreadApply::Applied)
             }
-            Err(mut failure) => {
-                if failure.relinquish_recovery {
-                    if let Err(error) = self.platform.relinquish(&identity) {
-                        failure.error = ProcessControlError::Failed(format!(
-                            "{} Recovery journal relinquish failed: {error}.",
-                            failure.error
-                        ));
-                        failure.uncertain = true;
-                    }
-                }
+            Err(failure) => {
                 if failure.uncertain {
                     self.managed.insert(
                         identity,
@@ -763,14 +747,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(
-            &mut self.platform,
-            &process,
-            &thread,
-            current,
-            baseline,
-            CommitFailureBehavior::RelinquishRestored,
-        ) {
+        match apply_transition(&mut self.platform, &process, &thread, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -834,14 +811,7 @@ enum ThreadApply {
 struct TransitionFailure {
     error: ProcessControlError,
     uncertain: bool,
-    relinquish_recovery: bool,
     expected_preserved: bool,
-}
-
-#[derive(Clone, Copy)]
-enum CommitFailureBehavior {
-    RetainOwnership,
-    RelinquishRestored,
 }
 
 fn apply_transition<P: ThreadPriorityPlatform>(
@@ -850,14 +820,12 @@ fn apply_transition<P: ThreadPriorityPlatform>(
     thread: &P::Thread,
     original: i32,
     expected: i32,
-    commit_failure_behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, thread, original, expected)
         .map_err(|error| TransitionFailure {
             error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         })?;
     if let Err(error) = platform.apply(thread, expected) {
@@ -890,20 +858,11 @@ fn apply_transition<P: ThreadPriorityPlatform>(
         let message = format!("Crash recovery commit failed: {error}");
         // The helper may have compacted this transition into an earlier baseline.
         // Keep the verified target so both pending and committed journals can unwind it.
-        return match commit_failure_behavior {
-            CommitFailureBehavior::RetainOwnership => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: true,
-                relinquish_recovery: false,
-                expected_preserved: true,
-            }),
-            CommitFailureBehavior::RelinquishRestored => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: false,
-                relinquish_recovery: true,
-                expected_preserved: true,
-            }),
-        };
+        return Err(TransitionFailure {
+            error: ProcessControlError::Failed(message),
+            uncertain: true,
+            expected_preserved: true,
+        });
     }
     Ok(())
 }
@@ -919,7 +878,6 @@ fn compensate_with_intent<P: ThreadPriorityPlatform>(
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         },
         Err(compensation_error) => {
@@ -927,7 +885,6 @@ fn compensate_with_intent<P: ThreadPriorityPlatform>(
             TransitionFailure {
                 error: transition_failure_error(primary_error, compensation_error, recovery_error),
                 uncertain: true,
-                relinquish_recovery: false,
                 expected_preserved: false,
             }
         }

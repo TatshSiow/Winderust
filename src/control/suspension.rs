@@ -426,16 +426,13 @@ where
     pub(crate) fn thaw_keep_target(
         &mut self,
         target: &SuspensionTarget,
-        force: bool,
     ) -> Result<SuspensionThawOutcome, SuspensionError> {
         let key = target.key();
-        if !self.managed.contains_key(&key) {
+        let Some(managed) = self.managed.get_mut(&key) else {
             return Err(SuspensionError::ProcessExited);
-        }
-        if let Some(managed) = self.managed.get_mut(&key) {
-            managed.app_suspension_phase = Some(false);
-        }
-        self.thaw_keep_key(&key, force)
+        };
+        managed.app_suspension_phase = Some(false);
+        self.thaw_keep_key(&key, true)
     }
 
     pub(crate) fn set_cpu_limiter_phase(
@@ -1455,7 +1452,7 @@ mod tests {
         assert!(controller
             .app_suspension_blocks_restart(&[], false)
             .is_err());
-        controller.thaw_keep_target(&target, true).unwrap();
+        controller.thaw_keep_target(&target).unwrap();
         assert_eq!(
             controller.app_suspension_blocks_restart(&[], false),
             Ok(false)
@@ -1519,7 +1516,7 @@ mod tests {
         controller.freeze(&target(7), true).unwrap();
 
         assert_eq!(
-            controller.thaw_keep_target(&target(8), true),
+            controller.thaw_keep_target(&target(8)),
             Err(SuspensionError::ProcessExited)
         );
         assert!(controller.is_frozen_process(42));
@@ -1548,7 +1545,7 @@ mod tests {
             .unwrap();
         controller.freeze(&target, true).unwrap();
 
-        controller.thaw_keep_target(&target, true).unwrap();
+        controller.thaw_keep_target(&target).unwrap();
 
         assert!(controller.is_frozen_target(&target.key()));
         assert_eq!(state.borrow().freeze_calls, vec![true]);
