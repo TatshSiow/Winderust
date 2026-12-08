@@ -37,7 +37,15 @@ pub(super) struct MenuItem {
 
 impl MenuItem {
     pub(super) fn branch(label: Cow<'static, str>, submenu: Submenu, enabled: bool) -> Self {
-        Self::new(label, Command::Branch(submenu), enabled)
+        Self::new(label, Command::Branch(submenu), enabled).icon(match submenu {
+            Submenu::Efficiency => IconName::Leaf,
+            Submenu::Priority | Submenu::Values(Kind::DynamicBoost) => IconName::ArrowUp,
+            Submenu::Values(Kind::Process) => IconName::Modules,
+            Submenu::Values(Kind::Thread) => IconName::Diagram,
+            Submenu::Values(Kind::Io) => IconName::HardDrive,
+            Submenu::Values(Kind::Gpu) => IconName::Monitor,
+            Submenu::Values(Kind::Memory) => IconName::Layers,
+        })
     }
 
     pub(super) fn action(label: Cow<'static, str>, action: Action, enabled: bool) -> Self {
@@ -281,18 +289,14 @@ fn panel_widths(ui: &Ui<'_>, root: &[MenuItem], advanced: bool) -> [f32; 3] {
         .iter()
         .map(|item| {
             label_width(&item.label)
-                + if item.icon.is_some() || matches!(item.command, Command::Branch(_)) {
-                    decoration
-                } else {
-                    0.0
-                }
+                + decoration * f32::from(item.icon.is_some())
+                + decoration * f32::from(matches!(item.command, Command::Branch(_)))
         })
         .fold(0.0, f32::max);
     let branch_width = PRIORITY_KINDS
         .into_iter()
-        .map(|kind| t!(priority_label(kind)))
-        .chain(EFFICIENCY_OPTIONS.map(|(_, key)| t!(key)))
-        .map(|label| label_width(&label) + decoration)
+        .map(|kind| label_width(&t!(priority_label(kind))) + 2.0 * decoration)
+        .chain(EFFICIENCY_OPTIONS.map(|(_, key)| label_width(&t!(key)) + decoration))
         .fold(0.0, f32::max);
     let value_width = PRIORITY_KINDS
         .into_iter()
@@ -389,6 +393,7 @@ fn panel(
     opacity: f32,
 ) -> Vec<Response> {
     let theme = ui.theme();
+    let row_style = Style::item(&theme, 0.0);
     ui.key(("process-menu", level), |ui| {
         ui.overlay(Place::At(geometry.x[level], geometry.y[level]))
             .w(geometry.width[level])
@@ -410,31 +415,74 @@ fn panel(
                                     ui.menu_separator();
                                 }
                                 ui.stack().w_fill().children(|ui| {
-                                    let response = ui
-                                        .menu_item(&item.label)
-                                        .disabled(!item.enabled)
-                                        .when_some(item.icon, |row, icon| row.icon(icon))
-                                        .when_some(item.current, |row, current| {
-                                            row.icon(if current {
-                                                IconName::Check
-                                            } else {
-                                                IconName::Circle
-                                            })
-                                            .aria_value(t!(if current {
-                                                "process_list.status_active"
-                                            } else {
-                                                "common.inactive"
-                                            }))
-                                        })
-                                        .when(geometry.compressed, |row| row.tooltip(&item.label))
-                                        .when(
-                                            matches!(
-                                                item.command,
-                                                Command::Action(Action::Stop(_))
-                                            ),
-                                            |row| row.danger(),
+                                    let choice = matches!(
+                                        item.command,
+                                        Command::Action(
+                                            Action::Efficiency(_) | Action::Priority(_)
                                         )
-                                        .response();
+                                    );
+                                    let menu_row = |ui: &mut Ui<'_>| {
+                                        ui.menu_item(if choice { "" } else { &item.label })
+                                            .disabled(!item.enabled)
+                                            .when(choice, |row| row.aria_label(&item.label))
+                                            .when_some(item.icon, |row, icon| row.icon(icon))
+                                            .when_some(item.current, |row, current| {
+                                                row.aria_value(t!(if current {
+                                                    "process_list.status_active"
+                                                } else {
+                                                    "common.inactive"
+                                                }))
+                                            })
+                                            .when(geometry.compressed, |row| {
+                                                row.tooltip(&item.label)
+                                            })
+                                            .when(
+                                                matches!(
+                                                    item.command,
+                                                    Command::Action(Action::Stop(_))
+                                                ),
+                                                |row| row.danger(),
+                                            )
+                                            .response()
+                                    };
+                                    let response =
+                                        if item.command == Command::Action(Action::Suspend(true)) {
+                                            ui.with_theme(
+                                                cpui::Theme {
+                                                    foreground: theme
+                                                        .warning
+                                                        .mix(theme.foreground, 0.35),
+                                                    ..theme
+                                                },
+                                                menu_row,
+                                            )
+                                        } else {
+                                            menu_row(ui)
+                                        };
+                                    if choice {
+                                        ui.row()
+                                            .w_fill()
+                                            .self_center()
+                                            .items_center()
+                                            .px(row_style.padding.left)
+                                            .gap(row_style.gap)
+                                            .opacity(if item.enabled {
+                                                1.0
+                                            } else {
+                                                theme.disabled_opacity
+                                            })
+                                            .children(|ui| {
+                                                // Hold the leading space even when this choice has no checkmark.
+                                                ui.row().w(theme.font_size + 2.0).children(|ui| {
+                                                    if item.current == Some(true) {
+                                                        ui.icon(IconName::Check);
+                                                    }
+                                                });
+                                                ui.text(&item.label)
+                                                    .aria_role(Role::GenericContainer)
+                                                    .truncate();
+                                            });
+                                    }
                                     if matches!(item.command, Command::Branch(_)) {
                                         let chevron = if geometry.left[level] {
                                             IconName::ChevronLeft
@@ -472,37 +520,39 @@ mod tests {
         menu: Menu,
         root: [MenuItem; 2],
         current: CurrentControls,
-        resume_width: f64,
+        suspend_width: f64,
     }
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let font = Font::ui(ui.theme().font_size);
-            self.resume_width = f64::from(ui.font_system().measure(font, &self.root[1].label));
+            self.suspend_width = f64::from(ui.font_system().measure(font, &self.root[1].label));
             self.menu.view(ui, &self.root, true, &self.current, 1.0);
         }
     }
 
     #[test]
     fn menu_keeps_the_label_clear_between_leading_state_and_trailing_chevron() {
-        for (width, anchor, locale) in [(560., 24., "en"), (840., 816., "zh-TW")] {
-            let mut theme = Theme::dark();
+        for (width, anchor, locale, mut theme) in [
+            (560., 24., "en", Theme::dark()),
+            (840., 816., "zh-TW", Theme::light()),
+        ] {
             theme.motion = 0.0;
             let mut context = Context::new(theme);
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("process menu surface");
             let efficiency = t!("process_list.efficiency_mode", locale = locale);
-            let resume = t!("process_list.resume_process", locale = locale);
+            let suspend = t!("process_list.suspend_process", locale = locale);
             let enabled = t!("common.enabled");
             let active = t!("process_list.status_active");
             let mut app = Fixture {
                 menu: Menu::new((anchor, 36.0), None),
                 root: [
                     MenuItem::branch(efficiency.clone(), Submenu::Efficiency, true),
-                    MenuItem::action(resume.clone(), Action::Suspend(false), true)
-                        .icon(IconName::Play),
+                    MenuItem::action(suspend.clone(), Action::Suspend(true), true)
+                        .icon(IconName::Pause),
                 ],
                 current: (Vec::new(), Some(true)),
-                resume_width: 0.0,
+                suspend_width: 0.0,
             };
             context.frame(&mut surface, &mut app);
             context.frame(&mut surface, &mut app);
@@ -520,15 +570,26 @@ mod tests {
             let row = bounds(&tree, Role::MenuItem, &efficiency);
             let chevron = bounds(&tree, Role::GenericContainer, "");
             assert!(chevron.x0 > (row.x0 + row.x1) * 0.5 && chevron.x1 <= row.x1);
-            let resume_row = bounds(&tree, Role::MenuItem, &resume);
+            let suspend_row = bounds(&tree, Role::MenuItem, &suspend);
             let item = Style::item(&theme, 0.0);
-            let label_and_icon = app.resume_width
+            let label_and_icon = app.suspend_width
                 + f64::from(
                     item.padding.left + item.padding.right + item.gap + theme.font_size + 2.0,
                 );
             assert!(
-                resume_row.x1 - resume_row.x0 >= label_and_icon,
-                "{locale} at {width}px: {resume_row:?}, requires {label_and_icon}px"
+                suspend_row.x1 - suspend_row.x0 >= label_and_icon,
+                "{locale} at {width}px: {suspend_row:?}, requires {label_and_icon}px"
+            );
+            let snapshot = surface.snapshot();
+            assert!(
+                (suspend_row.y0 as usize..suspend_row.y1 as usize).any(|y| {
+                    (suspend_row.x0 as usize..suspend_row.x0 as usize + 30).any(|x| {
+                        let pixel = snapshot.pixels[y * snapshot.width as usize + x];
+                        let (r, g, b) = (pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255);
+                        r > g && g > b && r - b > 80
+                    })
+                }),
+                "expected an amber Suspend icon in {locale}"
             );
 
             context.input.pointer = Some((
@@ -564,6 +625,14 @@ mod tests {
                 }
             }
             assert!(marker_changed, "expected a visible current state mark");
+            let left = (row.x0 + f64::from(item.padding.left)) as usize;
+            let right = left + (theme.font_size + 2.0) as usize;
+            for y in row.y0 as usize + 4..row.y1 as usize - 4 {
+                let offset = y * after.width as usize;
+                assert!(after.pixels[offset + left..offset + right]
+                    .iter()
+                    .all(|&pixel| pixel == after.pixels[offset + left - 1]));
+            }
         }
     }
 }

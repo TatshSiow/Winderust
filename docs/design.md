@@ -257,8 +257,10 @@ hover/press; background shading supplies feedback.
 - Shift+F10 or the Menu key opens the context menu at the focused row. Tab,
   Shift+Tab, and Up and Down move between its actions, Enter activates the focused
   action, and Escape closes the menu and returns focus to the table.
-- Place submenu chevrons at the trailing edge and mark the current choice before
-  its label. Size menu panels for their localized labels within the window.
+- Use CPUI icons for context menu commands and place submenu chevrons at the
+  trailing edge. Tint Suspend amber. Keep a leading checkmark for the current
+  Efficiency or Priority choice and leave that space blank for other choices.
+  Size menu panels for their localized labels within the window.
 - With the rows focused, Delete opens confirmation for the selected process or stack members without descendants. Tree termination remains an explicit context-menu action. Escape or Cancel dismisses confirmation.
 - If the focused row moves offscreen, opening its context menu, Enter, Space, or Delete first scrolls it
   into view. Press the key again to act on the visible row.

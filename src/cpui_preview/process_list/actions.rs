@@ -239,7 +239,8 @@ impl Panel {
                     IconName::Pause
                 })
                 .separated(),
-            MenuItem::action(t!("process_list.trim_memory"), Action::Trim, eligible),
+            MenuItem::action(t!("process_list.trim_memory"), Action::Trim, eligible)
+                .icon(IconName::Scissors),
         ];
         for (show, key, tree) in [
             (
@@ -254,7 +255,13 @@ impl Panel {
             ),
         ] {
             if show {
-                items.push(MenuItem::action(t!(key), Action::Stop(tree), can_stop));
+                items.push(
+                    MenuItem::action(t!(key), Action::Stop(tree), can_stop).icon(if tree {
+                        IconName::ListTree
+                    } else {
+                        IconName::Stop
+                    }),
+                );
             }
         }
         items.push(
