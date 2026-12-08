@@ -65,7 +65,6 @@ keep_running:
   arguments: "Arguments (optional)"
   launch_help: "Include required quotes when entering arguments. Arguments are saved as plain text."
   invalid: "Use a full executable path without quotes or NUL characters. Arguments cannot contain NULs. The full command line must fit within 32,767 UTF-16 code units."
-  observation_unavailable: "Process observations are unavailable. Relaunching waits for verified information."
   attempts: "Attempts: %{count} / 3"
   next_retry: "Next attempt in %{seconds}s"
   resume: "Resume"

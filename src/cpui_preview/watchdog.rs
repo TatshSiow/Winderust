@@ -469,9 +469,6 @@ impl Editor {
         let dialog = KEEP_RUNNING_DIALOG;
         let mut draft = settings.global().keep_running.clone();
         enable_card(ui, "keep_running.enable", None, &mut draft.enabled);
-        if draft.enabled && !status.keep_running.observation_known {
-            ui.text(t!("keep_running.observation_unavailable")).muted();
-        }
         if let Some(error) = &status.keep_running.last_error {
             ui.alert(error).danger();
         }
@@ -1237,7 +1234,6 @@ mod tests {
         settings.keep_running.rules.push(keep_rule.clone());
         let mut status = RuntimeFeatureStatus::default();
         status.keep_running.enabled = true;
-        status.keep_running.observation_known = true;
         status.keep_running.rules.push(KeepRunningRuleSnapshot {
             rule: keep_rule.into(),
             state: KeepRunningState::Paused(PauseReason::RetryBudgetExhausted),

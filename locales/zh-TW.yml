@@ -65,7 +65,6 @@ keep_running:
   arguments: "引數（選填）"
   launch_help: "輸入引數時請加上必要的引號。引數以純文字儲存。"
   invalid: "請使用不含引號或 NUL 字元的執行檔完整路徑。引數不可包含 NUL。完整命令列不得超過 32,767 個 UTF-16 碼元。"
-  observation_unavailable: "無法取得處理程序資訊，取得可驗證資訊後才會重新啟動。"
   attempts: "嘗試次數：%{count} / 3"
   next_retry: "%{seconds} 秒後再次嘗試"
   resume: "繼續"
