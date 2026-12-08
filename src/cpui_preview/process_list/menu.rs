@@ -99,6 +99,7 @@ impl Menu {
         root: &[MenuItem],
         expose_all_priority_values: bool,
         current: &CurrentControls,
+        opacity: f32,
     ) -> Outcome {
         let pointer = ui.pointer();
         let moved = self.pointer != pointer;
@@ -154,7 +155,7 @@ impl Menu {
             .iter()
             .enumerate()
             .take_while(|(_, items)| !items.is_empty())
-            .map(|(level, items)| panel(ui, level, items, &geometry))
+            .map(|(level, items)| panel(ui, level, items, &geometry, opacity))
             .collect();
         if let Some((level, index)) = self.focus.take() {
             if let Some(response) = responses.get(level).and_then(|responses| {
@@ -380,11 +381,18 @@ impl Geometry {
     }
 }
 
-fn panel(ui: &mut Ui<'_>, level: usize, items: &[MenuItem], geometry: &Geometry) -> Vec<Response> {
+fn panel(
+    ui: &mut Ui<'_>,
+    level: usize,
+    items: &[MenuItem],
+    geometry: &Geometry,
+    opacity: f32,
+) -> Vec<Response> {
     let theme = ui.theme();
     ui.key(("process-menu", level), |ui| {
         ui.overlay(Place::At(geometry.x[level], geometry.y[level]))
             .w(geometry.width[level])
+            .opacity(opacity)
             .bg_surface()
             .border(1, theme.border)
             .rounded(theme.radius)
@@ -471,7 +479,7 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let font = Font::ui(ui.theme().font_size);
             self.resume_width = f64::from(ui.font_system().measure(font, &self.root[1].label));
-            self.menu.view(ui, &self.root, true, &self.current);
+            self.menu.view(ui, &self.root, true, &self.current, 1.0);
         }
     }
 

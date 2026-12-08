@@ -1,7 +1,22 @@
 use std::fmt::Display;
 
-use cpui::{accesskit::Role, Color, Container, CursorIcon, Ui};
+use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Ui};
 use rust_i18n::t;
+
+pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
+    if !ui.local_mut(key, || false, |seeded| std::mem::replace(seeded, true)) {
+        ui.animate_with(key, 0.0, Motion::new(0.0));
+    }
+    if visible {
+        ui.animate_with(
+            key,
+            1.0,
+            Motion::new(0.167).cubic_bezier(0.0, 0.0, 0.0, 1.0),
+        )
+    } else {
+        ui.animate_with(key, 0.0, Motion::new(0.0))
+    }
+}
 
 /// Returns the dialog action and whether the closed dialog has finished painting.
 pub(super) fn stateful_dialog<'a, R>(

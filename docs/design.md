@@ -204,6 +204,10 @@ hover/press; background shading supplies feedback.
   matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
   Keep a closing dialog visible through its fade and return focus immediately.
   With motion off, show and hide the dialog immediately.
+- Use the same fast timing for the entrance of floating Save and update notices,
+  function search, and the Process List context menu. Keep the notice and search
+  movement short and the menu anchored to the pointer. Dismiss these surfaces
+  immediately so their hit targets and dismissal layers go away with them.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
 - Use CPUI scroll offsets for horizontal keyboard scrolling in shared tables.
   Keep Process List and Log virtualized and independent of animation

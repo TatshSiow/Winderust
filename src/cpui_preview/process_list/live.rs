@@ -27,7 +27,7 @@ use crate::{
     cpui_preview::{
         notifications::Observed,
         table::{scroll_table, ExecutableIcons},
-        widgets::dialog_footer,
+        widgets::{dialog_footer, reveal_progress},
     },
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
+const CONTEXT_MENU_REVEAL: &str = "process-context-menu";
 
 #[derive(Default)]
 pub(in crate::cpui_preview) struct LiveSampler {
@@ -589,6 +590,7 @@ impl List {
                     }
                 }
             }
+            let menu_opacity = reveal_progress(ui, CONTEXT_MENU_REVEAL, self.context.is_some());
             if let Some(mut context) = self.context.take() {
                 if context.menu.needs_readback() {
                     context.readback.update(ui, &context.selection, settings);
@@ -601,6 +603,7 @@ impl List {
                     &items,
                     settings.global().advanced.expose_all_priority_values,
                     &context.readback.current,
+                    menu_opacity,
                 ) {
                     menu::Outcome::Open => self.context = Some(context),
                     menu::Outcome::Dismiss => ui.focus(&table),
@@ -608,6 +611,9 @@ impl List {
                         ui.focus(&table);
                         self.actions.apply(ui, runtime, context.selection, action);
                     }
+                }
+                if self.context.is_none() {
+                    reveal_progress(ui, CONTEXT_MENU_REVEAL, false);
                 }
             }
             for (&column, width) in columns.iter().zip(widths) {
@@ -1622,6 +1628,45 @@ mod interaction_tests {
             assert!(test.fixture.list.context.is_none());
         }
         test.stop();
+    }
+
+    #[test]
+    fn process_menu_fades_in_at_a_fixed_position_and_dismisses_immediately() {
+        use std::time::{Duration, Instant};
+
+        for motion in [0.0, 0.1] {
+            let mut test = Harness::new(840.0, 520.0);
+            let mut theme = Theme::dark();
+            theme.motion = motion;
+            test.context = cpui::Context::new(theme);
+            let start = Instant::now();
+            test.context.input.time = Some(start);
+            test.surface.invalidate();
+            test.frame();
+            test.move_to(Role::Label, "grouped.exe (2)");
+            test.context.input.time = Some(start + Duration::from_millis(16));
+            test.context.input.secondary = true;
+            test.frame();
+
+            let label = t!("process_list.open_rule_details");
+            let bounds = test.bounds(Role::MenuItem, &label).expect("entering item");
+            let pixel = |surface: &Offscreen| {
+                let snapshot = surface.snapshot();
+                let (_, y) = center(bounds);
+                snapshot.pixels[y as usize * snapshot.width as usize + bounds.x1 as usize - 8]
+            };
+            let entering = pixel(&test.surface);
+            for tick in 2..=16 {
+                test.context.input.time = Some(start + Duration::from_millis(16 * tick));
+                test.frame();
+            }
+            assert_eq!(test.bounds(Role::MenuItem, &label), Some(bounds));
+            assert_eq!(entering != pixel(&test.surface), motion > 0.0);
+
+            test.press(Key::Escape);
+            assert!(test.bounds(Role::MenuItem, &label).is_none());
+            test.stop();
+        }
     }
 
     #[test]

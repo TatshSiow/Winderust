@@ -1,4 +1,5 @@
 use super::icons::page_icon;
+use super::widgets::reveal_progress;
 use crate::application::navigation::{
     navigation_search_choices, search_selection, workspace_sections, Page, SearchScope,
 };
@@ -67,6 +68,7 @@ impl Editor {
         title_height: f32,
         advanced: bool,
     ) -> Option<Page> {
+        let shown = reveal_progress(ui, "function-search", self.open);
         if !self.open {
             return None;
         }
@@ -87,13 +89,17 @@ impl Editor {
         }
         let height = (window_height - title_height - 80.0).clamp(100.0, 288.0);
         let page = ui
-            .overlay(Place::At((window_width - width) / 2.0, title_height + 4.0))
+            .overlay(Place::At(
+                (window_width - width) / 2.0,
+                title_height + 4.0 * shown,
+            ))
             .w(width)
             .p(12)
             .gap(8)
             .bg_surface()
             .bordered()
             .rounded_md()
+            .opacity(shown)
             .children(|ui| {
                 let scopes = std::iter::once(SearchScope::default())
                     .chain(
@@ -188,12 +194,53 @@ impl Editor {
 mod tests {
     use super::*;
     use cpui::{App, Context, Offscreen, Theme};
+    use std::time::{Duration, Instant};
 
     #[derive(Default)]
     struct Search {
         editor: Editor,
         open: bool,
         selected: Option<Page>,
+    }
+
+    #[test]
+    fn search_results_enter_below_the_field_without_delaying_focus() {
+        for motion in [0.0, 0.1] {
+            let mut theme = Theme::dark();
+            theme.motion = motion;
+            let mut context = Context::new(theme);
+            let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create search surface");
+            let mut search = Search::default();
+            let start = Instant::now();
+            let mut frame = |search: &mut Search, tick: u64| {
+                context.input.time = Some(start + Duration::from_millis(16 * tick));
+                surface.invalidate();
+                context.frame(&mut surface, search);
+                let tree = context.accessibility();
+                let filter = tree.nodes.iter().find_map(|(_, node)| {
+                    (node.label() == Some(t!("dashboard.search_filter").as_ref()))
+                        .then(|| node.bounds())
+                        .flatten()
+                });
+                let focused = tree.nodes.iter().any(|(id, node)| {
+                    *id == tree.focus
+                        && node.label() == Some(t!("dashboard.search_placeholder").as_ref())
+                });
+                (filter, focused)
+            };
+            assert!(frame(&mut search, 0).0.is_none());
+            search.open = true;
+            let (entering, focused) = frame(&mut search, 1);
+            assert!(focused, "Search accepts input during its first frame");
+            let entering = entering.expect("entering results");
+            for tick in 2..16 {
+                frame(&mut search, tick);
+            }
+            let settled = frame(&mut search, 16).0.expect("settled results");
+            assert_eq!(entering.x0, settled.x0);
+            assert!(entering.y0 >= 36.0);
+            assert_eq!(entering.y0 < settled.y0, motion > 0.0);
+        }
     }
 
     impl App for Search {

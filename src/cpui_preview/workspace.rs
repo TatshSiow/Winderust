@@ -1,7 +1,7 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::table::SCROLLBAR_GUTTER;
-use super::widgets::{dialog_footer, settings_heading, CARD_RADIUS};
+use super::widgets::{dialog_footer, reveal_progress, settings_heading, CARD_RADIUS};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -229,9 +229,7 @@ impl App for Workspace {
         }
         self.file_results(ui);
         self.workspace(ui, self.lifecycle.custom_title_bar());
-        if self.navigation_available(ui) {
-            self.settings_notice(ui);
-        }
+        self.settings_notice(ui);
         self.exit_dialog(ui);
         self.tuning_review(ui);
         self.show_pending_toasts(ui);
@@ -1176,10 +1174,15 @@ impl Workspace {
     }
 
     fn settings_notice(&mut self, ui: &mut Ui<'_>) {
-        let unsaved = self.pending_changes();
-        if !unsaved && !self.settings_pages.has_update_notice() {
+        let available = self.navigation_available(ui);
+        let unsaved = available && self.pending_changes();
+        let update = available && !unsaved && self.settings_pages.has_update_notice();
+        let save_reveal = reveal_progress(ui, "unsaved-settings-notice", unsaved);
+        let update_reveal = reveal_progress(ui, "startup-update-notice", update);
+        if !unsaved && !update {
             return;
         }
+        let shown = if unsaved { save_reveal } else { update_reveal };
         let (width, height) = ui.window_size();
         let panel_inset = self.dock_width(ui).map_or(0.0, |width| width as f32 + 16.0);
         let corner = cpui::Rect::new(width - panel_inset - 16.0, height - 16.0, 0.0, 0.0);
@@ -1194,6 +1197,8 @@ impl Workspace {
         .bg_surface()
         .bordered()
         .rounded(CARD_RADIUS)
+        .opacity(shown)
+        .offset(0, 8.0 * (1.0 - shown))
         .children(|ui| {
             if !unsaved {
                 self.settings_pages.update_notice(ui);
@@ -1994,6 +1999,96 @@ mod tests {
             context.input.push_key(key);
             context.frame(&mut surface, &mut app);
             assert_eq!(app.0.page, target);
+        }
+    }
+
+    #[test]
+    fn floating_save_notice_reveals_locally_and_dismisses_immediately() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+        use std::time::{Duration, Instant};
+
+        struct Notice(Workspace);
+
+        impl App for Notice {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.button("Page action");
+                self.0.settings_notice(ui);
+            }
+        }
+
+        for (width, height, motion) in [(560.0, 470.0, 0.1), (1400.0, 800.0, 0.0)] {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            let mut settings = SettingsEditor::with_settings(saved);
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let mut app = Notice(Workspace::new(
+                "Test".into(),
+                settings,
+                runtime,
+                vec![],
+                None,
+            ));
+            let mut theme = cpui::Theme::dark();
+            theme.motion = motion;
+            let mut context = cpui::Context::new(theme);
+            let mut surface =
+                cpui::Offscreen::new(width, height, 1.0).expect("save notice surface");
+            let start = Instant::now();
+            let frame = |context: &mut cpui::Context,
+                         surface: &mut cpui::Offscreen,
+                         app: &mut Notice,
+                         ms| {
+                context.input.time = Some(start + Duration::from_millis(ms));
+                surface.invalidate();
+                context.frame(surface, app)
+            };
+            let button = |context: &cpui::Context, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find_map(|(id, node)| {
+                        (node.role() == Role::Button && node.label() == Some(label))
+                            .then(|| node.bounds().map(|bounds| (id, bounds)))
+                            .flatten()
+                    })
+            };
+            let discard = t!("common.discard");
+            frame(&mut context, &mut surface, &mut app, 0);
+            let page = button(&context, "Page action").expect("page action");
+            assert!(button(&context, &discard).is_none());
+
+            app.0
+                .settings
+                .edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+            let opened = frame(&mut context, &mut surface, &mut app, 16);
+            let (_, entering) =
+                button(&context, &discard).expect("discard is immediately available");
+            for ms in (32..=256).step_by(16) {
+                frame(&mut context, &mut surface, &mut app, ms);
+            }
+            let idle = frame(&mut context, &mut surface, &mut app, 272);
+            let (id, settled) = button(&context, &discard).expect("discard at rest");
+            assert_eq!(opened.repaint, motion > 0.0);
+            assert_eq!(entering.x0, settled.x0);
+            if motion > 0.0 {
+                assert!(entering.y0 > settled.y0);
+            } else {
+                assert_eq!(entering.y0, settled.y0);
+            }
+            assert!(!idle.repaint);
+            assert_eq!(button(&context, "Page action"), Some(page));
+
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: None,
+            }));
+            frame(&mut context, &mut surface, &mut app, 288);
+            frame(&mut context, &mut surface, &mut app, 304);
+            assert!(!app.0.pending_changes());
+            assert!(button(&context, &discard).is_none());
         }
     }
 
