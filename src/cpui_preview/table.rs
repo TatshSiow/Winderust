@@ -13,8 +13,7 @@ use super::{icons::executable_icon, job::Job};
 use crate::{backend::diagnostics, config::ExecutableSelector};
 
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
-    let label = t!("common.enable");
-    ui.checkbox(enabled, "").aria_label(&label).tooltip(&label);
+    ui.checkbox(enabled, "").aria_label(t!("common.enable"));
 }
 
 pub(super) fn rule_notify(ui: &mut Ui<'_>, notify: &mut bool) {
@@ -66,7 +65,8 @@ fn rule_target_with_icon(
     target: &ExecutableSelector,
     icon: impl FnOnce(&mut Ui<'_>),
 ) {
-    let (name, detail) = if let Some(path) = target.exact_path() {
+    let exact_path = target.exact_path();
+    let (name, detail) = if let Some(path) = exact_path {
         let name = Path::new(path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -84,7 +84,7 @@ fn rule_target_with_icon(
                     .text_sm()
                     .muted()
                     .truncate()
-                    .tooltip(&detail);
+                    .when(exact_path.is_some(), |text| text.tooltip(&detail));
             }
         });
     });

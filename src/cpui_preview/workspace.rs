@@ -631,12 +631,13 @@ impl Workspace {
             .gap(4)
             .children(|ui| {
                 let mut selected = self.page;
+                let large_text = ui.theme().text_scale > 1.0;
                 for page in std::iter::once(section).chain(pages.iter().copied()) {
                     let label = page.label();
                     let item = ui
                         .sidebar_item(&mut selected, page, &label)
                         .icon(page_icon(page))
-                        .tooltip(&label);
+                        .when(large_text, |item| item.tooltip(&label));
                     if feature_page_enabled(self.settings.global(), page) == Some(true) {
                         item.badge("●");
                     }
@@ -669,6 +670,7 @@ impl Workspace {
             .items_center()
             .children(|ui| {
                 let label = self.page.label();
+                let may_clip = compact || ui.theme().text_scale > 1.0;
                 ui.text(&label)
                     .text_size(18)
                     .font_semibold()
@@ -676,7 +678,7 @@ impl Workspace {
                     .aria_label(&label)
                     .w_fill()
                     .truncate()
-                    .tooltip(&label);
+                    .when(may_clip, |title| title.tooltip(&label));
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => {
                         self.watchdog.tabs(ui, self.page, compact)
@@ -1541,16 +1543,22 @@ fn power_profile_control(
     compact: bool,
     invalid: [bool; 2],
 ) {
-    let profiles = power_profile_options(crate::backend::power_source::is_plugged_in(), invalid);
+    let plugged_in = crate::backend::power_source::is_plugged_in();
+    let profiles = power_profile_options(plugged_in, invalid);
     if compact {
+        let shows_marker = plugged_in == Some(*profile == PowerSourceProfile::PluggedIn);
         ui.select(profile, &profiles)
             .w(124)
             .aria_label(t!("power_source.editing_profile"))
-            .tooltip(t!("power_source.live_marker"));
+            .when(shows_marker, |select| {
+                select.tooltip(t!("power_source.live_marker"))
+            });
     } else {
         ui.tabs(profile, &profiles)
             .aria_label(t!("power_source.editing_profile"))
-            .tooltip(t!("power_source.live_marker"));
+            .when(plugged_in.is_some(), |tabs| {
+                tabs.tooltip(t!("power_source.live_marker"))
+            });
     }
 }
 

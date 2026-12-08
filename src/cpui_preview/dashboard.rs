@@ -135,21 +135,17 @@ impl Dashboard {
                         )
                     },
                 );
-                let tooltip = latest.map_or_else(
-                    || description.clone(),
-                    |entry| {
-                        format!(
-                            "{} · {description}",
-                            action_log_time_label(entry.timestamp_epoch_ms)
-                        )
-                    },
-                );
                 ui.text(&description)
                     .w_fill()
                     .text_sm()
                     .muted()
                     .truncate()
-                    .tooltip(tooltip);
+                    .when_some(latest, |text, entry| {
+                        text.tooltip(format_args!(
+                            "{} · {description}",
+                            action_log_time_label(entry.timestamp_epoch_ms)
+                        ))
+                    });
                 ui.button(t!("dashboard.view_log")).link().small().clicked()
             });
             view_log.then_some(Page::ActionLog).or(feature_page)

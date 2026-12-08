@@ -174,8 +174,10 @@ impl Editor {
                                 .ghost()
                                 .w_fill()
                                 .aria_label(&label)
-                                .tooltip(&reading)
                                 .response();
+                            if monitor.enabled {
+                                ui.tooltip(&trigger, &reading);
+                            }
                             if editing_details {
                                 return None;
                             }

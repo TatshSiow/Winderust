@@ -25,7 +25,9 @@ Use byte rates such as KB/s and MB/s for both disk and network throughput;
 network threshold selectors also offer only byte units.
 Present CPU Sets (Soft) as recommended and Processor Affinity (Hard) as strict.
 Preserve keyboard reachability, focus, contrast, semantic labels, icon tooltips,
-and reduced-motion behavior. Use CPUI's `.tooltip(...)` on controls. Match
+and reduced-motion behavior. Use CPUI's `.tooltip(...)` for icon actions,
+clipped data, and information the control cannot show directly. Skip tooltips
+that repeat visible labels. Match
 dropdown menus with an opaque themed fill, text and border, 6px control corners,
 8px padding, and 13px secondary text. Chart tooltips use the same surface while
 retaining their inset layout and timestamp/series text hierarchy.

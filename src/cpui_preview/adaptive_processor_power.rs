@@ -147,7 +147,7 @@ impl Editor {
         settings_section(ui, &t!("common.built_in_presets"), |ui| {
             for preset in BuiltInPreset::ALL {
                 let label = preset.label();
-                if ui.button(&label).ghost().w_fill().tooltip(&label).clicked() {
+                if ui.button(&label).ghost().w_fill().clicked() {
                     self.preview = preset_values(settings, Preset::BuiltIn(preset), source);
                     ui.open_dialog(PREVIEW);
                 }

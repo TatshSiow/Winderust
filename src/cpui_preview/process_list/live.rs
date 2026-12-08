@@ -490,9 +490,6 @@ impl List {
                                 let key = row.status(snapshot, status);
                                 let icon = ui_row.cell(|ui| status_cell(ui, key));
                                 note_child_click(icon, index);
-                                if let Some(help) = status_help(key) {
-                                    ui_row.tooltip(t!(help));
-                                }
                             } else {
                                 ui_row
                                     .text(row.text(column, snapshot, self.memory_percentage))
@@ -1076,7 +1073,7 @@ fn status_cell(ui: &mut Ui<'_>, key: &'static str) -> Response {
             .icon(icon)
             .size(14)
             .text_color(color)
-            .tooltip(t!(status_help(key).unwrap_or(key)))
+            .when_some(status_help(key), |icon, help| icon.tooltip(t!(help)))
             .response();
         ui.text(&label).text_color(color).truncate();
         icon
@@ -1126,6 +1123,66 @@ mod interaction_tests {
     use crate::application::priority_control::Kind;
     use crate::platform::windows::gpu_memory::GpuMemorySample;
     use cpui::{accesskit::Role, App, Offscreen, Theme};
+
+    #[test]
+    fn status_hover_explains_only_protection_and_access_denial() {
+        use std::time::{Duration, Instant};
+
+        struct Status {
+            key: &'static str,
+            icon: cpui::Rect,
+        }
+
+        impl App for Status {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.icon = status_cell(ui, self.key).rect();
+            }
+        }
+
+        for (key, expected) in [
+            ("process_list.status_active", None),
+            (
+                "process_list.status_system_protected",
+                Some("process_list.protected_system_process_help"),
+            ),
+            (
+                "process_list.status_access_denied",
+                Some("process_list.access_denied_help"),
+            ),
+        ] {
+            let mut context = cpui::Context::new(Theme::dark());
+            let mut surface = Offscreen::new(540.0, 120.0, 1.0).expect("status tooltip surface");
+            let mut app = Status {
+                key,
+                icon: cpui::Rect::default(),
+            };
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+
+            let start = Instant::now();
+            let icon = app.icon;
+            context.input.pointer = Some((icon.x + icon.w * 0.5, icon.y + icon.h * 0.5));
+            context.input.time = Some(start);
+            context.frame(&mut surface, &mut app);
+            context.input.time = Some(start + Duration::from_millis(150));
+            context.frame(&mut surface, &mut app);
+
+            let tree = context.accessibility();
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == Role::Tooltip),
+                expected.is_some(),
+                "{key}"
+            );
+            if let Some(help) = expected {
+                let label = t!(help);
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Label && node.value() == Some(label.as_ref())
+                }));
+            }
+        }
+    }
 
     #[cfg(not(miri))]
     #[test]
