@@ -11,13 +11,13 @@ use crate::{
     cpui_preview::{
         inputs::{restrict, InputFormat},
         notifications,
-        table::rule_target,
+        table::app_rule_table,
     },
     foreground::is_builtin_process_excluded,
 };
 
 use super::{
-    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_table, rule_toolbar,
+    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_toolbar,
     settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
 };
 
@@ -213,7 +213,7 @@ impl Editor {
             TableColumn::new(&upload).w(168),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
-        rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index| {
+        app_rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index, icons| {
             let rule = &mut draft.suspendable_apps[index];
             let selector = &rule.selector;
             let target = selector.value();
@@ -252,7 +252,7 @@ impl Editor {
                 )
             });
             row.text(&state).truncate().tooltip(&state);
-            row.cell(|ui| rule_target(ui, selector));
+            row.cell(|ui| icons.target(ui, selector));
             row.cell(|ui| {
                 ui.checkbox(&mut rule.audio_wake_enabled, "")
                     .aria_label(&audio)

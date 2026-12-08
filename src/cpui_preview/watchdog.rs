@@ -18,12 +18,11 @@ use rust_i18n::t;
 use super::{
     inputs::restrict_unsigned,
     notifications::{self, Observed},
-    rule_table,
     settings_pages::{
         bounded_number_input, setting_row, settings_card, settings_heading, settings_section,
         step_button, toggle, toggle_card,
     },
-    table::{rule_target, rule_toolbar},
+    table::{app_rule_table, rule_target, rule_toolbar},
 };
 use crate::{
     application::{navigation::Page, process_rules, SettingsEditor},
@@ -322,10 +321,10 @@ impl Editor {
                 TableColumn::new(&app),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
-            rule_table(ui, &columns, rows, 400, 50, |row, index| {
+            app_rule_table(ui, &columns, rows, 400, 50, |row, index, icons| {
                 let rule = &mut draft.exclusions[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| icons.target(ui, &rule.selector));
                 if row.cell(rule_remove) {
                     remove = Some(index);
                 }
@@ -489,10 +488,10 @@ impl Editor {
                 TableColumn::new(&display).w(140).align(Align::Center),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
-            rule_table(ui, &columns, rows, 520, 50, |row, index| {
+            app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
                 let rule = &mut draft.rules[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| icons.target(ui, &rule.selector));
                 row.cell(|ui| {
                     ui.checkbox(&mut rule.keep_display_on, "")
                         .aria_label(&display)
@@ -573,7 +572,7 @@ impl Editor {
         } else {
             84
         };
-        rule_table(ui, &columns, rows, 800, row_height, |row, index| {
+        app_rule_table(ui, &columns, rows, 800, row_height, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
@@ -601,7 +600,7 @@ impl Editor {
                     }
                 });
             });
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             if row.cell(|ui| {
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
                     if rule.arguments.is_empty() {
@@ -795,11 +794,11 @@ impl Editor {
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
         let mut edit_rule = None;
-        rule_table(ui, &columns, rows, 600, 50, |row, index| {
+        app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             row.cell(|ui| {
                 ui.key((self.limits_input_generation, &rule.selector), |ui| {
                     let label = format!("{maximum} · {}", rule.selector.value());

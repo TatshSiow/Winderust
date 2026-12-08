@@ -9,13 +9,17 @@ use crate::{
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::{editor_tabs_with_errors, inputs::restrict_unsigned, table::rule_target},
+    cpui_preview::{
+        editor_tabs_with_errors,
+        inputs::restrict_unsigned,
+        table::{app_rule_table, rule_target},
+    },
 };
 
 use super::{
     commit_rule, enable_card, path_field::MatchPreview, remove_rule, rule_actions,
-    rule_editor_buttons, rule_enabled, rule_notify, rule_table, rule_toolbar, setting_row,
-    settings_card, settings_section, slider_stepper, NumberFields, PathField, Tab,
+    rule_editor_buttons, rule_enabled, rule_notify, rule_toolbar, setting_row, settings_card,
+    settings_section, slider_stepper, NumberFields, PathField, Tab,
 };
 
 const DIALOG: &str = "cpui-resource-thresholds-rule";
@@ -139,11 +143,11 @@ impl Editor {
         ];
         let editing_details = add || modal_open(ui) || PathField::add_rule_dialog_open(ui);
         let mut edit_rule = None;
-        rule_table(ui, &columns, rows, 680, 50, |row, index| {
+        app_rule_table(ui, &columns, rows, 680, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             for resource in Resource::ALL {
                 let monitor = rule.monitor(resource);
                 let pair = (monitor.warning.threshold, monitor.critical.threshold);

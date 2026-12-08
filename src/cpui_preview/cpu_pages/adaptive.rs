@@ -30,9 +30,8 @@ use super::{
     LimitDrafts, Tab,
 };
 use crate::cpui_preview::{
-    rule_table,
     settings_pages::{preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS},
-    table::{rule_target, rule_toolbar, RuleRows},
+    table::{app_rule_table, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_enabled, rule_remove},
 };
 
@@ -210,10 +209,10 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
         TableColumn::new(&app),
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
-    rule_table(ui, &columns, rows, 600, 50, |row, index| {
+    app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
         let rule = &mut rules[index];
         row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-        row.cell(|ui| rule_target(ui, &rule.selector));
+        row.cell(|ui| icons.target(ui, &rule.selector));
         if row.cell(rule_remove) {
             remove = Some(index);
         }

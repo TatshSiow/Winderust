@@ -93,6 +93,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - CPUI rule tables fill the space below their controls. Long lists scroll under
   a fixed header. At short window heights, the page can scroll to a table that
   shows at least one full rule row.
+- Show the executable icon for visible exact-path rules as it becomes available.
+  Name selectors and unavailable icons use the standard application glyph.
 - Place Search rules on the left and Add rule on the right in one toolbar above
   each rule table. Keep the toolbar and table headers visible when empty.
   Disable and clear search when no rules exist, and keep Add rule enabled.

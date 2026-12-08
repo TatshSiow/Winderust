@@ -19,9 +19,8 @@ use crate::{
 
 use super::{
     notifications::{self, Observed},
-    rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
-    table::{rule_target, rule_toolbar},
+    table::{app_rule_table, rule_toolbar},
     watchdog::{remove_rule, rule_enabled, rule_remove, PathField},
 };
 
@@ -97,11 +96,11 @@ impl Editor {
             TableColumn::new(&actions).w(80).align(Align::Center),
         ];
         let invalid_request = t!("timer_resolution.invalid_request");
-        rule_table(ui, &columns, rows, 520, 50, |row, index| {
+        app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             let target = &rule.selector;
             row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
-            row.cell(|ui| rule_target(ui, target));
+            row.cell(|ui| icons.target(ui, target));
             row.cell(|ui| {
                 ui.key(target, |ui| {
                     let mut raw = inputs.get(target).map_or_else(

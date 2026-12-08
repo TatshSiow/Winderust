@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
     ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{
@@ -11,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cpui::{Align, Bitmap, IconName, TableColumn, Tone, Ui, Waker};
+use cpui::{Align, IconName, TableColumn, Tone, Ui, Waker};
 use rust_i18n::t;
 
 use crate::{
@@ -44,11 +43,10 @@ use crate::{
 
 use super::{
     notifications::{self, Observed},
-    process_list::executable_icon,
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
-    table::rule_toolbar,
-    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, slider_stepper, Job, PathField},
+    table::{app_rule_table, rule_toolbar},
+    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, slider_stepper, PathField},
 };
 
 const PREVIEW: &str = "cpui-preview-power-rules";
@@ -81,7 +79,6 @@ pub(super) struct Editor {
     load_rule: Option<RuleDraft<ByCpuLoadRule>>,
     focus_rule: Option<RuleDraft<ByFocusRule>>,
     running_rule: Option<RuleDraft<ByRunningAppRule>>,
-    rule_icons: RuleIcons,
     fallback_interval: Option<String>,
     activity_timeout: [Option<String>; 2],
 }
@@ -573,7 +570,6 @@ impl Editor {
                     &s.by_focus.rules
                 }),
                 &self.plans,
-                &mut self.rule_icons,
                 |rule| AppRuleFields {
                     name: &mut rule.name,
                     enabled: &mut rule.enabled,
@@ -598,7 +594,6 @@ impl Editor {
                     |s| &s.by_running_app.rules,
                 ),
                 &self.plans,
-                &mut self.rule_icons,
                 |rule| AppRuleFields {
                     name: &mut rule.name,
                     enabled: &mut rule.enabled,
@@ -1514,64 +1509,12 @@ struct AppRuleFields<'a> {
     plan: &'a mut Option<String>,
 }
 
-#[derive(Default)]
-struct RuleIcons {
-    by_path: HashMap<PathBuf, Option<Bitmap>>,
-    load: Job<Vec<(PathBuf, Option<Bitmap>)>>,
-}
-
-impl RuleIcons {
-    fn refresh<'a>(&mut self, ui: &Ui<'_>, paths: impl Iterator<Item = &'a str>) {
-        match self.load.take() {
-            Some(Ok(icons)) => self.by_path.extend(icons),
-            Some(Err(error)) => diagnostics::error("power.rule_icons.load_failed", &error),
-            None => {}
-        }
-        if self.load.pending() {
-            return;
-        }
-        let mut missing = Vec::new();
-        for path in paths.map(Path::new) {
-            if !self.by_path.contains_key(path) {
-                self.by_path.insert(path.to_owned(), None);
-                missing.push(path.to_owned());
-            }
-        }
-        if !missing.is_empty() {
-            if let Err(error) = self.load.start(ui, move || {
-                Ok(missing
-                    .into_iter()
-                    .map(|path| {
-                        let icon = executable_icon(&path);
-                        (path, icon)
-                    })
-                    .collect())
-            }) {
-                diagnostics::error("power.rule_icons.start_failed", &error);
-            }
-        }
-    }
-
-    fn view(&self, ui: &mut Ui<'_>, selector: &ExecutableSelector) {
-        let icon = selector
-            .exact_path()
-            .and_then(|path| self.by_path.get(Path::new(path)))
-            .and_then(Option::as_ref);
-        if let Some(icon) = icon {
-            ui.image(icon).size(16, 16);
-        } else {
-            ui.icon(IconName::File).size(16);
-        }
-    }
-}
-
 fn app_rules<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
     status: RuleTableStatus<'_>,
     plans: &[PowerPlan],
-    icons: &mut RuleIcons,
     fields: impl Fn(&mut T) -> AppRuleFields<'_>,
 ) -> (Option<Vec<T>>, bool) {
     let mut edited = rules.to_vec();
@@ -1580,12 +1523,6 @@ fn app_rules<T: Clone + PartialEq>(
         let rule = fields(&mut edited[index]);
         query.matches(&visible_rule_name(rule.name, index)) || query.matches(rule.selector.value())
     });
-    icons.refresh(
-        ui,
-        edited
-            .iter_mut()
-            .filter_map(|rule| fields(rule).selector.exact_path()),
-    );
     let mut action = None;
     let [enable, state, app, plan, actions] = [
         "common.enable",
@@ -1602,7 +1539,7 @@ fn app_rules<T: Clone + PartialEq>(
         TableColumn::new(&plan).w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
-    rule_table(ui, &columns, rows, 660, 52, |row, index| {
+    app_rule_table(ui, &columns, rows, 660, 52, |row, index, icons| {
         let AppRuleFields {
             name,
             enabled,

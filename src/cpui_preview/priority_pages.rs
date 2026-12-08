@@ -1,6 +1,5 @@
-use super::rule_table;
 use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
-use super::table::{rule_target, rule_toolbar, RuleRows};
+use super::table::{app_rule_table, rule_toolbar, RuleIcons, RuleRows};
 use super::watchdog::{rule_enabled, rule_remove, PathField};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
@@ -142,14 +141,14 @@ impl Editor {
         let (rows, add) = rule_toolbar(ui, kind.rules(settings), |query, rule| {
             query.matches(rule.selector.value())
         });
-        policy_table(ui, rows, |row, index| {
+        policy_table(ui, rows, |row, index, icons| {
             let rule = kind.rules(settings)[index].clone();
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
             if enabled != rule.enabled {
                 priority_control::update(settings, kind, Message::RuleEnabled(index, enabled));
             }
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
                 let mut value = kind.rule_value(&rule, tier);
                 if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, rule.selector.value()))
@@ -254,14 +253,14 @@ impl Editor {
             rule_toolbar(ui, &settings.efficiency_mode.custom_rules, |query, rule| {
                 query.matches(rule.selector.value())
             });
-        policy_table(ui, rows, |row, index| {
+        policy_table(ui, rows, |row, index, icons| {
             let rule = settings.efficiency_mode.custom_rules[index].clone();
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
             if enabled != rule.enabled {
                 efficiency_mode::update(settings, Message::RuleEnabled(index, enabled));
             }
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
                 let mut value = efficiency_mode::rule_mode(&rule, tier);
                 if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, rule.selector.value()))
@@ -311,7 +310,7 @@ fn priority_section<'a>(ui: &mut Ui<'a>, tier: Tier, rows: impl FnOnce(&mut Ui<'
 fn policy_table<'a>(
     ui: &mut Ui<'a>,
     rows: RuleRows,
-    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+    render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut RuleIcons),
 ) {
     let enabled = t!("common.enable");
     let app = t!("process_list.app_name");
@@ -325,7 +324,7 @@ fn policy_table<'a>(
         TableColumn::new(&background).w(160),
         TableColumn::new(&actions).w(80).align(Align::Center),
     ];
-    rule_table(ui, &columns, rows, 884, 50, render);
+    app_rule_table(ui, &columns, rows, 884, 50, render);
 }
 
 fn rule_select<V: Clone + PartialEq, L: std::fmt::Display>(

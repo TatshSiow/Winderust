@@ -39,12 +39,11 @@ use crate::{
 
 use super::{
     notifications::{self, Observed},
-    rule_table,
     settings_pages::{
         bounded_number_input, percentage_number_input, setting_row, settings_card,
         settings_heading, step_button, toggle_card,
     },
-    table::{rule_target, rule_toolbar, RuleRows},
+    table::{app_rule_table, rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
 };
 
@@ -367,20 +366,20 @@ impl Editor {
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
         let modes = limiter_modes();
-        rule_table(
+        app_rule_table(
             ui,
             &columns,
             matching_rows,
             LIMITER_RULES_WIDTH,
             50,
-            |row, index| {
+            |row, index, icons| {
                 let rule = &mut rules[index];
                 let key = saved_rule(rule).map_or("common.unknown", |rule| {
                     rule_status(&saved_profile.cpu_limiter, rule, enabled, current_status)
                 });
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
                 row.cell(|ui| status_badge(ui, key, ""));
-                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| icons.target(ui, &rule.selector));
                 let uses_affinity = rule.affinity_limit.is_some();
                 let mut scope = row
                     .cell(|ui| {
@@ -718,7 +717,7 @@ impl Editor {
             TableColumn::new(&app),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
-        rule_table(ui, &columns, rows, 430, 50, |row, index| {
+        app_rule_table(ui, &columns, rows, 430, 50, |row, index, icons| {
             let rule = &mut rules[index];
             let result = status.rule_result(rule);
             let enabled = master_enabled && rule.enabled;
@@ -728,7 +727,7 @@ impl Editor {
                 .map_or_else(String::new, |(_, detail)| detail.message(&[]));
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| status_badge(ui, key, &detail));
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             let (edit, delete) = row.cell(rule_actions);
             if edit {
                 let mut field = PathField::default();
@@ -1028,13 +1027,13 @@ fn allocation_rule_table(
         .unwrap_or_default();
     let mut edit = None;
     let mut remove = None;
-    rule_table(
+    app_rule_table(
         ui,
         &columns,
         rows,
         ALLOCATION_RULES_WIDTH,
         50,
-        |row, index| {
+        |row, index, icons| {
             let rule = &mut rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| {
@@ -1046,7 +1045,7 @@ fn allocation_rule_table(
                     ui.text(t!("common.unavailable")).muted();
                 }
             });
-            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| icons.target(ui, &rule.selector));
             for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
                 &rule.focus_selection,
                 &rule.visible_window_selection,

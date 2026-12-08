@@ -1,12 +1,34 @@
-use std::{borrow::Cow, path::Path};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
-use cpui::{IconName, Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
+use cpui::{
+    Bitmap, IconName, Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui,
+};
 use rust_i18n::t;
 
-use super::workspace::SETTINGS_NOTICE_CLEARANCE;
-use crate::config::ExecutableSelector;
+use super::{process_list::executable_icon, watchdog::Job, workspace::SETTINGS_NOTICE_CLEARANCE};
+use crate::{backend::diagnostics, config::ExecutableSelector};
+
+const RULE_ICON_SIZE: i32 = 18;
 
 pub(super) fn rule_target(ui: &mut Ui<'_>, target: &ExecutableSelector) {
+    rule_target_with_icon(ui, target, generic_rule_icon);
+}
+
+fn generic_rule_icon(ui: &mut Ui<'_>) {
+    ui.icon(IconName::FloatingWindow).size(RULE_ICON_SIZE);
+}
+
+fn rule_target_with_icon(
+    ui: &mut Ui<'_>,
+    target: &ExecutableSelector,
+    icon: impl FnOnce(&mut Ui<'_>),
+) {
     let (name, detail) = if let Some(path) = target.exact_path() {
         let name = Path::new(path)
             .file_name()
@@ -17,7 +39,7 @@ pub(super) fn rule_target(ui: &mut Ui<'_>, target: &ExecutableSelector) {
         (target.value(), Some(t!("common.any_path")))
     };
     ui.row().w_fill().gap(8).items_center().children(|ui| {
-        ui.icon(IconName::FloatingWindow).size(18);
+        icon(ui);
         ui.column().w_fill().gap(2).children(|ui| {
             ui.text(name).truncate().tooltip(name);
             if let Some(detail) = detail {
@@ -29,6 +51,66 @@ pub(super) fn rule_target(ui: &mut Ui<'_>, target: &ExecutableSelector) {
             }
         });
     });
+}
+
+#[derive(Default)]
+pub(super) struct RuleIcons {
+    by_path: HashMap<PathBuf, Option<Bitmap>>,
+    queued: Vec<PathBuf>,
+    load: Job<Vec<(PathBuf, Option<Bitmap>)>>,
+}
+
+impl RuleIcons {
+    fn poll(&mut self) {
+        match self.load.take() {
+            Some(Ok(icons)) => self.by_path.extend(icons),
+            Some(Err(error)) => diagnostics::error("ui.rule_icons.load_failed", &error),
+            None => {}
+        }
+    }
+
+    fn start_queued(&mut self, ui: &Ui<'_>) {
+        if self.queued.is_empty() || self.load.pending() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.queued);
+        if let Err(error) = self.load.start(ui, move || {
+            Ok(paths
+                .into_iter()
+                .map(|path| {
+                    let icon = executable_icon(&path);
+                    (path, icon)
+                })
+                .collect())
+        }) {
+            diagnostics::error("ui.rule_icons.start_failed", &error);
+        }
+    }
+
+    fn bitmap(&mut self, target: &ExecutableSelector) -> Option<&Bitmap> {
+        let path = Path::new(target.exact_path()?.trim_start());
+        if !path.is_absolute() {
+            return None;
+        }
+        if !self.by_path.contains_key(path) {
+            // Record missing and in-flight paths so repainting never repeats a failed lookup.
+            self.by_path.insert(path.to_path_buf(), None);
+            self.queued.push(path.to_path_buf());
+        }
+        self.by_path.get(path).and_then(Option::as_ref)
+    }
+
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>, target: &ExecutableSelector) {
+        if let Some(icon) = self.bitmap(target) {
+            ui.image(icon).size(RULE_ICON_SIZE, RULE_ICON_SIZE);
+        } else {
+            generic_rule_icon(ui);
+        }
+    }
+
+    pub(super) fn target(&mut self, ui: &mut Ui<'_>, target: &ExecutableSelector) {
+        rule_target_with_icon(ui, target, |ui| self.view(ui, target));
+    }
 }
 
 pub(super) const SCROLLBAR_GUTTER: i32 = 10;
@@ -249,6 +331,25 @@ pub(super) fn rule_table<'a>(
     });
 }
 
+pub(super) fn app_rule_table<'a>(
+    ui: &mut Ui<'a>,
+    columns: &[TableColumn<'_>],
+    rows: RuleRows,
+    min_width: i32,
+    row_height: i32,
+    mut render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut RuleIcons),
+) {
+    let cache = ui.local("app-rule-icons", || {
+        Rc::new(RefCell::new(RuleIcons::default()))
+    });
+    let mut icons = cache.borrow_mut();
+    icons.poll();
+    rule_table(ui, columns, rows, min_width, row_height, |row, index| {
+        render(row, index, &mut icons);
+    });
+    icons.start_queued(ui);
+}
+
 fn selected_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
@@ -282,6 +383,69 @@ mod tests {
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    #[test]
+    fn rule_icon_cache_queues_each_absolute_path_once() {
+        let mut icons = RuleIcons::default();
+        let target = ExecutableSelector::from(r"C:\Apps\worker.exe");
+        assert!(icons.bitmap(&target).is_none());
+        assert!(icons.bitmap(&target).is_none());
+        assert!(icons
+            .bitmap(&ExecutableSelector::from("worker.exe"))
+            .is_none());
+        assert!(icons
+            .bitmap(&ExecutableSelector::from_name("worker-*.exe").unwrap())
+            .is_none());
+        assert_eq!(icons.queued, [PathBuf::from(target.value())]);
+    }
+
+    #[test]
+    fn app_rule_table_paints_cached_icons_only_for_matching_paths() {
+        const PATH: &str = r"C:\Apps\worker.exe";
+        const ICON_PIXEL: u32 = 0xffff_00ff;
+
+        struct Rules {
+            target: ExecutableSelector,
+            icon: Option<Bitmap>,
+        }
+
+        impl App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                app_rule_table(
+                    ui,
+                    &[TableColumn::new("Application")],
+                    RuleRows::All(1),
+                    320,
+                    50,
+                    |row, _, icons| {
+                        icons.by_path.insert(PathBuf::from(PATH), self.icon.clone());
+                        row.cell(|ui| icons.target(ui, &self.target));
+                    },
+                );
+            }
+        }
+
+        let mut context = Context::new(Theme::dark());
+        let mut surface = Offscreen::new(480.0, 280.0, 1.0).expect("app rule table surface");
+        let mut rules = Rules {
+            target: ExecutableSelector::from(PATH),
+            icon: None,
+        };
+        for (icon, expected) in [
+            (None, false),
+            (Bitmap::from_rgba(1, 1, vec![255, 0, 255, 255]), true),
+        ] {
+            rules.icon = icon;
+            surface.invalidate();
+            assert!(context.frame(&mut surface, &mut rules).drawn);
+            assert_eq!(surface.snapshot().pixels.contains(&ICON_PIXEL), expected);
+        }
+
+        rules.target = ExecutableSelector::from_name("worker*.exe").unwrap();
+        surface.invalidate();
+        assert!(context.frame(&mut surface, &mut rules).drawn);
+        assert!(!surface.snapshot().pixels.contains(&ICON_PIXEL));
+    }
 
     #[test]
     fn rule_table_preserves_layout_and_search_across_empty_states() {
