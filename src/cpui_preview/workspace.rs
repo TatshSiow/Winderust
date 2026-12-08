@@ -434,7 +434,6 @@ impl Workspace {
                             .children(|ui| {
                                 if self.page != Page::Dashboard {
                                     self.page_header(ui, editor_width < 720.0);
-                                    chrome_height += (PAGE_HEADER_HEIGHT + gap) as f32;
                                 }
                                 let tuning_profile = (self.page == Page::AdvancedPowerPlanTuning)
                                     .then_some(self.advanced_power_plan.profile as u8);
@@ -2289,8 +2288,8 @@ mod tests {
         let (_, toast) = find(&context, Role::Status, Some("Test toast"));
         let toast = toast.bounds().expect("toast bounds");
         assert_eq!((toast.x0 + toast.x1) / 2.0, 700.0);
-        let (_, title) = find(&context, Role::Heading, Some(&Page::AppSuspension.label()));
-        assert!(title.bounds().expect("page heading bounds").y1 < toast.y0);
+        let (_, about) = find(&context, Role::Tab, Some(&Page::About.label()));
+        assert!(about.bounds().expect("workspace tab bounds").y1 < toast.y0);
         assert!(toast.y1 < notice_top);
 
         act(&mut context, Action::Focus, table_id);
@@ -2312,8 +2311,18 @@ mod tests {
         assert!(!app.0.pending_changes());
         assert_eq!(find(&context, Role::Table, None).1.bounds(), Some(initial));
 
+        app.0.navigate(Page::Dashboard);
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert_eq!(
+            find(&context, Role::Status, Some("Test toast")).1.bounds(),
+            Some(toast)
+        );
+        app.0.navigate(Page::AppSuspension);
+
         let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact editor surface");
-        let mut context = cpui::Context::new(theme.with_text_scale(2.25));
+        let mut context = cpui::Context::new(theme);
+        context.set_system_text_scale(2.25);
         app.0.settings.edit_global(|settings| {
             settings.general.show_feature_status_on_cards = false;
         });
@@ -2324,6 +2333,9 @@ mod tests {
         context.frame(&mut surface, &mut app);
         let (_, toast) = find(&context, Role::Status, Some("Test toast"));
         let toast = toast.bounds().expect("compact toast bounds");
+        let (_, pages) = find(&context, Role::ComboBox, Some(&t!("nav.feature_page")));
+        assert!(pages.bounds().expect("feature picker bounds").y1 < toast.y0);
+        assert!(toast.width() <= 420.0 && toast.x0 >= 70.0, "{toast:?}");
         let notice = context
             .accessibility()
             .nodes

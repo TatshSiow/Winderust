@@ -1,11 +1,18 @@
 use cpui::{Edges, ToastPosition, Tone, Ui};
 use std::{borrow::Cow, fmt::Display, time::Duration};
 
+const MAX_TOAST_WIDTH: f32 = 420.0;
+const TOAST_MARGIN: f32 = 16.0;
+const TOAST_ENTRANCE: f32 = 24.0;
+
 pub(super) fn position(ui: &mut Ui<'_>, chrome_height: f32) {
+    let side = ((ui.window_size().0 - MAX_TOAST_WIDTH) * 0.5 - TOAST_MARGIN).max(0.0);
     ui.set_toast_position(ToastPosition::TopCenter);
     ui.set_toast_insets(Edges {
-        // CPUI starts the entrance 24 px above its 16 px margin.
-        top: chrome_height + 8.0,
+        // CPUI adds its own margin and slides the card in from 24 px above it.
+        top: chrome_height + TOAST_ENTRANCE - TOAST_MARGIN,
+        left: side,
+        right: side,
         ..Edges::default()
     });
 }

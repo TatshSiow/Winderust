@@ -45,8 +45,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   result from Windows. Direct commands apply when invoked. Configuration edits
   use the Save / Discard card floating at the bottom center of the window.
   Save commits the draft. Discard clears pending edits.
-- Show action results and recoverable warnings in a top-center toast below navigation once
-  per event. Let users dismiss a toast early, and close it automatically after
+- Show action results and recoverable warnings in a top-center toast once per
+  event. Anchor it below workspace navigation and the compact page picker when
+  present. Cap its width so enlarged text wraps within the floating card. Let
+  users dismiss a toast early, and close it automatically after
   five seconds. Hover or keyboard focus pauses the countdown. Keep field
   validation beside its inputs and consequences inside their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
