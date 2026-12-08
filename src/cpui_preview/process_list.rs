@@ -3,9 +3,9 @@ mod live;
 mod menu;
 mod rulesets;
 
-use std::{borrow::Cow, path::Path, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
-use cpui::{Align, Bitmap, TableColumn, Tone, Ui};
+use cpui::{Align, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -25,14 +25,6 @@ fn search_placeholder(count: Option<usize>) -> Cow<'static, str> {
         Some(count) => t!("process_list.search_count_placeholder", count = count),
         None => t!("process_list.search_placeholder"),
     }
-}
-
-pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
-    let bytes = crate::process_icon::load_process_icon_bmp(path)?;
-    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
-        .ok()?
-        .into_rgba8();
-    Bitmap::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
 }
 
 pub(super) struct Snapshot(Result<Vec<Process>, String>);

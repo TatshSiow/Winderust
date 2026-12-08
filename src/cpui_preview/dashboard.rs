@@ -1,4 +1,4 @@
-use super::settings_pages::settings_card;
+use super::widgets::settings_card;
 use crate::application::action_log_values::{
     action_log_feature_label, action_log_result_label, action_log_time_label,
 };

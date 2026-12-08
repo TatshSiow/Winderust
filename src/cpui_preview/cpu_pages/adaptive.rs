@@ -30,9 +30,9 @@ use super::{
     LimitDrafts, Tab,
 };
 use crate::cpui_preview::{
-    settings_pages::{preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS},
-    table::{app_rule_table, rule_toolbar, RuleRows},
-    watchdog::{remove_rule, rule_enabled, rule_remove},
+    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, RuleRows},
+    watchdog::remove_rule,
+    widgets::{preset_select, setting_row, settings_card, settings_heading, CARD_RADIUS},
 };
 
 const PRESET_PREVIEW: &str = "adaptive-engine-preset-preview";
@@ -433,7 +433,7 @@ fn adaptive_presets(
                 ui.scroll().w_fill().max_h(400).gap(8).children(|ui| {
                     ui.column().w_fill().disabled(true).children(|ui| {
                         let mut values = preset.adaptive_engine_process.clone();
-                        super::super::settings_pages::toggle(
+                        super::super::widgets::toggle(
                             ui,
                             &mut values.exclude_service_hosts,
                             "adaptive_engine_process.exclude_service_hosts",

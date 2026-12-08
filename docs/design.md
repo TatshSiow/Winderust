@@ -620,7 +620,7 @@ hover/press; background shading supplies feedback.
 - Keep the title and footer in place when tabs switch, controls expand, or
   live results and validation messages appear. Give changing content a
   scrollable area sized to fit the window. Keep static confirmations compact.
-- Use the shared app target form in `src/cpui_preview/watchdog/path_field.rs`.
+- Use the shared app target form in `src/cpui_preview/rule_picker.rs`.
   Show Executable path and Executable name as tabs and default to Executable
   path. Use the same input and footer layout on both tabs. Keep By Time and By
   CPU Load on their schedule and load inputs.

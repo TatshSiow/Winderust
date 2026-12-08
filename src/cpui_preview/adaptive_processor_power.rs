@@ -8,9 +8,11 @@ use crate::{
     power::{AdaptivePowerBoostValues, ProcessorBoostMode},
 };
 
-use super::settings_pages::{
-    percentage_number_input, preset_select, setting_row, settings_card, settings_heading,
-    settings_section, toggle_card,
+use super::{
+    inputs::percentage_number_input,
+    widgets::{
+        preset_select, setting_row, settings_card, settings_heading, settings_section, toggle_card,
+    },
 };
 
 const PREVIEW: &str = "cpui-processor-power-preset-preview";
@@ -53,7 +55,7 @@ impl Editor {
     }
 
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
-        super::editor_tabs(
+        super::widgets::editor_tabs(
             ui,
             &mut self.tab,
             &[

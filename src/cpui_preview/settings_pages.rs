@@ -1,20 +1,22 @@
 use std::{
-    ops::RangeInclusive,
-    str::FromStr,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
 
+#[cfg(test)]
 use cpui::accesskit::Role;
 use cpui::{
-    Appearance, Bitmap, Color, Container, CursorIcon, IconName, Key, KeyCode, Locale, Shortcut,
-    Theme, Ui,
+    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Locale, Shortcut, Theme, Ui,
 };
 use rust_i18n::t;
 
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
-use super::inputs::{restrict, restrict_unsigned, InputFormat};
+use super::inputs::{restrict, stepper, InputFormat};
 use super::notifications;
+use super::widgets::{
+    setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
+    CARD_RADIUS,
+};
 
 use crate::{
     application::{
@@ -36,7 +38,6 @@ use crate::{
 };
 
 const REPLACE_DIALOG: &str = "replace_settings";
-pub(super) const CARD_RADIUS: i32 = 10;
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(REPLACE_DIALOG)
@@ -279,7 +280,7 @@ impl Editor {
                 &label,
                 Some(&t!("settings.failure_suppression_threshold_help")),
                 |ui| {
-                    if super::watchdog::stepper(ui, &mut draft, &allowed, &label) {
+                    if stepper(ui, &mut draft, &allowed, &label) {
                         if let Some(threshold) = parse_failure_threshold(&draft) {
                             if settings
                                 .global()
@@ -995,188 +996,6 @@ pub(super) fn experimental(
     });
 }
 
-pub(super) fn setting_row<'a, R>(
-    ui: &mut Ui<'a>,
-    label: &str,
-    help: Option<&str>,
-    control: impl FnOnce(&mut Ui<'a>) -> R,
-) -> R {
-    ui.row()
-        .w_fill()
-        .min_h(40)
-        .gap(12)
-        .items_center()
-        .children(|ui| {
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(label).font_medium();
-                if let Some(help) = help {
-                    ui.text(help).text_size(13).muted();
-                }
-            });
-            control(ui)
-        })
-}
-
-pub(super) fn preset_select<V: Clone + PartialEq>(
-    ui: &mut Ui<'_>,
-    label: &str,
-    fallback: &str,
-    width: i32,
-    mut selected: Option<V>,
-    choices: &[(Option<V>, impl std::fmt::Display)],
-) -> Option<V> {
-    ui.stack().w(width).children(|ui| {
-        let unmatched = selected.is_none();
-        let changed = ui
-            .select(&mut selected, choices)
-            .w_fill()
-            .aria_label(label)
-            .when(unmatched, |select| select.aria_value(fallback))
-            .changed();
-        if selected.is_none() {
-            // shortcut: CPUI Select has no placeholder, remove this label when it supports one.
-            let theme = ui.theme();
-            ui.row()
-                .w_fill()
-                .h(theme.control_height)
-                .pl(theme.spacing * 1.5)
-                .pr(theme.spacing * 1.5 + 18.0)
-                .items_center()
-                .children(|ui| {
-                    ui.text(fallback).muted().truncate();
-                });
-        }
-        if changed {
-            ui.request_repaint();
-            selected
-        } else {
-            None
-        }
-    })
-}
-
-pub(super) fn percentage_input(
-    ui: &mut Ui<'_>,
-    raw: &mut String,
-    label: &str,
-    width: i32,
-    maximum: u64,
-) -> bool {
-    restrict_unsigned(ui, raw, &(0..=maximum), |ui, raw| {
-        ui.text_input(raw).w(width).aria_label(label).response()
-    })
-    .1
-}
-
-pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
-    let locale = ui.locale();
-    let (label, icon) = if increase {
-        (locale.increase, IconName::Plus)
-    } else {
-        (locale.decrease, IconName::Minus)
-    };
-    ui.button(label)
-        .icon(icon)
-        .icon_only()
-        .outline()
-        .tooltip(label)
-        .disabled(!enabled)
-        .clicked()
-}
-
-pub(super) fn percentage_number_input(
-    ui: &mut Ui<'_>,
-    value: &mut u32,
-    range: &RangeInclusive<u32>,
-    label: &str,
-) -> bool {
-    bounded_number_input(ui, value, range, label, 112, true)
-}
-
-pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
-    ui: &mut Ui<'_>,
-    value: &mut N,
-    range: &RangeInclusive<N>,
-    label: &str,
-    width: i32,
-    around: bool,
-) -> bool {
-    let before = *value;
-    let (min, max) = N::bounds(range);
-    let range = min..=max;
-    let step = N::from_f64(1.0);
-    let mut raw = ui
-        .local("numeric-input", || None::<String>)
-        .unwrap_or_else(|| before.to_string());
-    let response = ui.row().gap(4).items_center().children(|ui| {
-        if around && step_button(ui, false, before > min) {
-            *value = cpui::Num::clamp_to(before.offset(step, false), min, max);
-            raw = value.to_string();
-        }
-        let (response, changed) = restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
-            ui.text_input(raw)
-                .w(width)
-                .aria_label(label)
-                .aria_role(Role::SpinButton)
-                .aria_range(value.to_f64(), min.to_f64(), max.to_f64())
-                .response()
-        });
-        if changed {
-            if let Ok(typed) = raw.parse::<N>() {
-                if range.contains(&typed) {
-                    *value = typed;
-                }
-            }
-        }
-        let decrease = !around && step_button(ui, false, *value > min);
-        if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {
-            *value = cpui::Num::clamp_to(value.offset(step, true), min, max);
-            raw = value.to_string();
-        } else if decrease || ui.key_pressed_on(&response, Key::Down) {
-            *value = cpui::Num::clamp_to(value.offset(step, false), min, max);
-            raw = value.to_string();
-        }
-        response
-    });
-    ui.local_mut(
-        "numeric-input",
-        || None::<String>,
-        |draft| {
-            *draft = response.focused().then_some(raw);
-        },
-    );
-    if *value != before {
-        ui.request_repaint();
-    }
-    *value != before
-}
-
-pub(super) fn settings_card<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
-    ui.card()
-        .p(16)
-        .gap(12)
-        .rounded(CARD_RADIUS)
-        .shadow(0, 0, Color::hex(0).alpha(0.0))
-}
-
-pub(super) fn settings_section<'a, R>(
-    ui: &mut Ui<'a>,
-    label: &str,
-    body: impl FnOnce(&mut Ui<'a>) -> R,
-) -> R {
-    ui.column().w_fill().gap(8).children(|ui| {
-        settings_heading(ui, label);
-        body(ui)
-    })
-}
-
-pub(super) fn settings_heading(ui: &mut Ui<'_>, label: &str) {
-    ui.text(label)
-        .font_semibold()
-        .aria_role(Role::Heading)
-        .aria_label(label);
-}
-
 fn accent_swatch(ui: &mut Ui<'_>, accent: &crate::config::AccentSettings, color: u32) -> bool {
     let label = format!("#{color:06X}");
     let selected = accent.source == AccentColorSource::Custom && accent.custom_color == color;
@@ -1216,32 +1035,6 @@ fn accent_action(ui: &mut Ui<'_>, action: &str, icon: IconName, color: u32) -> b
         .icon_only()
         .tooltip(&label)
         .clicked()
-}
-
-pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
-    let theme = ui.theme();
-    let (_, card) = settings_card(ui)
-        .hover(|style| style.bg(theme.muted))
-        .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
-        .children_with_response(|ui| {
-            setting_row(ui, label, help, |ui| {
-                ui.switch(value, "").aria_label(label);
-            });
-        });
-    if card.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    if card.clicked() {
-        *value = !*value;
-    }
-}
-
-pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
-    let help = help.map(|key| t!(key));
-    let title = t!(label);
-    setting_row(ui, &title, help.as_deref(), |ui| {
-        ui.switch(value, "").aria_label(&title);
-    });
 }
 
 fn setting_select<T: Copy + PartialEq, L: std::fmt::Display>(
@@ -1386,45 +1179,6 @@ fn contrast_theme_shows_ghost_button_hover() {
 }
 
 #[test]
-fn toggle_card_has_one_switch_and_accepts_clicks_on_its_surface() {
-    struct Fixture(bool);
-
-    impl cpui::App for Fixture {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            ui.column().p(8).children(|ui| {
-                toggle_card(ui, &mut self.0, "Enable feature", None);
-            });
-        }
-    }
-
-    let mut theme = Theme::dark();
-    theme.motion = 0.0;
-    let mut fixture = Fixture(false);
-    let mut surface = cpui::Offscreen::new(360.0, 120.0, 1.0).expect("toggle card surface");
-    let mut context = cpui::Context::new(theme);
-    context.frame(&mut surface, &mut fixture);
-    let tree = context.accessibility();
-    let mut switches = tree
-        .nodes
-        .iter()
-        .filter(|(_, node)| node.role() == Role::Switch);
-    let (_, switch) = switches.next().expect("card switch");
-    assert_eq!(switch.label(), Some("Enable feature"));
-    assert!(switches.next().is_none());
-    let bounds = switch.bounds().expect("switch bounds");
-    let center_y = ((bounds.y0 + bounds.y1) / 2.0) as f32;
-    let center_x = ((bounds.x0 + bounds.x1) / 2.0) as f32;
-    for (x, expected) in [(14.0, true), (center_x, false)] {
-        context.input.pointer = Some((x, center_y));
-        (context.input.pressed, context.input.down) = (true, true);
-        context.frame(&mut surface, &mut fixture);
-        (context.input.released, context.input.down) = (true, false);
-        context.frame(&mut surface, &mut fixture);
-        assert_eq!(fixture.0, expected);
-    }
-}
-
-#[test]
 fn notification_settings_stage_feature_choices_while_master_is_off() {
     use cpui::accesskit::{Action, ActionRequest, TreeId};
 
@@ -1484,79 +1238,6 @@ fn notification_settings_stage_feature_choices_while_master_is_off() {
     let draft = fixture.1.global();
     assert!(draft.general.windows_notifications && draft.general.keep_running_notifications);
     assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
-}
-
-#[test]
-fn preset_select_displays_unmatched_tuning_and_opens_on_click() {
-    struct Fixture(Option<u8>);
-
-    impl cpui::App for Fixture {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            if let Some(preset) = preset_select(
-                ui,
-                "Preset",
-                "Custom tuning",
-                204,
-                self.0,
-                &[(Some(0), "Balanced"), (Some(1), "My saved preset")],
-            ) {
-                self.0 = Some(preset);
-            }
-        }
-    }
-
-    let mut fixture = Fixture(None);
-    let mut surface = cpui::Offscreen::new(430.0, 250.0, 1.0).expect("preset select surface");
-    let mut theme = Theme::dark();
-    theme.motion = 0.0;
-    let mut context = cpui::Context::new(theme);
-    context.frame(&mut surface, &mut fixture);
-
-    let tree = context.accessibility();
-    assert!(tree.nodes.iter().any(|(_, node)| {
-        node.role() == Role::ComboBox
-            && node.label() == Some("Preset")
-            && node.value() == Some("Custom tuning")
-    }));
-    let fallback = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::Label && node.value() == Some("Custom tuning"))
-        .and_then(|(_, node)| node.bounds())
-        .expect("visible fallback label");
-
-    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, bounds| {
-        let bounds: cpui::accesskit::Rect = bounds;
-        context.input.pointer = Some((
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        ));
-        (context.input.pressed, context.input.down) = (true, true);
-        context.frame(&mut surface, fixture);
-        (context.input.released, context.input.down) = (true, false);
-        context.frame(&mut surface, fixture);
-    };
-    click(&mut context, &mut fixture, fallback);
-    assert_eq!(fixture.0, None);
-
-    let tree = context.accessibility();
-    let options: Vec<_> = tree
-        .nodes
-        .iter()
-        .filter_map(|(_, node)| (node.role() == Role::ListBoxOption).then_some(node))
-        .collect();
-    let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
-    assert_eq!(labels, ["Balanced", "My saved preset"]);
-    click(
-        &mut context,
-        &mut fixture,
-        options[1].bounds().expect("saved preset option"),
-    );
-    assert_eq!(fixture.0, Some(1));
-    context.frame(&mut surface, &mut fixture);
-    assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-        node.role() == Role::ComboBox && node.value() == Some("My saved preset")
-    }));
 }
 
 #[test]

@@ -38,13 +38,12 @@ use crate::{
 };
 
 use super::{
+    inputs::{bounded_number_input, percentage_number_input, step_button},
     notifications::{self, Observed},
-    settings_pages::{
-        bounded_number_input, percentage_number_input, setting_row, settings_card,
-        settings_heading, step_button, toggle_card,
-    },
-    table::{app_rule_table, rule_target, rule_toolbar, RuleRows},
-    watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
+    rule_picker::PathField,
+    table::{app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, RuleRows},
+    watchdog::remove_rule,
+    widgets::{rule_editor_buttons, setting_row, settings_card, settings_heading, toggle_card},
 };
 
 const INSTANCE_EDIT: &str = "cpui-instance-balancing-rule";
@@ -182,7 +181,7 @@ impl Editor {
             .invalid_profiles(page)
             .into_iter()
             .any(|invalid| invalid);
-        super::editor_tabs_with_errors(
+        super::widgets::editor_tabs_with_errors(
             ui,
             self.tabs.entry(page).or_default(),
             tabs,
@@ -1722,7 +1721,7 @@ fn select<V: Clone + PartialEq, T: std::fmt::Display>(
     options: &[(V, T)],
 ) -> bool {
     let label = t!(key);
-    super::settings_pages::setting_row(ui, &label, None, |ui| {
+    setting_row(ui, &label, None, |ui| {
         ui.select(selected, options)
             .w(204)
             .aria_label(&label)

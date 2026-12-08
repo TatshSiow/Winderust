@@ -1,6 +1,6 @@
 use std::{ops::RangeInclusive, str::FromStr};
 
-use cpui::{Response, Ui};
+use cpui::{accesskit::Role, IconName, Key, Response, Ui};
 
 use crate::config::executable_pattern_character;
 
@@ -127,11 +127,162 @@ pub(super) fn restrict_unsigned<N: Ord + FromStr + ToString>(
     (response, edited || limit.is_some())
 }
 
+pub(super) fn percentage_input(
+    ui: &mut Ui<'_>,
+    raw: &mut String,
+    label: &str,
+    width: i32,
+    maximum: u64,
+) -> bool {
+    restrict_unsigned(ui, raw, &(0..=maximum), |ui, raw| {
+        ui.text_input(raw).w(width).aria_label(label).response()
+    })
+    .1
+}
+
+pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
+    let locale = ui.locale();
+    let (label, icon) = if increase {
+        (locale.increase, IconName::Plus)
+    } else {
+        (locale.decrease, IconName::Minus)
+    };
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .outline()
+        .tooltip(label)
+        .disabled(!enabled)
+        .clicked()
+}
+
+pub(super) fn percentage_number_input(
+    ui: &mut Ui<'_>,
+    value: &mut u32,
+    range: &RangeInclusive<u32>,
+    label: &str,
+) -> bool {
+    bounded_number_input(ui, value, range, label, 112, true)
+}
+
+pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
+    ui: &mut Ui<'_>,
+    value: &mut N,
+    range: &RangeInclusive<N>,
+    label: &str,
+    width: i32,
+    around: bool,
+) -> bool {
+    let before = *value;
+    let (min, max) = N::bounds(range);
+    let range = min..=max;
+    let step = N::from_f64(1.0);
+    let mut raw = ui
+        .local("numeric-input", || None::<String>)
+        .unwrap_or_else(|| before.to_string());
+    let response = ui.row().gap(4).items_center().children(|ui| {
+        if around && step_button(ui, false, before > min) {
+            *value = cpui::Num::clamp_to(before.offset(step, false), min, max);
+            raw = value.to_string();
+        }
+        let (response, changed) = restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
+            ui.text_input(raw)
+                .w(width)
+                .aria_label(label)
+                .aria_role(Role::SpinButton)
+                .aria_range(value.to_f64(), min.to_f64(), max.to_f64())
+                .response()
+        });
+        if changed {
+            if let Ok(typed) = raw.parse::<N>() {
+                if range.contains(&typed) {
+                    *value = typed;
+                }
+            }
+        }
+        let decrease = !around && step_button(ui, false, *value > min);
+        if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {
+            *value = cpui::Num::clamp_to(value.offset(step, true), min, max);
+            raw = value.to_string();
+        } else if decrease || ui.key_pressed_on(&response, Key::Down) {
+            *value = cpui::Num::clamp_to(value.offset(step, false), min, max);
+            raw = value.to_string();
+        }
+        response
+    });
+    ui.local_mut(
+        "numeric-input",
+        || None::<String>,
+        |draft| {
+            *draft = response.focused().then_some(raw);
+        },
+    );
+    if *value != before {
+        ui.request_repaint();
+    }
+    *value != before
+}
+
+pub(super) fn slider_stepper(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    previous: u64,
+    allowed: &RangeInclusive<u64>,
+    label: &str,
+) -> bool {
+    let mut value = text
+        .parse::<u64>()
+        .ok()
+        .filter(|n| allowed.contains(n))
+        .unwrap_or_else(|| previous.clamp(*allowed.start(), *allowed.end()));
+    ui.row()
+        .w_fill()
+        .max_w(320)
+        .gap(8)
+        .items_center()
+        .children(|ui| {
+            let moved = ui
+                .slider(&mut value, allowed.clone())
+                .aria_label(label)
+                .changed();
+            if moved {
+                *text = value.to_string();
+            }
+            stepper(ui, text, allowed, label) || moved
+        })
+}
+
+pub(super) fn stepper(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    allowed: &RangeInclusive<u64>,
+    label: &str,
+) -> bool {
+    let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
+    ui.row().gap(4).items_center().children(|ui| {
+        let decrease = value.filter(|n| n > allowed.start()).map(|n| n - 1);
+        let clicked = step_button(ui, false, decrease.is_some());
+        let decrease = decrease.filter(|_| clicked);
+        let (_, edited) = restrict_unsigned(ui, text, allowed, |ui, text| {
+            ui.text_input(text).aria_label(label).w(80).response()
+        });
+        let increase = value.filter(|n| n < allowed.end()).map(|n| n + 1);
+        let clicked = step_button(ui, true, increase.is_some());
+        let increase = increase.filter(|_| clicked);
+        if let Some(next) = decrease.or(increase) {
+            *text = next.to_string();
+            true
+        } else {
+            edited
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use cpui::{
-        accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-        App, Context, Key, Offscreen, Theme,
+        accesskit::{Action, ActionData, ActionRequest, TreeId},
+        App, Context, Offscreen, Theme,
     };
 
     use super::*;

@@ -20,12 +20,10 @@ use crate::{
 };
 
 use super::{
+    inputs::percentage_input,
+    inputs::slider_stepper,
     notifications,
-    settings_pages::{
-        percentage_input, preset_select, setting_row, settings_card, settings_heading,
-        settings_section,
-    },
-    watchdog::slider_stepper,
+    widgets::{preset_select, setting_row, settings_card, settings_heading, settings_section},
 };
 
 const REVIEW: &str = "advanced-power-plan-review";

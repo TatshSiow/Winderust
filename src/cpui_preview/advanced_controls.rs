@@ -19,9 +19,10 @@ use crate::{
 
 use super::{
     notifications::{self, Observed},
-    settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
-    table::{app_rule_table, rule_toolbar},
-    watchdog::{remove_rule, rule_enabled, rule_remove, PathField},
+    rule_picker::PathField,
+    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar},
+    watchdog::remove_rule,
+    widgets::{setting_row, settings_card, settings_heading, toggle_card},
 };
 
 #[derive(Default)]

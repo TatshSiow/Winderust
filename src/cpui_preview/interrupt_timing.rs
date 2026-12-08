@@ -13,8 +13,8 @@ use crate::backend::interrupt_timing::{
 };
 use crate::cpui_preview::{
     notifications,
-    settings_pages::{setting_row, settings_card},
     table::fitted_table,
+    widgets::{setting_row, settings_card},
 };
 
 use crate::platform::windows::local_clock::local_date_today;

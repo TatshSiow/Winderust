@@ -1,4 +1,4 @@
-use super::settings_pages::{settings_card, settings_section};
+use super::widgets::{settings_card, settings_section};
 use crate::{
     application::{
         feature_status::{self, StatusRow},

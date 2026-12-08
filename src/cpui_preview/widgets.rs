@@ -1,0 +1,296 @@
+use cpui::{accesskit::Role, Color, Container, CursorIcon, Ui};
+use rust_i18n::t;
+
+pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
+    ui.row().gap(8).justify_end().children(|ui| {
+        let cancel = ui.button(t!("common.cancel")).clicked();
+        let save = ui
+            .button(t!(if editing {
+                "common.save"
+            } else {
+                "common.add_rule"
+            }))
+            .primary()
+            .disabled(!valid)
+            .clicked();
+        if cancel || save {
+            ui.close_dialog(key);
+        }
+        save
+    })
+}
+
+pub(super) const CARD_RADIUS: i32 = 10;
+
+pub(super) fn setting_row<'a, R>(
+    ui: &mut Ui<'a>,
+    label: &str,
+    help: Option<&str>,
+    control: impl FnOnce(&mut Ui<'a>) -> R,
+) -> R {
+    ui.row()
+        .w_fill()
+        .min_h(40)
+        .gap(12)
+        .items_center()
+        .children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text(label).font_medium();
+                if let Some(help) = help {
+                    ui.text(help).text_size(13).muted();
+                }
+            });
+            control(ui)
+        })
+}
+
+pub(super) fn settings_card<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
+    ui.card()
+        .p(16)
+        .gap(12)
+        .rounded(CARD_RADIUS)
+        .shadow(0, 0, Color::hex(0).alpha(0.0))
+}
+
+pub(super) fn settings_section<'a, R>(
+    ui: &mut Ui<'a>,
+    label: &str,
+    body: impl FnOnce(&mut Ui<'a>) -> R,
+) -> R {
+    ui.column().w_fill().gap(8).children(|ui| {
+        settings_heading(ui, label);
+        body(ui)
+    })
+}
+
+pub(super) fn settings_heading(ui: &mut Ui<'_>, label: &str) {
+    ui.text(label)
+        .font_semibold()
+        .aria_role(Role::Heading)
+        .aria_label(label);
+}
+
+pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
+    let theme = ui.theme();
+    let (_, card) = settings_card(ui)
+        .hover(|style| style.bg(theme.muted))
+        .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
+        .children_with_response(|ui| {
+            setting_row(ui, label, help, |ui| {
+                ui.switch(value, "").aria_label(label);
+            });
+        });
+    if card.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    if card.clicked() {
+        *value = !*value;
+    }
+}
+
+pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
+    let help = help.map(|key| t!(key));
+    let title = t!(label);
+    setting_row(ui, &title, help.as_deref(), |ui| {
+        ui.switch(value, "").aria_label(&title);
+    });
+}
+
+pub(super) fn preset_select<V: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    label: &str,
+    fallback: &str,
+    width: i32,
+    mut selected: Option<V>,
+    choices: &[(Option<V>, impl std::fmt::Display)],
+) -> Option<V> {
+    ui.stack().w(width).children(|ui| {
+        let unmatched = selected.is_none();
+        let changed = ui
+            .select(&mut selected, choices)
+            .w_fill()
+            .aria_label(label)
+            .when(unmatched, |select| select.aria_value(fallback))
+            .changed();
+        if selected.is_none() {
+            // shortcut: CPUI Select has no placeholder, remove this label when it supports one.
+            let theme = ui.theme();
+            ui.row()
+                .w_fill()
+                .h(theme.control_height)
+                .pl(theme.spacing * 1.5)
+                .pr(theme.spacing * 1.5 + 18.0)
+                .items_center()
+                .children(|ui| {
+                    ui.text(fallback).muted().truncate();
+                });
+        }
+        if changed {
+            ui.request_repaint();
+            selected
+        } else {
+            None
+        }
+    })
+}
+
+pub(super) fn editor_tabs<T: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    selected: &mut T,
+    tabs: &[(T, impl std::fmt::Display)],
+    compact: bool,
+) {
+    if compact {
+        ui.select(selected, tabs)
+            .w(172)
+            .aria_label(t!("nav.feature_view"));
+    } else {
+        ui.tabs(selected, tabs);
+    }
+}
+
+pub(super) fn tab_label(label: impl std::fmt::Display, invalid: bool) -> String {
+    if invalid {
+        format!("{label} ❗")
+    } else {
+        label.to_string()
+    }
+}
+
+pub(super) fn editor_tabs_with_errors<T: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    selected: &mut T,
+    tabs: &[(T, impl std::fmt::Display)],
+    compact: bool,
+    invalid: impl Fn(&T) -> bool,
+) {
+    if tabs.iter().any(|(tab, _)| invalid(tab)) {
+        // CPUI's native tabs use text labels and retain keyboard and screen-reader selection.
+        let labels: Vec<_> = tabs
+            .iter()
+            .map(|(tab, label)| (tab.clone(), tab_label(label, invalid(tab))))
+            .collect();
+        editor_tabs(ui, selected, &labels, compact);
+    } else {
+        editor_tabs(ui, selected, tabs, compact);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::Theme;
+
+    use super::*;
+
+    #[test]
+    fn toggle_card_has_one_switch_and_accepts_clicks_on_its_surface() {
+        struct Fixture(bool);
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().p(8).children(|ui| {
+                    toggle_card(ui, &mut self.0, "Enable feature", None);
+                });
+            }
+        }
+
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut fixture = Fixture(false);
+        let mut surface = cpui::Offscreen::new(360.0, 120.0, 1.0).expect("toggle card surface");
+        let mut context = cpui::Context::new(theme);
+        context.frame(&mut surface, &mut fixture);
+        let tree = context.accessibility();
+        let mut switches = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Switch);
+        let (_, switch) = switches.next().expect("card switch");
+        assert_eq!(switch.label(), Some("Enable feature"));
+        assert!(switches.next().is_none());
+        let bounds = switch.bounds().expect("switch bounds");
+        let center_y = ((bounds.y0 + bounds.y1) / 2.0) as f32;
+        let center_x = ((bounds.x0 + bounds.x1) / 2.0) as f32;
+        for (x, expected) in [(14.0, true), (center_x, false)] {
+            context.input.pointer = Some((x, center_y));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut fixture);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.0, expected);
+        }
+    }
+
+    #[test]
+    fn preset_select_displays_unmatched_tuning_and_opens_on_click() {
+        struct Fixture(Option<u8>);
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if let Some(preset) = preset_select(
+                    ui,
+                    "Preset",
+                    "Custom tuning",
+                    204,
+                    self.0,
+                    &[(Some(0), "Balanced"), (Some(1), "My saved preset")],
+                ) {
+                    self.0 = Some(preset);
+                }
+            }
+        }
+
+        let mut fixture = Fixture(None);
+        let mut surface = cpui::Offscreen::new(430.0, 250.0, 1.0).expect("preset select surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        context.frame(&mut surface, &mut fixture);
+
+        let tree = context.accessibility();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::ComboBox
+                && node.label() == Some("Preset")
+                && node.value() == Some("Custom tuning")
+        }));
+        let fallback = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Label && node.value() == Some("Custom tuning"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("visible fallback label");
+
+        let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, bounds| {
+            let bounds: cpui::accesskit::Rect = bounds;
+            context.input.pointer = Some((
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, fixture);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, fixture);
+        };
+        click(&mut context, &mut fixture, fallback);
+        assert_eq!(fixture.0, None);
+
+        let tree = context.accessibility();
+        let options: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| (node.role() == Role::ListBoxOption).then_some(node))
+            .collect();
+        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+        assert_eq!(labels, ["Balanced", "My saved preset"]);
+        click(
+            &mut context,
+            &mut fixture,
+            options[1].bounds().expect("saved preset option"),
+        );
+        assert_eq!(fixture.0, Some(1));
+        context.frame(&mut surface, &mut fixture);
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::ComboBox && node.value() == Some("My saved preset")
+        }));
+    }
+}

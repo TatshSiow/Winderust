@@ -11,8 +11,47 @@ use cpui::{
 };
 use rust_i18n::t;
 
-use super::{process_list::executable_icon, watchdog::Job, workspace::SETTINGS_NOTICE_CLEARANCE};
+use super::{icons::executable_icon, job::Job, workspace::SETTINGS_NOTICE_CLEARANCE};
 use crate::{backend::diagnostics, config::ExecutableSelector};
+
+pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
+    let label = t!("common.enable");
+    ui.checkbox(enabled, "").aria_label(&label).tooltip(&label);
+}
+
+pub(super) fn rule_notify(ui: &mut Ui<'_>, notify: &mut bool) {
+    ui.checkbox(notify, "")
+        .aria_label(t!("common.notify"))
+        .tooltip(t!("common.notify_rule"));
+}
+
+pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {
+    let label = t!("common.remove");
+    ui.button("")
+        .icon(IconName::Trash)
+        .icon_only()
+        .ghost()
+        .small()
+        .aria_label(&label)
+        .tooltip(&label)
+        .clicked()
+}
+
+pub(super) fn rule_actions(ui: &mut Ui<'_>) -> (bool, bool) {
+    ui.row().gap(4).items_center().children(|ui| {
+        let label = t!("common.edit");
+        let edit = ui
+            .button("")
+            .icon(IconName::Edit)
+            .icon_only()
+            .ghost()
+            .small()
+            .aria_label(&label)
+            .tooltip(&label)
+            .clicked();
+        (edit, rule_remove(ui))
+    })
+}
 
 const RULE_ICON_SIZE: i32 = 18;
 

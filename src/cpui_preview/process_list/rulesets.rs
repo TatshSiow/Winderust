@@ -19,9 +19,9 @@ use crate::{
 
 use super::super::{
     cpu_pages::{all_processors, limiter_rule, processor_picker},
+    job::Job,
     notifications,
-    settings_pages::settings_heading,
-    watchdog::Job,
+    widgets::settings_heading,
 };
 
 #[derive(Default)]

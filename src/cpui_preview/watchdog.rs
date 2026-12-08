@@ -1,4 +1,3 @@
-mod path_field;
 mod resource_thresholds;
 mod suspension;
 
@@ -6,8 +5,7 @@ use std::{
     collections::BTreeMap,
     ops::RangeInclusive,
     path::Path,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
+    sync::mpsc,
     time::{Instant, SystemTime},
 };
 
@@ -16,27 +14,30 @@ use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
-    inputs::restrict_unsigned,
+    inputs::{bounded_number_input, restrict, slider_stepper, stepper, InputFormat},
+    job::Job,
     notifications::{self, Observed},
-    settings_pages::{
-        bounded_number_input, setting_row, settings_card, settings_heading, settings_section,
-        step_button, toggle, toggle_card,
+    rule_picker::PathField,
+    table::{
+        app_rule_table, rule_actions, rule_enabled, rule_notify, rule_remove, rule_target,
+        rule_toolbar,
     },
-    table::{app_rule_table, rule_target, rule_toolbar},
+    widgets::{
+        editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card, settings_heading,
+        settings_section, toggle, toggle_card,
+    },
 };
 use crate::{
     application::{navigation::Page, process_rules, SettingsEditor},
-    backend::automation::{RuntimeCommandError, RuntimeFeatureStatus, RuntimeHandle},
+    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{InstanceLimitsRule, KeepRunningRule, ProcessExclusionRule, SleepPreventionRule},
     control::instance_limits::validate_path,
-    cpui_preview::inputs::{restrict, InputFormat},
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
     memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
     platform::windows::local_clock::local_time,
     sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
 };
-pub(super) use path_field::PathField;
 
 const KEEP_RUNNING_DIALOG: &str = "cpui-keep-running-rule";
 const INSTANCE_LIMITS_DIALOG: &str = "cpui-instance-limits-rule";
@@ -122,16 +123,10 @@ impl Editor {
             ),
         ];
         let [setup_invalid, rules_invalid] = self.invalid_tabs(page);
-        super::editor_tabs_with_errors(
-            ui,
-            &mut self.tabs[index],
-            &tabs,
-            compact,
-            |tab| match tab {
-                Tab::Setup => setup_invalid,
-                Tab::Rules => rules_invalid,
-            },
-        );
+        editor_tabs_with_errors(ui, &mut self.tabs[index], &tabs, compact, |tab| match tab {
+            Tab::Setup => setup_invalid,
+            Tab::Rules => rules_invalid,
+        });
     }
 
     fn invalid_tabs(&self, page: Page) -> [bool; 2] {
@@ -892,64 +887,6 @@ impl Editor {
     }
 }
 
-type JobResult<T> = Result<T, String>;
-
-pub(super) struct Job<T>(Option<Receiver<JobResult<T>>>);
-
-impl<T: Send + 'static> Job<T> {
-    pub(super) fn pending(&self) -> bool {
-        self.0.is_some()
-    }
-
-    fn wait(
-        &mut self,
-        ui: &Ui<'_>,
-        receiver: Receiver<Result<T, RuntimeCommandError>>,
-    ) -> JobResult<()> {
-        self.start(ui, move || {
-            receiver
-                .recv()
-                .map_err(|_| RuntimeCommandError::WorkerExited.to_string())?
-                .map_err(|error| error.to_string())
-        })
-    }
-
-    pub(super) fn start(
-        &mut self,
-        ui: &Ui<'_>,
-        run: impl FnOnce() -> JobResult<T> + Send + 'static,
-    ) -> JobResult<()> {
-        let (sender, receiver) = mpsc::channel();
-        let waker = ui.waker();
-        thread::Builder::new()
-            .name("winderust-watchdog-ui".into())
-            .spawn(move || {
-                if sender.send(run()).is_ok() {
-                    waker.wake();
-                }
-            })
-            .map_err(|error| error.to_string())?;
-        self.0 = Some(receiver);
-        Ok(())
-    }
-
-    pub(super) fn take(&mut self) -> Option<JobResult<T>> {
-        let result = match self.0.as_ref()?.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(RuntimeCommandError::WorkerExited.to_string()),
-        };
-        self.0 = None;
-        Some(result)
-    }
-}
-
-impl<T> Default for Job<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
 #[derive(Default)]
 struct NumberFields(BTreeMap<&'static str, String>);
 
@@ -1000,103 +937,9 @@ impl NumberFields {
     }
 }
 
-pub(super) fn slider_stepper(
-    ui: &mut Ui<'_>,
-    text: &mut String,
-    previous: u64,
-    allowed: &RangeInclusive<u64>,
-    label: &str,
-) -> bool {
-    let mut value = text
-        .parse::<u64>()
-        .ok()
-        .filter(|n| allowed.contains(n))
-        .unwrap_or_else(|| previous.clamp(*allowed.start(), *allowed.end()));
-    ui.row()
-        .w_fill()
-        .max_w(320)
-        .gap(8)
-        .items_center()
-        .children(|ui| {
-            let moved = ui
-                .slider(&mut value, allowed.clone())
-                .aria_label(label)
-                .changed();
-            if moved {
-                *text = value.to_string();
-            }
-            stepper(ui, text, allowed, label) || moved
-        })
-}
-
-pub(super) fn stepper(
-    ui: &mut Ui<'_>,
-    text: &mut String,
-    allowed: &RangeInclusive<u64>,
-    label: &str,
-) -> bool {
-    let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
-    ui.row().gap(4).items_center().children(|ui| {
-        let decrease = value.filter(|n| n > allowed.start()).map(|n| n - 1);
-        let clicked = step_button(ui, false, decrease.is_some());
-        let decrease = decrease.filter(|_| clicked);
-        let (_, edited) = restrict_unsigned(ui, text, allowed, |ui, text| {
-            ui.text_input(text).aria_label(label).w(80).response()
-        });
-        let increase = value.filter(|n| n < allowed.end()).map(|n| n + 1);
-        let clicked = step_button(ui, true, increase.is_some());
-        let increase = increase.filter(|_| clicked);
-        if let Some(next) = decrease.or(increase) {
-            *text = next.to_string();
-            true
-        } else {
-            edited
-        }
-    })
-}
-
 pub(super) fn enable_card(ui: &mut Ui<'_>, title: &str, help: Option<&str>, enabled: &mut bool) {
     let help = help.map(|key| t!(key));
     toggle_card(ui, enabled, &t!(title), help.as_deref());
-}
-
-pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
-    let label = t!("common.enable");
-    ui.checkbox(enabled, "").aria_label(&label).tooltip(&label);
-}
-
-fn rule_notify(ui: &mut Ui<'_>, notify: &mut bool) {
-    ui.checkbox(notify, "")
-        .aria_label(t!("common.notify"))
-        .tooltip(t!("common.notify_rule"));
-}
-
-pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {
-    let label = t!("common.remove");
-    ui.button("")
-        .icon(IconName::Trash)
-        .icon_only()
-        .ghost()
-        .small()
-        .aria_label(&label)
-        .tooltip(&label)
-        .clicked()
-}
-
-pub(super) fn rule_actions(ui: &mut Ui<'_>) -> (bool, bool) {
-    ui.row().gap(4).items_center().children(|ui| {
-        let label = t!("common.edit");
-        let edit = ui
-            .button("")
-            .icon(IconName::Edit)
-            .icon_only()
-            .ghost()
-            .small()
-            .aria_label(&label)
-            .tooltip(&label)
-            .clicked();
-        (edit, rule_remove(ui))
-    })
 }
 
 fn file_name(path: &str) -> &str {
@@ -1118,25 +961,6 @@ fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {
     } else {
         rules.push(rule);
     }
-}
-
-pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
-    ui.row().gap(8).justify_end().children(|ui| {
-        let cancel = ui.button(t!("common.cancel")).clicked();
-        let save = ui
-            .button(t!(if editing {
-                "common.save"
-            } else {
-                "common.add_rule"
-            }))
-            .primary()
-            .disabled(!valid)
-            .clicked();
-        if cancel || save {
-            ui.close_dialog(key);
-        }
-        save
-    })
 }
 
 fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
@@ -1265,7 +1089,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(MemoryTrimSnapshot::default())).unwrap();
         let mut app = App(Editor {
-            trim_request: Job(Some(receiver)),
+            trim_request: Job::from_receiver(receiver),
             ..Editor::default()
         });
         let mut theme = cpui::Theme::dark();

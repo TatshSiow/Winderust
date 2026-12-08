@@ -1,6 +1,8 @@
-use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
-use super::table::{app_rule_table, rule_toolbar, ExecutableIcons, RuleRows};
-use super::watchdog::{rule_enabled, rule_remove, PathField};
+use super::rule_picker::PathField;
+use super::table::{
+    app_rule_table, rule_enabled, rule_remove, rule_toolbar, ExecutableIcons, RuleRows,
+};
+use super::widgets::{setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
 use crate::application::priority_control::{self, Kind, Message, Tier, Value};
@@ -29,7 +31,7 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
-        super::editor_tabs(
+        super::widgets::editor_tabs(
             ui,
             self.tabs.entry(page).or_default(),
             &[

@@ -10,17 +10,19 @@ use crate::{
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
     cpui_preview::{
-        editor_tabs_with_errors,
-        inputs::restrict_unsigned,
-        table::{app_rule_table, rule_target},
+        inputs::{restrict_unsigned, slider_stepper},
+        rule_picker::{MatchPreview, PathField},
+        table::{
+            app_rule_table, rule_actions, rule_enabled, rule_notify, rule_target, rule_toolbar,
+        },
+        widgets::{
+            editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
+            settings_section,
+        },
     },
 };
 
-use super::{
-    commit_rule, enable_card, path_field::MatchPreview, remove_rule, rule_actions,
-    rule_editor_buttons, rule_enabled, rule_notify, rule_toolbar, setting_row, settings_card,
-    settings_section, slider_stepper, NumberFields, PathField, Tab,
-};
+use super::{commit_rule, enable_card, remove_rule, NumberFields, Tab};
 
 const DIALOG: &str = "cpui-resource-thresholds-rule";
 
@@ -964,7 +966,7 @@ mod tests {
         let warning = t!("resource_thresholds.memory_warning");
         let critical = t!("resource_thresholds.memory_critical");
         let memory = t!("resource_thresholds.memory_tab");
-        let memory_needs_attention = crate::cpui_preview::tab_label(&memory, true);
+        let memory_needs_attention = crate::cpui_preview::widgets::tab_label(&memory, true);
         let save = t!("common.save");
         let check = |context: &Context, expected: Option<&str>, disabled| {
             let tree = context.accessibility();

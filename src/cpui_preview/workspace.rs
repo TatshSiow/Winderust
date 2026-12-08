@@ -1,13 +1,13 @@
 //! CPUI composition root for the interactive Windows application.
 
-use super::settings_pages::{settings_heading, CARD_RADIUS};
 use super::table::SCROLLBAR_GUTTER;
+use super::widgets::{settings_heading, CARD_RADIUS};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
     icons::{page_icon, APP_LOGO},
-    interrupt_timing, lifecycle, notifications, power_pages, priority_pages, process_list, search,
-    settings_pages, watchdog,
+    interrupt_timing, lifecycle, notifications, power_pages, priority_pages, process_list,
+    rule_picker, search, settings_pages, watchdog,
 };
 use super::{ReadRequest, Reader, Reading};
 use crate::application::navigation::{
@@ -696,7 +696,7 @@ impl Workspace {
                         }
                         Page::PowerPlanControl => {
                             let invalid = self.power_pages.invalid_setup();
-                            super::editor_tabs_with_errors(
+                            super::widgets::editor_tabs_with_errors(
                                 ui,
                                 &mut self.power_plan_tab,
                                 &[
@@ -1100,7 +1100,7 @@ impl Workspace {
             && !self.cpu.editor_open()
             && !ui.is_dialog_open(EXIT_DIALOG)
             && !ui.is_dialog_open(SIDE_PANEL)
-            && !watchdog::PathField::add_rule_dialog_open(ui)
+            && !rule_picker::PathField::add_rule_dialog_open(ui)
             && !settings_pages::modal_open(ui)
             && !advanced_power_plan::modal_open(ui)
             && !match self.page {
@@ -1574,7 +1574,7 @@ fn power_profile_options(
         let index = usize::from(profile == PowerSourceProfile::OnBattery);
         (
             profile,
-            super::tab_label(format_args!("{label}{indicator}"), invalid[index]),
+            super::widgets::tab_label(format_args!("{label}{indicator}"), invalid[index]),
         )
     })
 }
@@ -1850,7 +1850,10 @@ mod tests {
         let invalid = power_profile_options(Some(true), [false, true]);
         assert_eq!(invalid[0], labels[0]);
         assert_eq!(invalid[1].0, labels[1].0);
-        assert_eq!(invalid[1].1, super::super::tab_label(&labels[1].1, true));
+        assert_eq!(
+            invalid[1].1,
+            super::super::widgets::tab_label(&labels[1].1, true)
+        );
     }
 
     #[test]

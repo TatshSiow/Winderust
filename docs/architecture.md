@@ -125,6 +125,9 @@ remain available in Git history rather than in the active documentation set.
   publication, and teardown. `src/cpui_preview/lifecycle.rs` owns native window and
   tray integration. Page editors, telemetry presentation, and the Process List
   live in sibling modules. Runtime work goes through typed commands and services.
+- Shared CPUI controls live in `src/cpui_preview/widgets.rs` and `inputs.rs`.
+  `table.rs` owns table presentation, `rule_picker.rs` owns executable selection,
+  `icons.rs` loads icons, and `job.rs` bridges background work to the UI.
 - `src/cpui_preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
 - `src/application/process_rules.rs`: shared rule-construction helpers.

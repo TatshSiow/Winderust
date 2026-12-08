@@ -15,9 +15,9 @@ use crate::{
     config::{ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::validate_path,
     cpui_preview::{
+        icons::executable_icon,
         inputs::{restrict, InputFormat},
         notifications,
-        process_list::executable_icon,
     },
     foreground::{
         executable_grouping_key, list_process_candidates,
@@ -27,15 +27,15 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
-use super::Job;
+use super::job::Job;
 
-const BROWSE: &str = "cpui-watchdog-executable";
+const BROWSE: &str = "cpui-rule-executable";
 const ADD_RULE_DIALOG: &str = "rule-add-target";
 const OPTION_HEIGHT: f32 = 40.0;
 const PREVIEW_ROW_HEIGHT: f32 = 44.0;
 
 #[derive(Default)]
-pub(in crate::cpui_preview) struct PathField {
+pub(super) struct PathField {
     text: String,
     pub(super) suspendable_only: bool,
     by_name: bool,
@@ -70,11 +70,11 @@ impl PickerRow<'_> {
 }
 
 impl PathField {
-    pub(in crate::cpui_preview) fn add_rule_dialog_open(ui: &Ui<'_>) -> bool {
+    pub(super) fn add_rule_dialog_open(ui: &Ui<'_>) -> bool {
         ui.is_dialog_open(ADD_RULE_DIALOG)
     }
 
-    pub(in crate::cpui_preview) fn add_rule_dialog(
+    pub(super) fn add_rule_dialog(
         &mut self,
         ui: &mut Ui<'_>,
         open: bool,
@@ -99,7 +99,7 @@ impl PathField {
             .flatten()
     }
 
-    pub(in crate::cpui_preview) fn set_target(&mut self, target: &ExecutableSelector) {
+    pub(super) fn set_target(&mut self, target: &ExecutableSelector) {
         self.by_name = target.exact_path().is_none();
         if let Some(path) = target.exact_path() {
             self.text = picked_path_input(path.to_owned());
@@ -108,7 +108,7 @@ impl PathField {
         }
     }
 
-    pub(in crate::cpui_preview) fn target_editor(
+    pub(super) fn target_editor(
         &mut self,
         ui: &mut Ui<'_>,
         dialog: &str,
@@ -540,18 +540,13 @@ struct Match {
 type PreviewResult = Result<Vec<Match>, String>;
 
 #[derive(Default)]
-pub(in crate::cpui_preview) struct MatchPreview {
+pub(super) struct MatchPreview {
     job: Job<(ExecutableSelector, PreviewResult)>,
     result: Option<(ExecutableSelector, PreviewResult)>,
 }
 
 impl MatchPreview {
-    pub(in crate::cpui_preview) fn view(
-        &mut self,
-        ui: &mut Ui<'_>,
-        selector: &ExecutableSelector,
-        max_height: f32,
-    ) {
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>, selector: &ExecutableSelector, max_height: f32) {
         if let Some(result) = self.job.take() {
             let (target, result) = match result {
                 Ok(result) => result,
@@ -840,7 +835,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let field = PathField {
             candidates: Some(Ok(candidates)),
-            job: Job(Some(receiver)),
+            job: Job::from_receiver(receiver),
             ..PathField::default()
         };
         (field, sender)
@@ -852,7 +847,7 @@ mod tests {
 
         impl App for Editor {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
+                crate::cpui_preview::widgets::settings_card(ui).children(|ui| {
                     if let Some(target) =
                         self.0
                             .target_editor(ui, "test-target", "common.add_rule", None, |_| true)

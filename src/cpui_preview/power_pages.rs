@@ -42,11 +42,15 @@ use crate::{
 };
 
 use super::{
+    inputs::slider_stepper,
     notifications::{self, Observed},
+    rule_picker::PathField,
     rule_table,
-    settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
-    table::{app_rule_table, rule_toolbar},
-    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, slider_stepper, PathField},
+    table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar},
+    widgets::{
+        rule_editor_buttons, setting_row, settings_card, settings_heading, settings_section,
+        toggle_card,
+    },
 };
 
 const PREVIEW: &str = "cpui-preview-power-rules";

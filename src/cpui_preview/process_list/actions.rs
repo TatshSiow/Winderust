@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    super::{notifications, settings_pages::settings_heading, watchdog::Job},
+    super::{job::Job, notifications, widgets::settings_heading},
     menu::{MenuItem, Submenu},
     rulesets::Controls,
 };

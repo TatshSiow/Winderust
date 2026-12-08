@@ -754,7 +754,7 @@ Assert-SourceMatchCount `
 Assert-SourceMatchCount `
     -Boundary 'the executable picker owns one Process Catalog candidate collection' `
     -Pattern '^\s*candidates:\s*Option<Result<Vec<Candidate>, String>>,' `
-    -Paths @('src/cpui_preview/watchdog/path_field.rs') `
+    -Paths @('src/cpui_preview/rule_picker.rs') `
     -ExpectedCount 1
 
 Assert-NoSourceMatch `

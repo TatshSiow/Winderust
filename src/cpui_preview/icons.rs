@@ -1,8 +1,16 @@
-use std::sync::LazyLock;
+use std::{path::Path, sync::LazyLock};
 
 use cpui::{accesskit::Role, Bitmap, Color, IconName, Ui};
 
 use crate::application::navigation::Page;
+
+pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
+    let bytes = crate::process_icon::load_process_icon_bmp(path)?;
+    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
+        .ok()?
+        .into_rgba8();
+    Bitmap::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+}
 
 pub(super) static APP_LOGO: LazyLock<Option<Bitmap>> = LazyLock::new(|| {
     let image = image::load_from_memory(include_bytes!("../../image/winderust-logo.png"))

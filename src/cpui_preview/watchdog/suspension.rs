@@ -16,10 +16,14 @@ use crate::{
     foreground::is_builtin_process_excluded,
 };
 
-use super::{
-    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_toolbar,
-    settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
+use super::super::{
+    job::Job,
+    rule_picker::PathField,
+    table::{rule_enabled, rule_remove, rule_toolbar},
+    widgets::{settings_card, settings_section, toggle},
 };
+
+use super::{enable_card, process_rules, remove_rule, NumberFields, Tab};
 
 const RULES_WIDTH: i32 = 1120;
 

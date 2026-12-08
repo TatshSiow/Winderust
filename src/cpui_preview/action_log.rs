@@ -16,8 +16,8 @@ use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
 
 use super::{
-    settings_pages::{setting_row, settings_card},
     table::scroll_table,
+    widgets::{setting_row, settings_card},
 };
 
 const SETTINGS_DIALOG: &str = "action-log-settings";
