@@ -1,5 +1,4 @@
 mod adaptive;
-mod interrupt_timing;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -70,7 +69,6 @@ enum Tab {
     #[default]
     Setup,
     Rules,
-    InterruptTiming,
 }
 
 enum AllocationPresetDialog {
@@ -128,7 +126,6 @@ pub(super) struct Editor {
     instance_edit: Option<(usize, PathField)>,
     limiter_edit: Option<LimiterEdit>,
     limiter_numbers: [LimitDrafts; 2],
-    interrupt_timing: interrupt_timing::Editor,
     adaptive_error: Observed,
     limiter_error: Observed,
     instance_error: Observed,
@@ -136,34 +133,14 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn reset(&mut self) {
-        let interrupt_timing = std::mem::take(&mut self.interrupt_timing);
         let tabs = std::mem::take(&mut self.tabs);
         *self = Self {
-            interrupt_timing,
             tabs,
             adaptive_error: std::mem::take(&mut self.adaptive_error),
             limiter_error: std::mem::take(&mut self.limiter_error),
             instance_error: std::mem::take(&mut self.instance_error),
             ..Self::default()
         };
-    }
-
-    pub(super) fn finish_capture(&mut self) -> Result<(), String> {
-        self.interrupt_timing.finish()
-    }
-
-    pub(super) fn take_interrupt_capture(
-        &mut self,
-    ) -> Option<crate::backend::interrupt_timing::InterruptTimingCapture> {
-        self.interrupt_timing.take_capture()
-    }
-
-    pub(super) fn poll_interrupt_timing(&mut self, ui: &mut Ui<'_>) {
-        self.interrupt_timing.poll(ui);
-    }
-
-    pub(super) fn interrupt_export_pending(&self) -> bool {
-        self.interrupt_timing.export_writing()
     }
 
     pub(super) fn editor_open(&self) -> bool {
@@ -195,7 +172,6 @@ impl Editor {
             Page::AdaptiveEngine => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Rules, t!("common.exclusions")),
-                (Tab::InterruptTiming, t!("interrupt_timing.title")),
             ][..],
             Page::CpuLimiter => &[
                 (Tab::Setup, t!("common.setup")),

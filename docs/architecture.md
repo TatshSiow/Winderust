@@ -250,8 +250,8 @@ show views within the selected page.
 - CPU Control: Adaptive Engine, CPU Limiter, CPU Sets (Soft), Processor Affinity (Hard), Instance Balancing.
 - Advanced Controls includes Timer Resolution and Win32 Priority Separation.
 - Action Log.
-- Settings: Winderust Behaviour, Language and Appearance, Experimental
-  Features.
+- Settings includes Winderust Behaviour, Language and Appearance, and
+  Experimental. The Experimental page hosts Interrupt Timing under Diagnostics.
 - About.
 
 Keep navigation changes in `Page`, `PAGE_SECTIONS`, labels, locale files, and

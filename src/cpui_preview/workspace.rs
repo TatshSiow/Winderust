@@ -6,8 +6,8 @@ use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
     icons::{page_icon, APP_LOGO},
-    lifecycle, notifications, power_pages, priority_pages, process_list, search, settings_pages,
-    watchdog,
+    interrupt_timing, lifecycle, notifications, power_pages, priority_pages, process_list, search,
+    settings_pages, watchdog,
 };
 use super::{ReadRequest, Reader, Reading};
 use crate::application::navigation::{
@@ -127,6 +127,7 @@ impl Workspace {
             advanced_power_plan: advanced_power_plan::Editor::default(),
             adaptive_processor_power: adaptive_processor_power::Editor::default(),
             cpu: cpu_pages::Editor::default(),
+            interrupt_timing: interrupt_timing::Editor::default(),
             power_pages: power_pages::Editor::default(),
             priority: priority_pages::Editor::default(),
             status: RuntimeStatusSnapshot::default(),
@@ -166,6 +167,7 @@ struct Workspace {
     advanced_power_plan: advanced_power_plan::Editor,
     adaptive_processor_power: adaptive_processor_power::Editor,
     cpu: cpu_pages::Editor,
+    interrupt_timing: interrupt_timing::Editor,
     power_pages: power_pages::Editor,
     priority: priority_pages::Editor,
     status: RuntimeStatusSnapshot,
@@ -211,7 +213,7 @@ impl App for Workspace {
         }
         self.settings_pages.update(ui, &mut self.settings);
         self.power_pages.poll_switch(ui);
-        self.cpu.poll_interrupt_timing(ui);
+        self.interrupt_timing.poll(ui);
         self.watchdog.poll_actions(ui);
         self.processes.poll_action(ui);
         if self.navigation_available(ui) {
@@ -789,6 +791,13 @@ impl Workspace {
                         Some(&self.runtime),
                         &self.status.feature_status,
                     ),
+                    Page::SettingsHome if self.page == Page::ExperimentalFeatures => {
+                        settings_pages::experimental(
+                            ui,
+                            &mut self.settings,
+                            &mut self.interrupt_timing,
+                        );
+                    }
                     Page::SettingsHome | Page::About if self.page != Page::SettingsHome => {
                         if let Some(action) =
                             self.settings_pages.view(ui, self.page, &mut self.settings)
@@ -1416,7 +1425,7 @@ impl Workspace {
             ui.open_dialog(EXIT_DIALOG);
         }
         let pending = self.pending_changes();
-        let blocking = if self.cpu.interrupt_export_pending() {
+        let blocking = if self.interrupt_timing.export_writing() {
             Some("interrupt_timing.export_saving")
         } else {
             self.power_pages
@@ -1481,7 +1490,7 @@ impl Workspace {
         );
         let runtime = Arc::clone(&self.runtime);
         let recovery = self.recovery_client.clone();
-        let capture = self.cpu.take_interrupt_capture();
+        let capture = self.interrupt_timing.take_capture();
         let (done, shutdown) = mpsc::channel();
         let wake = ui.waker();
         match std::thread::Builder::new()
@@ -1515,7 +1524,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if let Err(error) = self.cpu.finish_capture() {
+        if let Err(error) = self.interrupt_timing.finish() {
             crate::backend::diagnostics::error("interrupt_timing.capture.finish_failed", &error);
         }
     }
@@ -2228,6 +2237,38 @@ mod tests {
                             }),
                             "page heading for {title} at {width}px"
                         );
+                    }
+                    if matches!(page, Page::ExperimentalFeatures | Page::AdaptiveEngine) {
+                        let tree = context.accessibility();
+                        let run_label = t!("interrupt_timing.run");
+                        let run = tree.nodes.iter().find(|(_, node)| {
+                            node.role() == Role::Button && node.label() == Some(&run_label)
+                        });
+                        if page == Page::ExperimentalFeatures {
+                            let diagnostics = t!("settings.diagnostics");
+                            let heading = tree
+                                .nodes
+                                .iter()
+                                .find(|(_, node)| {
+                                    node.role() == Role::Heading
+                                        && node.label() == Some(&diagnostics)
+                                })
+                                .and_then(|(_, node)| node.bounds())
+                                .expect("Diagnostics section heading");
+                            let (_, run) = run.expect("Run diagnostic action");
+                            let bounds = run.bounds().expect("Run diagnostic bounds");
+                            assert!(!run.is_disabled());
+                            assert!(
+                                heading.y1 <= bounds.y0 && bounds.y1 <= f64::from(height) - 16.0,
+                                "Run diagnostic is outside the editor at {width}x{height}: {bounds:?}"
+                            );
+                        } else {
+                            let label = t!("interrupt_timing.title");
+                            assert!(run.is_none());
+                            assert!(!tree.nodes.iter().any(|(_, node)| {
+                                node.label() == Some(&label) || node.value() == Some(&label)
+                            }));
+                        }
                     }
                     if page == Page::InstanceLimits {
                         let tree = context.accessibility();

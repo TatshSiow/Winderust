@@ -192,7 +192,6 @@ impl Editor {
         ui.column().w_fill().gap(12).children(|ui| match page {
             Page::WinderustBehaviour => action = self.behaviour(ui, settings),
             Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
-            Page::ExperimentalFeatures => experimental(ui, settings),
             Page::About => self.about(ui, settings),
             _ => unreachable!("Settings editor received a non-settings page"),
         });
@@ -940,7 +939,14 @@ impl Editor {
     }
 }
 
-fn experimental(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+pub(super) fn experimental(
+    ui: &mut Ui<'_>,
+    settings: &mut SettingsEditor,
+    interrupt_timing: &mut super::interrupt_timing::Editor,
+) {
+    settings_section(ui, &t!("settings.diagnostics"), |ui| {
+        interrupt_timing.view(ui);
+    });
     let mut values = settings.global().advanced.expose_all_priority_values;
     let mut visibility = settings.global().advanced.show_advanced_controls;
     settings_section(ui, &t!("settings.control_visibility"), |ui| {

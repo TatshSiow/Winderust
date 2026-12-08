@@ -667,9 +667,11 @@ fn page_search_text(page: Page) -> String {
             t!("common.theme_help"),
         ),
         Page::ExperimentalFeatures => format!(
-            "{label} {section} {} {} experimental features process priority realtime advanced priority values",
+            "{label} {section} {} {} {} {} experimental features process priority realtime advanced priority values interrupt timing dpc isr etw diagnostics latency trace",
             t!("settings.expose_all_priority_values_help"),
             t!("settings.process_guard"),
+            t!("settings.diagnostics"),
+            t!("interrupt_timing.title"),
         ),
         Page::TimerResolution => format!(
             "{label} {section} {} {} timer resolution ntsettimerresolution scheduler latency wakeups battery high resolution timer foreground process rule",
@@ -726,6 +728,26 @@ mod tests {
                 assert!(pages.insert(*page), "{page:?} belongs to multiple sections");
             }
         }
+    }
+
+    #[test]
+    fn interrupt_timing_search_opens_experimental() {
+        let title = t!("interrupt_timing.title");
+        let diagnostics = t!("settings.diagnostics");
+        for query in [
+            title.as_ref(),
+            diagnostics.as_ref(),
+            "DPC latency",
+            "ISR",
+            "ETW trace",
+        ] {
+            assert_eq!(
+                search_pages(query, false),
+                vec![Page::ExperimentalFeatures],
+                "{query}"
+            );
+        }
+        assert!(search_pages("ETW", false).contains(&Page::ExperimentalFeatures));
     }
 
     #[test]

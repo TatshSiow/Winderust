@@ -401,6 +401,7 @@ settings:
   hide_to_tray: "關閉時隱藏至通知區域"
   language_and_appearance: "語言與外觀"
   experimental_features: "實驗性功能"
+  diagnostics: "診斷"
   advanced: "進階"
   apply: "套用"
   refresh: "重新整理"

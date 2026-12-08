@@ -9,6 +9,7 @@ mod dashboard;
 mod feature_status;
 mod icons;
 mod inputs;
+mod interrupt_timing;
 mod lifecycle;
 mod notifications;
 mod power_pages;

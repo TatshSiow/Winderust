@@ -53,7 +53,7 @@
 - Dashboard - monitor CPU, memory, disk, and network, inspect running processes, and edit per-app rules.
 - Action Log - review action history and export it to CSV.
 - Win32 Priority Separation - adjust Windows scheduler time slices and foreground boost, with backup and restore.
-- Interrupt Timing - capture DPC and ISR activity in Adaptive Engine. View the capture timeline or export the report to JSON.
+- Interrupt Timing - capture DPC and ISR activity in the Diagnostics section of Settings → Experimental. View the capture timeline or export the report to JSON.
 
 ## Getting started
 

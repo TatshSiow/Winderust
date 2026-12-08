@@ -264,7 +264,9 @@ hover/press; background shading supplies feedback.
 ## Settings Pages
 
 - Settings and its Winderust Behaviour, Language and Appearance, and Experimental
-  Features pages keep help inline in the editor beside the Settings page list.
+  pages keep help inline in the editor beside the Settings page list.
+- Experimental shows Interrupt Timing capture, results, and export in a
+  Diagnostics section.
 - The Settings Files card explains each file action before its picker opens. Export includes
   unsaved settings edits. A valid import replaces the active settings immediately and requires
   a clean settings draft.
@@ -284,9 +286,9 @@ hover/press; background shading supplies feedback.
   when the selected source has factory tuning. Show a message if the engine is
   enabled with no CPU policy configured.
 - Setup puts collapsible CPU settings below the preset card. The Exclusions tab
-  contains Exclude service hosts and per-app exclusions. Interrupt Timing has
-  its own tab. In short workspaces the enable switch and preset picker scroll
-  with the tuning cards. In taller workspaces they stay visible above the cards.
+  contains Exclude service hosts and per-app exclusions. In short workspaces the
+  enable switch and preset picker scroll with the tuning cards. In taller
+  workspaces they stay visible above the cards.
 - The Status and Presets rail tabs share the preset library across power sources.
   Built-in previews show the same brief explanation as Setup. Custom preset
   editors retain a separate draft and show the tuning directly. Keep Exclude

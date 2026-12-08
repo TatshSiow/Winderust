@@ -397,6 +397,7 @@ settings:
   hide_to_tray: "Hide to system tray on close"
   language_and_appearance: "Language and Appearance"
   experimental_features: "Experimental"
+  diagnostics: "Diagnostics"
   advanced: "Advanced"
   allow_cross_session_process_control: "Allow cross-session process control"
   allow_cross_session_process_control_help: "Allow Winderust to control eligible services and processes outside the current Windows session. Windows access checks and protected-process exclusions still apply."

@@ -31,7 +31,7 @@ when the window returns. Adaptive Engine policies and power-plan rules keep thei
 Setup contains the enable switch, CPU preset, and expandable controls for CPU
 triggers, app recovery, and the individual policies. Enabling a power source with
 factory tuning stages Balanced. Choose a preset to replace the selected source's
-tuning, then Save to apply. Exclusions and Interrupt Timing have their own tabs.
+tuning, then Save to apply. Open the Exclusions tab to edit exclusions.
 
 The editor and runtime benchmark use the preset definitions in
 `src/application/adaptive_presets.rs`.
