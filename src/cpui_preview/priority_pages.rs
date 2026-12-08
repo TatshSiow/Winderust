@@ -433,6 +433,7 @@ mod tests {
                 })
                 .expect("remove action is reachable");
             assert!(bounds.x1 <= f64::from(width));
+            assert_eq!(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
             context.input.pointer = Some((
                 ((bounds.x0 + bounds.x1) * 0.5) as f32,
                 ((bounds.y0 + bounds.y1) * 0.5) as f32,

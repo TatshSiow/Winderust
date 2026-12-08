@@ -121,9 +121,9 @@ impl Editor {
         let memory = t!("resource_thresholds.memory_tab");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&app),
             TableColumn::new(&enable).w(64).align(Align::Center),
             TableColumn::new(&notify).w(64).align(Align::Center),
+            TableColumn::new(&app),
             TableColumn::new(&cpu).w(90),
             TableColumn::new(&memory).w(120),
             TableColumn::new(&actions).w(88).align(Align::Center),
@@ -131,9 +131,9 @@ impl Editor {
         let mut edit_rule = None;
         rule_table(ui, &columns, rows, 680, 50, |row, index| {
             let rule = &mut draft.rules[index];
-            row.cell(|ui| rule_target(ui, &rule.selector));
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            row.cell(|ui| rule_target(ui, &rule.selector));
             for resource in Resource::ALL {
                 let monitor = rule.monitor(resource);
                 if monitor.enabled {

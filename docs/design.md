@@ -646,10 +646,12 @@ hover/press; background shading supplies feedback.
   show them in that order and open Status on navigation. Show a single panel
   directly.
 - Use the shared rule table surface, row spacing, empty state, and action column.
-  Keep Enable first, Status next when available, and Edit and Remove in fixed
-  slots at the end. Between them, use the target and columns that describe the
-  rule. Single-value edits use inline controls. Rule dialogs share a header and
-  right-aligned footer, with target or name first and related controls grouped.
+  Keep Enable first and Notify beside it when offered. Show Status next when it
+  reports runtime state or an availability problem. Use the remaining columns
+  for the target and settings specific to the rule. Keep square icon-only action
+  buttons in fixed slots at the end. Single-value edits use inline controls.
+  Rule dialogs share a header and right-aligned footer, with target or name first
+  and related controls grouped.
   Cancel discards the dialog input. Add rule or OK stages a draft for the
   page's Save action, after any required rule fields are complete.
 - Rule tables show the app target alongside feature-specific columns. Make the

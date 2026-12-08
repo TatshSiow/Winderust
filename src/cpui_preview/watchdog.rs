@@ -310,14 +310,14 @@ impl Editor {
             let enable = t!("common.enable");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&app),
                 TableColumn::new(&enable).w(86).align(Align::Center),
+                TableColumn::new(&app),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
             rule_table(ui, &columns, rows, 400, 50, |row, index| {
                 let rule = &mut draft.exclusions[index];
-                row.cell(|ui| rule_target(ui, &rule.selector));
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| rule_target(ui, &rule.selector));
                 if row.cell(rule_remove) {
                     remove = Some(index);
                 }
@@ -456,15 +456,15 @@ impl Editor {
             let display = t!("sleep_prevention.keep_display_on");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&app),
                 TableColumn::new(&enable).w(86).align(Align::Center),
+                TableColumn::new(&app),
                 TableColumn::new(&display).w(140).align(Align::Center),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
             rule_table(ui, &columns, rows, 520, 50, |row, index| {
                 let rule = &mut draft.rules[index];
-                row.cell(|ui| rule_target(ui, &rule.selector));
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| rule_target(ui, &rule.selector));
                 row.cell(|ui| {
                     ui.checkbox(&mut rule.keep_display_on, "")
                         .aria_label(&display)
@@ -584,6 +584,7 @@ impl Editor {
                         if ui
                             .button("")
                             .icon(IconName::Play)
+                            .icon_only()
                             .ghost()
                             .small()
                             .aria_label(&resume)
@@ -715,18 +716,18 @@ impl Editor {
         let maximum = t!("instance_limits.maximum");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&app),
             TableColumn::new(&enable).w(68).align(Align::Center),
             TableColumn::new(&notify).w(68).align(Align::Center),
+            TableColumn::new(&app),
             TableColumn::new(&maximum).w(134).align(Align::Center),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
         let mut edit_rule = None;
         rule_table(ui, &columns, rows, 600, 50, |row, index| {
             let rule = &mut draft.rules[index];
-            row.cell(|ui| rule_target(ui, &rule.selector));
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            row.cell(|ui| rule_target(ui, &rule.selector));
             row.text(rule.max_instances);
             let (edit, deleted) = row.cell(rule_actions);
             if edit {
@@ -991,6 +992,7 @@ pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {
     let label = t!("common.remove");
     ui.button("")
         .icon(IconName::Trash)
+        .icon_only()
         .ghost()
         .small()
         .aria_label(&label)
@@ -1004,6 +1006,7 @@ pub(super) fn rule_actions(ui: &mut Ui<'_>) -> (bool, bool) {
         let edit = ui
             .button("")
             .icon(IconName::Edit)
+            .icon_only()
             .ghost()
             .small()
             .aria_label(&label)
@@ -1297,6 +1300,8 @@ mod tests {
 
     #[test]
     fn populated_rule_tables_render_in_the_compact_watchdog_editor() {
+        use cpui::accesskit::Role;
+
         struct Content {
             editor: Editor,
             settings: SettingsEditor,
@@ -1355,34 +1360,67 @@ mod tests {
             status,
             page: Page::MemoryTrim,
         };
-        let mut context = cpui::Context::new(cpui::Theme::dark());
-        let mut surface =
-            cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create CPUI test surface");
-        for page in [
-            Page::MemoryTrim,
-            Page::SleepPrevention,
-            Page::KeepRunning,
-            Page::InstanceLimits,
-            Page::ResourceThresholds,
-        ] {
-            content.page = page;
-            surface.invalidate();
-            assert!(context.frame(&mut surface, &mut content).drawn);
-            let tree = context.accessibility();
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.role() == cpui::accesskit::Role::Table),
-                "{} lacks a rules table",
-                page.label()
-            );
-            if page == Page::KeepRunning {
-                assert!(tree.nodes.iter().any(|(_, node)| {
-                    node.value() == Some(&*t!("keep_running.attempts", count = 3))
-                }));
-                assert!(tree.nodes.iter().any(|(_, node)| {
-                    node.label() == Some(&*t!("keep_running.resume")) && node.is_disabled()
-                }));
+        for width in [560.0, 960.0] {
+            let mut context = cpui::Context::new(cpui::Theme::dark());
+            let mut surface =
+                cpui::Offscreen::new(width, 470.0, 1.0).expect("create CPUI test surface");
+            for page in [
+                Page::MemoryTrim,
+                Page::SleepPrevention,
+                Page::KeepRunning,
+                Page::InstanceLimits,
+                Page::ResourceThresholds,
+            ] {
+                content.page = page;
+                surface.invalidate();
+                assert!(context.frame(&mut surface, &mut content).drawn);
+                let tree = context.accessibility();
+                let header_x = |name: &str| {
+                    tree.nodes
+                        .iter()
+                        .find(|(_, node)| node.role() == Role::Label && node.value() == Some(name))
+                        .and_then(|(_, node)| node.bounds())
+                        .unwrap_or_else(|| panic!("missing {name} header for {}", page.label()))
+                        .x0
+                };
+                let enable = header_x(&t!("common.enable"));
+                let app = header_x(&t!("process_list.app_name"));
+                assert!(enable < app, "{}", page.label());
+
+                if width == 960.0 {
+                    let actions: &[&str] = match page {
+                        Page::KeepRunning => {
+                            &["keep_running.resume", "common.edit", "common.remove"]
+                        }
+                        Page::InstanceLimits | Page::ResourceThresholds => {
+                            &["common.edit", "common.remove"]
+                        }
+                        _ => &["common.remove"],
+                    };
+                    for key in actions {
+                        let label = t!(*key);
+                        let bounds = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, node)| {
+                                node.role() == Role::Button && node.label() == Some(&label)
+                            })
+                            .and_then(|(_, node)| node.bounds())
+                            .unwrap_or_else(|| {
+                                panic!("missing {label} button for {}", page.label())
+                            });
+                        assert!(bounds.width() > 0.0);
+                        assert!((bounds.width() - bounds.height()).abs() < 0.5, "{label}");
+                    }
+                }
+                if page == Page::KeepRunning {
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.value() == Some(&*t!("keep_running.attempts", count = 3))
+                    }));
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.label() == Some(&*t!("keep_running.resume")) && node.is_disabled()
+                    }));
+                }
             }
         }
     }

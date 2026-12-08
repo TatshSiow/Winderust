@@ -286,6 +286,7 @@ impl Editor {
                     if ui
                         .button("")
                         .icon(icon)
+                        .icon_only()
                         .ghost()
                         .small()
                         .aria_label(&label)
@@ -532,9 +533,18 @@ mod tests {
                         .bounds()
                         .is_some_and(|bounds| bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width))
             }));
-            assert!(tree.nodes.iter().any(|(_, node)| {
-                node.label() == Some(&*t!("app_suspension.suspend")) && node.is_disabled()
-            }));
+            for (key, disabled) in [("app_suspension.suspend", true), ("common.remove", false)] {
+                let label = t!(key);
+                let (_, button) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&label))
+                    .expect("rule action");
+                assert_eq!(button.is_disabled(), disabled);
+                let bounds = button.bounds().expect("rule action bounds");
+                assert!(bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width));
+                assert_eq!(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+            }
 
             let unit = rule.network_upload_threshold_unit;
             let label = t!("app_suspension.upload");
