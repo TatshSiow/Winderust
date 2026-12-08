@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Ui};
+use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Ui};
 use rust_i18n::t;
 
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
@@ -96,6 +96,101 @@ pub(super) fn settings_card<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
         .gap(12)
         .rounded(CARD_RADIUS)
         .shadow(0, 0, Color::hex(0).alpha(0.0))
+}
+
+pub(super) struct CardDisclosure<'key> {
+    key: &'key str,
+    open: bool,
+    progress: f32,
+    body_height: Option<f32>,
+}
+
+impl<'key> CardDisclosure<'key> {
+    pub(super) fn new(ui: &mut Ui<'_>, key: &'key str, open: bool) -> Self {
+        let body_height = ui.local(("card-body-height", key), || None::<f32>);
+        // Measure a previously closed body before starting the chevron and height transition.
+        let ready = body_height != Some(0.0) || ui.theme().motion == 0.0;
+        let motion = Motion::new(0.167);
+        let progress = ui.animate_with(("card-disclosure", key), f32::from(open && ready), motion);
+        Self {
+            key,
+            open,
+            progress,
+            body_height,
+        }
+    }
+
+    pub(super) fn button(&self, ui: &mut Ui<'_>, label: &str) -> Response {
+        let theme = ui.theme();
+        let size = theme.font_size + 2.0;
+        let center = size * 0.5;
+        let (sin, cos) = (self.progress * std::f32::consts::PI).sin_cos();
+        let at = |x: f32, y: f32| (center + x * cos - y * sin, center + x * sin + y * cos);
+        let shoulder = size / 4.0;
+        let rise = size / 8.0;
+        let stroke = size / 12.0;
+        ui.stack()
+            .center()
+            .rounded(theme.radius)
+            .hover(|style| style.bg(theme.muted))
+            .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
+            .children(|ui| {
+                ui.canvas(size, size).paint(|painter| {
+                    let tip = at(0.0, rise);
+                    painter.line(at(-shoulder, -rise), tip, stroke, theme.foreground);
+                    painter.line(tip, at(shoulder, -rise), stroke, theme.foreground);
+                });
+                ui.button("")
+                    .aria_label(label)
+                    .tooltip(label)
+                    .link()
+                    .w(theme.control_height)
+                    .response()
+            })
+    }
+
+    pub(super) fn body(self, ui: &mut Ui<'_>, open: bool, content: impl FnOnce(&mut Ui<'_>)) {
+        let progress = if ui.theme().motion > 0.0 {
+            self.progress
+        } else {
+            f32::from(open)
+        };
+        if self.open != open || (open && progress == 0.0) {
+            ui.request_repaint();
+        }
+        let key = ("card-body-height", self.key);
+        if !open && progress <= 0.0 {
+            if self.body_height != Some(0.0) {
+                ui.local_mut(key, || Some(0.0), |height| *height = Some(0.0));
+            }
+            return;
+        }
+
+        let height = self.body_height.unwrap_or_default();
+        // Measure the full body inside the clip, including content outside the viewport.
+        let bounds = ui
+            .column()
+            .w_fill()
+            .gap(0)
+            .when(progress < 1.0, |clip| {
+                clip.h(height * progress).overflow_hidden()
+            })
+            .children(|ui| {
+                ui.column().w_fill().gap(0).children_with_response(|ui| {
+                    ui.column()
+                        .w_fill()
+                        .gap(0)
+                        .disabled(!open)
+                        .children(content);
+                })
+            })
+            .1
+            .rect();
+        let measured = (bounds.h > 0.0).then_some(bounds.h);
+        if bounds.w > 0.0 && measured != self.body_height {
+            ui.local_mut(key, || measured, |height| *height = measured);
+        }
+    }
 }
 
 pub(super) fn settings_section<'a, R>(
@@ -228,6 +323,107 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn card_disclosure_reveals_its_body_and_disables_it_while_closing() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        struct Fixture(bool);
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                settings_card(ui).gap(0).children(|ui| {
+                    let disclosure = CardDisclosure::new(ui, "disclosure-test", self.0);
+                    if disclosure.button(ui, "Details").clicked() {
+                        self.0 = !self.0;
+                    }
+                    disclosure.body(ui, self.0, |ui| {
+                        ui.column().h(96).children(|ui| {
+                            ui.button("Body action");
+                        });
+                    });
+                });
+                ui.button("After card");
+            }
+        }
+
+        for motion in [0.0, 0.1] {
+            let mut theme = Theme::dark();
+            theme.motion = motion;
+            let mut fixture = Fixture(false);
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(420.0, 320.0, 1.0).expect("card surface");
+            let start = Instant::now();
+            let mut frame = |context: &mut cpui::Context, fixture: &mut Fixture, tick: u64| {
+                context.input.time = Some(start + Duration::from_millis(16 * tick));
+                surface.invalidate();
+                context.frame(&mut surface, fixture)
+            };
+            let button =
+                |context: &cpui::Context, label| {
+                    context.accessibility().nodes.into_iter().find(|(_, node)| {
+                        node.role() == Role::Button && node.label() == Some(label)
+                    })
+                };
+            let position = |context: &cpui::Context, label| {
+                button(context, label)
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap()
+            };
+            let click = |context: &mut cpui::Context| {
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: button(context, "Details").unwrap().0,
+                    data: None,
+                }));
+            };
+
+            frame(&mut context, &mut fixture, 0);
+            let collapsed = position(&context, "After card").y0;
+            let header = position(&context, "Details");
+            click(&mut context);
+            let mut previous = collapsed;
+            let mut steps = 0;
+            for tick in 1..=15 {
+                frame(&mut context, &mut fixture, tick);
+                assert_eq!(position(&context, "Details"), header);
+                let next = position(&context, "After card").y0;
+                assert!(next >= previous);
+                if motion > 0.0 {
+                    assert!(
+                        next - previous <= 35.0,
+                        "opening frame {tick} jumped from {previous} to {next}"
+                    );
+                }
+                steps += usize::from(next > previous);
+                previous = next;
+            }
+            assert_eq!(previous - collapsed, 96.0);
+            if motion > 0.0 {
+                assert!(steps >= 3, "the body snapped open");
+            } else {
+                assert_eq!(steps, 1);
+            }
+
+            click(&mut context);
+            frame(&mut context, &mut fixture, 16);
+            assert!(!fixture.0);
+            if motion > 0.0 {
+                let (_, closing) = button(&context, "Body action").expect("body during collapse");
+                assert!(closing.is_disabled());
+                assert!(position(&context, "After card").y0 > collapsed);
+            } else {
+                assert_eq!(position(&context, "After card").y0, collapsed);
+            }
+            for tick in 17..=29 {
+                frame(&mut context, &mut fixture, tick);
+            }
+            assert!(button(&context, "Body action").is_none());
+            assert_eq!(position(&context, "After card").y0, collapsed);
+            assert!(!frame(&mut context, &mut fixture, 30).repaint);
+        }
+    }
 
     #[test]
     fn dialog_exit_keeps_painting_without_returning_actions() {

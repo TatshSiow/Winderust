@@ -1,4 +1,4 @@
-use cpui::{Align, CursorIcon, IconName, Sizing, TableColumn, Ui};
+use cpui::{Align, CursorIcon, Sizing, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
-            settings_section, stateful_dialog,
+            settings_section, stateful_dialog, CardDisclosure,
         },
     },
 };
@@ -386,6 +386,41 @@ impl RuleDraft {
             Resource::Cpu => "resource_thresholds.monitor_cpu",
             Resource::Memory => "resource_thresholds.monitor_memory",
         };
+        settings_card(ui).gap(0).children(|ui| {
+            let monitor = self.rule.monitor_mut(resource);
+            let expanded = &mut self.expanded[resource as usize];
+            let card = CardDisclosure::new(ui, enabled, *expanded);
+            let label = t!(enabled);
+            let ((enabled_now, reveal), header) =
+                ui.column().w_fill().children_with_response(|ui| {
+                    setting_row(ui, &label, None, |ui| {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            let toggled = ui
+                                .switch(&mut monitor.enabled, "")
+                                .aria_label(&label)
+                                .changed();
+                            let reveal = card.button(ui, &label).clicked();
+                            (toggled && monitor.enabled, reveal)
+                        })
+                    })
+                });
+            if header.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if enabled_now {
+                *expanded = true;
+            } else if reveal || header.clicked() {
+                *expanded = !*expanded;
+            }
+            card.body(ui, *expanded, |ui| {
+                ui.column().w_fill().pt(12).gap(12).children(|ui| {
+                    self.monitor_fields(ui, resource);
+                });
+            });
+        });
+    }
+
+    fn monitor_fields(&mut self, ui: &mut Ui<'_>, resource: Resource) {
         let (warning, critical) = threshold_labels(resource);
         let options: Vec<_> = [
             Action::None,
@@ -399,120 +434,81 @@ impl RuleDraft {
         .map(|action| (action, t!(action_label(action))))
         .collect();
         let current_metric = self.rule.metric(resource);
-        settings_card(ui).children(|ui| {
-            let monitor = self.rule.monitor_mut(resource);
-            let expanded = &mut self.expanded[resource as usize];
-            let label = t!(enabled);
-            let ((enabled_now, reveal), header) =
-                ui.column().w_fill().children_with_response(|ui| {
-                    setting_row(ui, &label, None, |ui| {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            let toggled = ui
-                                .switch(&mut monitor.enabled, "")
-                                .aria_label(&label)
-                                .changed();
-                            let reveal = ui
-                                .button(&label)
-                                .icon(if *expanded {
-                                    IconName::ChevronUp
-                                } else {
-                                    IconName::ChevronDown
-                                })
-                                .icon_only()
-                                .ghost()
-                                .tooltip(&label)
-                                .clicked();
-                            (toggled && monitor.enabled, reveal)
-                        })
-                    })
-                });
-            if header.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
+        if resource == Resource::Memory {
+            let units =
+                ResourceThresholdsMemoryUnit::ALL.map(|unit| (unit, t!(unit.metric().label_key())));
+            let label = t!("resource_thresholds.memory_unit");
+            ui.separator();
+            if setting_row(ui, &label, None, |ui| {
+                ui.select(&mut self.memory_unit, &units)
+                    .w(148)
+                    .aria_label(&label)
+                    .changed()
+            }) {
+                std::mem::swap(
+                    &mut self.fields[resource as usize],
+                    &mut self.alternate_memory,
+                );
             }
-            if enabled_now {
-                *expanded = true;
-            } else if reveal || header.clicked() {
-                *expanded = !*expanded;
-            }
-            if !*expanded {
-                return;
-            }
-            if resource == Resource::Memory {
-                let units = ResourceThresholdsMemoryUnit::ALL
-                    .map(|unit| (unit, t!(unit.metric().label_key())));
-                let label = t!("resource_thresholds.memory_unit");
-                ui.separator();
-                if setting_row(ui, &label, None, |ui| {
-                    ui.select(&mut self.memory_unit, &units)
-                        .w(148)
-                        .aria_label(&label)
-                        .changed()
-                }) {
-                    std::mem::swap(
-                        &mut self.fields[resource as usize],
-                        &mut self.alternate_memory,
-                    );
-                }
-            }
-            let metric = self.metric(resource);
-            let requires_values = self.requires_values(resource);
-            let monitor = self.rule.monitor_mut(resource);
-            let unit = metric.unit();
-            let range = 1..=metric.maximum();
-            let fields = &mut self.fields[resource as usize];
-            let mut warning_value = None;
-            for (threshold, text, action, response) in [
-                (
-                    warning,
-                    &mut fields.warning,
-                    "resource_thresholds.warning_action",
-                    &mut monitor.warning,
-                ),
-                (
-                    critical,
-                    &mut fields.critical,
-                    "resource_thresholds.critical_action",
-                    &mut monitor.critical,
-                ),
-            ] {
-                ui.separator();
-                let field = t!(threshold);
-                let label = format!("{field} ({unit})");
-                ui.column().w_fill().gap(4).children(|ui| {
-                    setting_row(ui, &label, None, |ui| {
-                        if metric == ResourceThresholdsMetric::MemoryMb {
-                            restrict_unsigned(ui, text, &range, |ui, text| {
-                                ui.text_input(text).w(90).aria_label(&label).response()
-                            });
-                        } else {
-                            let previous = if metric == current_metric {
-                                response.threshold
-                            } else {
-                                1
-                            };
-                            slider_stepper(ui, text, previous, &range, &label);
-                        }
-                    });
-                    if !requires_values {
-                        return;
-                    }
-                    warning_value = threshold_notice(
-                        ui,
-                        metric,
-                        &field,
-                        text,
-                        warning_value.map(|n| (warning, n)),
-                    );
-                });
-                ui.separator();
-                let label = t!(action);
+        }
+        let metric = self.metric(resource);
+        let requires_values = self.requires_values(resource);
+        let monitor = self.rule.monitor_mut(resource);
+        let unit = metric.unit();
+        let range = 1..=metric.maximum();
+        let fields = &mut self.fields[resource as usize];
+        let mut warning_value = None;
+        for (threshold, text, action, response) in [
+            (
+                warning,
+                &mut fields.warning,
+                "resource_thresholds.warning_action",
+                &mut monitor.warning,
+            ),
+            (
+                critical,
+                &mut fields.critical,
+                "resource_thresholds.critical_action",
+                &mut monitor.critical,
+            ),
+        ] {
+            ui.separator();
+            let field = t!(threshold);
+            let label = format!("{field} ({unit})");
+            ui.column().w_fill().gap(4).children(|ui| {
                 setting_row(ui, &label, None, |ui| {
-                    ui.select(&mut response.action, &options)
-                        .w(148)
-                        .aria_label(&label);
+                    if metric == ResourceThresholdsMetric::MemoryMb {
+                        restrict_unsigned(ui, text, &range, |ui, text| {
+                            ui.text_input(text).w(90).aria_label(&label).response()
+                        });
+                    } else {
+                        let previous = if metric == current_metric {
+                            response.threshold
+                        } else {
+                            1
+                        };
+                        slider_stepper(ui, text, previous, &range, &label);
+                    }
                 });
-            }
-        });
+                if !requires_values {
+                    return;
+                }
+                warning_value = threshold_notice(
+                    ui,
+                    metric,
+                    &field,
+                    text,
+                    warning_value.map(|n| (warning, n)),
+                );
+            });
+            ui.separator();
+            let label = t!(action);
+            setting_row(ui, &label, None, |ui| {
+                ui.select(&mut response.action, &options)
+                    .w(148)
+                    .aria_label(&label);
+            });
+        }
     }
 }
 

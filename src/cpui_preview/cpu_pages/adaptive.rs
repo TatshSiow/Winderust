@@ -34,7 +34,7 @@ use crate::cpui_preview::{
     watchdog::remove_rule,
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
-        stateful_dialog, CARD_RADIUS,
+        stateful_dialog, CardDisclosure, CARD_RADIUS,
     },
 };
 
@@ -909,16 +909,18 @@ fn tuning_section(
     let help_key = format!("{key}_help");
     let help = t!(help_key.as_str());
     let help = (help != help_key).then_some(help.as_ref());
-    let collapsible = expanded.is_some();
-    let initially_open = expanded.as_deref().copied().unwrap_or(true);
     let theme = ui.theme();
     settings_card(ui).p(0).gap(0).children(|ui| {
+        let disclosure = expanded.map(|open| {
+            let disclosure = CardDisclosure::new(ui, key, *open);
+            (open, disclosure)
+        });
         let ((toggled, reveal), header) = ui
             .column()
             .w_fill()
             .p(16)
             .rounded(CARD_RADIUS)
-            .when(collapsible, |row| {
+            .when(disclosure.is_some(), |row| {
                 row.hover(|style| style.bg(theme.muted))
                     .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
             })
@@ -935,34 +937,27 @@ fn tuning_section(
                             }
                             SectionControl::None => false,
                         };
-                        let reveal = collapsible
-                            && ui
-                                .button(&label)
-                                .icon(if initially_open {
-                                    IconName::ChevronUp
-                                } else {
-                                    IconName::ChevronDown
-                                })
-                                .icon_only()
-                                .ghost()
-                                .tooltip(&label)
-                                .clicked();
+                        let reveal = disclosure
+                            .as_ref()
+                            .is_some_and(|(_, disclosure)| disclosure.button(ui, &label).clicked());
                         (toggled, reveal)
                     })
                 })
             });
-        let open = expanded.is_none_or(|open| {
+        let body = |ui: &mut Ui<'_>| {
+            ui.column().w_fill().px(16).children(|ui| ui.separator());
+            ui.column().w_fill().p(16).gap(12).children(content);
+        };
+        if let Some((open, disclosure)) = disclosure {
             if header.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
             }
             if reveal || header.clicked() {
                 *open = !*open;
             }
-            *open
-        });
-        if open {
-            ui.column().w_fill().px(16).children(|ui| ui.separator());
-            ui.column().w_fill().p(16).gap(12).children(content);
+            disclosure.body(ui, *open, body);
+        } else {
+            body(ui);
         }
         toggled
     })

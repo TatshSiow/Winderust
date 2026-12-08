@@ -202,6 +202,9 @@ hover/press; background shading supplies feedback.
 
 - On / Off / Follow system is owned by Language and Appearance. Use shared
   transitions for small controls, chevrons, hover, and selection.
+- Animate expandable card bodies and chevrons together over approximately 167 ms.
+  Keep the header controls independent and disable body controls as collapse begins.
+  Expand and collapse immediately with motion off.
 - Use CPUI's centered dialog fade and short rise at approximately 167 ms,
   matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
   Keep a closing dialog visible through its fade and return focus immediately.

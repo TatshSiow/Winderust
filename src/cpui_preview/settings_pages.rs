@@ -15,7 +15,7 @@ use super::inputs::{restrict, stepper, InputFormat};
 use super::notifications;
 use super::widgets::{
     setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
-    CARD_RADIUS,
+    CardDisclosure, CARD_RADIUS,
 };
 
 use crate::{
@@ -543,6 +543,7 @@ impl Editor {
         let palette = t!("accent.color_palette");
         let theme = ui.theme();
         settings_card(ui).p(0).gap(0).children(|ui| {
+            let card = CardDisclosure::new(ui, "accent-color-palette", expanded);
             let ((select, disclosure), header) = ui
                 .row()
                 .w_fill()
@@ -565,17 +566,7 @@ impl Editor {
                         .aria_label(&source)
                         .w(216)
                         .response();
-                    let disclosure = ui
-                        .button(&palette)
-                        .icon(if expanded {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .icon_only()
-                        .tooltip(&palette)
-                        .ghost()
-                        .response();
+                    let disclosure = card.button(ui, &palette);
                     (select, disclosure)
                 });
             if header.hovered() && !select.hovered() && !disclosure.hovered() {
@@ -591,12 +582,12 @@ impl Editor {
                     self.accent_hex = None;
                 }
             }
-            if expanded {
+            card.body(ui, expanded, |ui| {
                 ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
                     ui.separator();
                     self.custom_accents(ui, accent);
                 });
-            }
+            });
         });
         self.accent_expanded = Some(expanded);
     }
