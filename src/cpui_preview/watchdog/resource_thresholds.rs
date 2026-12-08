@@ -9,11 +9,7 @@ use crate::{
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::{
-        editor_tabs_with_errors,
-        inputs::{restrict, InputFormat},
-        table::rule_target,
-    },
+    cpui_preview::{editor_tabs_with_errors, inputs::restrict_unsigned, table::rule_target},
 };
 
 use super::{
@@ -437,7 +433,7 @@ impl RuleDraft {
                 ui.column().w_fill().gap(4).children(|ui| {
                     setting_row(ui, &label, None, |ui| {
                         if metric == ResourceThresholdsMetric::MemoryMb {
-                            restrict(ui, text, InputFormat::Unsigned, |ui, text| {
+                            restrict_unsigned(ui, text, &range, |ui, text| {
                                 ui.text_input(text).w(90).aria_label(&label).response()
                             });
                         } else {
@@ -747,6 +743,11 @@ mod tests {
 
         invoke(&mut context, Role::TextInput, &warning_label, Some("0"));
         context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.0.validated().unwrap().memory.warning.threshold, 1);
+        check(&context, None, false);
+
+        invoke(&mut context, Role::TextInput, &warning_label, Some(""));
+        context.frame(&mut surface, &mut fixture);
         check(
             &context,
             Some(&t!(
@@ -783,15 +784,11 @@ mod tests {
             Some("1000001"),
         );
         context.frame(&mut surface, &mut fixture);
-        check(
-            &context,
-            Some(&t!(
-                "resource_thresholds.threshold_range",
-                field = critical,
-                maximum = 1_000_000
-            )),
-            true,
+        assert_eq!(
+            fixture.0.validated().unwrap().memory.critical.threshold,
+            1_000_000
         );
+        check(&context, None, false);
 
         fixture.0.memory_unit = ResourceThresholdsMemoryUnit::Percent;
         fixture.0.rule.cpu.enabled = false;
@@ -827,7 +824,7 @@ mod tests {
             .iter()
             .any(|(_, node)| { node.role() == Role::Slider && node.label() == Some(&warning) }));
 
-        invoke(&mut context, Role::TextInput, &warning, Some("0"));
+        invoke(&mut context, Role::TextInput, &warning, Some(""));
         context.frame(&mut surface, &mut fixture);
         invoke(&mut context, Role::Button, &monitor, None);
         context.frame(&mut surface, &mut fixture);
@@ -835,7 +832,7 @@ mod tests {
         invoke(&mut context, Role::Switch, &monitor, None);
         context.frame(&mut surface, &mut fixture);
         assert!(fixture.0.expanded[1] && fixture.0.rule.memory.enabled);
-        assert_eq!(fixture.0.fields[1].warning, "0");
+        assert!(fixture.0.fields[1].warning.is_empty());
         assert!(fixture.0.validated().is_none());
 
         invoke(&mut context, Role::TextInput, &warning, Some("35"));

@@ -150,8 +150,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   and other ranges users may want to explore. Use a compact stepper for precise
   integers and a numeric input for decimal entries.
   Match the height, neutral fill, and outline of the step buttons and value field.
-- Limit editable percentages to their allowed maximum of 100% or lower,
-  including typed and pasted values.
+- Enforce each numeric field's minimum and maximum for typed and pasted values.
+  Allow a below-minimum prefix while typing a longer valid number, then enforce
+  the minimum on Enter or when focus leaves the field. Keep editable percentages
+  at or below 100% and validate relationships between fields separately.
 - Reject edits that contain characters outside the field's format. Allow
   incomplete numeric, time, and color values while users type. Preserve
   Unicode and supported wildcards in executable names.

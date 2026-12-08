@@ -32,7 +32,7 @@ use crate::{
     control::instance_limits::validate_path,
     cpu_allocation,
     cpu_topology::{CpuSelection, CpuTopology, SavedSelectionError},
-    cpui_preview::inputs::{restrict, InputFormat},
+    cpui_preview::inputs::restrict_unsigned,
     features::cpu_control::{
         cpu_allocation::CpuAllocationSnapshot, cpu_limiter::CpuLimiterSnapshot,
     },
@@ -42,8 +42,8 @@ use super::{
     notifications::{self, Observed},
     rule_table,
     settings_pages::{
-        bounded_number_input, percentage_input, percentage_number_input, setting_row,
-        settings_card, settings_heading, step_button, toggle_card,
+        bounded_number_input, percentage_number_input, setting_row, settings_card,
+        settings_heading, step_button, toggle_card,
     },
     table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
@@ -1466,10 +1466,7 @@ fn percentage_setting(
                     if slider {
                         numbers.remove(key);
                     }
-                    let maximum = u64::from(*range.end());
-                    limit_number(ui, key, &label, value, range, numbers, |ui, raw| {
-                        percentage_input(ui, raw, &label, 72, maximum);
-                    })
+                    limit_number(ui, key, &label, value, range, numbers)
                 } else {
                     let mut changed = u32::from(*value);
                     let range = u32::from(*range.start())..=u32::from(*range.end());
@@ -1496,15 +1493,10 @@ fn numeric_setting<
     };
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
-        limit_number(ui, key, &label, value, range, numbers, |ui, raw| {
-            restrict(ui, raw, InputFormat::Unsigned, |ui, raw| {
-                ui.text_input(raw).w(72).aria_label(&label).response()
-            });
-        })
+        limit_number(ui, key, &label, value, range, numbers)
     })
 }
 
-// Keep out-of-range drafts visible until corrected.
 fn limit_number<
     N: Copy + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
 >(
@@ -1514,19 +1506,21 @@ fn limit_number<
     value: &mut N,
     range: RangeInclusive<N>,
     numbers: &mut LimitDrafts,
-    input: impl FnOnce(&mut Ui<'_>, &mut String),
 ) -> bool {
     let original = *value;
     let mut raw = numbers
         .remove(key)
         .map_or_else(|| value.to_string(), |draft| draft.text);
+    let (min, max) = (*range.start(), *range.end());
     ui.row().gap(4).items_center().children(|ui| {
-        if step_button(ui, false, *value > *range.start()) {
-            raw = (*value - N::from(1)).to_string();
+        if step_button(ui, false, *value > min) {
+            raw = (*value - N::from(1)).clamp(min, max).to_string();
         }
-        input(ui, &mut raw);
-        if step_button(ui, true, *value < *range.end()) {
-            raw = (*value + N::from(1)).to_string();
+        restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
+            ui.text_input(raw).w(72).aria_label(label).response()
+        });
+        if step_button(ui, true, *value < max) {
+            raw = (*value + N::from(1)).clamp(min, max).to_string();
         }
     });
     // A saved value can be valid for persistence even when its editor limits new input.
@@ -1537,14 +1531,14 @@ fn limit_number<
     {
         *value = parsed;
     } else {
-        let (min, max) = (range.start().to_string(), range.end().to_string());
+        let (min, max) = (min.to_string(), max.to_string());
         let message = format!("{label} · {min}–{max}");
         numbers.insert(key, InvalidNumber { text: raw, message });
     }
     *value != original
 }
 
-fn number<N: cpui::Num + FromStr + ToString>(
+fn number<N: cpui::Num + Ord + FromStr + ToString>(
     ui: &mut Ui<'_>,
     key: &str,
     value: &mut N,
@@ -1552,7 +1546,7 @@ fn number<N: cpui::Num + FromStr + ToString>(
 ) -> bool {
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
-        bounded_number_input(ui, value, &range, &label, 144, false, false)
+        bounded_number_input(ui, value, &range, &label, 144, false)
     })
 }
 
@@ -1836,7 +1830,8 @@ mod tests {
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
                 for (raw, displayed, valid) in [
                     ("abc", "90", true),
-                    ("0", "0", false),
+                    ("0", "1", true),
+                    ("", "", false),
                     ("101", "100", true),
                     ("57", "57", true),
                 ] {
@@ -1939,12 +1934,12 @@ mod tests {
                 .all(|slider| slider.x1 <= f64::from(width) && slider.x1 > slider.x0));
             assert!(sliders.windows(2).all(|pair| pair[0].y1 < pair[1].y0));
             let label = format!("{} (%)", t!(LIMIT_LABELS[0]));
-            let initial = fixture.1.cpu_limiter.focus_allowed_cpu_time_percent;
-            for (input, display, expected) in [
-                ("0", "0", None),
-                ("18446744073709551616000x", "0", None),
-                ("18446744073709551616000", "100", Some(100)),
-                ("57", "57", Some(57)),
+            for (input, display, expected, valid) in [
+                ("0", "1", 1, true),
+                ("", "", 1, false),
+                ("18446744073709551616000x", "", 1, false),
+                ("18446744073709551616000", "100", 100, true),
+                ("57", "57", 57, true),
             ] {
                 let tree = context.accessibility();
                 let (id, _) = tree
@@ -1964,10 +1959,10 @@ mod tests {
                 if input != display {
                     context.frame(&mut surface, &mut fixture);
                 }
-                assert_eq!(fixture.0.has_invalid_inputs(), expected.is_none());
+                assert_eq!(fixture.0.has_invalid_inputs(), !valid);
                 assert_eq!(
                     fixture.1.cpu_limiter.focus_allowed_cpu_time_percent,
-                    expected.unwrap_or(initial),
+                    expected,
                 );
                 assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                     node.role() == Role::TextInput

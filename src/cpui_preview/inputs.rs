@@ -1,3 +1,5 @@
+use std::{ops::RangeInclusive, str::FromStr};
+
 use cpui::{Response, Ui};
 
 use crate::config::executable_pattern_character;
@@ -28,12 +30,16 @@ impl InputFormat {
                     && (number == text || number.bytes().any(|byte| byte.is_ascii_digit()))
             }
             Self::ClockTime => {
-                let part = |text: &str| {
+                let part = |text: &str, maximum: u8| {
                     let text = text.trim_start();
-                    text.len() <= 2 && digits(text)
+                    text.len() <= 2
+                        && digits(text)
+                        && (text.is_empty() || text.parse::<u8>().is_ok_and(|n| n <= maximum))
                 };
-                text.split_once(':')
-                    .map_or_else(|| part(text), |(hour, minute)| part(hour) && part(minute))
+                text.split_once(':').map_or_else(
+                    || part(text, 23),
+                    |(hour, minute)| part(hour, 23) && part(minute, 59),
+                )
             }
             Self::HexColor => {
                 let text = text.trim();
@@ -85,11 +91,47 @@ pub(super) fn restrict(
     (response, response.changed())
 }
 
+pub(super) fn restrict_unsigned<N: Ord + FromStr + ToString>(
+    ui: &mut Ui<'_>,
+    raw: &mut String,
+    range: &RangeInclusive<N>,
+    render: impl FnOnce(&mut Ui<'_>, &mut String) -> Response,
+) -> (Response, bool) {
+    let (response, edited) = restrict(ui, raw, InputFormat::Unsigned, render);
+    let limit = ui.local_mut(
+        ("integer-lower-bound", response.id()),
+        || false,
+        |pending| {
+            let check = edited || *pending;
+            *pending = false;
+            if !check || raw.is_empty() {
+                return None;
+            }
+            match raw.parse::<N>() {
+                Ok(value) if value < *range.start() => {
+                    // A positive prefix can still become valid with another digit.
+                    *pending = response.focused()
+                        && !response.submitted()
+                        && !raw.bytes().all(|byte| byte == b'0');
+                    (!*pending).then_some(range.start())
+                }
+                Ok(value) if value <= *range.end() => None,
+                _ => Some(range.end()),
+            }
+        },
+    );
+    if let Some(limit) = limit {
+        *raw = limit.to_string();
+        ui.request_repaint();
+    }
+    (response, edited || limit.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use cpui::{
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-        App, Context, Offscreen, Theme,
+        App, Context, Key, Offscreen, Theme,
     };
 
     use super::*;
@@ -104,6 +146,8 @@ mod tests {
             (Decimal, "-0", "1 MB"),
             (TimerResolution, "1e-1 MS", "1 MHz"),
             (ClockTime, " 9: 5", "12:30:00"),
+            (ClockTime, "23:59", "24:59"),
+            (ClockTime, "09:", "09:60"),
             (HexColor, "#99ab", "99#abc"),
             (HexColor, "#F5A201", "#1234567"),
             (ExecutableName, "範例*?.exe", r"Apps\sample.exe"),
@@ -165,5 +209,77 @@ mod tests {
             .nodes
             .iter()
             .any(|(node_id, node)| *node_id == id && node.value() == Some("42")));
+    }
+
+    #[test]
+    fn unsigned_input_applies_bounds_without_blocking_multidigit_entry() {
+        struct BoundedField(String);
+        impl App for BoundedField {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                restrict_unsigned(ui, &mut self.0, &(250_u64..=900), |ui, raw| {
+                    ui.text_input(raw).aria_label("Interval").response()
+                });
+                ui.button("Next");
+            }
+        }
+
+        let mut app = BoundedField("500".into());
+        let mut surface = Offscreen::new(240.0, 90.0, 1.0).expect("input surface");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut app);
+        let id = |label| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .expect("control")
+                .0
+        };
+        let (input, next) = (id("Interval"), id("Next"));
+        let action = |context: &mut Context, id, action, data| {
+            assert!(context.accessibility_action(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data,
+            }));
+        };
+        let set = |context: &mut Context, text: &str| {
+            action(
+                context,
+                input,
+                Action::SetValue,
+                Some(ActionData::Value(text.into())),
+            );
+        };
+        for (raw, expected) in [("14", "250"), ("18446744073709551616", "900")] {
+            set(&mut context, raw);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.0, expected);
+        }
+
+        action(&mut context, input, Action::Focus, None);
+        context.frame(&mut surface, &mut app);
+        set(&mut context, "");
+        context.frame(&mut surface, &mut app);
+        for (key, displayed) in [('4', "4"), ('0', "40"), ('0', "400")] {
+            context.input.text.push(key);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.0, displayed);
+        }
+
+        set(&mut context, "40");
+        context.frame(&mut surface, &mut app);
+        context.input.keys.push(Key::Enter);
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0, "250");
+
+        set(&mut context, "50");
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0, "50");
+        action(&mut context, next, Action::Focus, None);
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0, "250");
     }
 }

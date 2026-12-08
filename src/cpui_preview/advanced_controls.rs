@@ -118,25 +118,34 @@ impl Editor {
                             restrict(ui, &mut raw, InputFormat::TimerResolution, |ui, text| {
                                 ui.text_input(text).aria_label(&label).w(112).response()
                             });
-                        if changed || input.submitted() {
+                        let settled = input.submitted() || !input.focused();
+                        if changed
+                            || input.submitted()
+                            || (settled && inputs.get(target).is_some_and(|draft| !draft.valid))
+                        {
                             let parsed = parse_resolution(
                                 &raw,
                                 status.minimum_100ns.unwrap_or(1_000),
                                 status.maximum_100ns.unwrap_or(10_000_000),
-                            );
+                            )
+                            .filter(|parsed| {
+                                // A nonnegative prefix can grow into a valid fraction.
+                                settled
+                                    || parsed.entered_ms < 0.0
+                                    || parsed.entered_ms >= parsed.bounded_ms
+                            });
+                            let valid = parsed.is_some();
                             if let Some(value) = parsed {
-                                rule.desired_100ns = value;
+                                rule.desired_100ns = value.desired_100ns;
+                                if value.entered_ms != value.bounded_ms {
+                                    raw = value.bounded_ms.to_string();
+                                    ui.request_repaint();
+                                }
                             }
-                            if parsed.is_some() && input.submitted() {
+                            if valid && input.submitted() {
                                 inputs.remove(target);
                             } else {
-                                inputs.insert(
-                                    target.clone(),
-                                    TimerInput {
-                                        text: raw,
-                                        valid: parsed.is_some(),
-                                    },
-                                );
+                                inputs.insert(target.clone(), TimerInput { text: raw, valid });
                             }
                         }
                         if inputs.get(target).is_some_and(|input| !input.valid) {
@@ -398,7 +407,7 @@ mod tests {
     use crate::config::Settings;
     use cpui::{
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-        App, Context, Offscreen, Theme,
+        App, Context, Key, Offscreen, Theme,
     };
 
     #[test]
@@ -409,8 +418,15 @@ mod tests {
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().children(|ui| {
-                    self.0
-                        .timer_resolution(ui, &mut self.1, &TimerResolutionSnapshot::default());
+                    self.0.timer_resolution(
+                        ui,
+                        &mut self.1,
+                        &TimerResolutionSnapshot {
+                            minimum_100ns: Some(5_000),
+                            maximum_100ns: Some(160_000),
+                            ..TimerResolutionSnapshot::default()
+                        },
+                    );
                 });
             }
         }
@@ -439,10 +455,14 @@ mod tests {
             .expect("per-app timer request is editable");
         assert!(node.bounds().is_some_and(|bounds| bounds.x1 <= 560.0));
 
-        for (text, expected, invalid) in [
-            ("two", 10_000, false),
-            ("0", 10_000, true),
-            ("2.5 MS", 30_000, false),
+        for (text, displayed, expected, invalid) in [
+            ("two", "1.00", 10_000, false),
+            ("0", "0.5", 10_000, false),
+            ("0.", "0.5", 10_000, false),
+            ("1e-", "1e-", 10_000, true),
+            ("2.5 MS", "2.5 MS", 30_000, false),
+            ("17", "16", 160_000, false),
+            ("1e999", "16", 160_000, false),
         ] {
             assert!(context.accessibility_action(ActionRequest {
                 action: Action::SetValue,
@@ -451,8 +471,37 @@ mod tests {
                 data: Some(ActionData::Value(text.into())),
             }));
             context.frame(&mut surface, &mut fixture);
+            if text != displayed {
+                context.frame(&mut surface, &mut fixture);
+            }
             assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, expected);
             assert_eq!(fixture.0.has_invalid_inputs(), invalid);
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(id, node)| { id == input && node.value() == Some(displayed) }));
         }
+
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: *input,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut fixture);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: *input,
+            data: Some(ActionData::Value("0.".into())),
+        }));
+        context.frame(&mut surface, &mut fixture);
+        assert!(fixture.0.has_invalid_inputs());
+        assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 160_000);
+        context.input.push_key(Key::Enter);
+        context.frame(&mut surface, &mut fixture);
+        assert!(!fixture.0.has_invalid_inputs());
+        assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 10_000);
     }
 }

@@ -1171,7 +1171,7 @@ mod tests {
             .1
             .adaptive_engine_process
             .foreground_or_system_cpu_threshold_percent;
-        for (raw, valid) in [("0", false), ("67", true)] {
+        for (raw, expected, valid) in [("", initial, false), ("0", 1, true), ("67", 67, true)] {
             let tree = context.accessibility();
             let (id, _) = tree
                 .nodes
@@ -1193,7 +1193,7 @@ mod tests {
                     .1
                     .adaptive_engine_process
                     .foreground_or_system_cpu_threshold_percent,
-                if valid { 67 } else { initial },
+                expected,
             );
         }
     }
@@ -1231,9 +1231,9 @@ mod tests {
             )
         });
         for (text, invalid, expected_value) in [
-            ("3602000", true, 3_601_000),
-            ("3601000", false, 3_601_000),
-            ("3600000", false, 3_600_000),
+            ("", true, 3_601_000),
+            ("3602000", false, 3_600_000),
+            ("2500", false, 2_500),
         ] {
             let tree = context.accessibility();
             let (id, _) = tree

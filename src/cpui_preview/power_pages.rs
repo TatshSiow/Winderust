@@ -34,7 +34,7 @@ use crate::{
         CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
     control::power_plan::{ManualPowerPlanError, PowerPlanStatus},
-    cpui_preview::inputs::{restrict, InputFormat},
+    cpui_preview::inputs::{restrict, restrict_unsigned, InputFormat},
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
     },
@@ -1416,9 +1416,12 @@ fn slider_value(
                 .disabled(*value <= *range.start())
                 .clicked()
             {
-                raw = value.saturating_sub(step).max(*range.start()).to_string();
+                raw = value
+                    .saturating_sub(step)
+                    .clamp(*range.start(), *range.end())
+                    .to_string();
             }
-            restrict(ui, &mut raw, InputFormat::Unsigned, |ui, text| {
+            restrict_unsigned(ui, &mut raw, &range, |ui, text| {
                 ui.text_input(text).w(72).aria_label(label).response()
             });
             let increase = ui.locale().increase;
@@ -1431,7 +1434,10 @@ fn slider_value(
                 .disabled(*value >= *range.end())
                 .clicked()
             {
-                raw = value.saturating_add(step).min(*range.end()).to_string();
+                raw = value
+                    .saturating_add(step)
+                    .clamp(*range.start(), *range.end())
+                    .to_string();
             }
             update_number(value, &range, invalid, raw);
         });
@@ -1444,7 +1450,7 @@ fn update_number(
     raw: String,
 ) {
     match raw.parse() {
-        Ok(parsed) if range.contains(&parsed) => *value = parsed,
+        Ok(parsed) if parsed == *value || range.contains(&parsed) => *value = parsed,
         _ => *invalid = Some(raw),
     }
 }
@@ -1956,21 +1962,102 @@ fn duration_field(ui: &mut Ui<'_>, key: &str, value: &mut u64, invalid: &mut Opt
     let label = format!("{} (s)", t!(key));
     setting_row(ui, &label, None, |ui| {
         let mut raw = invalid.take().unwrap_or_else(|| value.to_string());
-        restrict(ui, &mut raw, InputFormat::Unsigned, |ui, text| {
+        let range = 0..=ByCpuLoadRule::MAX_DURATION_SECONDS;
+        restrict_unsigned(ui, &mut raw, &range, |ui, text| {
             ui.text_input(text).w(120).aria_label(&label).response()
         });
-        update_number(
-            value,
-            &(0..=ByCpuLoadRule::MAX_DURATION_SECONDS),
-            invalid,
-            raw,
-        );
+        update_number(value, &range, invalid, raw);
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_intervals_bound_edits_before_updating_settings() {
+        use cpui::{
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+            App, Context, Offscreen, Theme,
+        };
+
+        struct Intervals {
+            polling: u64,
+            duration: u64,
+            polling_draft: Option<String>,
+            duration_draft: Option<String>,
+        }
+
+        impl App for Intervals {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                slider_value(
+                    ui,
+                    "Polling interval",
+                    &mut self.polling,
+                    CHECK_INTERVAL_MIN_MS..=CHECK_INTERVAL_MAX_MS,
+                    250,
+                    &mut self.polling_draft,
+                );
+                duration_field(
+                    ui,
+                    "by_cpu_load.duration",
+                    &mut self.duration,
+                    &mut self.duration_draft,
+                );
+            }
+        }
+
+        let mut app = Intervals {
+            polling: CHECK_INTERVAL_MAX_MS + 1,
+            duration: 10,
+            polling_draft: None,
+            duration_draft: None,
+        };
+        let mut surface = Offscreen::new(560.0, 260.0, 1.0).expect("intervals surface");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.polling, CHECK_INTERVAL_MAX_MS + 1);
+        assert!(app.polling_draft.is_none());
+        let duration = format!("{} (s)", t!("by_cpu_load.duration"));
+        for (label, typed, expected) in [
+            ("Polling interval", "12", CHECK_INTERVAL_MIN_MS),
+            ("Polling interval", "60001", CHECK_INTERVAL_MAX_MS),
+            (
+                &duration,
+                "184467440737095516160",
+                ByCpuLoadRule::MAX_DURATION_SECONDS,
+            ),
+        ] {
+            let input = |context: &Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
+                    .expect("interval text field")
+            };
+            let (id, _) = input(&context);
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::Value(typed.into())),
+            }));
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            if label == "Polling interval" {
+                assert_eq!(app.polling, expected);
+                assert!(app.polling_draft.is_none());
+            } else {
+                assert_eq!(app.duration, expected);
+                assert!(app.duration_draft.is_none());
+            }
+            assert_eq!(
+                input(&context).1.value(),
+                Some(expected.to_string().as_str())
+            );
+        }
+    }
 
     #[test]
     fn rule_preview_keeps_dialog_and_done_button_in_place() {
@@ -2357,7 +2444,27 @@ mod tests {
             enter_text(&mut context, &t!("common.rule_name"), "Power schedule");
             context.frame(&mut surface, &mut app);
             let (label, invalid, valid) = if page == Page::ByTime {
-                (t!("by_time.start").into_owned(), "24:01", "09:15")
+                let label = t!("by_time.start").into_owned();
+                let clock_value = |context: &Context| {
+                    context
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::TextInput && node.label() == Some(&label)
+                        })
+                        .and_then(|(_, node)| node.value())
+                        .expect("start time value")
+                        .to_owned()
+                };
+                let original = clock_value(&context);
+                for rejected in ["24:01", "12:60"] {
+                    enter_text(&mut context, &label, rejected);
+                    context.frame(&mut surface, &mut app);
+                    context.frame(&mut surface, &mut app);
+                    assert_eq!(clock_value(&context), original);
+                }
+                (label, "09:", "09:15")
             } else {
                 (format!("{} (%)", t!("by_cpu_load.threshold")), "", "60")
             };

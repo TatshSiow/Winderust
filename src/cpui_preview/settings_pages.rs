@@ -13,7 +13,7 @@ use cpui::{
 use rust_i18n::t;
 
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
-use super::inputs::{restrict, InputFormat};
+use super::inputs::{restrict, restrict_unsigned, InputFormat};
 use super::notifications;
 
 use crate::{
@@ -1018,14 +1018,10 @@ pub(super) fn percentage_input(
     width: i32,
     maximum: u64,
 ) -> bool {
-    let (_, changed) = restrict(ui, raw, InputFormat::Unsigned, |ui, raw| {
+    restrict_unsigned(ui, raw, &(0..=maximum), |ui, raw| {
         ui.text_input(raw).w(width).aria_label(label).response()
-    });
-    if changed && !raw.is_empty() && raw.parse::<u64>().map_or(true, |value| value > maximum) {
-        *raw = maximum.to_string();
-        ui.request_repaint();
-    }
-    changed
+    })
+    .1
 }
 
 pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
@@ -1050,20 +1046,20 @@ pub(super) fn percentage_number_input(
     range: &RangeInclusive<u32>,
     label: &str,
 ) -> bool {
-    bounded_number_input(ui, value, range, label, 112, true, true)
+    bounded_number_input(ui, value, range, label, 112, true)
 }
 
-pub(super) fn bounded_number_input<N: cpui::Num + FromStr + ToString>(
+pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
     ui: &mut Ui<'_>,
     value: &mut N,
     range: &RangeInclusive<N>,
     label: &str,
     width: i32,
     around: bool,
-    cap_upper: bool,
 ) -> bool {
     let before = *value;
     let (min, max) = N::bounds(range);
+    let range = min..=max;
     let step = N::from_f64(1.0);
     let mut raw = ui
         .local("numeric-input", || None::<String>)
@@ -1073,7 +1069,7 @@ pub(super) fn bounded_number_input<N: cpui::Num + FromStr + ToString>(
             *value = before.offset(step, false).clamp_to(min, max);
             raw = value.to_string();
         }
-        let (response, changed) = restrict(ui, &mut raw, InputFormat::Unsigned, |ui, raw| {
+        let (response, changed) = restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
             ui.text_input(raw)
                 .w(width)
                 .aria_label(label)
@@ -1081,13 +1077,12 @@ pub(super) fn bounded_number_input<N: cpui::Num + FromStr + ToString>(
                 .aria_range(value.to_f64(), min.to_f64(), max.to_f64())
                 .response()
         });
-        if changed && !raw.is_empty() {
-            let typed = raw.parse::<N>().ok();
-            if cap_upper && typed.is_none_or(|typed| typed > max) {
-                raw = max.to_string();
-                ui.request_repaint();
+        if changed {
+            if let Ok(typed) = raw.parse::<N>() {
+                if range.contains(&typed) {
+                    *value = typed;
+                }
             }
-            *value = typed.unwrap_or(max).clamp_to(min, max);
         }
         let decrease = !around && step_button(ui, false, *value > min);
         if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {

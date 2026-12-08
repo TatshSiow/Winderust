@@ -16,11 +16,12 @@ use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
+    inputs::restrict_unsigned,
     notifications::{self, Observed},
     rule_table,
     settings_pages::{
-        percentage_input, setting_row, settings_card, settings_heading, settings_section,
-        step_button, toggle, toggle_card,
+        setting_row, settings_card, settings_heading, settings_section, step_button, toggle,
+        toggle_card,
     },
     table::{rule_target, rule_toolbar},
 };
@@ -940,9 +941,7 @@ pub(super) fn slider_stepper(
             if moved {
                 *text = value.to_string();
             }
-            stepper_with_input(ui, text, allowed, |ui, text| {
-                percentage_input(ui, text, label, 80, *allowed.end())
-            }) || moved
+            stepper(ui, text, allowed, label) || moved
         })
 }
 
@@ -952,26 +951,14 @@ pub(super) fn stepper(
     allowed: &RangeInclusive<u64>,
     label: &str,
 ) -> bool {
-    stepper_with_input(ui, text, allowed, |ui, text| {
-        restrict(ui, text, InputFormat::Unsigned, |ui, text| {
-            ui.text_input(text).aria_label(label).w(80).response()
-        })
-        .1
-    })
-}
-
-fn stepper_with_input(
-    ui: &mut Ui<'_>,
-    text: &mut String,
-    allowed: &RangeInclusive<u64>,
-    input: impl FnOnce(&mut Ui<'_>, &mut String) -> bool,
-) -> bool {
     let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
     ui.row().gap(4).items_center().children(|ui| {
         let decrease = value.filter(|n| n > allowed.start()).map(|n| n - 1);
         let clicked = step_button(ui, false, decrease.is_some());
         let decrease = decrease.filter(|_| clicked);
-        let edited = input(ui, text);
+        let (_, edited) = restrict_unsigned(ui, text, allowed, |ui, text| {
+            ui.text_input(text).aria_label(label).w(80).response()
+        });
         let increase = value.filter(|n| n < allowed.end()).map(|n| n + 1);
         let clicked = step_button(ui, true, increase.is_some());
         let increase = increase.filter(|_| clicked);
@@ -1242,7 +1229,7 @@ mod tests {
                     ..Editor::default()
                 },
                 "instance_limits.maximum",
-                "0",
+                "",
                 "2x",
                 "2",
             ),

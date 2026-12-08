@@ -376,7 +376,17 @@ fn traffic_field(
         {
             *draft = TrafficInput::default();
         } else if edited || draft.invalid {
-            let parsed = unit.parse_threshold(&text);
+            let parsed = unit.parse_threshold(&text).or_else(|| {
+                let number = text.parse::<f64>().ok()?;
+                let boundary = if number.is_sign_negative() {
+                    0
+                } else {
+                    i64::MAX as u64
+                };
+                text = unit.format_threshold(boundary);
+                ui.request_repaint();
+                Some(boundary)
+            });
             if let Some(value) = parsed {
                 *bytes = value;
             }
@@ -526,7 +536,18 @@ mod tests {
                 node.label() == Some(&*t!("app_suspension.suspend")) && node.is_disabled()
             }));
 
-            for (raw, valid) in [("-1", false), ("28.5", true)] {
+            let unit = rule.network_upload_threshold_unit;
+            let label = t!("app_suspension.upload");
+            for (raw, wanted, displayed) in [
+                ("", None, String::new()),
+                ("-1", Some(0), unit.format_threshold(0)),
+                (
+                    "1e1000",
+                    Some(i64::MAX as u64),
+                    unit.format_threshold(i64::MAX as u64),
+                ),
+                ("28.5", unit.parse_threshold("28.5"), "28.5".into()),
+            ] {
                 invoke(
                     &mut context,
                     Role::TextInput,
@@ -534,18 +555,21 @@ mod tests {
                     Some(raw),
                 );
                 context.frame(&mut surface, &mut rules);
-                assert_eq!(rules.editor.has_invalid_inputs(), !valid);
-                assert_eq!(rules.editor.invalid_tabs(), [false, !valid]);
+                if displayed != raw {
+                    context.frame(&mut surface, &mut rules);
+                }
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::TextInput
+                        && node.label() == Some(&label)
+                        && node.value().unwrap_or_default() == displayed
+                }));
+                assert_eq!(rules.editor.has_invalid_inputs(), wanted.is_none());
+                assert_eq!(rules.editor.invalid_tabs(), [false, wanted.is_none()]);
                 let staged = &rules.settings.global().app_suspension.suspendable_apps[0];
-                let wanted = if valid {
-                    staged
-                        .network_upload_threshold_unit
-                        .parse_threshold(raw)
-                        .unwrap()
-                } else {
-                    rule.network_upload_threshold_bytes
-                };
-                assert_eq!(staged.network_upload_threshold_bytes, wanted);
+                assert_eq!(
+                    staged.network_upload_threshold_bytes,
+                    wanted.unwrap_or(rule.network_upload_threshold_bytes)
+                );
             }
             assert_eq!(
                 rules.settings.persisted().app_suspension.suspendable_apps,
