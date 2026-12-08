@@ -186,6 +186,9 @@ impl Editor {
     }
 
     pub(super) fn discard(&mut self, ui: &mut Ui<'_>) {
+        if !self.has_pending_changes() {
+            return;
+        }
         self.model.discard_editor();
         self.model.discard_values(&self.plans);
         self.report_model_error(ui);

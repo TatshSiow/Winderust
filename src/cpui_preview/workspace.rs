@@ -2089,6 +2089,10 @@ mod tests {
             frame(&mut context, &mut surface, &mut app, 304);
             assert!(!app.0.pending_changes());
             assert!(button(&context, &discard).is_none());
+            let unloaded_plan = t!("processor_power.no_active_plan");
+            assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Status && node.label() == Some(unloaded_plan.as_ref())
+            }));
         }
     }
 
