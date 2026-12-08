@@ -594,31 +594,40 @@ impl Editor {
     }
 
     fn preview(&mut self, ui: &mut Ui<'_>, focus: bool, settings: &SettingsEditor) {
+        let body_height = (ui.window_size().1 - 216.0).clamp(100.0, 280.0);
         if ui
             .dialog(PREVIEW)
             .title(t!("power_plan_control.preview_rules"))
             .children(|ui| {
                 if focus {
-                    self.focus_preview.view(ui, &settings.by_focus, &self.plans);
-                } else {
-                    if self.running_preview.is_none() && !self.preview_start_failed {
-                        match RunningPreview::start(
-                            settings.by_running_app.clone(),
-                            settings.global().advanced.process_guard.clone(),
-                        ) {
-                            Ok(preview) => self.running_preview = Some(preview),
-                            Err(error) => {
-                                diagnostics::error("power.preview.start_failed", &error);
-                                self.preview_start_failed = true;
+                    let label = t!("common.executable_path");
+                    ui.text_input(&mut self.focus_preview.input)
+                        .aria_label(&label)
+                        .placeholder(&label);
+                }
+                ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
+                    if focus {
+                        self.focus_preview.view(ui, &settings.by_focus, &self.plans);
+                    } else {
+                        if self.running_preview.is_none() && !self.preview_start_failed {
+                            match RunningPreview::start(
+                                settings.by_running_app.clone(),
+                                settings.global().advanced.process_guard.clone(),
+                            ) {
+                                Ok(preview) => self.running_preview = Some(preview),
+                                Err(error) => {
+                                    diagnostics::error("power.preview.start_failed", &error);
+                                    self.preview_start_failed = true;
+                                }
                             }
                         }
+                        if let Some(preview) = &mut self.running_preview {
+                            preview.view(ui, &self.plans);
+                        } else {
+                            ui.alert(t!("common.unavailable")).warning();
+                        }
                     }
-                    if let Some(preview) = &mut self.running_preview {
-                        preview.view(ui, &self.plans);
-                    } else {
-                        ui.alert(t!("common.unavailable")).warning();
-                    }
-                }
+                });
                 ui.button(t!("common.done")).primary().clicked()
             })
             == Some(true)
@@ -855,7 +864,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         &mut edited,
         draft,
         source,
-        add_title,
+        Some(add_title),
         |rule| identity(rule).name,
         fields,
     );
@@ -949,7 +958,7 @@ fn rule_editor<T: Clone>(
     rules: &mut Vec<T>,
     draft: &mut Option<RuleDraft<T>>,
     source: PowerSourceProfile,
-    add_title: &str,
+    schedule_add_title: Option<&str>,
     rule_name: impl FnOnce(&mut T) -> &str,
     fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> Result<(), String>,
 ) {
@@ -960,20 +969,27 @@ fn rule_editor<T: Clone>(
         ui.close_dialog(RULE_EDITOR);
     }
     if let Some(draft) = draft.as_mut() {
-        let title = if draft.index.is_some() {
-            t!("common.edit_rule")
-        } else {
-            add_title.into()
+        let title = match (draft.index, schedule_add_title) {
+            (None, Some(title)) => Cow::Borrowed(title),
+            _ => t!("common.edit_rule"),
         };
         let maximum = (ui.window_size().1 - 152.0).max(100.0);
         let save = ui.dialog(RULE_EDITOR).title(title).children(|ui| {
-            let validation = ui.scroll().w_fill().max_h(maximum).gap(8).children(|ui| {
-                let validation = fields(ui, &mut draft.rule, &mut draft.inputs);
-                if let Err(error) = &validation {
-                    ui.alert(error).danger();
-                }
-                validation
-            });
+            let validation = ui
+                .scroll()
+                .w_fill()
+                .max_h(maximum)
+                .when(schedule_add_title.is_some(), |body| {
+                    body.h(maximum.min(460.0))
+                })
+                .gap(8)
+                .children(|ui| {
+                    let validation = fields(ui, &mut draft.rule, &mut draft.inputs);
+                    if let Err(error) = &validation {
+                        ui.alert(error).danger();
+                    }
+                    validation
+                });
             let name = rule_name(&mut draft.rule);
             let valid = validation.is_ok() && !name.trim().is_empty();
             rule_editor_buttons(ui, RULE_EDITOR, valid, draft.index.is_some())
@@ -1011,10 +1027,6 @@ struct FocusMatch {
 
 impl FocusPreview {
     fn view(&mut self, ui: &mut Ui<'_>, settings: &ByFocusSettings, plans: &[PowerPlan]) {
-        let label = t!("common.executable_path");
-        ui.text_input(&mut self.input)
-            .aria_label(&label)
-            .placeholder(&label);
         if let Some(result) = self.reading.as_ref().and_then(receive) {
             self.reading = None;
             self.result = Some(result);
@@ -1053,7 +1065,7 @@ impl FocusPreview {
         }
         let path_matches = self.checked_path.as_deref() == Some(path);
         match self.result.as_ref().filter(|_| path_matches) {
-            Some(Ok(matches)) => ui.scroll().max_h(250).w_fill().gap(8).children(|ui| {
+            Some(Ok(matches)) => {
                 let Some((primary, others)) = matches.split_first() else {
                     ui.text(t!("power_plan_control.preview_no_winner")).muted();
                     return;
@@ -1073,7 +1085,7 @@ impl FocusPreview {
                             ui.text(plan_name(plans, Some(&other.plan)));
                         });
                 }
-            }),
+            }
             Some(Err(error)) => {
                 ui.alert(t!("by_focus.preview_failed", error = error))
                     .warning();
@@ -1142,87 +1154,85 @@ impl RunningPreview {
                     .warning();
             }
             Some(Ok(preview)) => {
-                ui.scroll().max_h(280).w_fill().gap(8).children(|ui| {
-                    if let Some((index, rule)) = preview
-                        .winner
-                        .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
-                    {
-                        winner(
-                            ui,
-                            &rule_label(index, rule_name(rule)),
-                            rule.configured_plan(),
-                            plans,
-                        );
-                    } else {
-                        ui.text(t!("power_plan_control.preview_no_winner")).muted();
-                    }
-                    for (index, (rule, rows)) in
-                        self.settings.rules.iter().zip(&preview.rules).enumerate()
-                    {
-                        ui.card().children(|ui| {
-                            settings_heading(ui, &rule_label(index, rule_name(rule)));
-                            if !rule.enabled {
-                                ui.text(t!("common.disabled")).muted();
-                            } else if rule.configured_plan().is_none() {
-                                ui.text(t!("by_running_app.preview_no_plan")).muted();
-                            } else if preview.winner.is_some_and(|winner| winner < index)
-                                && rows
-                                    .iter()
-                                    .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
-                            {
-                                ui.text(t!(
-                                    "by_running_app.preview_lower_priority",
-                                    plan = plan_name(plans, rule.configured_plan())
-                                ))
-                                .muted();
+                if let Some((index, rule)) = preview
+                    .winner
+                    .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
+                {
+                    winner(
+                        ui,
+                        &rule_label(index, rule_name(rule)),
+                        rule.configured_plan(),
+                        plans,
+                    );
+                } else {
+                    ui.text(t!("power_plan_control.preview_no_winner")).muted();
+                }
+                for (index, (rule, rows)) in
+                    self.settings.rules.iter().zip(&preview.rules).enumerate()
+                {
+                    ui.card().children(|ui| {
+                        settings_heading(ui, &rule_label(index, rule_name(rule)));
+                        if !rule.enabled {
+                            ui.text(t!("common.disabled")).muted();
+                        } else if rule.configured_plan().is_none() {
+                            ui.text(t!("by_running_app.preview_no_plan")).muted();
+                        } else if preview.winner.is_some_and(|winner| winner < index)
+                            && rows
+                                .iter()
+                                .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
+                        {
+                            ui.text(t!(
+                                "by_running_app.preview_lower_priority",
+                                plan = plan_name(plans, rule.configured_plan())
+                            ))
+                            .muted();
+                        }
+                        if rows.is_empty() {
+                            ui.text(t!("by_running_app.preview_no_matches")).muted();
+                        }
+                        for (kind, label) in [
+                            (
+                                ByRunningAppPreviewMatch::Match,
+                                "by_running_app.preview_matches",
+                            ),
+                            (
+                                ByRunningAppPreviewMatch::SameNameDifferentPath,
+                                "by_running_app.preview_same_name",
+                            ),
+                            (
+                                ByRunningAppPreviewMatch::Unavailable,
+                                "by_running_app.preview_unavailable",
+                            ),
+                        ] {
+                            let mut rows =
+                                rows.iter().filter(|entry| entry.kind == kind).peekable();
+                            if rows.peek().is_none() {
+                                continue;
                             }
-                            if rows.is_empty() {
-                                ui.text(t!("by_running_app.preview_no_matches")).muted();
-                            }
-                            for (kind, label) in [
-                                (
-                                    ByRunningAppPreviewMatch::Match,
-                                    "by_running_app.preview_matches",
-                                ),
-                                (
-                                    ByRunningAppPreviewMatch::SameNameDifferentPath,
-                                    "by_running_app.preview_same_name",
-                                ),
-                                (
-                                    ByRunningAppPreviewMatch::Unavailable,
-                                    "by_running_app.preview_unavailable",
-                                ),
-                            ] {
-                                let mut rows =
-                                    rows.iter().filter(|entry| entry.kind == kind).peekable();
-                                if rows.peek().is_none() {
-                                    continue;
-                                }
-                                ui.text(t!(label)).muted();
-                                for entry in rows {
-                                    let name = entry
-                                        .path
-                                        .as_deref()
-                                        .unwrap_or_else(|| Path::new(rule.selector.value()))
-                                        .file_name()
-                                        .and_then(|value| value.to_str())
-                                        .unwrap_or_else(|| rule.selector.value());
-                                    ui.row().items_center().gap(8).children(|ui| {
-                                        ui.icon(IconName::Monitor);
-                                        ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
-                                        ui.text(name).truncate().tooltip(name);
-                                    });
-                                    if let Some(path) = &entry.path {
-                                        ui.text(path.display()).truncate().tooltip(path.display());
-                                    } else {
-                                        ui.text(t!("by_running_app.preview_path_unavailable"))
-                                            .muted();
-                                    }
+                            ui.text(t!(label)).muted();
+                            for entry in rows {
+                                let name = entry
+                                    .path
+                                    .as_deref()
+                                    .unwrap_or_else(|| Path::new(rule.selector.value()))
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .unwrap_or_else(|| rule.selector.value());
+                                ui.row().items_center().gap(8).children(|ui| {
+                                    ui.icon(IconName::Monitor);
+                                    ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
+                                    ui.text(name).truncate().tooltip(name);
+                                });
+                                if let Some(path) = &entry.path {
+                                    ui.text(path.display()).truncate().tooltip(path.display());
+                                } else {
+                                    ui.text(t!("by_running_app.preview_path_unavailable"))
+                                        .muted();
                                 }
                             }
-                        });
-                    }
-                });
+                        }
+                    });
+                }
             }
         }
     }
@@ -1562,7 +1572,7 @@ fn app_rules<T: Clone + PartialEq>(
         &mut edited,
         draft,
         source,
-        &t!("common.add_rule"),
+        None,
         |rule| fields(rule).name.as_str(),
         |ui, rule, _| {
             let AppRuleFields { name, selector, .. } = fields(rule);
@@ -1880,6 +1890,96 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rule_preview_keeps_dialog_and_done_button_in_place() {
+        use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
+
+        struct Preview(Editor, SettingsEditor, bool);
+
+        impl App for Preview {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(PREVIEW);
+                self.0.preview(ui, self.2, &self.1);
+            }
+        }
+
+        let path = r"C:\Apps\worker.exe";
+        let mut settings = Settings::default();
+        settings
+            .by_running_app
+            .rules
+            .push(process_rules::new_by_running_app_rule(path, None));
+        let title = t!("power_plan_control.preview_rules");
+        let done = t!("common.done");
+        let bounds = |context: &Context, role: Role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("missing {label} bounds"))
+        };
+        for focus in [true, false] {
+            let (request, _requests) = mpsc::channel();
+            let (_respond, responses) = mpsc::channel();
+            let mut app = Preview(
+                Editor {
+                    focus_preview: FocusPreview {
+                        input: path.into(),
+                        checked_path: Some(path.into()),
+                        ..FocusPreview::default()
+                    },
+                    running_preview: Some(RunningPreview {
+                        settings: Arc::new(settings.by_running_app.clone()),
+                        request,
+                        responses,
+                        last: None,
+                        waiting: true,
+                    }),
+                    ..Editor::default()
+                },
+                SettingsEditor::with_settings(settings.clone()),
+                focus,
+            );
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preview surface");
+            context.frame(&mut surface, &mut app);
+            let dialog = bounds(&context, Role::Dialog, &title);
+            let footer = bounds(&context, Role::Button, &done);
+            assert!(dialog.y0 >= 16.0 && footer.y1 <= 454.0);
+
+            for failed in [false, true] {
+                if focus {
+                    app.0.focus_preview.result = Some(if failed {
+                        Err("The rule preview is unavailable.".into())
+                    } else {
+                        Ok(vec![FocusMatch {
+                            index: 0,
+                            rule: path.into(),
+                            plan: "plan".into(),
+                        }])
+                    });
+                } else {
+                    app.0.running_preview.as_mut().expect("preview").last = Some(if failed {
+                        Err("The rule preview is unavailable.".into())
+                    } else {
+                        Ok(ByRunningAppPreview {
+                            rules: vec![Vec::new()],
+                            winner: None,
+                        })
+                    });
+                }
+                surface.invalidate();
+                context.frame(&mut surface, &mut app);
+                assert_eq!(bounds(&context, Role::Dialog, &title), dialog);
+                assert_eq!(bounds(&context, Role::Button, &done), footer);
+            }
+        }
+    }
+
+    #[test]
     fn app_rule_tables_keep_plan_selection_and_priority() {
         use cpui::{
             accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
@@ -2142,6 +2242,16 @@ mod tests {
             click(&mut context, &t!("common.add_rule"));
             context.frame(&mut surface, &mut app);
             let tree = context.accessibility();
+            let dialog_bounds = |context: &Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Dialog)
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("schedule rule dialog bounds")
+            };
+            let opened = dialog_bounds(&context);
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
                     && node.label() == Some(&t!("common.add_rule"))
@@ -2170,6 +2280,7 @@ mod tests {
             };
             enter_text(&mut context, &label, invalid);
             context.frame(&mut surface, &mut app);
+            assert_eq!(dialog_bounds(&context), opened);
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
                     && node.label() == Some(&t!("common.add_rule"))
@@ -2177,6 +2288,7 @@ mod tests {
             }));
             enter_text(&mut context, &label, valid);
             context.frame(&mut surface, &mut app);
+            assert_eq!(dialog_bounds(&context), opened);
             click(&mut context, &t!("common.add_rule"));
             context.frame(&mut surface, &mut app);
             assert_eq!(rule_count(&app), 1);

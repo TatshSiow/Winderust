@@ -1417,17 +1417,19 @@ impl Workspace {
         ui.dialog(EXIT_DIALOG)
             .title(t!("exit_prompt.title"))
             .children(|ui| {
-                ui.text(t!(blocking.unwrap_or(if pending {
-                    "exit_prompt.unsaved"
-                } else {
-                    "exit_prompt.message"
-                })));
-                if let Some(error) = self.cpu.interrupt_export_error() {
-                    ui.alert(error).danger();
-                }
-                if let Some(error) = &self.exit_error {
-                    ui.alert(error).danger();
-                }
+                ui.scroll().w_fill().h(88).gap(8).children(|ui| {
+                    ui.text(t!(blocking.unwrap_or(if pending {
+                        "exit_prompt.unsaved"
+                    } else {
+                        "exit_prompt.message"
+                    })));
+                    if let Some(error) = &self.exit_error {
+                        ui.alert(error).danger();
+                    }
+                    if let Some(error) = self.cpu.interrupt_export_error() {
+                        ui.alert(error).danger();
+                    }
+                });
                 ui.row().gap(8).children(|ui| {
                     if ui.button(t!("common.cancel")).clicked() {
                         ui.close_dialog(EXIT_DIALOG);
@@ -1889,6 +1891,13 @@ mod tests {
             assert!(app.0.settings.has_unsaved_changes());
             assert!(app.0.advanced_power_plan.has_pending_changes());
             assert!(app.0.shutdown.is_none());
+            if exit {
+                let footer = button(&context, &label);
+                app.0.exit_error = Some("The settings file could not be saved.".into());
+                surface.invalidate();
+                context.frame(&mut surface, &mut app);
+                assert_eq!(button(&context, &label), footer);
+            }
         }
     }
 

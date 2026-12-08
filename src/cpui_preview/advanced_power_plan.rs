@@ -397,26 +397,27 @@ impl Editor {
         let target = self.model.selected_plan(&self.plans);
         let target_available =
             target.is_some_and(|plan| plan.guid.eq_ignore_ascii_case(&review.guid));
+        let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 300.0);
         let confirm = ui.dialog(REVIEW).title(t!(title)).children(|ui| {
-            ui.field(t!("processor_power.target_plan")).children(|ui| {
-                ui.text(&review.name);
-            });
-            if !target_available {
-                ui.alert(t!("common.selected_plan_unavailable")).danger();
-            }
-            if let Some(note) = target_status(target, &self.plans, status) {
-                ui.text(note).muted();
-            } else if self.model.personality == Some(PowerPlanPersonality::Balanced)
-                && self.mode.as_ref().is_some_and(|mode| {
-                    !matches!(
-                        mode.snapshot(),
-                        EffectivePowerMode::Unknown | EffectivePowerMode::Balanced
-                    )
-                })
-            {
-                ui.alert(t!("processor_power.overlay_warning")).warning();
-            }
-            ui.scroll().w_fill().max_h(250).gap(8).children(|ui| {
+            ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
+                ui.field(t!("processor_power.target_plan")).children(|ui| {
+                    ui.text(&review.name);
+                });
+                if !target_available {
+                    ui.alert(t!("common.selected_plan_unavailable")).danger();
+                }
+                if let Some(note) = target_status(target, &self.plans, status) {
+                    ui.text(note).muted();
+                } else if self.model.personality == Some(PowerPlanPersonality::Balanced)
+                    && self.mode.as_ref().is_some_and(|mode| {
+                        !matches!(
+                            mode.snapshot(),
+                            EffectivePowerMode::Unknown | EffectivePowerMode::Balanced
+                        )
+                    })
+                {
+                    ui.alert(t!("processor_power.overlay_warning")).warning();
+                }
                 let mut has_changes = false;
                 for source in [Source::Ac, Source::Battery] {
                     let mut changes = review.changes(source).peekable();
@@ -483,76 +484,86 @@ impl Editor {
         } else {
             t!("common.preset_details")
         };
+        let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 320.0);
         let mut message = None;
         ui.dialog(PRESET).title(title).children(|ui| {
-            if editable {
-                let presets = &settings.global().advanced_power_plan_tuning_presets;
-                let mut name = preset.name.clone();
-                let mut field = ui.field(t!("processor_power.preset_name"));
-                if !name.trim().is_empty() && !valid_name(presets, index, &name) {
-                    field = field.error(t!("processor_power.duplicate_preset_name"));
-                }
-                field.children(|ui| {
-                    if ui.text_input(&mut name).changed() {
-                        message = Some(Message::PresetName(name));
-                    }
-                });
-            } else {
+            if !editable {
                 settings_heading(ui, &preset.name);
             }
-            ui.scroll().w_fill().max_h(270).gap(8).children(|ui| {
-                let values = preset.values;
-                if let Some((field, value)) =
-                    percentages(ui, values, &preset.invalid_percentages, editable)
-                {
-                    message = Some(Message::PresetValueText(field, value));
-                }
-                if !editable && values.energy_performance_preference.is_none() {
-                    ui.separator();
-                    setting_row(ui, &t!(ENERGY_PREFERENCE_LABEL), None, |ui| {
-                        ui.text(t!("processor_power.keep_plan_value"));
-                    });
-                } else if editable && values.energy_performance_preference.is_none() {
-                    ui.field(t!(ENERGY_PREFERENCE_LABEL))
-                        .description(t!("processor_power.blank_keeps_plan_value"))
-                        .children(|ui| {
-                            let mut value = preset
-                                .invalid_percentages
-                                .draft(Field::EnergyPreference)
-                                .unwrap_or_default()
-                                .to_owned();
-                            if ui.text_input(&mut value).w(120).changed() {
-                                message =
-                                    Some(Message::PresetValueText(Field::EnergyPreference, value));
+            ui.scroll()
+                .w_fill()
+                .when(editable, |body| body.h(body_height))
+                .when(!editable, |body| body.max_h(body_height.min(270.0)))
+                .gap(8)
+                .children(|ui| {
+                    if editable {
+                        let presets = &settings.global().advanced_power_plan_tuning_presets;
+                        let mut name = preset.name.clone();
+                        let mut field = ui.field(t!("processor_power.preset_name"));
+                        if !name.trim().is_empty() && !valid_name(presets, index, &name) {
+                            field = field.error(t!("processor_power.duplicate_preset_name"));
+                        }
+                        field.children(|ui| {
+                            if ui.text_input(&mut name).changed() {
+                                message = Some(Message::PresetName(name));
                             }
                         });
-                }
-                ui.field(t!("processor_power.boost_mode")).children(|ui| {
-                    let mut mode = values.processor.boost_mode;
-                    if editable && ui.select(&mut mode, &boost_choices()).changed() {
-                        message = Some(Message::PresetBoost(mode));
-                    } else if !editable {
-                        ui.text(BoostChoice(mode));
                     }
-                });
-                for (field, label, mut policy) in scheduling_fields(values) {
-                    ui.field(t!(label)).children(|ui| {
-                        if editable {
-                            let choices: Vec<_> = std::iter::once((None, SchedulingChoice(None)))
-                                .chain(
-                                    ProcessorSchedulingPolicy::ALL
-                                        .map(|p| (Some(p), SchedulingChoice(Some(p)))),
-                                )
-                                .collect();
-                            if ui.select(&mut policy, &choices).changed() {
-                                message = Some(Message::PresetScheduling(field, policy));
-                            }
-                        } else {
-                            ui.text(SchedulingChoice(policy));
+                    let values = preset.values;
+                    if let Some((field, value)) =
+                        percentages(ui, values, &preset.invalid_percentages, editable)
+                    {
+                        message = Some(Message::PresetValueText(field, value));
+                    }
+                    if !editable && values.energy_performance_preference.is_none() {
+                        ui.separator();
+                        setting_row(ui, &t!(ENERGY_PREFERENCE_LABEL), None, |ui| {
+                            ui.text(t!("processor_power.keep_plan_value"));
+                        });
+                    } else if editable && values.energy_performance_preference.is_none() {
+                        ui.field(t!(ENERGY_PREFERENCE_LABEL))
+                            .description(t!("processor_power.blank_keeps_plan_value"))
+                            .children(|ui| {
+                                let mut value = preset
+                                    .invalid_percentages
+                                    .draft(Field::EnergyPreference)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                if ui.text_input(&mut value).w(120).changed() {
+                                    message = Some(Message::PresetValueText(
+                                        Field::EnergyPreference,
+                                        value,
+                                    ));
+                                }
+                            });
+                    }
+                    ui.field(t!("processor_power.boost_mode")).children(|ui| {
+                        let mut mode = values.processor.boost_mode;
+                        if editable && ui.select(&mut mode, &boost_choices()).changed() {
+                            message = Some(Message::PresetBoost(mode));
+                        } else if !editable {
+                            ui.text(BoostChoice(mode));
                         }
                     });
-                }
-            });
+                    for (field, label, mut policy) in scheduling_fields(values) {
+                        ui.field(t!(label)).children(|ui| {
+                            if editable {
+                                let choices: Vec<_> =
+                                    std::iter::once((None, SchedulingChoice(None)))
+                                        .chain(
+                                            ProcessorSchedulingPolicy::ALL
+                                                .map(|p| (Some(p), SchedulingChoice(Some(p)))),
+                                        )
+                                        .collect();
+                                if ui.select(&mut policy, &choices).changed() {
+                                    message = Some(Message::PresetScheduling(field, policy));
+                                }
+                            } else {
+                                ui.text(SchedulingChoice(policy));
+                            }
+                        });
+                    }
+                });
             ui.row().gap(8).children(|ui| {
                 if ui
                     .button(t!(if editable {
@@ -705,6 +716,53 @@ fn percentages<B>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_keeps_apply_in_place_when_target_becomes_unavailable() {
+        struct Fixture(Editor, bool);
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if !self.1 {
+                    self.1 = true;
+                    assert!(self.0.review_save(ui).expect("open tuning review"));
+                }
+                self.0.review_dialog(ui, &RuntimeStatusSnapshot::default());
+            }
+        }
+
+        let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
+        let mut fixture = Fixture(Editor::with_pending_fixture(&mut settings), false);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("tuning review surface");
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let apply = |context: &cpui::Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == cpui::accesskit::Role::Button
+                        && node.label() == Some(&t!("settings.apply"))
+                })
+                .map(|(_, node)| {
+                    (
+                        node.bounds().expect("visible Apply button"),
+                        node.is_disabled(),
+                    )
+                })
+                .expect("Apply button")
+        };
+
+        context.frame(&mut surface, &mut fixture);
+        let (bounds, disabled) = apply(&context);
+        assert!(!disabled && bounds.y1 <= 454.0);
+        fixture.0.plans.clear();
+        surface.invalidate();
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(apply(&context), (bounds, true));
+    }
 
     #[test]
     fn selected_power_source_renders_its_own_settings() {

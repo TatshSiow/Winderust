@@ -264,29 +264,32 @@ impl Editor {
                     t!("common.add_preset")
                 })
                 .children(|ui| {
-                    ui.field(t!("adaptive_processor_power.preset_name"))
-                        .children(|ui| {
-                            ui.text_input(&mut draft.name);
+                    let duplicate = ui.scroll().w_fill().h(160).gap(8).children(|ui| {
+                        ui.field(t!("adaptive_processor_power.preset_name"))
+                            .children(|ui| {
+                                ui.text_input(&mut draft.name);
+                            });
+                        if draft.index.is_some() {
+                            ui.switch(
+                                &mut draft.use_current,
+                                t!("adaptive_processor_power.use_current_settings"),
+                            );
+                        } else {
+                            ui.text(t!("adaptive_processor_power.preset_creator_help"))
+                                .muted();
+                        }
+                        let name = draft.name.trim();
+                        let presets = &settings.global().adaptive_processor_power_presets;
+                        let duplicate = presets.iter().enumerate().any(|(index, preset)| {
+                            draft.index != Some(index)
+                                && preset.name.trim().to_lowercase() == name.to_lowercase()
                         });
-                    if draft.index.is_some() {
-                        ui.switch(
-                            &mut draft.use_current,
-                            t!("adaptive_processor_power.use_current_settings"),
-                        );
-                    } else {
-                        ui.text(t!("adaptive_processor_power.preset_creator_help"))
-                            .muted();
-                    }
-                    let name = draft.name.trim();
-                    let presets = &settings.global().adaptive_processor_power_presets;
-                    let duplicate = presets.iter().enumerate().any(|(index, preset)| {
-                        draft.index != Some(index)
-                            && preset.name.trim().to_lowercase() == name.to_lowercase()
+                        if duplicate {
+                            ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
+                                .warning();
+                        }
+                        duplicate
                     });
-                    if duplicate {
-                        ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
-                            .warning();
-                    }
                     ui.row().gap(8).children(|ui| {
                         if ui.button(t!("common.cancel")).clicked() {
                             ui.close_dialog(EDIT);
@@ -294,7 +297,7 @@ impl Editor {
                         if ui
                             .button(t!("common.save"))
                             .primary()
-                            .disabled(name.is_empty() || duplicate)
+                            .disabled(draft.name.trim().is_empty() || duplicate)
                             .clicked()
                         {
                             save = true;
@@ -826,6 +829,53 @@ mod tests {
             assert!(
                 active_preset(&fixture.settings, PowerSourceProfile::PluggedIn) == Preset::Saved(0)
             );
+        }
+    }
+
+    #[test]
+    fn preset_name_warning_keeps_save_in_place() {
+        let mut saved = Settings::default();
+        saved
+            .adaptive_processor_power_presets
+            .push(AdaptiveProcessorPowerPreset::capture(
+                "Existing preset".into(),
+                &saved.adaptive_engine,
+                PowerSourceProfile::PluggedIn,
+            ));
+        let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
+        fixture.show_presets = true;
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preset editor surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        context.frame(&mut surface, &mut fixture);
+        invoke(&mut context, Role::Button, &t!("common.add_preset"), None);
+
+        let footer = |context: &Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == Role::Button && node.label() == Some(&t!("common.save"))
+                })
+                .map(|(_, node)| {
+                    (
+                        node.bounds().expect("visible Save button"),
+                        node.is_disabled(),
+                    )
+                })
+                .expect("Save button")
+        };
+        let mut initial = None;
+        for (name, duplicate) in [("New preset", false), ("Existing preset", true)] {
+            context.frame(&mut surface, &mut fixture);
+            fixture.editor.editing.as_mut().expect("preset draft").name = name.into();
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+            let (bounds, disabled) = footer(&context);
+            assert_eq!(disabled, duplicate);
+            assert_eq!(bounds, *initial.get_or_insert(bounds));
         }
     }
 

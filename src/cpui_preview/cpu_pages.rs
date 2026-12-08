@@ -408,7 +408,8 @@ impl Editor {
             ui.dialog(LIMITER_EDIT)
                 .title(t!("common.edit_rule"))
                 .children(|ui| {
-                    ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+                    let height = cpu_dialog_body_height(ui);
+                    ui.scroll().w_fill().h(height).gap(8).children(|ui| {
                         limiter_status(
                             ui,
                             &saved_profile.cpu_limiter,
@@ -927,6 +928,11 @@ fn allocation_rule_table(
     (edit, remove)
 }
 
+fn cpu_dialog_body_height(ui: &Ui<'_>) -> f32 {
+    // Reserve room for the dialog title, app identity, and footer on a compact window.
+    (ui.window_size().1 - 208.0).clamp(100.0, 350.0)
+}
+
 fn allocation_rule_dialog(
     ui: &mut Ui<'_>,
     draft: &mut CpuAllocationRule,
@@ -939,7 +945,8 @@ fn allocation_rule_dialog(
         .title(t!("common.edit_rule"))
         .children(|ui| {
             rule_target(ui, &draft.selector);
-            ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+            let height = cpu_dialog_body_height(ui);
+            ui.scroll().w_fill().h(height).gap(8).children(|ui| {
                 for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
                     &mut draft.focus_selection,
                     &mut draft.visible_window_selection,
@@ -1184,6 +1191,7 @@ fn allocation_preset_editor(
         t!("common.add_preset")
     };
     ui.dialog(ALLOCATION_PRESET).title(title).children(|ui| {
+        let height = cpu_dialog_body_height(ui);
         let name = preset.name.trim();
         let duplicate = settings
             .global()
@@ -1191,7 +1199,7 @@ fn allocation_preset_editor(
             .iter()
             .enumerate()
             .any(|(i, preset)| Some(i) != index && preset.name.trim().eq_ignore_ascii_case(name));
-        ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
+        ui.scroll().w_fill().h(height).gap(8).children(|ui| {
             let label = t!("cpu_allocation.preset_name");
             let mut field = ui.field(&label);
             if duplicate {
@@ -1535,9 +1543,41 @@ fn select<V: Clone + PartialEq, T: std::fmt::Display>(
 mod tests {
     use super::*;
     use cpui::{
-        accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+        accesskit::{Action, ActionData, ActionRequest, Rect, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    fn invoke(context: &mut Context, role: Role, label: &str) {
+        let tree = context.accessibility();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {role:?} {label}"));
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        }));
+    }
+
+    fn compact_dialog_geometry(context: &Context) -> (Rect, Rect) {
+        let tree = context.accessibility();
+        let bounds = |role, label: Option<&str>| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == role && label.is_none_or(|l| node.label() == Some(l))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("missing {role:?} bounds"))
+        };
+        let dialog = bounds(Role::Dialog, None);
+        let save = bounds(Role::Button, Some(t!("common.save").as_ref()));
+        assert!(dialog.y0 >= 16.0 && save.y1 <= 454.0);
+        (dialog, save)
+    }
 
     #[test]
     fn allocation_rule_table_stages_selection_repairs_only_on_confirmation() {
@@ -1549,20 +1589,6 @@ mod tests {
             }
         }
 
-        let click = |context: &mut Context, label: &str| {
-            let tree = context.accessibility();
-            let (id, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
-                .unwrap_or_else(|| panic!("missing rule action {label}"));
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *id,
-                data: None,
-            }));
-        };
         for (width, hard) in [(560.0, false), (1400.0, true)] {
             let topology = crate::cpu_topology::test_topology();
             let repaired = CpuSelection::from_group_zero_mask(&topology, 3).unwrap();
@@ -1583,8 +1609,10 @@ mod tests {
                 ..Editor::default()
             };
             let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings), hard);
-            let mut surface = Offscreen::new(width, 560.0, 1.0).expect("create rules surface");
-            let mut context = Context::new(Theme::dark());
+            let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
             context.frame(&mut surface, &mut fixture);
             let table = context
                 .accessibility()
@@ -1599,19 +1627,33 @@ mod tests {
                 context.frame(&mut surface, &mut fixture);
             }
             for confirm in [false, true] {
-                click(&mut context, &t!("common.edit"));
+                invoke(&mut context, Role::Button, &t!("common.edit"));
                 context.frame(&mut surface, &mut fixture);
                 assert!(fixture.0.editor_open());
-                click(&mut context, &t!("cpu_allocation.use_this_selection"));
+                let geometry = compact_dialog_geometry(&context);
+                let choose = t!("cpu_limiter.choose_processors");
+                invoke(&mut context, Role::Button, &choose);
                 context.frame(&mut surface, &mut fixture);
+                assert_eq!(compact_dialog_geometry(&context), geometry);
+                invoke(&mut context, Role::Button, &choose);
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(compact_dialog_geometry(&context), geometry);
+                invoke(
+                    &mut context,
+                    Role::Button,
+                    &t!("cpu_allocation.use_this_selection"),
+                );
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(compact_dialog_geometry(&context), geometry);
                 let (_, draft) = fixture.0.allocation_edit.as_ref().expect("rule draft");
                 assert_eq!(draft.focus_selection, repaired);
                 assert_eq!(
                     allocation_settings(&fixture.1, hard).rules[0].focus_selection,
                     unbound
                 );
-                click(
+                invoke(
                     &mut context,
+                    Role::Button,
                     &t!(if confirm {
                         "common.save"
                     } else {
@@ -1642,20 +1684,6 @@ mod tests {
             }
         }
 
-        let invoke = |context: &mut Context, role, label: &str| {
-            let tree = context.accessibility();
-            let (id, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.role() == role && node.label() == Some(label))
-                .unwrap_or_else(|| panic!("visible {label}"));
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *id,
-                data: None,
-            }));
-        };
         for width in [560.0, 1400.0] {
             let mut settings = Settings::default();
             let other = new_cpu_limiter_rule(r"C:\Apps\other.exe".into());
@@ -1735,6 +1763,7 @@ mod tests {
                 invoke(&mut context, Role::Button, &t!("common.edit"));
                 context.frame(&mut surface, &mut fixture);
                 assert!(fixture.0.editor_open());
+                let geometry = compact_dialog_geometry(&context);
                 let draft = fixture
                     .0
                     .limiter_edit
@@ -1745,6 +1774,33 @@ mod tests {
                 context.frame(&mut surface, &mut fixture);
                 assert!(!fixture.0.limiter_edit.as_ref().unwrap().rule.enabled);
                 assert!(fixture.1.cpu_limiter.rules[1].enabled);
+                if !save {
+                    for (label, affinity) in [
+                        ("cpu_limiter.load_triggered_affinity", true),
+                        ("cpu_limiter.cpu_time", false),
+                    ] {
+                        invoke(
+                            &mut context,
+                            Role::ComboBox,
+                            &t!("cpu_limiter.limit_method"),
+                        );
+                        context.frame(&mut surface, &mut fixture);
+                        invoke(&mut context, Role::ListBoxOption, &t!(label));
+                        context.frame(&mut surface, &mut fixture);
+                        assert_eq!(
+                            fixture
+                                .0
+                                .limiter_edit
+                                .as_ref()
+                                .unwrap()
+                                .rule
+                                .affinity_limit
+                                .is_some(),
+                            affinity
+                        );
+                        assert_eq!(compact_dialog_geometry(&context), geometry);
+                    }
+                }
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
                 for (raw, valid) in [("abc", false), ("101", false), ("57", true)] {
                     let tree = context.accessibility();
@@ -1772,6 +1828,7 @@ mod tests {
                         })
                         .expect("CPU Limiter rule Save button");
                     assert_eq!(save_button.is_disabled(), !valid);
+                    assert_eq!(compact_dialog_geometry(&context), geometry);
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.role() == Role::TextInput
                             && node.label() == Some(&label)
@@ -1932,6 +1989,46 @@ mod tests {
         ));
         assert!(shows(&context, &all));
         assert!(!shows(&context, &preview));
+    }
+
+    #[test]
+    fn allocation_preset_editor_keeps_its_footer_stable_when_choosing_processors() {
+        struct Fixture(
+            CpuAllocationPreset,
+            SettingsEditor,
+            Result<CpuTopology, String>,
+        );
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(ALLOCATION_PRESET);
+                allocation_preset_editor(ui, None, &mut self.0, &mut self.1, &mut self.2, false);
+            }
+        }
+
+        let preset = CpuAllocationPreset {
+            name: "Test".to_owned(),
+            selection: crate::cpu_topology::test_selection(1),
+        };
+        let mut fixture = Fixture(
+            preset,
+            SettingsEditor::with_settings(Settings::default()),
+            Ok(crate::cpu_topology::test_topology()),
+        );
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create preset surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        context.frame(&mut surface, &mut fixture);
+        let geometry = compact_dialog_geometry(&context);
+        let choose = t!("cpu_limiter.choose_processors");
+        for expanded in [true, false] {
+            invoke(&mut context, Role::Button, &choose);
+            context.frame(&mut surface, &mut fixture);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.label() == Some(choose.as_ref()) && node.is_expanded() == Some(expanded)
+            }));
+            assert_eq!(compact_dialog_geometry(&context), geometry);
+        }
     }
 
     #[test]

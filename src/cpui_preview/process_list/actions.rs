@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cpui::{IconName, ToastPosition, Ui};
+use cpui::{IconName, Sizing, ToastPosition, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -320,6 +320,7 @@ impl Panel {
                 (Tab::Actions, t!("process_list.immediate_actions")),
                 (Tab::Rulesets, t!("process_list.rulesets")),
             ];
+            let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 360.0);
             ui.dialog(DETAILS).title(&selection.name).children(|ui| {
                 if let Some(path) = selection.path() {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -342,47 +343,51 @@ impl Panel {
                     });
                 }
                 ui.tabs(&mut self.tab, &tabs);
-                if self.tab == Tab::Actions {
-                    match &self.detail_feedback {
-                        Some(Ok(message)) => {
-                            ui.alert(message).success();
-                        }
-                        Some(Err(error)) => {
-                            ui.alert(error).danger();
-                        }
-                        None => {}
-                    }
-                }
-                ui.scroll().h(360).gap(8).children(|ui| {
-                    action = match self.tab {
-                        Tab::Actions => immediate(
-                            ui,
-                            selection,
-                            status,
-                            settings,
-                            processes,
-                            eligible && !self.job.pending(),
-                            &self.readback.current,
-                        ),
-                        Tab::Rulesets => {
-                            let path = selection.path().and_then(Path::to_str);
-                            if let Some(path) =
-                                path.filter(|path| eligible && Path::new(path).is_absolute())
-                            {
-                                super::rulesets::select_profile(ui, settings);
-                                rulesets(ui, settings, path);
-                                self.rules.view(ui, settings, path);
-                            } else {
-                                ui.text(t!(if path.is_none() {
-                                    "process_list.rulesets_unsupported_path"
-                                } else {
-                                    "process_list.status_access_denied"
-                                }))
-                                .muted();
+                ui.column().w_fill().h(body_height).gap(8).children(|ui| {
+                    if self.tab == Tab::Actions {
+                        match &self.detail_feedback {
+                            Some(Ok(message)) => {
+                                ui.alert(message).success();
                             }
-                            None
+                            Some(Err(error)) => {
+                                ui.alert(error).danger();
+                            }
+                            None => {}
                         }
-                    };
+                    }
+                    ui.key(self.tab == Tab::Actions, |ui| {
+                        action = ui.scroll().w_fill().h(Sizing::FILL).gap(8).children(|ui| {
+                            match self.tab {
+                                Tab::Actions => immediate(
+                                    ui,
+                                    selection,
+                                    status,
+                                    settings,
+                                    processes,
+                                    eligible && !self.job.pending(),
+                                    &self.readback.current,
+                                ),
+                                Tab::Rulesets => {
+                                    let path = selection.path().and_then(Path::to_str);
+                                    if let Some(path) = path
+                                        .filter(|path| eligible && Path::new(path).is_absolute())
+                                    {
+                                        super::rulesets::select_profile(ui, settings);
+                                        rulesets(ui, settings, path);
+                                        self.rules.view(ui, settings, path);
+                                    } else {
+                                        ui.text(t!(if path.is_none() {
+                                            "process_list.rulesets_unsupported_path"
+                                        } else {
+                                            "process_list.status_access_denied"
+                                        }))
+                                        .muted();
+                                    }
+                                    None
+                                }
+                            }
+                        });
+                    });
                 });
                 if ui.button(t!("common.close")).clicked() {
                     ui.close_dialog(DETAILS);
@@ -851,8 +856,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_does_not_follow_a_reused_pid() {
-        let mut current = ProcessInfo {
+    fn detail_feedback_keeps_dialog_and_close_button_in_place() {
+        use cpui::accesskit::{Action as AccessAction, ActionRequest, Role, TreeId};
+        use cpui::{App, Context, Offscreen, Theme};
+
+        struct Fixture {
+            panel: Panel,
+            runtime: Arc<RuntimeHandle>,
+            settings: SettingsEditor,
+        }
+
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(DETAILS);
+                self.panel.view(
+                    ui,
+                    &self.runtime,
+                    &RuntimeFeatureStatus::default(),
+                    &mut self.settings,
+                    &[],
+                );
+            }
+        }
+
+        let mut settings = crate::config::Settings::default();
+        settings.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(settings);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let process = worker();
+        let name = process.name.clone();
+        let mut fixture = Fixture {
+            panel: Panel {
+                selection: Selection::new(vec![process], false),
+                ..Panel::default()
+            },
+            runtime,
+            settings,
+        };
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("process details surface");
+        let node = |context: &Context, role: Role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let close = t!("common.close");
+        let bounds = |context: &Context| {
+            (
+                node(context, Role::Dialog, &name).1.bounds(),
+                node(context, Role::Button, &close).1.bounds(),
+            )
+        };
+        context.frame(&mut surface, &mut fixture);
+        let initial = bounds(&context);
+        fixture.panel.detail_feedback = Some(Err("Unable to control this process.".into()));
+        surface.invalidate();
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(bounds(&context), initial);
+        assert!(initial.1.is_some_and(|button| button.y1 <= 454.0));
+
+        for (tab, label) in [
+            (Tab::Rulesets, t!("process_list.rulesets")),
+            (Tab::Actions, t!("process_list.immediate_actions")),
+        ] {
+            assert!(context.accessibility_action(ActionRequest {
+                action: AccessAction::Click,
+                target_tree: TreeId::ROOT,
+                target_node: node(&context, Role::Tab, &label).0,
+                data: None,
+            }));
+            context.frame(&mut surface, &mut fixture);
+            assert!(fixture.panel.tab == tab);
+            assert_eq!(bounds(&context), initial);
+        }
+        fixture.runtime.shutdown().expect("stop disabled runtime");
+    }
+
+    fn worker() -> ProcessInfo {
+        ProcessInfo {
             id: 42,
             creation_time: Some(100),
             parent_id: None,
@@ -863,7 +949,12 @@ mod tests {
             can_set_information: true,
             name: "worker.exe".into(),
             image_path: Some(r"C:\Apps\worker.exe".into()),
-        };
+        }
+    }
+
+    #[test]
+    fn selection_does_not_follow_a_reused_pid() {
+        let mut current = worker();
         let selected =
             Selection::new(vec![current.clone()], false).expect("select fixture process");
         assert!(selected.current(std::slice::from_ref(&current)));

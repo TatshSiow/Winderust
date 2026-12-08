@@ -601,33 +601,38 @@ impl Editor {
             let mut save = false;
             ui.dialog(dialog).title(title).children(|ui| {
                 rule_target(ui, &rule.selector);
-                if rule.selector.exact_path().is_none() {
-                    let label = t!("keep_running.launch_path");
+                let needs_launch_path = rule.selector.exact_path().is_none();
+                let height = if needs_launch_path { 264 } else { 168 };
+                let valid = ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+                    if needs_launch_path {
+                        let label = t!("keep_running.launch_path");
+                        ui.text(&label);
+                        ui.text_input(rule.launch_path.get_or_insert_with(String::new))
+                            .aria_label(&label)
+                            .placeholder(t!("common.executable_path"))
+                            .clearable()
+                            .w_fill();
+                        ui.text(t!("keep_running.launch_path_help")).muted();
+                    }
+                    let label = t!("keep_running.arguments");
                     ui.text(&label);
-                    ui.text_input(rule.launch_path.get_or_insert_with(String::new))
-                        .aria_label(&label)
-                        .placeholder(t!("common.executable_path"))
-                        .clearable()
-                        .w_fill();
-                    ui.text(t!("keep_running.launch_path_help")).muted();
-                }
-                let label = t!("keep_running.arguments");
-                ui.text(&label);
-                ui.text_input(&mut rule.arguments).aria_label(&label);
-                ui.text(t!("keep_running.launch_help")).muted();
-                let path = rule.launch_executable();
-                let valid = rule.validate().is_ok()
-                    && !file_name(path).eq_ignore_ascii_case("winderust.exe")
-                    && !draft.rules.iter().enumerate().any(|(other, candidate)| {
-                        Some(other) != *index
-                            && same_executable_path(
-                                Path::new(candidate.launch_executable()),
-                                Path::new(path),
-                            )
-                    });
-                if !valid {
-                    ui.alert(t!("keep_running.invalid")).danger();
-                }
+                    ui.text_input(&mut rule.arguments).aria_label(&label);
+                    ui.text(t!("keep_running.launch_help")).muted();
+                    let path = rule.launch_executable();
+                    let valid = rule.validate().is_ok()
+                        && !file_name(path).eq_ignore_ascii_case("winderust.exe")
+                        && !draft.rules.iter().enumerate().any(|(other, candidate)| {
+                            Some(other) != *index
+                                && same_executable_path(
+                                    Path::new(candidate.launch_executable()),
+                                    Path::new(path),
+                                )
+                        });
+                    if !valid {
+                        ui.alert(t!("keep_running.invalid")).danger();
+                    }
+                    valid
+                });
                 save = rule_editor_buttons(ui, dialog, valid, index.is_some());
             });
             if save {
@@ -726,20 +731,23 @@ impl Editor {
                 }))
                 .children(|ui| {
                     rule_target(ui, &rule.selector);
-                    let mut maximum = u64::from(rule.max_instances);
-                    self.numbers.uint(
-                        ui,
-                        ("instance_limits.maximum", None),
-                        &mut maximum,
-                        1..=u64::from(u32::MAX),
-                        "",
-                    );
-                    rule.max_instances = maximum as u32;
-                    let valid = !self.numbers.0.contains_key("instance_limits.maximum")
-                        && rule.validate().is_ok();
-                    if !valid {
-                        ui.alert(t!("instance_limits.invalid")).danger();
-                    }
+                    let valid = ui.scroll().w_fill().h(144).gap(8).children(|ui| {
+                        let mut maximum = u64::from(rule.max_instances);
+                        self.numbers.uint(
+                            ui,
+                            ("instance_limits.maximum", None),
+                            &mut maximum,
+                            1..=u64::from(u32::MAX),
+                            "",
+                        );
+                        rule.max_instances = maximum as u32;
+                        let valid = !self.numbers.0.contains_key("instance_limits.maximum")
+                            && rule.validate().is_ok();
+                        if !valid {
+                            ui.alert(t!("instance_limits.invalid")).danger();
+                        }
+                        valid
+                    });
                     save = rule_editor_buttons(ui, dialog, valid, index.is_some());
                 });
             if save {
@@ -1105,6 +1113,101 @@ mod tests {
             .nodes
             .iter()
             .any(|(id, node)| id == increase && node.is_disabled()));
+    }
+
+    #[test]
+    fn watchdog_rule_validation_keeps_the_dialog_and_footer_in_place() {
+        use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+        struct RuleForm(Editor, SettingsEditor, Page, &'static str);
+
+        impl cpui::App for RuleForm {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(self.3);
+                self.0.view(
+                    ui,
+                    self.2,
+                    &mut self.1,
+                    None,
+                    &RuntimeFeatureStatus::default(),
+                );
+            }
+        }
+
+        let path = r"C:\Apps\worker.exe";
+        let selector = crate::config::ExecutableSelector::from_name("worker.exe").unwrap();
+        let mut keep = KeepRunningRule::with_selector(selector);
+        keep.launch_path = Some(path.into());
+        for (page, dialog, draft, label, invalid, valid) in [
+            (
+                Page::KeepRunning,
+                KEEP_RUNNING_DIALOG,
+                Editor {
+                    keep_rule: Some((None, keep)),
+                    ..Editor::default()
+                },
+                "keep_running.launch_path",
+                "relative.exe",
+                path,
+            ),
+            (
+                Page::InstanceLimits,
+                INSTANCE_LIMITS_DIALOG,
+                Editor {
+                    limits_rule: Some((None, InstanceLimitsRule::new(path.into()))),
+                    ..Editor::default()
+                },
+                "instance_limits.maximum",
+                "0",
+                "2",
+            ),
+        ] {
+            let mut form = RuleForm(
+                draft,
+                SettingsEditor::with_settings(Settings::default()),
+                page,
+                dialog,
+            );
+            let mut theme = cpui::Theme::dark();
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("rule dialog surface");
+            context.frame(&mut surface, &mut form);
+            let control = |context: &cpui::Context, role, label: Option<&str>| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == role && label.is_none_or(|label| node.label() == Some(label))
+                    })
+                    .expect("rule dialog control")
+            };
+            let frame = control(&context, Role::Dialog, None).1.bounds().unwrap();
+            let add = t!("common.add_rule");
+            let footer = control(&context, Role::Button, Some(&add))
+                .1
+                .bounds()
+                .unwrap();
+            assert!(frame.y0 >= 16.0 && footer.y1 <= 454.0);
+            for (text, disabled) in [(invalid, true), (valid, false)] {
+                let input = control(&context, Role::TextInput, Some(&t!(label))).0;
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: input,
+                    data: Some(ActionData::Value(text.into())),
+                }));
+                context.frame(&mut surface, &mut form);
+                assert_eq!(
+                    control(&context, Role::Dialog, None).1.bounds(),
+                    Some(frame)
+                );
+                let button = control(&context, Role::Button, Some(&add)).1;
+                assert_eq!(button.bounds(), Some(footer));
+                assert_eq!(button.is_disabled(), disabled);
+            }
+        }
     }
 
     #[test]
