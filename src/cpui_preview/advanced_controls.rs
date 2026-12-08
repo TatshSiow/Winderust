@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use cpui::{Align, IconName, TableColumn, Ui};
+use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::{
+    notifications::{self, Observed},
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
     table::{rule_target, rule_toolbar},
@@ -27,6 +28,7 @@ use super::{
 pub(super) struct Editor {
     path: PathField,
     timer_inputs: [HashMap<ExecutableSelector, TimerInput>; 2],
+    timer_error: Observed,
     priority: PrioritySeparation,
 }
 
@@ -160,9 +162,12 @@ impl Editor {
         if inputs.values().any(|input| !input.valid) {
             ui.alert(t!("timer_resolution.invalid_request")).danger();
         }
-        if let Some(error) = &status.last_error {
-            ui.alert(error).danger();
-        }
+        self.timer_error.update(
+            ui,
+            "timer-resolution-error",
+            status.last_error.as_deref(),
+            Tone::Danger,
+        );
         if draft != settings.timer_resolution {
             settings.timer_resolution = draft;
         }
@@ -176,7 +181,7 @@ struct PrioritySeparation {
     current: Option<u32>,
     backup: Option<u32>,
     value: u32,
-    status: Option<Result<String, String>>,
+    status: Option<String>,
 }
 
 impl PrioritySeparation {
@@ -195,12 +200,12 @@ impl PrioritySeparation {
         errors
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self) -> Result<String, String> {
         let errors = self.read_values();
         if let Some(current) = self.current {
             self.value = normalize(current);
         }
-        self.status = Some(if !errors.is_empty() {
+        if !errors.is_empty() {
             Err(errors.join("\n"))
         } else if let Some(current) = self.current {
             Ok(t!(
@@ -210,7 +215,7 @@ impl PrioritySeparation {
             .into_owned())
         } else {
             Err(t!("settings.win32_priority_separation_load_failed").into_owned())
-        });
+        }
     }
 
     fn mutation_failure(
@@ -224,9 +229,7 @@ impl PrioritySeparation {
     }
 
     fn view(&mut self, ui: &mut Ui<'_>) {
-        if !self.loaded {
-            self.refresh();
-        }
+        let mut result = (!self.loaded).then(|| self.refresh());
         ui.text(t!("settings.win32_priority_separation_saved_values"))
             .font_semibold();
         settings_card(ui).children(|ui| {
@@ -284,21 +287,21 @@ impl PrioritySeparation {
         });
         ui.flow().w_fill().gap(8).justify_end().children(|ui| {
             if ui.button(t!("settings.refresh")).clicked() {
-                self.refresh();
+                result = Some(self.refresh());
             }
             if ui
                 .button(t!("settings.save_backup"))
                 .disabled(self.current.is_none())
                 .clicked()
             {
-                self.save_backup();
+                result = Some(self.save_backup());
             }
             if ui
                 .button(t!("settings.restore_backup"))
                 .disabled(self.backup.is_none())
                 .clicked()
             {
-                self.restore_backup();
+                result = Some(self.restore_backup());
             }
             if ui
                 .button(t!("settings.apply"))
@@ -306,22 +309,25 @@ impl PrioritySeparation {
                 .disabled(self.current.is_none())
                 .clicked()
             {
-                self.apply();
+                result = Some(self.apply());
             }
         });
-        match &self.status {
-            Some(Ok(status)) => {
-                ui.text(status).muted();
-            }
-            Some(Err(error)) => {
-                ui.alert(error).danger();
-            }
-            None => {}
+        if let Some(result) = result {
+            self.status = match result {
+                Ok(status) => Some(status),
+                Err(error) => {
+                    notifications::error(ui, error);
+                    None
+                }
+            };
+        }
+        if let Some(status) = &self.status {
+            ui.text(status).muted();
         }
     }
 
-    fn save_backup(&mut self) {
-        self.status = Some(match self.service.save_backup() {
+    fn save_backup(&mut self) -> Result<String, String> {
+        match self.service.save_backup() {
             Ok(value) => {
                 self.backup = Some(value);
                 Ok(t!(
@@ -333,11 +339,11 @@ impl PrioritySeparation {
             Err(error) => {
                 self.mutation_failure("settings.win32_priority_separation_backup_failed", &error)
             }
-        });
+        }
     }
 
-    fn restore_backup(&mut self) {
-        self.status = Some(match self.service.restore_backup() {
+    fn restore_backup(&mut self) -> Result<String, String> {
+        match self.service.restore_backup() {
             Ok(value) => {
                 self.current = Some(value);
                 self.value = normalize(value);
@@ -354,11 +360,11 @@ impl PrioritySeparation {
             Err(error) => {
                 self.mutation_failure("settings.win32_priority_separation_restore_failed", &error)
             }
-        });
+        }
     }
 
-    fn apply(&mut self) {
-        self.status = Some(match self.service.apply(normalize(self.value)) {
+    fn apply(&mut self) -> Result<String, String> {
+        match self.service.apply(normalize(self.value)) {
             Ok(outcome) => {
                 self.current = Some(outcome.value);
                 self.value = outcome.value;
@@ -372,7 +378,7 @@ impl PrioritySeparation {
             Err(error) => {
                 self.mutation_failure("settings.win32_priority_separation_save_failed", &error)
             }
-        });
+        }
     }
 }
 

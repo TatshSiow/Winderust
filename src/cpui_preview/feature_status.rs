@@ -77,9 +77,6 @@ fn render_row(ui: &mut Ui<'_>, row: StatusRow) {
                 ui.text(value).w_fill().text_sm();
             });
         }
-        StatusRow::Error { label, value } => {
-            ui.alert(value).danger().title(t!(label));
-        }
         StatusRow::Pair { title, detail } => {
             ui.column().w_fill().gap(2).children(|ui| {
                 ui.text(title).w_fill().text_sm();

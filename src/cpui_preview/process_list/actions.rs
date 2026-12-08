@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cpui::{IconName, Sizing, ToastPosition, Ui};
+use cpui::{IconName, ToastPosition, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    super::{settings_pages::settings_heading, watchdog::Job},
+    super::{notifications, settings_pages::settings_heading, watchdog::Job},
     menu::{MenuItem, Submenu},
     rulesets::Controls,
 };
@@ -134,8 +134,11 @@ impl Readback {
         selection: &Selection,
         settings: &SettingsEditor,
     ) {
-        if let Some(Ok(current)) = self.job.take() {
-            self.current = current;
+        if let Some(result) = self.job.take() {
+            match result {
+                Ok(current) => self.current = current,
+                Err(error) => notifications::error(ui, error),
+            }
         }
         if !self.started {
             self.started = true;
@@ -148,7 +151,7 @@ impl Readback {
                 .job
                 .start(ui, move || Ok(read_current(&targets, allow)))
             {
-                toast(ui, Err(error));
+                notifications::error(ui, error);
             }
         }
     }
@@ -160,8 +163,6 @@ pub(super) struct Panel {
     stopping: Option<(Selection, bool)>,
     tab: Tab,
     job: Job<String>,
-    detail_job: bool,
-    detail_feedback: Option<Result<String, String>>,
     readback: Readback,
     rules: Controls,
 }
@@ -170,8 +171,6 @@ impl Panel {
     fn open(&mut self, ui: &mut Ui<'_>, selection: Selection, tab: Tab) {
         self.selection = Some(selection);
         self.tab = tab;
-        self.detail_job = false;
-        self.detail_feedback = None;
         self.readback = Readback::default();
         ui.open_dialog(DETAILS);
     }
@@ -194,7 +193,7 @@ impl Panel {
             Action::Stop(tree) => self.confirm_stop(ui, selection, tree),
             action if !self.job.pending() => {
                 if let Err(error) = Self::act(&mut self.job, ui, runtime, &selection, action) {
-                    toast(ui, Err(error));
+                    notifications::error(ui, error);
                 }
             }
             _ => {}
@@ -291,6 +290,18 @@ impl Panel {
         }
         items
     }
+    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
+        match self.job.take() {
+            Some(Ok(message)) => {
+                self.readback = Readback::default();
+                ui.set_toast_position(ToastPosition::BottomCenter);
+                ui.toast(message).success().duration(Duration::from_secs(5));
+            }
+            Some(Err(error)) => notifications::error(ui, error),
+            None => {}
+        }
+    }
+
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -299,16 +310,6 @@ impl Panel {
         settings: &mut SettingsEditor,
         processes: &[ProcessInfo],
     ) {
-        if let Some(result) = self.job.take() {
-            if result.is_ok() {
-                self.readback = Readback::default();
-            }
-            if std::mem::take(&mut self.detail_job) && ui.is_dialog_open(DETAILS) {
-                self.detail_feedback = Some(result);
-            } else {
-                toast(ui, result);
-            }
-        }
         if let Some(selection) = &self.selection {
             let current = selection.current(processes);
             let eligible = current && selection.processes.iter().any(live_action_available);
@@ -343,21 +344,13 @@ impl Panel {
                     });
                 }
                 ui.tabs(&mut self.tab, &tabs);
-                ui.column().w_fill().h(body_height).gap(8).children(|ui| {
-                    if self.tab == Tab::Actions {
-                        match &self.detail_feedback {
-                            Some(Ok(message)) => {
-                                ui.alert(message).success();
-                            }
-                            Some(Err(error)) => {
-                                ui.alert(error).danger();
-                            }
-                            None => {}
-                        }
-                    }
-                    ui.key(self.tab == Tab::Actions, |ui| {
-                        action = ui.scroll().w_fill().h(Sizing::FILL).gap(8).children(|ui| {
-                            match self.tab {
+                ui.key(self.tab == Tab::Actions, |ui| {
+                    action =
+                        ui.scroll()
+                            .w_fill()
+                            .h(body_height)
+                            .gap(8)
+                            .children(|ui| match self.tab {
                                 Tab::Actions => immediate(
                                     ui,
                                     selection,
@@ -385,9 +378,7 @@ impl Panel {
                                     }
                                     None
                                 }
-                            }
-                        });
-                    });
+                            });
                 });
                 if ui.button(t!("common.close")).clicked() {
                     ui.close_dialog(DETAILS);
@@ -401,10 +392,9 @@ impl Panel {
                         }
                     }
                     action if !self.job.pending() => {
-                        self.detail_feedback = None;
-                        match Self::act(&mut self.job, ui, runtime, selection, action) {
-                            Ok(()) => self.detail_job = true,
-                            Err(error) => self.detail_feedback = Some(Err(error)),
+                        if let Err(error) = Self::act(&mut self.job, ui, runtime, selection, action)
+                        {
+                            notifications::error(ui, error);
                         }
                     }
                     _ => {}
@@ -413,7 +403,6 @@ impl Panel {
         }
         if !ui.is_dialog_open(DETAILS) {
             self.selection = None;
-            self.detail_feedback = None;
         }
         if let Some((selection, tree)) = &self.stopping {
             let (title, description, confirm) = if *tree {
@@ -512,7 +501,7 @@ impl Panel {
                 .into_termination_result()?;
             Ok(t!("process_list.action_completed", name = selection.name).into_owned())
         }) {
-            toast(ui, Err(error));
+            notifications::error(ui, error);
         }
     }
 }
@@ -721,18 +710,6 @@ fn request(
     .map_err(|error| error.to_string())
 }
 
-fn toast(ui: &mut Ui<'_>, result: Result<String, String>) {
-    ui.set_toast_position(ToastPosition::BottomCenter);
-    match result {
-        Ok(message) => {
-            ui.toast(message).success().duration(Duration::from_secs(5));
-        }
-        Err(error) => {
-            ui.toast(error).danger().persistent();
-        }
-    }
-}
-
 fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
     let excluded_by_name = Path::new(path)
         .file_name()
@@ -856,18 +833,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detail_feedback_keeps_dialog_and_close_button_in_place() {
+    fn process_action_failure_shows_a_bottom_toast_without_moving_the_details_dialog() {
         use cpui::accesskit::{Action as AccessAction, ActionRequest, Role, TreeId};
         use cpui::{App, Context, Offscreen, Theme};
+        use std::time::Instant;
+
+        const ERROR: &str = "Unable to control this process.";
 
         struct Fixture {
             panel: Panel,
             runtime: Arc<RuntimeHandle>,
             settings: SettingsEditor,
+            fail_action: bool,
         }
 
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
+                if std::mem::take(&mut self.fail_action) {
+                    self.panel
+                        .job
+                        .start(ui, || Err(ERROR.into()))
+                        .expect("start process action fixture");
+                }
+                self.panel.poll_action(ui);
                 ui.open_dialog(DETAILS);
                 self.panel.view(
                     ui,
@@ -892,6 +880,7 @@ mod tests {
             },
             runtime,
             settings,
+            fail_action: false,
         };
         let mut theme = Theme::dark();
         theme.motion = 0.0;
@@ -906,17 +895,45 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {label}"))
         };
         let close = t!("common.close");
+        context.frame(&mut surface, &mut fixture);
+        let close_button = node(&context, Role::Button, &close).0;
         let bounds = |context: &Context| {
             (
                 node(context, Role::Dialog, &name).1.bounds(),
-                node(context, Role::Button, &close).1.bounds(),
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(id, _)| *id == close_button)
+                    .expect("details close button")
+                    .1
+                    .bounds(),
             )
         };
-        context.frame(&mut surface, &mut fixture);
         let initial = bounds(&context);
-        fixture.panel.detail_feedback = Some(Err("Unable to control this process.".into()));
-        surface.invalidate();
-        context.frame(&mut surface, &mut fixture);
+        fixture.fail_action = true;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+            if !fixture.panel.job.pending() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "process action completion");
+            std::thread::yield_now();
+        }
+        // CPUI measures the new toast before placing it on the bottom edge.
+        for _ in 0..2 {
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+        }
+        let toast = node(&context, Role::Status, ERROR).1;
+        let toast_bounds = toast.bounds().expect("visible toast bounds");
+        assert!(((toast_bounds.x0 + toast_bounds.x1) / 2.0 - 280.0).abs() < 1.0);
+        assert!(
+            toast_bounds.y0 > 350.0 && toast_bounds.y1 <= 470.0,
+            "{toast_bounds:?}"
+        );
         assert_eq!(bounds(&context), initial);
         assert!(initial.1.is_some_and(|button| button.y1 <= 454.0));
 

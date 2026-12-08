@@ -41,7 +41,7 @@ pub(crate) struct Editor {
 enum Feedback {
     #[default]
     None,
-    Message(String),
+    Failure(String),
     ReadbackRequired(String),
     Loaded(String),
     NoChanges,
@@ -50,8 +50,8 @@ enum Feedback {
 }
 
 impl From<String> for Feedback {
-    fn from(message: String) -> Self {
-        Self::Message(message)
+    fn from(error: String) -> Self {
+        Self::Failure(error)
     }
 }
 
@@ -306,7 +306,7 @@ impl Editor {
     pub(crate) fn status(&self) -> Cow<'_, str> {
         match &self.status {
             Feedback::None => Cow::Borrowed(""),
-            Feedback::Message(message) => Cow::Borrowed(message),
+            Feedback::Failure(error) => Cow::Borrowed(error),
             Feedback::ReadbackRequired(error) => t!(
                 "processor_power.refresh_unverified_apply",
                 error = error.as_str()
@@ -333,6 +333,14 @@ impl Editor {
         } else {
             unavailable
         }
+    }
+
+    pub(crate) fn status_is_error(&self, plan: Option<&PowerPlan>) -> bool {
+        (self.target.is_some() && plan.is_none())
+            || matches!(
+                self.status,
+                Feedback::Failure(_) | Feedback::ReadbackRequired(_)
+            )
     }
 
     pub(crate) fn has_invalid_inputs(&self) -> bool {

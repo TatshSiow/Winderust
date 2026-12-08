@@ -38,6 +38,7 @@ use crate::{
 };
 
 use super::{
+    notifications::{self, Observed},
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
     table::{rule_target, rule_toolbar, RuleRows},
@@ -105,6 +106,9 @@ pub(super) struct Editor {
     limiter_edit: Option<LimiterEdit>,
     limiter_numbers: [LimitDrafts; 2],
     interrupt_timing: interrupt_timing::Editor,
+    adaptive_error: Observed,
+    limiter_error: Observed,
+    instance_error: Observed,
 }
 
 impl Editor {
@@ -114,6 +118,9 @@ impl Editor {
         *self = Self {
             interrupt_timing,
             tabs,
+            adaptive_error: std::mem::take(&mut self.adaptive_error),
+            limiter_error: std::mem::take(&mut self.limiter_error),
+            instance_error: std::mem::take(&mut self.instance_error),
             ..Self::default()
         };
     }
@@ -128,16 +135,12 @@ impl Editor {
         self.interrupt_timing.take_capture()
     }
 
-    pub(super) fn poll_interrupt_timing(&mut self, ui: &Ui<'_>) {
+    pub(super) fn poll_interrupt_timing(&mut self, ui: &mut Ui<'_>) {
         self.interrupt_timing.poll(ui);
     }
 
     pub(super) fn interrupt_export_pending(&self) -> bool {
         self.interrupt_timing.export_writing()
-    }
-
-    pub(super) fn interrupt_export_error(&self) -> Option<&str> {
-        self.interrupt_timing.export_error()
     }
 
     pub(super) fn editor_open(&self) -> bool {
@@ -194,15 +197,21 @@ impl Editor {
         let features = &status.feature_status;
         match page {
             Page::AdaptiveEngine => {
-                if let Some(error) = &features.adaptive_engine_process.last_error {
-                    ui.text(error);
-                }
+                self.adaptive_error.update(
+                    ui,
+                    "adaptive-engine-runtime",
+                    features.adaptive_engine_process.last_error.as_deref(),
+                    Tone::Danger,
+                );
                 self.adaptive(ui, settings);
             }
             Page::CpuLimiter => {
-                if let Some(error) = &features.cpu_limiter.last_error {
-                    ui.text(error);
-                }
+                self.limiter_error.update(
+                    ui,
+                    "cpu-limiter-runtime",
+                    features.cpu_limiter.last_error.as_deref(),
+                    Tone::Danger,
+                );
                 self.limiter(ui, settings, &features.cpu_limiter);
             }
             Page::CpuSetsSoft | Page::ProcessorAffinityHard => {
@@ -215,32 +224,35 @@ impl Editor {
                 self.allocation(ui, settings, hard, status);
             }
             Page::InstanceBalancing => {
-                if let Some(error) = &features.instance_balancing.last_error {
-                    ui.text(error);
-                }
+                self.instance_error.update(
+                    ui,
+                    "instance-balancing-runtime",
+                    features.instance_balancing.last_error.as_deref(),
+                    Tone::Danger,
+                );
                 self.instance_balancing(ui, settings, &features.instance_balancing);
             }
             _ => {}
         }
     }
 
-    fn topology(&mut self) -> Option<&CpuTopology> {
+    fn load_topology(&mut self, ui: &mut Ui<'_>) {
         self.topology
-            .get_or_insert_with(cpu_allocation::processor_topology)
-            .as_ref()
-            .ok()
+            .get_or_insert_with(|| read_topology(ui, "cpu_allocation.topology_unavailable"));
     }
 
     pub(super) fn presets(&mut self, ui: &mut Ui<'_>, page: Page, settings: &mut SettingsEditor) {
         if page == Page::AdaptiveEngine {
             self.adaptive_preset_panel(ui, settings);
         } else {
+            let topology = self
+                .topology
+                .get_or_insert_with(|| read_topology(ui, "cpu_allocation.topology_unavailable"));
             allocation_presets(
                 ui,
                 &mut self.allocation_preset,
                 settings,
-                self.topology
-                    .get_or_insert_with(cpu_allocation::processor_topology),
+                topology,
                 page == Page::ProcessorAffinityHard,
             );
         }
@@ -377,7 +389,7 @@ impl Editor {
             },
         );
         if let Some(rule) = edit_rule {
-            let _ = self.topology();
+            self.load_topology(ui);
             self.limiter_edit = Some(LimiterEdit {
                 rule,
                 numbers: LimitDrafts::new(),
@@ -486,7 +498,7 @@ impl Editor {
         if enabled != allocation_settings(settings, hard).enabled {
             allocation_settings_mut(settings, hard).enabled = enabled;
         }
-        let _ = self.topology();
+        self.load_topology(ui);
         let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
         settings_heading(ui, &t!("common.rules"));
         ui.text(t!("cpu_allocation.rules_help")).muted().w_fill();
@@ -1013,18 +1025,15 @@ fn allocation_presets(
     ui.text(t!("cpu_allocation.cache_domains_help"))
         .muted()
         .w_fill();
-    let core_presets = topology
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|topology| {
-            let processors = cpu_allocation::logical_processors_for_topology(topology)
-                .into_iter()
-                .filter(|(id, _)| !hard || id.group == 0)
-                .collect::<Vec<_>>();
-            core_presets(topology, &processors).map_err(|error| error.to_string())
-        });
+    let core_presets = topology.as_ref().ok().map(|topology| {
+        let processors = cpu_allocation::logical_processors_for_topology(topology)
+            .into_iter()
+            .filter(|(id, _)| !hard || id.group == 0)
+            .collect::<Vec<_>>();
+        core_presets(topology, &processors)
+    });
     match core_presets {
-        Ok(presets) => {
+        Some(Ok(presets)) => {
             for (selection, name) in presets {
                 if ui.button(&name).ghost().w_fill().tooltip(&name).clicked() {
                     opened = Some(AllocationPresetDialog::Preview(CpuAllocationPreset {
@@ -1034,9 +1043,12 @@ fn allocation_presets(
                 }
             }
         }
-        Err(error) => {
+        Some(Err(error)) => {
             ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
                 .tone(Tone::Warning);
+        }
+        None => {
+            ui.text(t!("common.unavailable")).muted();
         }
     }
 
@@ -1109,7 +1121,7 @@ fn allocation_presets(
         }
     }
     if let Some(opened) = opened {
-        *topology = cpu_allocation::processor_topology();
+        *topology = read_topology(ui, "cpu_allocation.preset_topology_unavailable");
         *dialog = Some(opened);
         ui.open_dialog(ALLOCATION_PRESET);
     }
@@ -1159,9 +1171,8 @@ fn allocation_preset_preview(
                             ui.alert(saved_selection_error(error)).tone(Tone::Warning);
                         }
                     }
-                    Err(error) => {
-                        ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
-                            .tone(Tone::Warning);
+                    Err(_) => {
+                        ui.text(t!("common.unavailable")).muted();
                     }
                 }
                 ui.text(selection_text(&preset.selection)).w_fill();
@@ -1215,12 +1226,8 @@ fn allocation_preset_editor(
                 Ok(topology) => {
                     processor_picker(ui, &mut preset.selection, Some(topology), hard, &[]);
                 }
-                Err(error) => {
-                    ui.alert(t!(
-                        "cpu_allocation.preset_topology_unavailable",
-                        error = error
-                    ))
-                    .tone(Tone::Warning);
+                Err(_) => {
+                    ui.text(t!("common.unavailable")).muted();
                 }
             }
         });
@@ -1240,7 +1247,7 @@ fn allocation_preset_editor(
         });
     });
     if save {
-        *topology = cpu_allocation::processor_topology();
+        *topology = read_topology(ui, "cpu_allocation.preset_topology_unavailable");
         if topology
             .as_ref()
             .is_ok_and(|current| valid_selection(&preset.selection, current, hard))
@@ -1258,6 +1265,12 @@ fn allocation_preset_editor(
     if close {
         ui.close_dialog(ALLOCATION_PRESET);
     }
+}
+
+fn read_topology(ui: &mut Ui<'_>, message: &'static str) -> Result<CpuTopology, String> {
+    cpu_allocation::processor_topology().inspect_err(|error| {
+        notifications::warning(ui, t!(message, error = error));
+    })
 }
 
 pub(super) fn all_processors(topology: &CpuTopology, hard: bool) -> Option<CpuSelection> {

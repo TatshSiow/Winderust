@@ -11,11 +11,12 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use cpui::{Align, IconName, TableColumn, Ui};
+use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
+    notifications::{self, Observed},
     rule_table,
     settings_pages::{
         setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
@@ -74,7 +75,7 @@ pub(super) struct Editor {
     sleep_request: Job<()>,
     trim_request: Job<MemoryTrimSnapshot>,
     trim_result: Option<MemoryTrimSnapshot>,
-    command_error: Option<String>,
+    keep_running_error: Observed,
 }
 
 impl Editor {
@@ -113,6 +114,26 @@ impl Editor {
         super::editor_tabs(ui, &mut self.tabs[index], &tabs, compact);
     }
 
+    pub(super) fn poll_actions(&mut self, ui: &mut Ui<'_>) {
+        if let Some(Err(error)) = self.sleep_request.take() {
+            notifications::error(ui, error);
+        }
+        if let Some(result) = self.trim_request.take() {
+            match result {
+                Ok(snapshot) => {
+                    if let Some(error) = trim_error(&snapshot) {
+                        notifications::error(ui, error);
+                    }
+                    if snapshot.status == MemoryTrimStatus::ManualCompleted {
+                        self.trim_result = Some(snapshot);
+                    }
+                }
+                Err(error) => notifications::error(ui, error),
+            }
+        }
+        self.suspension.poll_action(ui);
+    }
+
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -121,23 +142,6 @@ impl Editor {
         runtime: Option<&RuntimeHandle>,
         status: &RuntimeFeatureStatus,
     ) {
-        if let Some(result) = self.sleep_request.take() {
-            self.command_error = result.err();
-        }
-        if let Some(result) = self.trim_request.take() {
-            match result {
-                Ok(snapshot) => {
-                    self.command_error = trim_error(&snapshot);
-                    if snapshot.status == MemoryTrimStatus::ManualCompleted {
-                        self.trim_result = Some(snapshot);
-                    }
-                }
-                Err(error) => self.command_error = Some(error),
-            }
-        }
-        if let Some(error) = &self.command_error {
-            ui.alert(error).danger();
-        }
         let tab = tab_index(page).map_or(Tab::Setup, |index| self.tabs[index]);
         match page {
             Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
@@ -174,11 +178,13 @@ impl Editor {
                     {
                         if let Some(runtime) = runtime {
                             let (sender, receiver) = mpsc::sync_channel(1);
-                            self.command_error = runtime
+                            if let Err(error) = runtime
                                 .request_memory_trim_now(sender)
                                 .map_err(|error| error.to_string())
                                 .and_then(|_| self.trim_request.wait(ui, receiver))
-                                .err();
+                            {
+                                notifications::error(ui, error);
+                            }
                         }
                     }
                 });
@@ -395,11 +401,13 @@ impl Editor {
                         });
                         if let (Some(runtime), Some(duration)) = (runtime, request) {
                             let (sender, receiver) = mpsc::sync_channel(1);
-                            self.command_error = runtime
+                            if let Err(error) = runtime
                                 .request_temporary_sleep_prevention(kind, duration, sender)
                                 .map_err(|error| error.to_string())
                                 .and_then(|_| self.sleep_request.wait(ui, receiver))
-                                .err();
+                            {
+                                notifications::error(ui, error);
+                            }
                         }
                     }
                 });
@@ -468,9 +476,12 @@ impl Editor {
         let dialog = KEEP_RUNNING_DIALOG;
         let mut draft = settings.global().keep_running.clone();
         enable_card(ui, "keep_running.enable", None, &mut draft.enabled);
-        if let Some(error) = &status.keep_running.last_error {
-            ui.alert(error).danger();
-        }
+        self.keep_running_error.update(
+            ui,
+            "keep-running-status-error",
+            status.keep_running.last_error.as_deref(),
+            Tone::Danger,
+        );
         settings_heading(ui, &t!("common.rules"));
         let field = &mut self.paths[2];
         let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
@@ -549,12 +560,11 @@ impl Editor {
                             .clicked()
                         {
                             if let Some(runtime) = runtime {
-                                self.command_error = runtime
-                                    .request_keep_running_resume(
-                                        rule.launch_executable().to_owned(),
-                                    )
-                                    .err()
-                                    .map(|error| error.to_string());
+                                if let Err(error) = runtime.request_keep_running_resume(
+                                    rule.launch_executable().to_owned(),
+                                ) {
+                                    notifications::error(ui, error);
+                                }
                             }
                         }
                     }
@@ -1051,6 +1061,48 @@ mod tests {
     use super::*;
     use crate::config::{ResourceThresholdsRule, Settings};
     use crate::features::watchdog::keep_running::{KeepRunningRuleSnapshot, PauseReason};
+
+    #[test]
+    fn disabled_manual_memory_trim_is_reported_without_the_watchdog_page() {
+        use cpui::accesskit::{Live, Role};
+
+        struct App(Editor);
+
+        impl cpui::App for App {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.poll_actions(ui);
+            }
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(MemoryTrimSnapshot::default())).unwrap();
+        let mut app = App(Editor {
+            trim_request: Job(Some(receiver)),
+            ..Editor::default()
+        });
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(600.0, 440.0, 1.0).unwrap();
+        context.frame(&mut surface, &mut app);
+
+        let message = t!("memory_trim.manual_disabled");
+        let (_, toast) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Status
+                    && (node.label() == Some(&message) || node.description() == Some(&message))
+            })
+            .expect("disabled Memory Trim appears in a toast");
+        let bounds = toast.bounds().unwrap();
+        let center_x = (bounds.x0 + bounds.x1) / 2.0;
+        assert!((center_x - 300.0).abs() < 1.0 && bounds.y1 > 400.0);
+        assert_eq!(toast.live(), Some(Live::Assertive));
+        assert!(!app.0.trim_request.pending());
+        assert!(app.0.trim_result.is_none());
+    }
 
     #[test]
     fn memory_trim_percentage_stepper_shares_the_slider_value_and_stops_at_its_limit() {

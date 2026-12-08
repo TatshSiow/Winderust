@@ -8,7 +8,7 @@ use crate::{
     application::SettingsEditor,
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
-    cpui_preview::table::rule_target,
+    cpui_preview::{notifications, table::rule_target},
     foreground::is_builtin_process_excluded,
 };
 
@@ -25,7 +25,6 @@ pub(super) struct Editor {
     delays: NumberFields,
     traffic: BTreeMap<String, [TrafficInput; 2]>,
     action: Job<AppSuspensionSnapshot>,
-    last_error: Option<String>,
 }
 
 impl Editor {
@@ -39,6 +38,18 @@ impl Editor {
         !self.delays.0.is_empty() || self.traffic.values().flatten().any(|field| field.invalid)
     }
 
+    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
+        if let Some(result) = self.action.take() {
+            let error = match result {
+                Ok(snapshot) => snapshot.last_error,
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                notifications::error(ui, error);
+            }
+        }
+    }
+
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -49,15 +60,6 @@ impl Editor {
     ) {
         let mut draft = settings.global().app_suspension.clone();
         let status = &status.app_suspension;
-        if let Some(result) = self.action.take() {
-            self.last_error = match result {
-                Ok(snapshot) => snapshot.last_error,
-                Err(error) => Some(error),
-            };
-        }
-        if let Some(error) = &self.last_error {
-            ui.alert(error).danger();
-        }
         if tab == Tab::Setup {
             self.setup(ui, &mut draft);
         } else {
@@ -286,11 +288,13 @@ impl Editor {
                         .clicked()
                     {
                         if let (Some(runtime), Some(path)) = (runtime, exact_path) {
-                            self.last_error = runtime
+                            if let Err(error) = runtime
                                 .request_app_suspension_path_action(path, !frozen)
                                 .map_err(|error| error.to_string())
                                 .and_then(|receiver| self.action.wait(ui, receiver))
-                                .err();
+                            {
+                                notifications::error(ui, error);
+                            }
                         }
                     }
                     if rule_remove(ui) {

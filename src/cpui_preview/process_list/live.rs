@@ -9,7 +9,8 @@ use std::{
 };
 
 use cpui::{
-    Align, Bitmap, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn, Ui,
+    Align, Bitmap, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
+    Tone, Ui,
 };
 use foldhash::fast::RandomState;
 use rust_i18n::t;
@@ -25,7 +26,7 @@ use crate::{
     },
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     cpu::process_cpu_usage_batch,
-    cpui_preview::table::scroll_table,
+    cpui_preview::{notifications::Observed, table::scroll_table},
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
 };
@@ -265,6 +266,7 @@ struct RowProjection {
 
 pub(super) struct List {
     snapshot: Option<LiveSnapshot>,
+    sample_error: Observed,
     projection: RowProjection,
     search: String,
     grouped: bool,
@@ -286,6 +288,7 @@ impl Default for List {
     fn default() -> Self {
         Self {
             snapshot: None,
+            sample_error: Observed::default(),
             projection: RowProjection::default(),
             search: String::new(),
             grouped: true,
@@ -318,6 +321,10 @@ impl List {
         self.projection = RowProjection::default();
     }
 
+    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
+        self.actions.poll_action(ui);
+    }
+
     pub(super) fn gpu_usage_visible(&self) -> bool {
         self.columns[Column::Gpu as usize]
     }
@@ -345,11 +352,19 @@ impl List {
         let context_requested = std::mem::take(&mut self.context_requested);
         self.tools(ui);
         self.refresh_rows(status);
+        if let Some(snapshot) = &self.snapshot {
+            self.sample_error.update(
+                ui,
+                "live-process-list-sample",
+                snapshot.as_ref().err().map(String::as_str),
+                Tone::Danger,
+            );
+        }
         let snapshot = match &self.snapshot {
             Some(Ok(snapshot)) => snapshot,
-            Some(Err(error)) => {
+            Some(Err(_)) => {
                 self.context = None;
-                ui.alert(error).danger();
+                ui.text(t!("common.unavailable")).muted();
                 return;
             }
             None => {

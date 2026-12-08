@@ -11,6 +11,7 @@ use cpui::{
 use rust_i18n::t;
 
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
+use super::notifications;
 
 use crate::{
     application::{
@@ -78,7 +79,6 @@ struct PendingCheck {
 pub(super) struct Editor {
     failure_threshold: Option<String>,
     shortcut_capture: Option<ShortcutSlot>,
-    shortcut_error: Option<&'static str>,
     accent_expanded: Option<bool>,
     accent_hex: Option<String>,
     editing_color: Option<(u32, Color)>,
@@ -113,7 +113,6 @@ impl Editor {
     pub(super) fn reset_drafts(&mut self) {
         self.failure_threshold = None;
         self.cancel_shortcut_capture();
-        self.shortcut_error = None;
         self.editing_color = None;
         self.accent_hex = None;
     }
@@ -130,7 +129,7 @@ impl Editor {
         self.appearance = None;
     }
 
-    pub(super) fn startup_update_check(&mut self, ui: &Ui<'_>, settings: &SettingsEditor) {
+    pub(super) fn startup_update_check(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) {
         if std::mem::replace(&mut self.startup_checked, true) {
             return;
         }
@@ -144,7 +143,9 @@ impl Editor {
         let general = &settings.global().general;
         self.sync_appearance(ui, general);
         self.set_channel(general.update_channel);
-        self.receive_check();
+        if self.receive_check() {
+            notifications::error(ui, t!("about.update_check_failed"));
+        }
         self.capture_shortcut(ui, settings);
     }
 
@@ -403,7 +404,6 @@ impl Editor {
             ui.row().gap(8.0).children(|ui| {
                 if ui.button(button_label).outline().clicked() {
                     self.shortcut_capture = Some(slot);
-                    self.shortcut_error = None;
                 }
                 if ui
                     .button(t!("settings.clear_shortcut"))
@@ -417,19 +417,12 @@ impl Editor {
                         general.show_winderust_shortcut = None;
                     }
                     self.cancel_shortcut_capture();
-                    self.shortcut_error = None;
                 }
             });
         });
-        if let Some(error) = self
-            .shortcut_error
-            .filter(|_| slot == ShortcutSlot::ShowWinderust)
-        {
-            ui.alert(t!(error)).danger();
-        }
     }
 
-    fn capture_shortcut(&mut self, ui: &Ui<'_>, settings: &mut SettingsEditor) {
+    fn capture_shortcut(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let Some(slot) = self.shortcut_capture else {
             return;
         };
@@ -448,11 +441,14 @@ impl Editor {
         match slot {
             ShortcutSlot::ShowWinderust => {
                 let Ok(binding) = ShowWinderustShortcut::try_from(binding) else {
-                    self.shortcut_error = Some("settings.show_winderust_shortcut_invalid");
+                    notifications::error(ui, t!("settings.show_winderust_shortcut_invalid"));
                     return;
                 };
                 if binding.conflicts_with_search(&general.search_hotkeys) {
-                    self.shortcut_error = Some("settings.show_winderust_shortcut_search_conflict");
+                    notifications::error(
+                        ui,
+                        t!("settings.show_winderust_shortcut_search_conflict"),
+                    );
                 } else if Some(binding) != general.show_winderust_shortcut {
                     settings
                         .edit_global(|draft| draft.general.show_winderust_shortcut = Some(binding));
@@ -467,7 +463,10 @@ impl Editor {
                     .show_winderust_shortcut
                     .is_some_and(|key| key.conflicts_with_search(&search))
                 {
-                    self.shortcut_error = Some("settings.show_winderust_shortcut_search_conflict");
+                    notifications::error(
+                        ui,
+                        t!("settings.show_winderust_shortcut_search_conflict"),
+                    );
                 } else if general.search_hotkeys != search {
                     settings.edit_global(|draft| draft.general.search_hotkeys = search);
                 }
@@ -891,7 +890,7 @@ impl Editor {
         }
     }
 
-    fn begin_check(&mut self, ui: &Ui<'_>, channel: UpdateChannel, notify: bool) {
+    fn begin_check(&mut self, ui: &mut Ui<'_>, channel: UpdateChannel, notify: bool) {
         self.set_channel(channel);
         let (send, result) = mpsc::channel();
         let wake = ui.waker();
@@ -906,14 +905,18 @@ impl Editor {
             Err(error) => {
                 diagnostics::error("settings.update_worker.start_failed", &error);
                 self.update_failed = true;
+                if !notify {
+                    notifications::error(ui, t!("about.update_check_failed"));
+                }
             }
         }
     }
 
-    fn receive_check(&mut self) {
+    fn receive_check(&mut self) -> bool {
         let Some(pending) = &self.pending_check else {
-            return;
+            return false;
         };
+        let manual = !pending.notify;
         match pending.result.try_recv() {
             Ok(Ok(release)) => {
                 self.show_update_notice = (self.show_update_notice || pending.notify)
@@ -926,9 +929,10 @@ impl Editor {
                 self.update_failed = true;
             }
             Err(TryRecvError::Disconnected) => self.update_failed = true,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
         }
         self.pending_check = None;
+        manual && self.update_failed
     }
 }
 
@@ -1198,7 +1202,7 @@ fn contrast_theme(mut theme: Theme, contrast: appearance::ContrastColors) -> The
 fn open_link(ui: &mut Ui<'_>, url: &str) {
     if let Err(error) = win_util::open_url(url) {
         diagnostics::error("ui.link.open_failed", &error);
-        ui.toast(t!("common.error")).description(error).danger();
+        notifications::error(ui, format_args!("{}\n{error}", t!("common.error")));
     }
 }
 

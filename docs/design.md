@@ -44,6 +44,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   result from Windows. Direct commands apply when invoked. Configuration edits
   use the Save / Discard card floating at the bottom right of the work area.
   Save commits the draft. Discard clears pending edits.
+- Show action failures and recoverable warnings in a bottom-center toast. Show
+  each message once per event and keep errors and warnings dismissible. Keep field
+  validation beside its inputs and consequences inside their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
   Give controls meaningful Windows UI Automation names and states. Use at least
   4.5:1 contrast for normal text across supported themes and accent choices. Use
@@ -198,8 +201,8 @@ hover/press; background shading supplies feedback.
   at the end of the row.
 - Show Process List action results in a bottom-center toast over the editor,
   above any floating Save or update card. Dismiss successes after five seconds
-  and leave errors visible until dismissed or replaced. Keep feedback from
-  actions in process details inside the dialog.
+  and leave errors visible until dismissed or replaced. Use the same toast for
+  actions in process details.
 - Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
 - Rulesets shows the power profile that receives its edits.
 - Copy executable path is available in the context menu and details header when
@@ -326,7 +329,7 @@ hover/press; background shading supplies feedback.
   or reports an error. Choosing a different plan requests a
   switch immediately. Keep showing the verified active plan and disable the
   selector until the switch finishes. Unsaved automation settings remain in the
-  draft. If a read fails, show the read failure in the automation summary.
+  draft. If a read fails, report it in the bottom-center toast.
   When Adaptive Processor Power owns the active plan, show Winderust Adaptive
   in the disabled selector next to its settings shortcut. Enable manual selection
   after Windows confirms the plan release. Keep restoration status in the Status rail.

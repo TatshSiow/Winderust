@@ -18,14 +18,10 @@ pub(super) fn status_panel(
         label: "common.current_power_plan",
         value: current_plan_name(status, plans),
     }];
-    if let Some((value, failed)) =
-        status_automation_detail(status, plans, current, automation_enabled)
-    {
-        let label = "power_plan_control.automation";
-        summary.push(if failed {
-            StatusRow::Error { label, value }
-        } else {
-            StatusRow::Detail { label, value }
+    if let Some((value, _)) = status_automation_detail(status, plans, current, automation_enabled) {
+        summary.push(StatusRow::Detail {
+            label: "power_plan_control.automation",
+            value,
         });
     }
     if let Some(error) = status

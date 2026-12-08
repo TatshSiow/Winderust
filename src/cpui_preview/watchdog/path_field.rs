@@ -14,7 +14,7 @@ use crate::{
     application::process_rules::{exact_path_input, picked_path_input},
     config::{ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::validate_path,
-    cpui_preview::process_list::executable_icon,
+    cpui_preview::{notifications, process_list::executable_icon},
     foreground::{
         executable_grouping_key, list_process_candidates,
         process_list::{normalize_path_slashes, verified_process_executable_path},
@@ -136,7 +136,7 @@ impl PathField {
         valid: &impl Fn(&ExecutableSelector) -> bool,
     ) -> (Option<ExecutableSelector>, bool) {
         if let Some(result) = self.job.take() {
-            self.candidates = Some(result);
+            self.record_candidates(ui, result);
         }
         if let Some([path]) = ui.file_dialog_result(BROWSE) {
             if let Some(path) = path.to_str() {
@@ -297,7 +297,7 @@ impl PathField {
             })
     }
 
-    fn load_candidates(&mut self, ui: &Ui<'_>, guard: Option<ProcessGuardSettings>) {
+    fn load_candidates(&mut self, ui: &mut Ui<'_>, guard: Option<ProcessGuardSettings>) {
         let refreshing = self.candidates.is_some();
         let mut icons: HashMap<_, _> = self
             .candidates
@@ -327,8 +327,17 @@ impl PathField {
                 })
                 .collect())
         }) {
-            self.candidates = Some(Err(error));
+            self.record_candidates(ui, Err(error));
         }
+    }
+
+    fn record_candidates(&mut self, ui: &mut Ui<'_>, result: Result<Vec<Candidate>, String>) {
+        if let Err(error) = &result {
+            if !matches!(&self.candidates, Some(Err(previous)) if previous == error) {
+                notifications::error(ui, error);
+            }
+        }
+        self.candidates = Some(result);
     }
 
     fn candidate_list(
@@ -341,8 +350,8 @@ impl PathField {
     ) -> (Option<ExecutableSelector>, bool) {
         let candidates = match &self.candidates {
             Some(Ok(candidates)) => candidates,
-            Some(Err(error)) => {
-                ui.text(error).muted();
+            Some(Err(_)) => {
+                ui.text(t!("common.unavailable")).muted();
                 return (None, false);
             }
             None => {
@@ -532,10 +541,13 @@ impl MatchPreview {
         max_height: f32,
     ) {
         if let Some(result) = self.job.take() {
-            self.result = Some(match result {
+            let (target, result) = match result {
                 Ok(result) => result,
                 Err(error) => (selector.clone(), Err(error)),
-            });
+            };
+            if &target == selector {
+                self.record_result(ui, target, result);
+            }
         }
         let result = self
             .result
@@ -543,7 +555,7 @@ impl MatchPreview {
             .filter(|(target, _)| target == selector)
             .map(|(_, result)| result);
         if !self.job.pending() {
-            let selector = selector.clone();
+            let requested = selector.clone();
             let refreshing = result.is_some();
             let icons =
                 result
@@ -557,11 +569,11 @@ impl MatchPreview {
                 if refreshing {
                     thread::sleep(Duration::from_secs(3));
                 }
-                let result = load_matches(&selector, icons);
-                Ok((selector, result))
+                let result = load_matches(&requested, icons);
+                Ok((requested, result))
             }) {
-                ui.alert(t!("common.match_preview_failed", error = error))
-                    .danger();
+                self.record_result(ui, selector.clone(), Err(error));
+                ui.text(t!("common.unavailable")).muted();
                 return;
             }
         }
@@ -569,9 +581,8 @@ impl MatchPreview {
             None => {
                 ui.text(t!("common.loading")).muted();
             }
-            Some(Err(error)) => {
-                ui.alert(t!("common.match_preview_failed", error = error))
-                    .danger();
+            Some(Err(_)) => {
+                ui.text(t!("common.unavailable")).muted();
             }
             Some(Ok(matches)) if matches.is_empty() => {
                 ui.text(t!("common.no_process_matches")).muted();
@@ -601,6 +612,21 @@ impl MatchPreview {
                     });
             }
         }
+    }
+
+    fn record_result(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: ExecutableSelector,
+        result: PreviewResult,
+    ) {
+        if let Err(error) = &result {
+            if !matches!(&self.result, Some((previous, Err(reason))) if previous == &target && reason == error)
+            {
+                notifications::error(ui, t!("common.match_preview_failed", error = error));
+            }
+        }
+        self.result = Some((target, result));
     }
 }
 

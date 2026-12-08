@@ -48,10 +48,6 @@ pub(crate) enum StatusRow {
         label: &'static str,
         value: String,
     },
-    Error {
-        label: &'static str,
-        value: String,
-    },
     Pair {
         title: String,
         detail: String,

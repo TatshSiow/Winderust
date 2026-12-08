@@ -12,6 +12,7 @@ use crate::backend::interrupt_timing::{
     InterruptTimingReport,
 };
 use crate::cpui_preview::{
+    notifications,
     settings_pages::{setting_row, settings_card},
     table::fitted_table,
 };
@@ -27,7 +28,6 @@ enum Export {
     Ready,
     Writing(Receiver<Result<(), String>>),
     Saved,
-    Failed(String),
 }
 
 #[derive(Default)]
@@ -73,7 +73,7 @@ impl Editor {
                             self.error = None;
                             match InterruptTimingCapture::start() {
                                 Ok(queued) => *capture = Some(queued),
-                                Err(error) => self.error = Some(log_failure(error)),
+                                Err(error) => self.error = Some(report_failure(ui, error)),
                             }
                         }
                         if capture.is_some() {
@@ -83,25 +83,23 @@ impl Editor {
                                 "interrupt_timing.capturing"
                             })
                         } else {
-                            self.error.as_ref().map(error_key)
+                            matches!(self.error, Some(InterruptTimingError::Cancelled))
+                                .then_some("interrupt_timing.cancelled")
                         }
                     }
                 },
             );
             if let Some(status) = status {
-                let status = t!(status);
-                ui.text(if self.report.is_some() && self.error.is_some() {
-                    t!("interrupt_timing.previous_report_status", status = status)
-                } else {
-                    status
-                })
-                .muted();
+                ui.text(t!(status)).muted();
             }
             if let Some(report) = self
                 .report
                 .as_ref()
                 .filter(|_| self.capture.is_none() || self.error.is_some())
             {
+                if self.error.is_some() {
+                    ui.text(t!("interrupt_timing.previous_report")).muted();
+                }
                 match &self.export {
                     Export::Ready => {}
                     Export::Writing(_) => {
@@ -109,9 +107,6 @@ impl Editor {
                     }
                     Export::Saved => {
                         ui.text(t!("interrupt_timing.export_saved")).muted();
-                    }
-                    Export::Failed(error) => {
-                        ui.alert(error).danger();
                     }
                 }
                 ui.separator();
@@ -135,23 +130,15 @@ impl Editor {
         matches!(self.export, Export::Writing(_))
     }
 
-    pub(super) fn export_error(&self) -> Option<&str> {
-        match &self.export {
-            Export::Failed(error) => Some(error),
-            _ => None,
-        }
-    }
-
-    pub(super) fn poll(&mut self, ui: &Ui<'_>) {
+    pub(super) fn poll(&mut self, ui: &mut Ui<'_>) {
         if let Export::Writing(result) = &self.export {
-            let completed = match result.try_recv() {
-                Ok(Ok(())) => Some(Export::Saved),
-                Ok(Err(error)) => Some(export_failure(&error)),
-                Err(TryRecvError::Disconnected) => Some(export_failure(&t!("common.unavailable"))),
-                Err(TryRecvError::Empty) => None,
-            };
-            if let Some(completed) = completed {
-                self.export = completed;
+            match result.try_recv() {
+                Ok(Ok(())) => self.export = Export::Saved,
+                Ok(Err(error)) => self.export = export_failure(ui, &error),
+                Err(TryRecvError::Disconnected) => {
+                    self.export = export_failure(ui, &t!("common.unavailable"));
+                }
+                Err(TryRecvError::Empty) => {}
             }
         } else if let (Some([path]), Some(report)) = (ui.file_dialog_result(EXPORT), &self.report) {
             self.export = export_async(ui, path.clone(), report.clone());
@@ -161,7 +148,7 @@ impl Editor {
             None => {}
             Some(CaptureUpdate::CleanupPending(error)) => {
                 self.cancelling = true;
-                self.error = Some(log_failure(error));
+                self.error = Some(report_failure(ui, error));
             }
             Some(CaptureUpdate::Finished(result)) => {
                 self.capture = None;
@@ -175,7 +162,7 @@ impl Editor {
                             self.error = Some(InterruptTimingError::Cancelled);
                         }
                     }
-                    Err(error) => self.error = Some(log_failure(error)),
+                    Err(error) => self.error = Some(report_failure(ui, error)),
                     Ok(_) => {}
                 }
                 self.cancelling = false;
@@ -196,7 +183,7 @@ impl Editor {
     }
 }
 
-fn export_async(ui: &Ui<'_>, path: PathBuf, report: InterruptTimingReport) -> Export {
+fn export_async(ui: &mut Ui<'_>, path: PathBuf, report: InterruptTimingReport) -> Export {
     let (send, result) = mpsc::channel();
     let wake = ui.waker();
     match thread::Builder::new()
@@ -206,15 +193,16 @@ fn export_async(ui: &Ui<'_>, path: PathBuf, report: InterruptTimingReport) -> Ex
             wake.wake();
         }) {
         Ok(_) => Export::Writing(result),
-        Err(error) => export_failure(&error.to_string()),
+        Err(error) => export_failure(ui, &error.to_string()),
     }
 }
 
-fn export_failure(error: &str) -> Export {
-    Export::Failed(t!("interrupt_timing.export_failed", error = error).into_owned())
+fn export_failure(ui: &mut Ui<'_>, error: &str) -> Export {
+    notifications::error(ui, t!("interrupt_timing.export_failed", error = error));
+    Export::Ready
 }
 
-fn log_failure(error: InterruptTimingError) -> InterruptTimingError {
+fn report_failure(ui: &mut Ui<'_>, error: InterruptTimingError) -> InterruptTimingError {
     if matches!(
         error,
         InterruptTimingError::Worker(_)
@@ -226,6 +214,9 @@ fn log_failure(error: InterruptTimingError) -> InterruptTimingError {
             "interrupt_timing.ui.capture_failed",
             format_args!("Interrupt Timing failed with {error}"),
         );
+    }
+    if !matches!(error, InterruptTimingError::Cancelled) {
+        notifications::error(ui, t!(error_key(&error)));
     }
     error
 }
@@ -478,11 +469,8 @@ mod tests {
                 .and_then(|(_, node)| node.bounds())
                 .unwrap_or_else(|| panic!("missing {label}"))
         };
-        let status = t!("interrupt_timing.timed_out_cleanup");
-        find(&t!(
-            "interrupt_timing.previous_report_status",
-            status = status
-        ));
+        find(&t!("interrupt_timing.timed_out_cleanup"));
+        find(&t!("interrupt_timing.previous_report"));
         let warning = find(&t!("interrupt_timing.capture_quality"));
         let results = find(&t!("interrupt_timing.top_routine_modules"));
         assert!(warning.y0 < results.y0);
@@ -588,9 +576,12 @@ mod tests {
         surface.invalidate();
         context.frame(&mut surface, &mut editor);
         assert!(!editor.export_writing());
-        assert!(editor
-            .export_error()
-            .is_some_and(|error| error.contains("fixture error")));
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Status
+                && node
+                    .label()
+                    .is_some_and(|label| label.contains("fixture error"))
+        }));
         assert_eq!(editor.report, Some(report(false)));
     }
 }

@@ -5,7 +5,7 @@ mod rulesets;
 
 use std::{borrow::Cow, path::Path, sync::Arc};
 
-use cpui::{Align, Bitmap, TableColumn, Ui};
+use cpui::{Align, Bitmap, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -13,6 +13,8 @@ use crate::{
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     foreground::process_list::list_process_entries,
 };
+
+use super::notifications::Observed;
 
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
@@ -70,6 +72,7 @@ pub(super) fn sample() -> Snapshot {
 #[derive(Default)]
 pub(super) struct ProcessList {
     snapshot: Option<Snapshot>,
+    sample_error: Observed,
     search: String,
     matches: Vec<usize>,
     live: live::List,
@@ -82,6 +85,10 @@ impl ProcessList {
 
     pub(super) fn clear_live(&mut self) {
         self.live.clear_snapshot();
+    }
+
+    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
+        self.live.poll_action(ui);
     }
 
     pub(super) fn gpu_usage_visible(&self) -> bool {
@@ -131,14 +138,21 @@ impl ProcessList {
             self.update_matches();
         }
 
+        self.sample_error.update(
+            ui,
+            "preview-process-list-sample",
+            self.snapshot
+                .as_ref()
+                .and_then(|Snapshot(result)| result.as_ref().err().map(String::as_str)),
+            Tone::Danger,
+        );
         let processes = match &self.snapshot {
             None => {
                 ui.text(t!("common.loading")).muted();
                 return;
             }
-            Some(Snapshot(Err(error))) => {
+            Some(Snapshot(Err(_))) => {
                 ui.text(t!("common.unavailable")).muted();
-                ui.text(error).muted();
                 return;
             }
             Some(Snapshot(Ok(processes))) => processes,

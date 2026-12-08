@@ -19,7 +19,10 @@ use crate::{
     },
 };
 
-use super::settings_pages::{setting_row, settings_card, settings_heading, settings_section};
+use super::{
+    notifications,
+    settings_pages::{setting_row, settings_card, settings_heading, settings_section},
+};
 
 const REVIEW: &str = "advanced-power-plan-review";
 const PRESET: &str = "advanced-power-plan-preset";
@@ -39,7 +42,6 @@ pub(super) struct Editor {
     plans: Vec<PowerPlan>,
     loaded: bool,
     mode: Option<EffectivePowerModeMonitor>,
-    error: Option<String>,
 }
 
 impl Editor {
@@ -85,20 +87,19 @@ impl Editor {
         if !self.loaded {
             self.loaded = true;
             self.mode = EffectivePowerModeMonitor::new().ok();
-            self.refresh(settings);
+            self.refresh(ui, settings);
         }
         if let Some(message) = self.setup(ui, settings, status) {
-            self.error = None;
+            let selecting_plan = matches!(message, Message::Plan(_));
             self.model.update(settings, &self.plans, message);
-        }
-        if let Some(error) = &self.error {
-            ui.alert(error).danger();
+            if selecting_plan {
+                self.report_model_error(ui);
+            }
         }
     }
 
     pub(super) fn preset_panel(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         if let Some(message) = self.presets(ui, settings) {
-            self.error = None;
             self.model.update(settings, &self.plans, message);
             if self.model.preset.is_some() {
                 ui.open_dialog(PRESET);
@@ -145,20 +146,27 @@ impl Editor {
         self.model.cancel_apply_review();
     }
 
-    pub(super) fn discard(&mut self) {
+    pub(super) fn discard(&mut self, ui: &mut Ui<'_>) {
         self.model.discard_editor();
         self.model.discard_values(&self.plans);
-        self.error = None;
+        self.report_model_error(ui);
     }
 
-    fn refresh(&mut self, settings: &mut SettingsEditor) {
+    fn refresh(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         match power::list_plans() {
             Ok(plans) => {
                 self.plans = plans;
-                self.error = None;
                 self.model.update(settings, &self.plans, Message::Refresh);
+                self.report_model_error(ui);
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => notifications::error(ui, error),
+        }
+    }
+
+    fn report_model_error(&self, ui: &mut Ui<'_>) {
+        let target = self.model.selected_plan(&self.plans);
+        if self.model.status_is_error(target) {
+            notifications::error(ui, self.model.status_for_plan(target));
         }
     }
 
@@ -192,7 +200,7 @@ impl Editor {
                     ui.text(note).muted();
                 }
                 let feedback = self.model.status_for_plan(target);
-                if !feedback.is_empty() {
+                if !feedback.is_empty() && !self.model.status_is_error(target) {
                     ui.text(feedback);
                 }
                 ui.flow().gap(8).children(|ui| {
@@ -201,7 +209,7 @@ impl Editor {
                         .outline()
                         .clicked()
                     {
-                        self.refresh(settings);
+                        self.refresh(ui, settings);
                     }
                     if ui
                         .button(t!("processor_power.restore_previous"))
@@ -213,6 +221,8 @@ impl Editor {
                             .update(settings, &self.plans, Message::ReviewRestore);
                         if self.model.review.is_some() {
                             ui.open_dialog(REVIEW);
+                        } else {
+                            self.report_model_error(ui);
                         }
                     }
                 });
@@ -459,7 +469,9 @@ impl Editor {
             if !restoring {
                 return true;
             }
-            self.model.confirm_apply(&self.plans);
+            if !self.model.confirm_apply(&self.plans) {
+                self.report_model_error(ui);
+            }
         } else if !review_open(ui) {
             self.model.cancel_apply_review();
         }

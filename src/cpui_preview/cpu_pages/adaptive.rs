@@ -116,7 +116,7 @@ impl Editor {
                         ui.text(t!("adaptive_engine.no_cpu_policies")).muted();
                     }
                 });
-                let _ = self.topology();
+                self.load_topology(ui);
                 let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
                 let mut tuning = settings.adaptive_engine_process.clone();
                 settings_heading(ui, &t!("common.advanced_settings"));
@@ -138,7 +138,7 @@ impl Editor {
     }
 
     pub(super) fn adaptive_preset_panel(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        let _ = self.topology();
+        self.load_topology(ui);
         let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
         if adaptive_presets(
             ui,

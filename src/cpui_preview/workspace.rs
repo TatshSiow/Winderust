@@ -6,7 +6,8 @@ use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
     icons::{page_icon, APP_LOGO},
-    lifecycle, power_pages, priority_pages, process_list, search, settings_pages, watchdog,
+    lifecycle, notifications, power_pages, priority_pages, process_list, search, settings_pages,
+    watchdog,
 };
 use super::{ReadRequest, Reader, Reading};
 use crate::application::navigation::{
@@ -22,7 +23,7 @@ use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
     App, Appearance, Color, CursorIcon, FileDialog, IconName, Key, KeyCode, Locale, Mods, Options,
-    Response, Shortcut, Sizing, Ui, Window,
+    Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
 use std::{
@@ -109,7 +110,10 @@ impl Workspace {
             title,
             settings,
             runtime,
-            warnings,
+            pending_toasts: warnings
+                .into_iter()
+                .map(|warning| (Tone::Warning, warning))
+                .collect(),
             recovery_client,
             shutdown: None,
             lifecycle: lifecycle::Lifecycle::default(),
@@ -128,6 +132,7 @@ impl Workspace {
             status: RuntimeStatusSnapshot::default(),
             auto_exclusion_generation: 0,
             auto_exclusion_waker_installed: false,
+            auto_exclusion_error: None,
             page: Page::Dashboard,
             power_plan_tab: PowerPlanTab::Setup,
             panel_open: false,
@@ -136,7 +141,6 @@ impl Workspace {
             focus_panel_toggle: false,
             request_exit: false,
             exit_after_tuning_review: false,
-            exit_error: None,
             log_export: None,
             search: search::Editor::default(),
             history: History::default(),
@@ -148,7 +152,7 @@ struct Workspace {
     title: String,
     settings: SettingsEditor,
     runtime: Arc<RuntimeHandle>,
-    warnings: Vec<String>,
+    pending_toasts: Vec<(Tone, String)>,
     recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     shutdown: Option<mpsc::Receiver<()>>,
     lifecycle: lifecycle::Lifecycle,
@@ -167,6 +171,7 @@ struct Workspace {
     status: RuntimeStatusSnapshot,
     auto_exclusion_generation: u64,
     auto_exclusion_waker_installed: bool,
+    auto_exclusion_error: Option<String>,
     page: Page,
     power_plan_tab: PowerPlanTab,
     panel_open: bool,
@@ -175,7 +180,6 @@ struct Workspace {
     focus_panel_toggle: bool,
     request_exit: bool,
     exit_after_tuning_review: bool,
-    exit_error: Option<String>,
     log_export: Option<String>,
     search: search::Editor,
     history: History,
@@ -208,6 +212,8 @@ impl App for Workspace {
         self.settings_pages.update(ui, &mut self.settings);
         self.power_pages.poll_switch(ui);
         self.cpu.poll_interrupt_timing(ui);
+        self.watchdog.poll_actions(ui);
+        self.processes.poll_action(ui);
         if self.navigation_available(ui) {
             let keys = &self.settings.global().general.search_hotkeys;
             if [&keys.primary, &keys.secondary]
@@ -225,6 +231,7 @@ impl App for Workspace {
         }
         self.exit_dialog(ui);
         self.tuning_review(ui);
+        self.show_pending_toasts(ui);
         if self.page == Page::Dashboard
             || self.power_pages.switch_pending()
             || self.lifecycle.tray_registration_pending()
@@ -367,7 +374,7 @@ impl Workspace {
             return;
         };
         if let Err(error) = outcome {
-            self.add_warning(error);
+            notifications::error(ui, error);
         }
     }
 
@@ -397,12 +404,6 @@ impl Workspace {
                     });
                 if !self.page_list_visible(ui) {
                     self.compact_section_links(ui);
-                }
-                for warning in &self.warnings {
-                    ui.alert(warning).warning();
-                }
-                if !self.warnings.is_empty() && ui.button(t!("common.close")).ghost().clicked() {
-                    self.warnings.clear();
                 }
                 let page_list = self.page_list_visible(ui);
                 let dock_width = self.dock_width(ui);
@@ -473,7 +474,7 @@ impl Workspace {
         let hidden = crate::backend::tray::is_hidden_to_tray();
         self.request_exit |= events.exit;
         if let Some(error) = events.error {
-            self.add_warning(error);
+            self.pending_toasts.push((Tone::Danger, error));
         }
         for action in events.menu_actions {
             self.tray_action(action);
@@ -491,11 +492,19 @@ impl Workspace {
             .take_auto_exclusion_patch_since(&mut self.auto_exclusion_generation)
         {
             match self.settings.apply_auto_exclusion_patch(&patch) {
-                Ok(true) => self.publish_settings(),
-                Ok(false) => {}
+                Ok(changed) => {
+                    self.auto_exclusion_error = None;
+                    if changed {
+                        self.publish_settings();
+                    }
+                }
                 Err(error) => {
                     self.runtime.requeue_auto_exclusion_patch(patch);
-                    self.add_warning(error.to_string());
+                    let error = error.to_string();
+                    if self.auto_exclusion_error.as_ref() != Some(&error) {
+                        self.pending_toasts.push((Tone::Danger, error.clone()));
+                        self.auto_exclusion_error = Some(error);
+                    }
                 }
             }
         }
@@ -504,7 +513,7 @@ impl Workspace {
             return false;
         }
         if crate::backend::diagnostics::take_write_warning() {
-            self.add_warning(t!("cpui_preview.diagnostic_log_unavailable").into_owned());
+            notifications::warning(ui, t!("cpui_preview.diagnostic_log_unavailable"));
         }
         if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
             self.record_runtime_status(snapshot);
@@ -528,7 +537,7 @@ impl Workspace {
                         format_args!("Could not start Windows readings. {error}"),
                     );
                     self.reader = WorkspaceReader::Unavailable;
-                    self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
+                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
                 }
             }
         }
@@ -541,7 +550,7 @@ impl Workspace {
                 Ok(_) => {}
                 Err(_) => {
                     self.reader = WorkspaceReader::Unavailable;
-                    self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
+                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
                 }
             }
         }
@@ -559,8 +568,10 @@ impl Workspace {
         if snapshot.appearance_change_generation != self.status.appearance_change_generation {
             self.settings_pages.invalidate_appearance();
         }
-        if let Some(error) = &snapshot.worker_error {
-            self.add_warning(error.clone());
+        if snapshot.worker_error != self.status.worker_error {
+            if let Some(error) = &snapshot.worker_error {
+                self.pending_toasts.push((Tone::Danger, error.clone()));
+            }
         }
         self.status = snapshot;
     }
@@ -1062,7 +1073,7 @@ impl Workspace {
                 Ok(RelaunchOutcome::Started) => self.request_exit = true,
                 Ok(RelaunchOutcome::Cancelled) => {}
                 Err(error) => {
-                    self.add_warning(t!("admin_rights.relaunch_failed", error = error).into_owned())
+                    notifications::error(ui, t!("admin_rights.relaunch_failed", error = error));
                 }
             }
         }
@@ -1115,9 +1126,9 @@ impl Workspace {
         }
     }
 
-    fn add_warning(&mut self, warning: String) {
-        if !self.warnings.contains(&warning) {
-            self.warnings.push(warning);
+    fn show_pending_toasts(&mut self, ui: &mut Ui<'_>) {
+        for (tone, message) in self.pending_toasts.drain(..) {
+            notifications::report(ui, &message, tone);
         }
     }
 
@@ -1150,7 +1161,7 @@ impl Workspace {
             Ok(true) => self.publish_settings(),
             Ok(false) => {}
             Err(error) => {
-                self.add_warning(error.to_string());
+                self.pending_toasts.push((Tone::Danger, error.to_string()));
                 crate::backend::tray::request_restore();
             }
         }
@@ -1183,7 +1194,7 @@ impl Workspace {
             ui.text(t!("unsaved.title")).font_semibold();
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
                 if ui.button(t!("common.discard")).outline().clicked() {
-                    self.discard();
+                    self.discard(ui);
                 }
                 if ui
                     .button(t!("common.save"))
@@ -1228,9 +1239,9 @@ impl Workspace {
         self.priority.reset_drafts();
     }
 
-    fn discard(&mut self) {
+    fn discard(&mut self, ui: &mut Ui<'_>) {
         self.settings.cancel();
-        self.advanced_power_plan.discard();
+        self.advanced_power_plan.discard(ui);
         self.reset_editors();
     }
 
@@ -1244,7 +1255,6 @@ impl Workspace {
         if !self.can_save() {
             return;
         }
-        self.exit_error = None;
         match self.advanced_power_plan.review_save(ui) {
             Ok(true) => {
                 self.exit_after_tuning_review = exit;
@@ -1269,14 +1279,10 @@ impl Workspace {
     }
 
     fn report_save_error(&mut self, ui: &mut Ui<'_>, exit: bool, error: String) {
-        if exit {
-            self.exit_error = Some(error);
-            if !ui.is_dialog_open(EXIT_DIALOG) {
-                ui.open_dialog(EXIT_DIALOG);
-            }
-        } else {
-            self.add_warning(error);
+        if exit && !ui.is_dialog_open(EXIT_DIALOG) {
+            ui.open_dialog(EXIT_DIALOG);
         }
+        notifications::error(ui, error);
         ui.request_repaint();
     }
 
@@ -1344,7 +1350,7 @@ impl Workspace {
         ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));
     }
 
-    fn file_results(&mut self, ui: &Ui<'_>) {
+    fn file_results(&mut self, ui: &mut Ui<'_>) {
         if let Some([path]) = ui.file_dialog_result(SETTINGS_IMPORT) {
             let saved = self.settings.persisted().general.show_winderust_shortcut;
             let lifecycle = &mut self.lifecycle;
@@ -1358,23 +1364,24 @@ impl Workspace {
                     self.publish_settings();
                     self.reset_editors();
                     if let Some(error) = outcome.startup_registration_error() {
-                        self.add_warning(
-                            t!("settings.saved_startup_failed", error = error).into_owned(),
+                        notifications::warning(
+                            ui,
+                            t!("settings.saved_startup_failed", error = error),
                         );
                     }
                 }
-                Err(error) => self.add_warning(error.to_string()),
+                Err(error) => notifications::error(ui, error),
             }
         }
         if let Some([path]) = ui.file_dialog_result(SETTINGS_EXPORT) {
             if let Err(error) = self.settings.export_toml_to(path) {
-                self.add_warning(error.to_string());
+                notifications::error(ui, error);
             }
         }
         if let Some(paths) = ui.file_dialog_result(LOG_EXPORT) {
             if let (Some(csv), [path]) = (self.log_export.take(), paths) {
                 if let Err(error) = crate::config::storage::export_bytes(path, csv.as_bytes()) {
-                    self.add_warning(error.to_string());
+                    notifications::error(ui, error);
                 }
             }
         }
@@ -1403,7 +1410,6 @@ impl Workspace {
         if std::mem::take(&mut self.request_exit) {
             self.advanced_power_plan.cancel_review(ui);
             self.exit_after_tuning_review = false;
-            self.exit_error = None;
             ui.open_dialog(EXIT_DIALOG);
         }
         let pending = self.pending_changes();
@@ -1423,12 +1429,6 @@ impl Workspace {
                     } else {
                         "exit_prompt.message"
                     })));
-                    if let Some(error) = &self.exit_error {
-                        ui.alert(error).danger();
-                    }
-                    if let Some(error) = self.cpu.interrupt_export_error() {
-                        ui.alert(error).danger();
-                    }
                 });
                 ui.row().gap(8).children(|ui| {
                     if ui.button(t!("common.cancel")).clicked() {
@@ -1651,6 +1651,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_settings_notice_is_a_dismissible_bottom_toast() {
+        struct Visible(Workspace, bool);
+
+        impl App for Visible {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if self.1 {
+                    self.0.show_pending_toasts(ui);
+                }
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let path = std::env::temp_dir().join(format!(
+            "winderust-startup-toast-{}.toml",
+            std::process::id()
+        ));
+        let source = format!("broken = [{} ?]", "1, ".repeat(500));
+        std::fs::write(&path, source).expect("write malformed fixture");
+        let result = settings.import_toml_from(&path, |_| Ok(()));
+        std::fs::remove_file(path).expect("remove malformed fixture");
+        let warning = result
+            .expect_err("malformed settings must be rejected")
+            .to_string();
+        let (_, details) = warning
+            .split_once('\n')
+            .expect("TOML error includes details");
+
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let workspace = Workspace::new(
+            "Test".into(),
+            settings,
+            runtime,
+            vec![warning.clone()],
+            None,
+        );
+        let mut app = Visible(workspace, false);
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("toast test surface");
+        let find_toast = |context: &cpui::Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| (node.role() == Role::Status).then_some(node))
+        };
+
+        context.frame(&mut surface, &mut app);
+        assert!(find_toast(&context).is_none());
+        app.1 = true;
+        for _ in 0..3 {
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+        }
+        let toast = find_toast(&context).expect("toast after the first visible frame");
+        assert!(toast
+            .label()
+            .is_some_and(|title| title.contains("Failed to parse")));
+        let description = toast.description().expect("TOML error detail");
+        assert!(description.contains('…'));
+        assert!(description.ends_with(details.trim_end().lines().last().unwrap()));
+        let bounds = toast.bounds().expect("toast bounds");
+        assert!(((bounds.x0 + bounds.x1) / 2.0 - 280.0).abs() <= 1.0);
+        assert!((bounds.y1 - 454.0).abs() <= 1.0);
+        assert!(app.0.pending_toasts.is_empty());
+
+        context.input.pointer = Some((280.0, (bounds.y0 + bounds.y1) as f32 / 2.0));
+        context.frame(&mut surface, &mut app);
+        let close = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::Button)
+            .expect("accessible toast dismiss button")
+            .0;
+        assert!(
+            context.accessibility_action(cpui::accesskit::ActionRequest {
+                action: cpui::accesskit::Action::Click,
+                target_tree: cpui::accesskit::TreeId::ROOT,
+                target_node: close,
+                data: None,
+            })
+        );
+        for _ in 0..3 {
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+        }
+        assert!(find_toast(&context).is_none());
+    }
+
+    #[test]
     fn runtime_worker_failures_show_once_and_survive_status_updates() {
         let mut saved = Settings::default();
         saved.general.enabled = false;
@@ -1669,14 +1763,14 @@ mod tests {
             generation: 2,
             ..failure
         });
-        assert_eq!(workspace.warnings, [error]);
+        assert_eq!(workspace.pending_toasts, [(Tone::Danger, error.into())]);
         assert_eq!(workspace.status.worker_error.as_deref(), Some(error));
 
         workspace.record_runtime_status(RuntimeStatusSnapshot {
             generation: 3,
             ..RuntimeStatusSnapshot::default()
         });
-        assert_eq!(workspace.warnings, [error]);
+        assert_eq!(workspace.pending_toasts, [(Tone::Danger, error.into())]);
         assert_eq!(workspace.status.generation, 3);
         assert!(workspace.status.worker_error.is_none());
     }
@@ -1818,10 +1912,13 @@ mod tests {
 
     #[test]
     fn save_and_exit_review_pending_tuning_before_writing_settings() {
-        struct ReviewFlow(Workspace);
+        struct ReviewFlow(Workspace, Option<String>);
 
         impl App for ReviewFlow {
             fn ui(&mut self, ui: &mut Ui<'_>) {
+                if let Some(error) = self.1.take() {
+                    self.0.report_save_error(ui, true, error);
+                }
                 if self.0.navigation_available(ui) {
                     self.0.settings_notice(ui);
                 }
@@ -1839,7 +1936,7 @@ mod tests {
         let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
         workspace.reader = WorkspaceReader::Unavailable;
         workspace.advanced_power_plan = tuning;
-        let mut app = ReviewFlow(workspace);
+        let mut app = ReviewFlow(workspace, None);
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
         let mut context = cpui::Context::new(theme);
@@ -1893,10 +1990,14 @@ mod tests {
             assert!(app.0.shutdown.is_none());
             if exit {
                 let footer = button(&context, &label);
-                app.0.exit_error = Some("The settings file could not be saved.".into());
+                app.1 = Some("The settings file could not be saved.".into());
                 surface.invalidate();
                 context.frame(&mut surface, &mut app);
                 assert_eq!(button(&context, &label), footer);
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Status
+                        && node.label() == Some("The settings file could not be saved.")
+                }));
             }
         }
     }

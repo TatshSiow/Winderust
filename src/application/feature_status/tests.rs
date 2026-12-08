@@ -94,9 +94,7 @@ fn rail_text(panel: StatusPanel) -> Vec<String> {
             match row {
                 StatusRow::Badge { label, .. } => text.push(t!(label).into_owned()),
                 StatusRow::Text(value) | StatusRow::Muted(value) => text.push(value),
-                StatusRow::Metric { label, value }
-                | StatusRow::Detail { label, value }
-                | StatusRow::Error { label, value } => {
+                StatusRow::Metric { label, value } | StatusRow::Detail { label, value } => {
                     text.extend([t!(label).into_owned(), value]);
                 }
                 StatusRow::Pair { title, detail } => text.extend([title, detail]),

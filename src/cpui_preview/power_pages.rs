@@ -42,6 +42,7 @@ use crate::{
 };
 
 use super::{
+    notifications::{self, Observed},
     process_list::executable_icon,
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
@@ -68,7 +69,8 @@ pub(super) struct Editor {
     loading_failed: bool,
     checked_active_guid: Option<String>,
     switching: Option<Receiver<Result<(), RuntimeCommandError>>>,
-    switch_error: Option<String>,
+    active_plan_error: Observed,
+    automation_error: Observed,
     executable: PathField,
     page: Option<Page>,
     focus_preview: FocusPreview,
@@ -88,12 +90,12 @@ impl Editor {
         self.switching.is_some()
     }
 
-    pub(super) fn poll_switch(&mut self, ui: &Ui<'_>) {
+    pub(super) fn poll_switch(&mut self, ui: &mut Ui<'_>) {
         if let Some(result) = self.switching.as_ref().and_then(receive_switch) {
             self.switching = None;
             match result {
                 Ok(()) => self.load_plans(ui),
-                Err(error) => self.switch_error = Some(error),
+                Err(error) => notifications::error(ui, error),
             }
         }
     }
@@ -132,12 +134,8 @@ impl Editor {
             self.reset_preview();
         }
         self.poll_catalog(ui, &status.power_plan_status);
-        if self.loading_failed {
-            ui.alert(t!("power_plan_control.catalog_unavailable"))
-                .warning();
-            if ui.button(t!("settings.refresh")).outline().clicked() {
-                self.load_plans(ui);
-            }
+        if self.loading_failed && ui.button(t!("settings.refresh")).outline().clicked() {
+            self.load_plans(ui);
         }
 
         match page {
@@ -151,16 +149,20 @@ impl Editor {
         None
     }
 
-    pub(super) fn current_plan_label(&mut self, ui: &Ui<'_>, status: &PowerPlanStatus) -> String {
+    pub(super) fn current_plan_label(
+        &mut self,
+        ui: &mut Ui<'_>,
+        status: &PowerPlanStatus,
+    ) -> String {
         current_plan_name(status, self.catalog(ui, status))
     }
 
-    pub(super) fn catalog(&mut self, ui: &Ui<'_>, status: &PowerPlanStatus) -> &[PowerPlan] {
+    pub(super) fn catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) -> &[PowerPlan] {
         self.poll_catalog(ui, status);
         &self.plans
     }
 
-    fn poll_catalog(&mut self, ui: &Ui<'_>, status: &PowerPlanStatus) {
+    fn poll_catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) {
         if let Some(result) = self.load.as_ref().and_then(receive) {
             self.load = None;
             match result {
@@ -171,6 +173,7 @@ impl Editor {
                 Err(error) => {
                     diagnostics::error("power.list.load_failed", &error);
                     self.loading_failed = true;
+                    notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
                 }
             }
         }
@@ -206,7 +209,7 @@ impl Editor {
         missing_active_plan || (!self.catalog_loaded && !self.loading_failed)
     }
 
-    fn load_plans(&mut self, ui: &Ui<'_>) {
+    fn load_plans(&mut self, ui: &mut Ui<'_>) {
         self.loading_failed = false;
         let (sender, receiver) = mpsc::channel();
         let waker = ui.waker();
@@ -217,7 +220,11 @@ impl Editor {
                 waker.wake();
             }) {
             Ok(_) => self.load = Some(receiver),
-            Err(_) => self.loading_failed = true,
+            Err(error) => {
+                diagnostics::error("power.list.start_failed", &error);
+                self.loading_failed = true;
+                notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
+            }
         }
     }
 
@@ -231,6 +238,41 @@ impl Editor {
         let status = &status.power_plan_status;
         let active = current_plan_guid(status, &self.plans);
         let managed = managed_by_adaptive_processor_power(status, &self.plans);
+        let read_error = status
+            .active_plan_read_error
+            .as_deref()
+            .filter(|_| !managed)
+            .map(|error| {
+                format!(
+                    "{}\n{error}",
+                    t!("power_plan_control.active_plan_read_failed")
+                )
+            });
+        self.active_plan_error.update(
+            ui,
+            "active-power-plan-read-error",
+            read_error.as_deref(),
+            Tone::Warning,
+        );
+        let automation = if !managed && read_error.is_none() {
+            automation_detail(
+                status,
+                &self.plans,
+                active,
+                settings.persisted().general.enabled,
+            )
+        } else {
+            None
+        };
+        self.automation_error.update(
+            ui,
+            "power-plan-automation-error",
+            automation
+                .as_ref()
+                .filter(|(_, failed)| *failed)
+                .map(|(detail, _)| detail.as_str()),
+            Tone::Danger,
+        );
         let has_other_plans = self.plans.iter().any(|plan| !plan.managed_adaptive);
         let open_adaptive = settings_section(ui, &t!("common.power_plan"), |ui| {
             settings_card(ui).children(|ui| {
@@ -289,29 +331,13 @@ impl Editor {
                 if let Some(guid) = selected.filter(|guid| {
                     changed && !active.is_some_and(|active| active.eq_ignore_ascii_case(guid))
                 }) {
-                    self.switch_error = None;
                     match runtime.request_power_plan_switch(guid) {
                         Ok(result) => self.switching = Some(result),
-                        Err(error) => self.switch_error = Some(switch_error(error)),
+                        Err(error) => notifications::error(ui, switch_error(error)),
                     }
                 }
-                if let Some(error) = &self.switch_error {
-                    ui.alert(error).danger();
-                }
-                if status.active_plan_read_error.is_some() {
-                    ui.alert(t!("power_plan_control.active_plan_read_failed"))
-                        .warning();
-                } else if let Some((detail, failed)) = automation_detail(
-                    status,
-                    &self.plans,
-                    active,
-                    settings.persisted().general.enabled,
-                ) {
-                    if failed {
-                        ui.alert(detail).danger();
-                    } else {
-                        ui.text(detail).muted();
-                    }
+                if let Some((detail, false)) = automation {
+                    ui.text(detail).muted();
                 }
                 false
             })
@@ -618,13 +644,17 @@ impl Editor {
                                 Err(error) => {
                                     diagnostics::error("power.preview.start_failed", &error);
                                     self.preview_start_failed = true;
+                                    notifications::warning(
+                                        ui,
+                                        t!("by_running_app.preview_failed", error = error),
+                                    );
                                 }
                             }
                         }
                         if let Some(preview) = &mut self.running_preview {
                             preview.view(ui, &self.plans);
                         } else {
-                            ui.alert(t!("common.unavailable")).warning();
+                            ui.text(t!("common.unavailable")).muted();
                         }
                     }
                 });
@@ -1027,11 +1057,19 @@ struct FocusMatch {
 
 impl FocusPreview {
     fn view(&mut self, ui: &mut Ui<'_>, settings: &ByFocusSettings, plans: &[PowerPlan]) {
+        let path = process_rules::power_rule_path(&self.input).map(Path::new);
         if let Some(result) = self.reading.as_ref().and_then(receive) {
             self.reading = None;
+            if let Some(error) = result
+                .as_ref()
+                .err()
+                .filter(|_| path == self.checked_path.as_deref())
+            {
+                notifications::warning(ui, t!("by_focus.preview_failed", error = error));
+            }
             self.result = Some(result);
         }
-        let Some(path) = process_rules::power_rule_path(&self.input).map(Path::new) else {
+        let Some(path) = path else {
             if !self.input.trim().is_empty() {
                 ui.text(t!("common.executable_path_format_hint")).muted();
             }
@@ -1060,7 +1098,10 @@ impl FocusPreview {
                     }
                 }) {
                 Ok(_) => self.reading = Some(read),
-                Err(error) => self.result = Some(Err(error.to_string())),
+                Err(error) => {
+                    notifications::warning(ui, t!("by_focus.preview_failed", error = error));
+                    self.result = Some(Err(error.to_string()));
+                }
             }
         }
         let path_matches = self.checked_path.as_deref() == Some(path);
@@ -1086,9 +1127,8 @@ impl FocusPreview {
                         });
                 }
             }
-            Some(Err(error)) => {
-                ui.alert(t!("by_focus.preview_failed", error = error))
-                    .warning();
+            Some(Err(_)) => {
+                ui.text(t!("common.unavailable")).muted();
             }
             None => {
                 ui.text(t!("common.loading")).muted();
@@ -1134,14 +1174,24 @@ impl RunningPreview {
         })
     }
 
+    fn record(&mut self, ui: &mut Ui<'_>, result: Result<ByRunningAppPreview, String>) {
+        if let Err(error) = &result {
+            let last_error = self.last.as_ref().and_then(|last| last.as_ref().err());
+            if last_error != Some(error) {
+                notifications::warning(ui, t!("by_running_app.preview_failed", error = error));
+            }
+        }
+        self.last = Some(result);
+    }
+
     fn view(&mut self, ui: &mut Ui<'_>, plans: &[PowerPlan]) {
         if let Some(result) = receive(&self.responses) {
-            self.last = Some(result);
+            self.record(ui, result);
             self.waiting = false;
         }
         if !self.waiting {
             if self.request.send(ui.waker()).is_err() {
-                self.last = Some(Err(t!("common.unavailable").into_owned()));
+                self.record(ui, Err(t!("common.unavailable").into_owned()));
             }
             self.waiting = true;
         }
@@ -1149,9 +1199,8 @@ impl RunningPreview {
             None => {
                 ui.text(t!("by_running_app.preview_loading")).muted();
             }
-            Some(Err(error)) => {
-                ui.alert(t!("by_running_app.preview_failed", error = error))
-                    .warning();
+            Some(Err(_)) => {
+                ui.text(t!("common.unavailable")).muted();
             }
             Some(Ok(preview)) => {
                 if let Some((index, rule)) = preview

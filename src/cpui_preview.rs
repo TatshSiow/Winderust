@@ -9,6 +9,7 @@ mod dashboard;
 mod feature_status;
 mod icons;
 mod lifecycle;
+mod notifications;
 mod power_pages;
 mod priority_pages;
 mod process_list;
@@ -222,10 +223,11 @@ struct Preview {
     process_list: process_list::ProcessList,
     reader: Option<Reader>,
     settings_unavailable: bool,
+    readings_unavailable: bool,
 }
 
 impl Preview {
-    fn refresh(&mut self, ui: &Ui<'_>) {
+    fn refresh(&mut self, ui: &mut Ui<'_>) {
         let Some(reader) = &mut self.reader else {
             return;
         };
@@ -235,21 +237,24 @@ impl Preview {
                 self.process_list.record(processes);
             }
             Ok(Some(Reading::Dashboard { .. } | Reading::Status) | None) => {}
-            Err(_) => self.reader = None,
+            Err(_) => {
+                self.reader = None;
+                notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+            }
         }
     }
 }
 
 impl App for Preview {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if std::mem::take(&mut self.settings_unavailable) {
+            notifications::warning(ui, t!("cpui_preview.settings_unavailable"));
+        }
+        if std::mem::take(&mut self.readings_unavailable) {
+            notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+        }
+        self.refresh(ui);
         ui.column().w_fill().h_fill().p(20).gap(12).children(|ui| {
-            self.refresh(ui);
-            if self.settings_unavailable {
-                ui.alert(t!("cpui_preview.settings_unavailable")).warning();
-            }
-            if self.reader.is_none() {
-                ui.alert(t!("cpui_preview.readings_unavailable")).danger();
-            }
             self.dashboard.view(ui);
             ui.heading(t!("process_list.title"));
             self.process_list.view(ui);
@@ -281,12 +286,14 @@ pub(super) fn run() -> Result<(), cpui::Error> {
     if let Some(logo) = icons::APP_LOGO.as_ref() {
         options = options.icon(logo.clone());
     }
+    let reader = Reader::start(None).ok();
     cpui::run(
         options,
         Preview {
             dashboard: dashboard::Dashboard::default(),
             process_list: process_list::ProcessList::default(),
-            reader: Reader::start(None).ok(),
+            readings_unavailable: reader.is_none(),
+            reader,
             settings_unavailable,
         },
     )

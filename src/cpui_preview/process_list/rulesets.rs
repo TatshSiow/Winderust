@@ -19,6 +19,7 @@ use crate::{
 
 use super::super::{
     cpu_pages::{all_processors, limiter_rule, processor_picker},
+    notifications,
     settings_pages::settings_heading,
     watchdog::Job,
 };
@@ -33,17 +34,14 @@ pub(super) struct Controls {
 impl Controls {
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
         self.power(ui, settings, path);
-        let topology = self
-            .topology
-            .get_or_insert_with(cpu_allocation::processor_topology);
-        let topology = match topology {
-            Ok(topology) => Some(&*topology),
-            Err(error) => {
-                ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
-                    .danger();
-                None
+        let topology = self.topology.get_or_insert_with(|| {
+            let topology = cpu_allocation::processor_topology();
+            if let Err(error) = &topology {
+                notifications::error(ui, t!("cpu_allocation.topology_unavailable", error = error));
             }
-        };
+            topology
+        });
+        let topology = topology.as_ref().ok();
         settings_heading(ui, &t!("nav.cpu_control"));
         for hard in [false, true] {
             ui.key(hard, |ui| {
@@ -55,6 +53,9 @@ impl Controls {
 
     fn power(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
         if let Some(result) = self.plan_request.take() {
+            if let Err(error) = &result {
+                notifications::error(ui, error);
+            }
             self.plans = Some(result);
         }
         settings_heading(ui, &t!("process_list.details_power"));
@@ -64,6 +65,7 @@ impl Controls {
             .clicked();
         if refresh || (self.plans.is_none() && !self.plan_request.pending()) {
             if let Err(error) = self.plan_request.start(ui, list_plans) {
+                notifications::error(ui, &error);
                 self.plans = Some(Err(error));
             }
         }
@@ -72,8 +74,8 @@ impl Controls {
                 ui.text(t!("common.loading")).muted();
                 return;
             }
-            Some(Err(error)) => {
-                ui.alert(error).danger();
+            Some(Err(_)) => {
+                ui.text(t!("common.unavailable")).muted();
                 return;
             }
             Some(Ok(plans)) => plans,
