@@ -1184,7 +1184,7 @@ update_channel:
   stable: "Stable"
   pre_release: "Pre-release"
 power_plan_control:
-  preview_rules: "Preview rule priority"
+  rule_order_help: "The first enabled rule that matches and has a selected power plan wins."
   preview_no_winner: "No confirmed match for an enabled rule with a selected plan."
   preview_winner: "First matching rule is %{rule} (%{plan})."
   automation: "Automation"

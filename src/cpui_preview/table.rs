@@ -198,11 +198,22 @@ pub(super) fn rule_toolbar<T>(
     rules: &[T],
     matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
 ) -> (RuleRows, bool) {
+    let (rows, (), add) = rule_toolbar_with_action(ui, rules, matches, |_| ());
+    (rows, add)
+}
+
+pub(super) fn rule_toolbar_with_action<T, A>(
+    ui: &mut Ui<'_>,
+    rules: &[T],
+    matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
+    action: impl FnOnce(&mut Ui<'_>) -> A,
+) -> (RuleRows, A, bool) {
     ui.row().w_fill().gap(8).items_center().children(|ui| {
         let rows = rule_search(ui, rules, matches);
         ui.spacer();
+        let action = action(ui);
         let add = ui.button(t!("common.add_rule")).primary().clicked();
-        (rows, add)
+        (rows, action, add)
     })
 }
 

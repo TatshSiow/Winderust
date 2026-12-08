@@ -1187,7 +1187,7 @@ update_channel:
   stable: "穩定版"
   pre_release: "預覽版"
 power_plan_control:
-  preview_rules: "預覽規則優先順序"
+  rule_order_help: "採用第一條相符、已啟用且已選取電源計畫的規則。"
   preview_no_winner: "未確認有任何已啟用且已選取電源計畫的規則符合條件。"
   preview_winner: "第一個符合的規則為 %{rule}（%{plan}）。"
   automation: "自動化"

@@ -46,7 +46,7 @@ use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
     rule_table,
-    table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar},
+    table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar, rule_toolbar_with_action},
     widgets::{
         dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
         settings_section, stateful_dialog, toggle_card,
@@ -544,29 +544,14 @@ impl Editor {
                 settings.by_running_app.enabled = enabled;
             }
         }
-        let has_rules = if focus {
-            !settings.by_focus.rules.is_empty()
-        } else {
-            !settings.by_running_app.rules.is_empty()
-        };
-        let preview = ui
-            .row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                settings_heading(ui, &t!("common.rules"));
-                ui.button(t!("power_plan_control.preview_rules"))
-                    .outline()
-                    .disabled(!has_rules)
-                    .clicked()
-            });
-        if preview {
-            self.reset_preview();
-            ui.open_dialog(PREVIEW);
-        }
-        let add_rule = if focus {
-            let (rules, add_rule) = app_rules(
+        ui.column().w_fill().gap(4).children(|ui| {
+            settings_heading(ui, &t!("common.rules"));
+            ui.text(t!("power_plan_control.rule_order_help"))
+                .text_sm()
+                .muted();
+        });
+        let (preview, add_rule) = if focus {
+            let (rules, preview, add_rule) = app_rules(
                 ui,
                 &settings.by_focus.rules,
                 &mut self.focus_rule,
@@ -584,9 +569,9 @@ impl Editor {
             if let Some(rules) = rules {
                 settings.by_focus.rules = rules;
             }
-            add_rule
+            (preview, add_rule)
         } else {
-            let (rules, add_rule) = app_rules(
+            let (rules, preview, add_rule) = app_rules(
                 ui,
                 &settings.by_running_app.rules,
                 &mut self.running_rule,
@@ -608,8 +593,12 @@ impl Editor {
             if let Some(rules) = rules {
                 settings.by_running_app.rules = rules;
             }
-            add_rule
+            (preview, add_rule)
         };
+        if preview {
+            self.reset_preview();
+            ui.open_dialog(PREVIEW);
+        }
         let guard = (!focus).then(|| &settings.global().advanced.process_guard);
         let selector = self
             .executable
@@ -644,11 +633,8 @@ impl Editor {
 
     fn preview(&mut self, ui: &mut Ui<'_>, focus: bool, settings: &SettingsEditor) {
         let body_height = (ui.window_size().1 - 216.0).clamp(100.0, 280.0);
-        let (done, finished) = stateful_dialog(
-            ui,
-            PREVIEW,
-            t!("power_plan_control.preview_rules"),
-            |ui, open| {
+        let (done, finished) =
+            stateful_dialog(ui, PREVIEW, t!("common.preview_matches"), |ui, open| {
                 if focus {
                     let label = t!("common.executable_path");
                     ui.text_input(&mut self.focus_preview.input)
@@ -684,8 +670,7 @@ impl Editor {
                     }
                 });
                 dialog_footer(ui, |ui| ui.button(t!("common.done")).primary().clicked())
-            },
-        );
+            });
         if done == Some(true) {
             ui.close_dialog(PREVIEW);
         }
@@ -1524,13 +1509,24 @@ fn app_rules<T: Clone + PartialEq>(
     status: RuleTableStatus<'_>,
     plans: &[PowerPlan],
     fields: impl Fn(&mut T) -> AppRuleFields<'_>,
-) -> (Option<Vec<T>>, bool) {
+) -> (Option<Vec<T>>, bool, bool) {
     let mut edited = rules.to_vec();
-    let (rows, add_rule) = rule_toolbar(ui, rules, |query, _| {
-        let index = query.source_index;
-        let rule = fields(&mut edited[index]);
-        query.matches(&visible_rule_name(rule.name, index)) || query.matches(rule.selector.value())
-    });
+    let (rows, preview, add_rule) = rule_toolbar_with_action(
+        ui,
+        rules,
+        |query, _| {
+            let index = query.source_index;
+            let rule = fields(&mut edited[index]);
+            query.matches(&visible_rule_name(rule.name, index))
+                || query.matches(rule.selector.value())
+        },
+        |ui| {
+            ui.button(t!("common.preview_matches"))
+                .outline()
+                .disabled(rules.is_empty())
+                .clicked()
+        },
+    );
     let mut action = None;
     let [enable, state, app, plan, actions] = [
         "common.enable",
@@ -1610,7 +1606,7 @@ fn app_rules<T: Clone + PartialEq>(
             Ok(())
         },
     );
-    ((edited != rules).then_some(edited), add_rule)
+    ((edited != rules).then_some(edited), preview, add_rule)
 }
 
 fn rule_title(ui: &mut Ui<'_>, enabled: &mut bool, name: &mut String) {
@@ -2023,7 +2019,7 @@ mod tests {
             .by_running_app
             .rules
             .push(process_rules::new_by_running_app_rule(path, None));
-        let title = t!("power_plan_control.preview_rules");
+        let title = t!("common.preview_matches");
         let done = t!("common.done");
         let bounds = |context: &Context, role: Role, label: &str| {
             context
@@ -2169,18 +2165,32 @@ mod tests {
 
             context.frame(&mut surface, &mut app);
             let search_label = t!("common.search_rules");
-            let (search, _) = context
-                .accessibility()
+            let preview_label = t!("common.preview_matches");
+            let add_label = t!("common.add_rule");
+            let tree = context.accessibility();
+            let (search, field) = tree
                 .nodes
-                .into_iter()
+                .iter()
                 .find(|(_, node)| {
                     node.role() == Role::TextInput && node.label() == Some(search_label.as_ref())
                 })
                 .expect("search rules field");
+            let button_bounds = |label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("rules toolbar button")
+            };
+            let search_bounds = field.bounds().expect("search bounds");
+            let preview = button_bounds(&preview_label);
+            let add = button_bounds(&add_label);
+            assert!(search_bounds.x1 <= preview.x0 && preview.x1 <= add.x0);
+            assert_eq!(preview.y0, add.y0);
             assert!(context.accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
-                target_node: search,
+                target_node: *search,
                 data: Some(ActionData::Value(r"c:\APPS\SECOND".into())),
             }));
             context.frame(&mut surface, &mut app);
@@ -2281,6 +2291,28 @@ mod tests {
             };
             assert!(selector.matches_name("WORKERA.EXE"));
             assert!(!selector.matches_name("WORKERAB.EXE"));
+            if page == Page::ByFocus {
+                click(&mut context, Role::Button, &preview_label);
+                context.frame(&mut surface, &mut app);
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Dialog && node.label() == Some(&preview_label)
+                }));
+                click(&mut context, Role::Button, &t!("common.done"));
+                context.frame(&mut surface, &mut app);
+                app.1.by_focus.rules.clear();
+            } else {
+                app.1.by_running_app.rules.clear();
+            }
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            let tree = context.accessibility();
+            for (label, disabled) in [(&preview_label, true), (&add_label, false)] {
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label() == Some(label)
+                        && node.is_disabled() == disabled
+                }));
+            }
         }
     }
 

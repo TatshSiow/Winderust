@@ -463,7 +463,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   with a matching target and selected plan wins within each mode. By Focus checks
   the protected state of the focused process. By Running App retains its current
   session and protected-process checks.
-- By Focus Preview rule priority uses the same rule order and selector matching as
+- By Focus Preview matches uses the same rule order and selector matching as
   automation. It shows the first eligible match followed by other eligible
   matches in the same order. It checks each valid path as it is entered against
   the draft, even when By Focus is disabled. The check is read-only.
@@ -471,7 +471,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   when an absolute image path already observed in the same pass rules it out.
   If the path is unavailable, the worker keeps the earlier selection while the
   saved profile still supports it.
-- By Running App Preview rule priority uses the same eligibility checks to report matches
+- By Running App Preview matches uses the same eligibility checks to report matches
   and the winning rule for the current draft. It reads immediately on open and
   refreshes while the preview is visible.
 - If an active-plan read fails, a confirmed absence of matches or a verified

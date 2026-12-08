@@ -398,12 +398,14 @@ hover/press; background shading supplies feedback.
   Adaptive Processor Power, A/C, or missing observations.
 - By Focus and By Running App use the shared app target form. By Focus evaluates
   the app with input focus. Process List edits individual path rules.
-- In By Focus, Preview rule priority checks a full executable path against the
+- By Focus and By Running App put Preview matches beside Add rule in the rules
+  toolbar and explain that the first eligible rule wins in table order.
+- In By Focus, Preview matches checks a full executable path against the
   draft rules as the user enters it. It shows the first eligible rule and its
   selected plan, followed by any other eligible matches in rule order.
-- In By Running App, Preview rule priority lists the processes each rule covers,
+- In By Running App, Preview matches lists the processes each rule covers,
   same-name copies outside path rules, and processes with unavailable details.
-  The list loads on open and refreshes every three seconds while visible. The
+  The list loads on open and refreshes while visible. The
   winner shows its selected plan using the same rule number and name as its card.
   Lower-priority matching cards show their selected plans. Power Plan Control
   decides the active Windows plan.
