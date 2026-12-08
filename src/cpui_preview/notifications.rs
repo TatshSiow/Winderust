@@ -1,5 +1,14 @@
-use cpui::{ToastPosition, Tone, Ui};
+use cpui::{Edges, ToastPosition, Tone, Ui};
 use std::{borrow::Cow, fmt::Display, time::Duration};
+
+pub(super) fn position(ui: &mut Ui<'_>, chrome_height: f32) {
+    ui.set_toast_position(ToastPosition::TopCenter);
+    ui.set_toast_insets(Edges {
+        // CPUI starts the entrance 24 px above its 16 px margin.
+        top: chrome_height + 8.0,
+        ..Edges::default()
+    });
+}
 
 pub(super) fn error(ui: &mut Ui<'_>, message: impl Display) {
     report(ui, &message.to_string(), Tone::Danger);
@@ -14,7 +23,7 @@ pub(super) fn report(ui: &mut Ui<'_>, message: &str, tone: Tone) {
 }
 
 fn show(ui: &mut Ui<'_>, message: &str, tone: Tone, source: Option<&'static str>) {
-    ui.set_toast_position(ToastPosition::BottomCenter);
+    ui.set_toast_position(ToastPosition::TopCenter);
     let (title, detail) = message.split_once('\n').unwrap_or((message, ""));
     let toast = ui
         .toast(compact(title, 150))
@@ -73,8 +82,11 @@ fn toasts_expire_after_five_seconds() {
 
     struct Fixture(Option<Tone>);
 
+    const CHROME_HEIGHT: f32 = 96.0;
+
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
+            position(ui, CHROME_HEIGHT);
             if let Some(tone) = self.0.take() {
                 report(ui, "Test message", tone);
             }
@@ -93,10 +105,16 @@ fn toasts_expire_after_five_seconds() {
             context.input.time = Some(start + Duration::from_millis(ms));
             surface.invalidate();
             context.frame(&mut surface, &mut fixture);
-            let found = context.accessibility().nodes.iter().any(|(_, node)| {
+            let tree = context.accessibility();
+            let found = tree.nodes.iter().find(|(_, node)| {
                 node.role() == Role::Status && node.label() == Some("Test message")
             });
-            assert_eq!(found, visible, "{tone:?} at {ms} ms");
+            assert_eq!(found.is_some(), visible, "{tone:?} at {ms} ms");
+            if let Some((_, toast)) = found.filter(|_| ms == 4_999) {
+                let bounds = toast.bounds().expect("visible toast bounds");
+                assert!(((bounds.x0 + bounds.x1) / 2.0 - 280.0).abs() <= 1.0);
+                assert!(bounds.y0 >= f64::from(CHROME_HEIGHT) && bounds.y1 < 235.0);
+            }
         }
     }
 }

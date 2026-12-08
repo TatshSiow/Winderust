@@ -45,7 +45,18 @@ const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
 const SEARCH_CAPTION_GAP: f32 = 16.0;
 const DESTINATION_CARD_HEIGHT: i32 = 72;
-pub(super) const SETTINGS_NOTICE_CLEARANCE: i32 = 96;
+const PAGE_HEADER_HEIGHT: i32 = 48;
+const NOTICE_PADDING: i32 = 16;
+const NOTICE_GAP: i32 = 12;
+const NOTICE_BOTTOM_INSET: i32 = 20 + SCROLLBAR_GUTTER;
+
+pub(super) fn settings_notice_clearance(ui: &Ui<'_>) -> f32 {
+    let theme = ui.theme();
+    // Include the taller update notice and its gap above the horizontal scrollbar.
+    (2 * (NOTICE_PADDING + NOTICE_GAP) + NOTICE_BOTTOM_INSET) as f32
+        + theme.control_height
+        + 3.0 * theme.font_size
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PowerPlanTab {
@@ -382,6 +393,7 @@ impl Workspace {
 
     fn workspace_body(&mut self, ui: &mut Ui<'_>, navbar_height: f32) {
         let gap = if self.page == Page::Dashboard { 8 } else { 12 };
+        let mut chrome_height = 2.0 * navbar_height;
         ui.column()
             .w_fill()
             .h_fill()
@@ -404,8 +416,8 @@ impl Workspace {
                             self.side_panel_toggle(ui);
                         }
                     });
-                if !self.page_list_visible(ui) {
-                    self.compact_section_links(ui);
+                if !self.page_list_visible(ui) && self.compact_section_links(ui) {
+                    chrome_height += ui.theme().control_height + gap as f32;
                 }
                 let page_list = self.page_list_visible(ui);
                 let dock_width = self.dock_width(ui);
@@ -430,6 +442,7 @@ impl Workspace {
                             .children(|ui| {
                                 if self.page != Page::Dashboard {
                                     self.page_header(ui, editor_width < 720.0);
+                                    chrome_height += (PAGE_HEADER_HEIGHT + gap) as f32;
                                 }
                                 let tuning_profile = (self.page == Page::AdvancedPowerPlanTuning)
                                     .then_some(self.advanced_power_plan.profile as u8);
@@ -448,6 +461,7 @@ impl Workspace {
                     }
                 });
             });
+        notifications::position(ui, chrome_height);
         if self.panel_is_sheet && self.has_side_panel() {
             ui.sheet(SIDE_PANEL)
                 .size(PANEL_WIDTH)
@@ -643,10 +657,10 @@ impl Workspace {
             });
     }
 
-    fn compact_section_links(&mut self, ui: &mut Ui<'_>) {
+    fn compact_section_links(&mut self, ui: &mut Ui<'_>) -> bool {
         let section = self.page.section_landing_page();
         let Some(pages) = section.child_pages().filter(|pages| pages.len() > 1) else {
-            return;
+            return false;
         };
         let destinations: Vec<_> = std::iter::once(section)
             .chain(pages.iter().copied())
@@ -657,12 +671,13 @@ impl Workspace {
             .w_fill()
             .aria_label(t!("nav.feature_page"));
         self.navigate(page);
+        true
     }
 
     fn page_header(&mut self, ui: &mut Ui<'_>, compact: bool) {
         ui.row()
             .w_fill()
-            .h(48)
+            .h(PAGE_HEADER_HEIGHT)
             .gap(8)
             .items_center()
             .children(|ui| {
@@ -732,6 +747,22 @@ impl Workspace {
     }
 
     fn content(&mut self, ui: &mut Ui<'_>) {
+        let clearance = settings_notice_clearance(ui);
+        ui.scroll()
+            .w_fill()
+            .h_fill()
+            .pr(SCROLLBAR_GUTTER)
+            .children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .h(Sizing::Percent(1.0))
+                    .children(|ui| self.page_content(ui));
+                // Keep the scroll range stable when either floating card appears or closes.
+                ui.column().h(clearance);
+            });
+    }
+
+    fn page_content(&mut self, ui: &mut Ui<'_>) {
         match self.page {
             Page::Dashboard => {
                 self.dashboard.view(ui);
@@ -755,20 +786,7 @@ impl Workspace {
                 let action = self.action_log.view(ui, &self.status, &mut self.settings);
                 self.handle_log_action(ui, action);
             }
-            _ => ui
-                .scroll()
-                .w_fill()
-                .h_fill()
-                .pr(SCROLLBAR_GUTTER)
-                .children(|ui| {
-                    self.editor_content(ui);
-                    if self.navigation_available(ui)
-                        && (self.pending_changes() || self.settings_pages.has_update_notice())
-                    {
-                        // Keep the editor at viewport height and let it scroll above the notice.
-                        ui.column().h(SETTINGS_NOTICE_CLEARANCE);
-                    }
-                }),
+            _ => self.editor_content(ui),
         }
     }
 
@@ -1184,16 +1202,15 @@ impl Workspace {
         }
         let shown = if unsaved { save_reveal } else { update_reveal };
         let (width, height) = ui.window_size();
-        let panel_inset = self.dock_width(ui).map_or(0.0, |width| width as f32 + 16.0);
-        let corner = cpui::Rect::new(width - panel_inset - 16.0, height - 16.0, 0.0, 0.0);
+        let anchor = cpui::Rect::new(width * 0.5, height - NOTICE_BOTTOM_INSET as f32, 0.0, 0.0);
         ui.overlay(cpui::Place::Anchored {
-            anchor: corner,
+            anchor,
             side: cpui::Side::Top,
-            align: cpui::Align::End,
+            align: cpui::Align::Center,
         })
         .w(320)
-        .p(16)
-        .gap(12)
+        .p(NOTICE_PADDING)
+        .gap(NOTICE_GAP)
         .bg_surface()
         .bordered()
         .rounded(CARD_RADIUS)
@@ -1735,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_settings_notice_is_a_dismissible_bottom_toast() {
+    fn malformed_settings_notice_is_a_dismissible_top_toast() {
         struct Visible(Workspace, bool);
 
         impl App for Visible {
@@ -1801,7 +1818,7 @@ mod tests {
         assert!(description.ends_with(details.trim_end().lines().last().unwrap()));
         let bounds = toast.bounds().expect("toast bounds");
         assert!(((bounds.x0 + bounds.x1) / 2.0 - 280.0).abs() <= 1.0);
-        assert!((bounds.y1 - 454.0).abs() <= 1.0);
+        assert!(bounds.y0 >= 16.0 && bounds.y1 < 235.0, "{bounds:?}");
         assert!(app.0.pending_toasts.is_empty());
 
         context.input.pointer = Some((280.0, (bounds.y0 + bounds.y1) as f32 / 2.0));
@@ -2201,6 +2218,7 @@ mod tests {
                 if self.0.navigation_available(ui) {
                     self.0.settings_notice(ui);
                 }
+                self.0.show_pending_toasts(ui);
             }
         }
 
@@ -2256,7 +2274,11 @@ mod tests {
                     r"C:\Apps\UnsavedFixture.exe".into(),
                 ));
         });
+        app.0
+            .pending_toasts
+            .push((Tone::Success, "Test toast".into()));
         surface.invalidate();
+        context.frame(&mut surface, &mut app);
         context.frame(&mut surface, &mut app);
         let (_, table) = find(&context, Role::Table, None);
         assert_eq!(
@@ -2266,7 +2288,7 @@ mod tests {
         );
 
         context.input.pointer = Some((1379.0, initial.y0 as f32 + 20.0));
-        context.input.scroll = SETTINGS_NOTICE_CLEARANCE as f32;
+        context.input.scroll = 256.0;
         context.frame(&mut surface, &mut app);
         let scrolled = find(&context, Role::Table, None)
             .1
@@ -2274,19 +2296,25 @@ mod tests {
             .expect("table bounds");
         assert_eq!(scrolled.height(), initial.height());
         assert!(scrolled.y1 < initial.y1, "outer scroll clears Save");
-        context.input.scroll = -(SETTINGS_NOTICE_CLEARANCE as f32);
+        context.input.scroll = -256.0;
         context.frame(&mut surface, &mut app);
 
         let notice_title = t!("unsaved.title");
-        let notice_top = context
+        let notice = context
             .accessibility()
             .nodes
             .into_iter()
             .find(|(_, node)| node.value() == Some(notice_title.as_ref()))
             .and_then(|(_, node)| node.bounds())
-            .expect("floating Save title bounds")
-            .y0
-            - 16.0;
+            .expect("floating Save title bounds");
+        let notice_top = notice.y0 - f64::from(NOTICE_PADDING);
+        assert_eq!(notice.x0, 700.0 - 160.0 + f64::from(NOTICE_PADDING));
+        let (_, toast) = find(&context, Role::Status, Some("Test toast"));
+        let toast = toast.bounds().expect("toast bounds");
+        assert_eq!((toast.x0 + toast.x1) / 2.0, 700.0);
+        let (_, title) = find(&context, Role::Heading, Some(&Page::AppSuspension.label()));
+        assert!(title.bounds().expect("page heading bounds").y1 < toast.y0);
+        assert!(toast.y1 < notice_top);
 
         act(&mut context, Action::Focus, table_id);
         context.frame(&mut surface, &mut app);
@@ -2303,6 +2331,38 @@ mod tests {
         assert!(
             last.y1 <= notice_top,
             "{last:?} overlaps Save at {notice_top}"
+        );
+        let table_above_save = find(&context, Role::Table, None).1.bounds();
+        app.0.settings.cancel();
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert_eq!(
+            find(&context, Role::Table, None).1.bounds(),
+            table_above_save
+        );
+
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact editor surface");
+        let mut context = cpui::Context::new(theme.with_text_scale(2.25));
+        app.0.settings.edit_global(|settings| {
+            settings.general.show_feature_status_on_cards = false;
+        });
+        app.0
+            .pending_toasts
+            .push((Tone::Success, "Test toast".into()));
+        context.frame(&mut surface, &mut app);
+        context.frame(&mut surface, &mut app);
+        let (_, toast) = find(&context, Role::Status, Some("Test toast"));
+        let toast = toast.bounds().expect("compact toast bounds");
+        let notice = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.value() == Some(notice_title.as_ref()))
+            .and_then(|(_, node)| node.bounds())
+            .expect("compact Save title bounds");
+        assert!(
+            toast.y1 <= notice.y0 - f64::from(NOTICE_PADDING),
+            "{toast:?} overlaps {notice:?}"
         );
     }
 

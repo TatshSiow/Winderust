@@ -11,7 +11,7 @@ use cpui::{
 };
 use rust_i18n::t;
 
-use super::{icons::executable_icon, job::Job, workspace::SETTINGS_NOTICE_CLEARANCE};
+use super::{icons::executable_icon, job::Job, workspace::settings_notice_clearance};
 use crate::{backend::diagnostics, config::ExecutableSelector};
 
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
@@ -286,6 +286,22 @@ pub(super) fn scroll_table<'a>(
     (result, viewport)
 }
 
+pub(super) fn reveal_table_edge(ui: &mut Ui<'_>, table: &Response) {
+    let offset = if ui.key_pressed_on(table, Key::End) {
+        settings_notice_clearance(ui)
+    } else if ui.key_pressed_on(table, Key::Home) {
+        -table.rect().h - SCROLLBAR_GUTTER as f32
+    } else {
+        return;
+    };
+    // The marker is outside the table, so only the enclosing page scrolls.
+    let (_, edge) = ui
+        .row()
+        .style(Style::row().w(0).h(0).offset(0, offset))
+        .children_with_response(|_| ());
+    ui.scroll_into_view(&edge);
+}
+
 pub(super) fn fitted_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
@@ -361,13 +377,8 @@ pub(super) fn rule_table<'a>(
                     }
                     table
                 });
-                if count > 0 && ui.key_pressed_on(&table, Key::End) {
-                    // Reveal the last row above the floating notice, even with keyboard-only input.
-                    let (_, end) = ui
-                        .row()
-                        .style(Style::row().w(0).h(0).offset(0, SETTINGS_NOTICE_CLEARANCE))
-                        .children_with_response(|_| ());
-                    ui.scroll_into_view(&end);
+                if count > 0 {
+                    reveal_table_edge(ui, &table);
                 }
             });
     });

@@ -1115,6 +1115,10 @@ mod tests {
         let mut context = cpui::Context::new(theme);
         let mut surface = cpui::Offscreen::new(600.0, 440.0, 1.0).unwrap();
         context.frame(&mut surface, &mut app);
+        for _ in 0..2 {
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+        }
 
         let message = t!("memory_trim.manual_disabled");
         let (_, toast) = context
@@ -1128,7 +1132,10 @@ mod tests {
             .expect("disabled Memory Trim appears in a toast");
         let bounds = toast.bounds().unwrap();
         let center_x = (bounds.x0 + bounds.x1) / 2.0;
-        assert!((center_x - 300.0).abs() < 1.0 && bounds.y1 > 400.0);
+        assert!(
+            (center_x - 300.0).abs() < 1.0 && bounds.y0 >= 0.0 && bounds.y1 < 110.0,
+            "{bounds:?}"
+        );
         assert_eq!(toast.live(), Some(Live::Assertive));
         assert!(!app.0.trim_request.pending());
         assert!(app.0.trim_result.is_none());

@@ -841,7 +841,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn process_action_failure_shows_a_bottom_toast_without_moving_the_details_dialog() {
+    fn process_action_failure_shows_a_top_toast_without_moving_the_details_dialog() {
         use cpui::accesskit::{Action as AccessAction, ActionRequest, Role, TreeId};
         use cpui::{App, Context, Offscreen, Theme};
         use std::time::{Duration, Instant};
@@ -930,7 +930,7 @@ mod tests {
             assert!(Instant::now() < deadline, "process action completion");
             std::thread::yield_now();
         }
-        // CPUI measures the new toast before placing it on the bottom edge.
+        // CPUI measures the new toast before placing it on the top edge.
         for _ in 0..2 {
             surface.invalidate();
             context.frame(&mut surface, &mut fixture);
@@ -939,7 +939,7 @@ mod tests {
         let toast_bounds = toast.bounds().expect("visible toast bounds");
         assert!(((toast_bounds.x0 + toast_bounds.x1) / 2.0 - 280.0).abs() < 1.0);
         assert!(
-            toast_bounds.y0 > 350.0 && toast_bounds.y1 <= 470.0,
+            toast_bounds.y0 >= 0.0 && toast_bounds.y1 < 120.0,
             "{toast_bounds:?}"
         );
         assert_eq!(bounds(&context), initial);

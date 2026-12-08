@@ -43,9 +43,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   first and reveal advanced options where users need them.
 - Distinguish a switch's configured state, an unsaved edit, and the last verified
   result from Windows. Direct commands apply when invoked. Configuration edits
-  use the Save / Discard card floating at the bottom right of the work area.
+  use the Save / Discard card floating at the bottom center of the window.
   Save commits the draft. Discard clears pending edits.
-- Show action results and recoverable warnings in a bottom-center toast once
+- Show action results and recoverable warnings in a top-center toast below navigation once
   per event. Let users dismiss a toast early, and close it automatically after
   five seconds. Hover or keyboard focus pauses the countdown. Keep field
   validation beside its inputs and consequences inside their confirmation dialogs.
@@ -107,12 +107,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   handle their own keys.
 - Keep the last rule reachable with the dock open at the minimum window size,
   including when both scrollbars are needed. Float the two-row Save card at
-  the bottom right with standard-height actions. It can overlap the editor
-  within its own bounds. Keep the same editor height during edits. On CPUI
-  editors, allow the page to scroll above the notice while it is visible. End
-  on a focused rule table also reveals its last row above the notice. Process
-  List hides the card while its context menu or dialog is open and keeps the
-  draft.
+  the bottom center with standard-height actions and room for the horizontal
+  scrollbar. The workspace keeps permanent scroll clearance below the page
+  so showing or dismissing the card preserves the viewport and scroll position.
+  End on a focused table reveals the last row above the card. Process List
+  hides the card when its context menu or dialog opens and keeps the draft.
 - Constrain long process names, labels, and status values so they do not resize adjacent columns.
 - Group related settings in one card with shared internal dividers between complete rows. The main toggle card uses its own title. Use Settings for basic behavior and task-specific headings for distinct controls. Keep a heading visually attached to its own group. A tab may serve as the heading for its rule editor. Independent collapsible groups use their own headers. Keep each label, description, and control together.
 - Avoid nested cards. Cards are for repeated rows, setting groups, status blocks, popovers, and tool surfaces.
@@ -221,9 +220,8 @@ hover/press; background shading supplies feedback.
   per second while Dashboard is visible. In CPUI, show the running-process count
   in the search placeholder and place the labeled Process List Settings button
   at the end of the row.
-- Show Process List action results in a bottom-center toast over the editor,
-  above any floating Save or update card. Use the same toast for actions in
-  process details.
+- Show Process List action results in a top-center toast. Use the same toast
+  for actions in process details.
 - Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
 - Rulesets shows the power profile that receives its edits.
 - Copy executable path is available in the context menu and details header when
@@ -353,7 +351,7 @@ hover/press; background shading supplies feedback.
   or reports an error. Choosing a different plan requests a
   switch immediately. Keep showing the verified active plan and disable the
   selector until the switch finishes. Unsaved automation settings remain in the
-  draft. If a read fails, report it in the bottom-center toast.
+  draft. If a read fails, report it in the top-center toast.
   When Adaptive Processor Power owns the active plan, show Winderust Adaptive
   in the disabled selector next to its settings shortcut. Enable manual selection
   after Windows confirms the plan release. Keep restoration status in the Status rail.
@@ -580,7 +578,7 @@ hover/press; background shading supplies feedback.
   License, with icon and label centered within the button. The Updates card retains
   its controls and version rows, with update status immediately below Update channel.
   The result stays visible until another check or a change to the update channel.
-- A startup update uses the same lower-right floating card as Save / Discard.
+- A startup update uses the same bottom-center floating card as Save / Discard.
   The card shows the latest version and offers Ignore and Update. Ignore dismisses
   the notice for the current launch. Update opens the release page. A pending draft
   takes priority in the shared slot until it is saved or discarded.

@@ -16,7 +16,7 @@ use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
 
 use super::{
-    table::scroll_table,
+    table::{reveal_table_edge, scroll_table},
     widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
 
@@ -206,7 +206,8 @@ impl Editor {
         } else {
             Sizing::FILL
         };
-        scroll_table(ui, TABLE_WIDTH as f32, height, !modal_open(ui), |ui| {
+        let keyboard_scroll = !modal_open(ui);
+        let (result, _) = scroll_table(ui, TABLE_WIDTH as f32, height, keyboard_scroll, |ui| {
             let table = ui.table(&columns, groups.len()).row_height(36);
             let table = if groups.is_empty() {
                 table
@@ -260,6 +261,8 @@ impl Editor {
                 }))
                 .muted();
             });
+        } else if keyboard_scroll {
+            reveal_table_edge(ui, &result.response());
         }
         if let Some(group) = detail {
             self.affected = group.iter().map(action_log_process_label).collect();
@@ -401,6 +404,68 @@ mod tests {
             result,
             reason: "Fixture result".into(),
         }
+    }
+
+    #[test]
+    fn log_table_keyboard_reaches_both_ends_with_notice_clearance() {
+        use crate::cpui_preview::workspace::settings_notice_clearance;
+        use cpui::Key;
+
+        struct Viewport(Log);
+
+        impl App for Viewport {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let clearance = settings_notice_clearance(ui);
+                ui.scroll().w_fill().h_fill().children(|ui| {
+                    ui.column().w_fill().h(Sizing::Percent(1.0)).children(|ui| {
+                        self.0.ui(ui);
+                    });
+                    ui.column().h(clearance);
+                });
+            }
+        }
+
+        let entries: Arc<[_]> = (1..=30)
+            .map(|pid| ActionLogEntry {
+                batch_id: pid.into(),
+                ..entry(pid, "Example.exe", ActionLogResult::Applied)
+            })
+            .collect();
+        let mut log = Viewport(Log::new(entries));
+        let mut theme = Theme::dark().with_text_scale(1.5);
+        theme.motion = 0.0;
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("log surface");
+        let mut context = Context::new(theme);
+        context.frame(&mut surface, &mut log);
+        let table = |context: &Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(id, node)| {
+                    (node.role() == Role::Table).then(|| (id, node.bounds().unwrap()))
+                })
+                .expect("log table")
+        };
+        let (id, initial) = table(&context);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut log);
+        context.input.push_key(Key::End);
+        context.frame(&mut surface, &mut log);
+        let (_, end) = table(&context);
+        assert!(end.y1 < initial.y1);
+        assert_eq!(end.height(), initial.height());
+
+        context.input.push_key(Key::Home);
+        context.frame(&mut surface, &mut log);
+        let (_, home) = table(&context);
+        assert!(home.y0 >= 0.0);
+        assert_eq!(home.height(), initial.height());
     }
 
     #[test]

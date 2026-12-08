@@ -26,7 +26,7 @@ use crate::{
     cpu::process_cpu_usage_batch,
     cpui_preview::{
         notifications::Observed,
-        table::{scroll_table, ExecutableIcons},
+        table::{reveal_table_edge, scroll_table, ExecutableIcons},
         widgets::{dialog_footer, reveal_progress},
     },
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
@@ -506,6 +506,9 @@ impl List {
             });
             icons.start_queued(ui);
             let table = result.response();
+            if keyboard_scroll {
+                reveal_table_edge(ui, &table);
+            }
             if std::mem::take(&mut self.reveal_selection) {
                 ui.focus(&table);
                 ui.request_repaint();
