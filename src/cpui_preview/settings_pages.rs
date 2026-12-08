@@ -1110,7 +1110,7 @@ pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
         .unwrap_or_else(|| before.to_string());
     let response = ui.row().gap(4).items_center().children(|ui| {
         if around && step_button(ui, false, before > min) {
-            *value = before.offset(step, false).clamp_to(min, max);
+            *value = cpui::Num::clamp_to(before.offset(step, false), min, max);
             raw = value.to_string();
         }
         let (response, changed) = restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
@@ -1130,10 +1130,10 @@ pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
         }
         let decrease = !around && step_button(ui, false, *value > min);
         if step_button(ui, true, *value < max) || ui.key_pressed_on(&response, Key::Up) {
-            *value = value.offset(step, true).clamp_to(min, max);
+            *value = cpui::Num::clamp_to(value.offset(step, true), min, max);
             raw = value.to_string();
         } else if decrease || ui.key_pressed_on(&response, Key::Down) {
-            *value = value.offset(step, false).clamp_to(min, max);
+            *value = cpui::Num::clamp_to(value.offset(step, false), min, max);
             raw = value.to_string();
         }
         response
