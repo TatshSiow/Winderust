@@ -1,6 +1,6 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc};
 
-use cpui::{IconName, ToastPosition, Ui};
+use cpui::{IconName, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -294,8 +294,7 @@ impl Panel {
         match self.job.take() {
             Some(Ok(message)) => {
                 self.readback = Readback::default();
-                ui.set_toast_position(ToastPosition::BottomCenter);
-                ui.toast(message).success().duration(Duration::from_secs(5));
+                notifications::report(ui, &message, Tone::Success);
             }
             Some(Err(error)) => notifications::error(ui, error),
             None => {}
@@ -836,7 +835,7 @@ mod tests {
     fn process_action_failure_shows_a_bottom_toast_without_moving_the_details_dialog() {
         use cpui::accesskit::{Action as AccessAction, ActionRequest, Role, TreeId};
         use cpui::{App, Context, Offscreen, Theme};
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
 
         const ERROR: &str = "Unable to control this process.";
 

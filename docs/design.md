@@ -44,8 +44,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   result from Windows. Direct commands apply when invoked. Configuration edits
   use the Save / Discard card floating at the bottom right of the work area.
   Save commits the draft. Discard clears pending edits.
-- Show action failures and recoverable warnings in a bottom-center toast. Show
-  each message once per event and keep errors and warnings dismissible. Keep field
+- Show action results and recoverable warnings in a bottom-center toast once
+  per event. Let users dismiss a toast early, and close it automatically after
+  five seconds. Hover or keyboard focus pauses the countdown. Keep field
   validation beside its inputs and consequences inside their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
   Give controls meaningful Windows UI Automation names and states. Use at least
@@ -200,9 +201,8 @@ hover/press; background shading supplies feedback.
   in the search placeholder and place the labeled Process List Settings button
   at the end of the row.
 - Show Process List action results in a bottom-center toast over the editor,
-  above any floating Save or update card. Dismiss successes after five seconds
-  and leave errors visible until dismissed or replaced. Use the same toast for
-  actions in process details.
+  above any floating Save or update card. Use the same toast for actions in
+  process details.
 - Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
 - Rulesets shows the power profile that receives its edits.
 - Copy executable path is available in the context menu and details header when
