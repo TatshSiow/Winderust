@@ -1,9 +1,3 @@
-const AFFECTED_PROCESSES: &str = "action-log-processes";
-
-pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
-    ui.is_dialog_open(AFFECTED_PROCESSES)
-}
-
 use std::sync::Arc;
 
 use cpui::{IconName, Sizing, TableColumn, Ui};
@@ -22,11 +16,20 @@ use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
 
 use super::{
-    settings_pages::{settings_card, settings_section},
+    settings_pages::{setting_row, settings_card},
     table::scroll_table,
 };
 
+const SETTINGS_DIALOG: &str = "action-log-settings";
+const CLEAR_DIALOG: &str = "action-log-clear";
+const AFFECTED_PROCESSES: &str = "action-log-processes";
 const TABLE_WIDTH: i32 = 1024;
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    [SETTINGS_DIALOG, CLEAR_DIALOG, AFFECTED_PROCESSES]
+        .into_iter()
+        .any(|key| ui.is_dialog_open(key))
+}
 
 pub(super) enum Action {
     Clear,
@@ -52,83 +55,129 @@ impl Default for Editor {
 }
 
 impl Editor {
-    pub(super) fn side_panel(
+    fn toolbar(&mut self, ui: &mut Ui<'_>, status: &RuntimeStatusSnapshot) -> Option<Action> {
+        let entries = &status.action_log_entries;
+        let filtered =
+            self.levels.len() != ActionLogLevel::ALL.len() || self.features.len() != FEATURES.len();
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            let search_label = t!("action_log.search_placeholder");
+            ui.column().w_fill().children(|ui| {
+                ui.column().w_fill().max_w(280).children(|ui| {
+                    ui.text_input(&mut self.search)
+                        .w_fill()
+                        .placeholder(&search_label)
+                        .aria_label(&search_label)
+                        .clearable();
+                });
+            });
+            let export = ui
+                .button(t!("action_log.export_csv"))
+                .outline()
+                .disabled(entries.is_empty())
+                .clicked();
+            if ui
+                .button(t!("action_log.clear"))
+                .outline()
+                .disabled(entries.is_empty() && status.action_log_summaries.is_empty())
+                .clicked()
+            {
+                ui.open_dialog(CLEAR_DIALOG);
+            }
+            if ui
+                .button(t!(if filtered {
+                    "action_log.settings_filtered"
+                } else {
+                    "action_log.settings"
+                }))
+                .icon(IconName::Settings)
+                .clicked()
+            {
+                ui.open_dialog(SETTINGS_DIALOG);
+            }
+            export.then(|| Action::Export(Arc::clone(entries)))
+        })
+    }
+
+    fn settings_dialog(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        ui.dialog(SETTINGS_DIALOG)
+            .title(t!("action_log.settings"))
+            .children(|ui| {
+                let body_height = (ui.window_size().1 - 152.0).clamp(160.0, 520.0);
+                ui.scroll()
+                    .w_fill()
+                    .max_h(body_height)
+                    .gap(10)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(t!("action_log.recording")).font_semibold();
+                            let mut mode = settings.global().advanced.action_log_mode;
+                            let label = t!("settings.action_log_mode");
+                            let help = t!("settings.action_log_mode_help");
+                            if setting_row(ui, &label, Some(&help), |ui| {
+                                ui.select(
+                                    &mut mode,
+                                    &ActionLogMode::ALL.map(|mode| (mode, log_label(mode))),
+                                )
+                                .w(144)
+                                .aria_label(&label)
+                                .changed()
+                            }) {
+                                settings.edit_global(|settings| {
+                                    settings.advanced.action_log_mode = mode;
+                                });
+                            }
+                        });
+                        ui.separator();
+                        ui.column().w_fill().gap(8).children(|ui| {
+                            ui.text(t!("action_log.filters")).font_semibold();
+                            filters(
+                                ui,
+                                &t!("action_log.level_filter"),
+                                &mut self.levels,
+                                &ActionLogLevel::ALL,
+                                action_log_level_label,
+                                3,
+                            );
+                            filters(
+                                ui,
+                                &t!("action_log.feature_filter"),
+                                &mut self.features,
+                                &FEATURES,
+                                action_log_feature_label,
+                                2,
+                            );
+                        });
+                    });
+                if ui.button(t!("common.close")).outline().self_end().clicked() {
+                    ui.close_dialog(SETTINGS_DIALOG);
+                }
+            });
+    }
+
+    pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
         status: &RuntimeStatusSnapshot,
         settings: &mut SettingsEditor,
     ) -> Option<Action> {
-        let entries = &status.action_log_entries;
-        ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
-            settings_card(ui).children(|ui| {
-                let mut mode = settings.global().advanced.action_log_mode;
-                let label = t!("settings.action_log_mode");
-                ui.field(&label)
-                    .description(t!("settings.action_log_mode_help"))
-                    .children(|ui| {
-                        if ui
-                            .select(
-                                &mut mode,
-                                &ActionLogMode::ALL.map(|mode| (mode, log_label(mode))),
-                            )
-                            .w_fill()
-                            .aria_label(&label)
-                            .changed()
-                        {
-                            settings.edit_global(|settings| {
-                                settings.advanced.action_log_mode = mode;
-                            });
-                        }
-                    });
-            });
-            settings_section(ui, &t!("process_list.filter"), |ui| {
-                settings_card(ui).children(|ui| {
-                    ui.text(t!("action_log.level_filter")).font_semibold();
-                    filters(
-                        ui,
-                        &mut self.levels,
-                        &ActionLogLevel::ALL,
-                        action_log_level_label,
-                    );
-                });
-                settings_card(ui).children(|ui| {
-                    ui.text(t!("action_log.feature_filter")).font_semibold();
-                    filters(ui, &mut self.features, &FEATURES, action_log_feature_label);
-                });
-            });
-        });
-        ui.separator();
-        ui.row().w_fill().gap(8).children(|ui| {
-            let clear = ui
-                .button(t!("action_log.clear"))
-                .w_fill()
-                .danger()
-                .disabled(entries.is_empty() && status.action_log_summaries.is_empty())
-                .clicked();
-            let export = ui
-                .button(t!("action_log.export_csv"))
-                .w_fill()
-                .outline()
-                .disabled(entries.is_empty())
-                .clicked();
-            if clear {
-                Some(Action::Clear)
-            } else if export {
-                Some(Action::Export(Arc::clone(entries)))
-            } else {
-                None
-            }
-        })
+        let action = self.toolbar(ui, status);
+        self.settings_dialog(ui, settings);
+        self.table(ui, &status.action_log_entries);
+        if ui
+            .alert_dialog(CLEAR_DIALOG, t!("action_log.clear_confirmation_title"))
+            .description(t!("action_log.clear_confirmation_body"))
+            .cancel(t!("common.cancel"))
+            .confirm(t!("action_log.clear"))
+            .danger()
+            .confirmed()
+        {
+            Some(Action::Clear)
+        } else {
+            action
+        }
     }
 
-    pub(super) fn view(&mut self, ui: &mut Ui<'_>, status: &RuntimeStatusSnapshot) {
-        let entries = &status.action_log_entries;
-        let search_label = t!("action_log.search_placeholder");
-        ui.text_input(&mut self.search)
-            .w(280)
-            .placeholder(&search_label)
-            .aria_label(&search_label)
-            .clearable();
+    fn table(&mut self, ui: &mut Ui<'_>, entries: &[ActionLogEntry]) {
         let groups = group_entries(action_log_filtered_entries(
             entries,
             &self.levels,
@@ -256,28 +305,52 @@ fn process_label(ui: &mut Ui<'_>, label: &str) {
 
 fn filters<T: Copy + PartialEq>(
     ui: &mut Ui<'_>,
+    heading: &str,
     selected: &mut Vec<T>,
     options: &[T],
     label: impl Fn(T) -> String,
+    columns: u32,
 ) {
-    ui.row().gap(8).children(|ui| {
-        if ui.button(t!("action_log.check_all")).outline().clicked() {
-            *selected = options.to_vec();
-        }
-        if ui.button(t!("action_log.clear_all")).outline().clicked() {
-            selected.clear();
-        }
-    });
-    for &option in options {
-        let mut checked = selected.contains(&option);
-        if ui.checkbox(&mut checked, label(option)).changed() {
-            if checked {
-                selected.push(option);
-            } else {
-                selected.retain(|item| *item != option);
+    ui.column().w_fill().gap(4).children(|ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.text(heading).w_fill().font_medium();
+            let check_all = t!("action_log.check_all");
+            if ui
+                .button(&check_all)
+                .aria_label(format!("{heading} · {check_all}"))
+                .small()
+                .outline()
+                .clicked()
+            {
+                *selected = options.to_vec();
+                ui.request_repaint();
             }
-        }
-    }
+            let clear_all = t!("action_log.clear_all");
+            if ui
+                .button(&clear_all)
+                .aria_label(format!("{heading} · {clear_all}"))
+                .small()
+                .outline()
+                .clicked()
+            {
+                selected.clear();
+                ui.request_repaint();
+            }
+        });
+        ui.grid_cols(columns).w_fill().gap(4).children(|ui| {
+            for &option in options {
+                let mut checked = selected.contains(&option);
+                if ui.checkbox(&mut checked, label(option)).changed() {
+                    if checked {
+                        selected.push(option);
+                    } else {
+                        selected.retain(|item| *item != option);
+                    }
+                    ui.request_repaint();
+                }
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -290,32 +363,175 @@ mod tests {
     use super::*;
     use crate::action_log::ActionLogResult;
 
-    struct Log(Editor, RuntimeStatusSnapshot);
+    struct Log {
+        editor: Editor,
+        status: RuntimeStatusSnapshot,
+        settings: SettingsEditor,
+        action: Option<super::Action>,
+    }
+
+    impl Log {
+        fn new(entries: Arc<[ActionLogEntry]>) -> Self {
+            Self {
+                editor: Editor::default(),
+                status: RuntimeStatusSnapshot {
+                    action_log_entries: entries,
+                    ..Default::default()
+                },
+                settings: SettingsEditor::with_settings(crate::config::Settings::default()),
+                action: None,
+            }
+        }
+    }
 
     impl App for Log {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.0.view(ui, &self.1);
+            if let Some(action) = self.editor.view(ui, &self.status, &mut self.settings) {
+                self.action = Some(action);
+            }
+        }
+    }
+
+    fn entry(pid: u32, name: &str, result: ActionLogResult) -> ActionLogEntry {
+        ActionLogEntry {
+            sequence: pid.into(),
+            batch_id: 1,
+            timestamp_epoch_ms: 0,
+            feature: ActionLogFeature::MemoryTrim,
+            process_id: Some(pid),
+            process_name: name.into(),
+            result,
+            reason: "Fixture result".into(),
         }
     }
 
     #[test]
-    fn compact_log_can_scroll_to_process_groups_and_open_details() {
-        let status = RuntimeStatusSnapshot {
-            action_log_entries: Arc::from([("One.exe", 1), ("Two.exe", 2)].map(|(name, pid)| {
-                ActionLogEntry {
-                    sequence: pid.into(),
-                    batch_id: 1,
-                    timestamp_epoch_ms: 0,
-                    feature: ActionLogFeature::MemoryTrim,
-                    process_id: Some(pid),
-                    process_name: name.into(),
-                    result: ActionLogResult::Failed,
-                    reason: "Fixture result".into(),
-                }
-            })),
-            ..RuntimeStatusSnapshot::default()
+    fn log_settings_filter_the_view_and_stage_recording_changes() {
+        let mut log = Log::new(Arc::from([
+            entry(1, "One.exe", ActionLogResult::Failed),
+            entry(2, "Two.exe", ActionLogResult::Applied),
+        ]));
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("log surface");
+        let mut activate = |context: &mut Context, log: &mut Log, role, label: &str| {
+            context.frame(&mut surface, log);
+            let (id, node) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .rev()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert!(
+                node.bounds().is_some_and(|bounds| {
+                    bounds.x0 >= 0.0 && bounds.x1 <= 560.0 && bounds.y0 >= 0.0 && bounds.y1 <= 470.0
+                }),
+                "{label}"
+            );
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: None,
+            }));
+            context.frame(&mut surface, log);
         };
-        let mut log = Log(Editor::default(), status);
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.settings"),
+        );
+        activate(
+            &mut context,
+            &mut log,
+            Role::CheckBox,
+            &t!("action_log.error"),
+        );
+        assert!(!log.editor.levels.contains(&ActionLogLevel::Error));
+        assert!(!log.settings.has_unsaved_changes());
+        activate(
+            &mut context,
+            &mut log,
+            Role::ComboBox,
+            &t!("settings.action_log_mode"),
+        );
+        activate(
+            &mut context,
+            &mut log,
+            Role::ListBoxOption,
+            &t!("settings.action_log_mode_warning"),
+        );
+        assert_eq!(
+            log.settings.global().advanced.action_log_mode,
+            ActionLogMode::Warning
+        );
+        assert_eq!(
+            log.settings.persisted().advanced.action_log_mode,
+            ActionLogMode::Full
+        );
+        activate(&mut context, &mut log, Role::Button, &t!("common.close"));
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .all(|value| !value.contains("One.exe")));
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .any(|value| value.contains("Two.exe")));
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.settings_filtered"),
+        );
+        activate(&mut context, &mut log, Role::Button, &t!("common.close"));
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.export_csv"),
+        );
+        assert!(
+            matches!(log.action.take(), Some(super::Action::Export(ref entries)) if Arc::ptr_eq(entries, &log.status.action_log_entries))
+        );
+
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.clear"),
+        );
+        assert!(log.action.is_none());
+        activate(&mut context, &mut log, Role::Button, &t!("common.cancel"));
+        assert!(log.action.is_none());
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.clear"),
+        );
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &t!("action_log.clear"),
+        );
+        assert!(matches!(log.action, Some(super::Action::Clear)));
+    }
+
+    #[test]
+    fn compact_log_can_scroll_to_process_groups_and_open_details() {
+        let mut log = Log::new(Arc::from([
+            entry(1, "One.exe", ActionLogResult::Failed),
+            entry(2, "Two.exe", ActionLogResult::Failed),
+        ]));
         let mut surface = Offscreen::new(560.0, 430.0, 1.0).expect("log surface");
         let mut context = Context::new(Theme::dark());
         context.frame(&mut surface, &mut log);
@@ -340,6 +556,6 @@ mod tests {
             data: None,
         }));
         context.frame(&mut surface, &mut log);
-        assert_eq!(log.0.affected, ["Two.exe (2)", "One.exe (1)"]);
+        assert_eq!(log.editor.affected, ["Two.exe (2)", "One.exe (1)"]);
     }
 }

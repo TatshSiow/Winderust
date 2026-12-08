@@ -17,7 +17,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   and protection checks still apply. The next pass takes a fresh snapshot.
 - Action Log entries and summaries remain in memory across automation worker
   restarts. The worker publishes its cleanup entries as it returns the log.
-  Clear resets both without reusing sequence numbers.
+  The saved Capture Mode controls which new entries are recorded. Clear resets
+  both entries and summaries without reusing sequence numbers.
 - Settings contain Plugged In policies and at most one On Battery profile. Nested
   On Battery profiles fail load, import, save, and export before normalization or
   writing can discard their settings.

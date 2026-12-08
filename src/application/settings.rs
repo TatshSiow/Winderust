@@ -777,6 +777,7 @@ pub fn runtime_settings_for(current: &Settings, persisted: &Settings) -> Setting
     projected.general.windows_notifications = persisted.general.windows_notifications;
     projected.general.keep_running_notifications = persisted.general.keep_running_notifications;
     projected.advanced = current.advanced.clone();
+    projected.advanced.action_log_mode = persisted.advanced.action_log_mode;
     projected.advanced.process_guard = persisted.advanced.process_guard.clone();
     projected.adaptive_engine_presets.clear();
     projected.adaptive_processor_power_presets.clear();

@@ -511,8 +511,12 @@ fn global_edits_save_from_battery_without_overwriting_feature_policies() {
             .process_guard
             .set_enabled("audiodg.exe", false);
     });
-    assert!(editor
-        .runtime_settings_snapshot()
+    let runtime = editor.runtime_settings_snapshot();
+    assert_eq!(
+        runtime.value.advanced.action_log_mode,
+        config::ActionLogMode::Full
+    );
+    assert!(runtime
         .value
         .advanced
         .process_guard
@@ -522,8 +526,12 @@ fn global_edits_save_from_battery_without_overwriting_feature_policies() {
     assert!(!saved.general.enabled);
     assert!(!saved.battery_profile().general.enabled);
     assert_eq!(saved.advanced, saved.battery_profile().advanced);
-    assert!(!editor
-        .runtime_settings_snapshot()
+    let runtime = editor.runtime_settings_snapshot();
+    assert_eq!(
+        runtime.value.advanced.action_log_mode,
+        config::ActionLogMode::Off
+    );
+    assert!(!runtime
         .value
         .advanced
         .process_guard

@@ -508,9 +508,10 @@ fn page_search_text(page: Page) -> String {
             "{label} {section} priority control process thread dynamic boost io gpu memory launch registry ifeo scheduler base priority",
         ),
         Page::ActionLog => format!(
-            "{label} {section} {} {} {} {} log action history details csv export skipped failed applied restored reason log level",
+            "{label} {section} {} {} {} {} {} log action history details csv export skipped failed applied restored reason log level",
             t!("action_log.intro_1"),
             t!("action_log.intro_2"),
+            t!("action_log.settings"),
             t!("settings.action_log_mode"),
             t!("action_log.level_filter"),
         ),

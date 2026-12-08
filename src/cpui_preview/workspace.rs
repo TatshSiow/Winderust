@@ -754,7 +754,10 @@ impl Workspace {
                     &mut self.settings,
                 );
             }
-            Page::ActionLog => self.action_log.view(ui, &self.status),
+            Page::ActionLog => {
+                let action = self.action_log.view(ui, &self.status, &mut self.settings);
+                self.handle_log_action(ui, action);
+            }
             _ => ui
                 .scroll()
                 .w_fill()
@@ -940,7 +943,7 @@ impl Workspace {
     }
 
     fn has_side_panel(&self) -> bool {
-        matches!(self.page, Page::ActionLog | Page::AdvancedPowerPlanTuning)
+        self.page == Page::AdvancedPowerPlanTuning
             || crate::application::feature_status::supports(self.page)
     }
 
@@ -1006,9 +1009,6 @@ impl Workspace {
             .items_center()
             .children(|ui| {
                 match self.page {
-                    Page::ActionLog => {
-                        settings_heading(ui, &t!("nav.settings"));
-                    }
                     Page::AdvancedPowerPlanTuning => {
                         settings_heading(ui, &t!("common.presets"));
                     }
@@ -1031,13 +1031,6 @@ impl Workspace {
             self.panel_open = false;
             self.focus_panel_toggle = true;
             ui.close_dialog(SIDE_PANEL);
-        }
-        if self.page == Page::ActionLog {
-            let action = self
-                .action_log
-                .side_panel(ui, &self.status, &mut self.settings);
-            self.handle_log_action(ui, action);
-            return;
         }
         ui.key((self.page, self.panel_tab), |ui| {
             ui.scroll()
@@ -2606,58 +2599,34 @@ mod tests {
                 &t!("dashboard.view_log"),
             );
             assert_eq!(content.0.page, Page::ActionLog);
+            assert!(!contains_label(&context, &t!("nav.show_side_panel")));
+            assert!(!contains_label(&context, &t!("nav.hide_side_panel")));
+            assert!(contains_label(&context, &t!("action_log.export_csv")));
+            assert!(!contains_label(&context, &t!("settings.action_log_mode")));
+            let title_search_available = |context: &cpui::Context| {
+                let label = t!("dashboard.search_placeholder");
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(&label) && !node.is_disabled())
+            };
+            assert!(title_search_available(&context));
             activate(
                 &mut context,
                 &mut surface,
                 &mut content,
-                &t!("nav.show_side_panel"),
+                &t!("action_log.settings"),
             );
-            content.0.navigate(Page::Dashboard);
+            assert!(contains_label(&context, &t!("settings.action_log_mode")));
+            assert!(contains_label(&context, &t!("action_log.level_filter")));
+            assert!(!title_search_available(&context));
+            context.input.push_key(Key::Escape);
+            context.frame(&mut surface, &mut content);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            assert!(content.0.panel_open && !content.0.panel_is_sheet);
-            assert!(!contains_label(&context, &t!("nav.hide_side_panel")));
-            activate(
-                &mut context,
-                &mut surface,
-                &mut content,
-                &t!("dashboard.view_log"),
-            );
-            assert_eq!(content.0.page, Page::ActionLog);
-            assert!(contains_label(&context, &t!("settings.action_log_mode")));
-            if width >= PANEL_DOCK_MIN_WIDTH {
-                let mut compact =
-                    cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create compact surface");
-                context.frame(&mut compact, &mut content);
-                assert!(content.0.panel_is_sheet && content.0.panel_open);
-                assert!(contains_label(&context, &t!("settings.action_log_mode")));
-                surface.invalidate();
-                context.frame(&mut surface, &mut content);
-                assert!(!content.0.panel_is_sheet && content.0.panel_open);
-
-                compact.invalidate();
-                context.frame(&mut compact, &mut content);
-                context.input.push_key(Key::Escape);
-                context.frame(&mut compact, &mut content);
-                compact.invalidate();
-                context.frame(&mut compact, &mut content);
-                assert!(!content.0.panel_open);
-                surface.invalidate();
-                context.frame(&mut surface, &mut content);
-                assert!(!content.0.panel_open);
-                activate(
-                    &mut context,
-                    &mut surface,
-                    &mut content,
-                    &t!("nav.show_side_panel"),
-                );
-            }
-            assert!(contains_label(&context, &t!("action_log.level_filter")));
-            content.0.panel_open = false;
-            if width < PANEL_DOCK_MIN_WIDTH {
-                context.input.push_key(Key::Escape);
-                context.frame(&mut surface, &mut content);
-            }
+            assert!(!contains_label(&context, &t!("settings.action_log_mode")));
+            assert!(title_search_available(&context));
             content.0.navigate(Page::PowerPlanControl);
             for (tab, label) in [
                 (PowerPlanTab::Setup, t!("common.current_power_plan")),
@@ -2693,6 +2662,20 @@ mod tests {
                     &context,
                     &t!("adaptive_processor_power.enable")
                 ));
+                let mut compact =
+                    cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create compact surface");
+                context.frame(&mut compact, &mut content);
+                assert!(content.0.panel_is_sheet && content.0.panel_open);
+                assert!(contains_label(&context, &t!("common.built_in_presets")));
+                surface.invalidate();
+                context.frame(&mut surface, &mut content);
+                assert!(!content.0.panel_is_sheet && content.0.panel_open);
+                context.frame(&mut compact, &mut content);
+                context.input.push_key(Key::Escape);
+                context.frame(&mut compact, &mut content);
+                compact.invalidate();
+                context.frame(&mut compact, &mut content);
+                assert!(!content.0.panel_open);
             }
         }
         runtime.shutdown().expect("stop isolated runtime");

@@ -7,7 +7,8 @@ In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
 controls for workspace, page, editor view, and power source as space requires.
 The Side panel docks on wide windows and opens from the right edge on compact
 windows. CPUI Dashboard puts live status and recent activity under the charts.
-Action Log keeps its capture mode, filters, and log actions in the Side panel.
+Action Log uses its full editor width, with Log Settings and log actions in
+the toolbar above the table.
 CPUI Search anchors results below its centered title-bar field. Process List
 priority menus open on hover or keyboard activation and keep all three levels
 inside the window.
@@ -747,11 +748,15 @@ hover/press; background shading supplies feedback.
   in both languages.
 - In the focused Log table, Left and Right reveal offscreen columns. Page Up,
   Page Down, Home, and End move through the rows.
-- In Log, search by process name or exact PID. Search combines with level
-  and feature filters before entries are grouped and returns the list to the
-  first row. Group each filter with its own label. Capture Mode affects new
-  entries after Save. Level Filter changes the table, and Export Log uses
-  the full recorded snapshot.
+- In Log, place search on the left and log actions and Log Settings on the
+  right. Search by process name or exact PID. Search combines with level and
+  feature filters before entries are grouped and returns the list to the first
+  row. Indicate active filters on the Log Settings button.
+- In Log Settings, group Level Filter and Feature Filter under Filters. Each
+  filter updates the table immediately. Put Capture Mode under Recording and
+  apply its changes to new entries after Save.
+- Export CSV uses the full recorded snapshot. Clear Log asks for confirmation
+  before removing all entries and their summaries.
 - Keep category shortcuts in navigation and global search; omit the old dashboard shortcut grid.
 - Dashboard sampling and process refresh run only while Dashboard is selected
   and the window is visible. Background automation retains its independent
