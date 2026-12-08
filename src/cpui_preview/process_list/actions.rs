@@ -218,13 +218,13 @@ impl Panel {
         &self,
         selection: &Selection,
         status: &RuntimeFeatureStatus,
-        settings: &SettingsEditor,
         processes: &[ProcessInfo],
     ) -> Vec<MenuItem> {
         let idle = selection.current(processes) && !self.job.pending();
         let eligible = idle && selection.processes.iter().any(live_action_available);
         let can_stop = idle && selection.can_stop();
         let path = selection.path();
+        let (resume, can_suspend) = suspend_options(selection, status, eligible);
         let mut items = vec![
             MenuItem::branch(
                 t!("process_list.efficiency_mode"),
@@ -232,25 +232,15 @@ impl Panel {
                 eligible,
             ),
             MenuItem::branch(t!("nav.priority_control"), Submenu::Priority, eligible),
+            MenuItem::action(suspend_label(resume), Action::Suspend(!resume), can_suspend)
+                .icon(if resume {
+                    IconName::Play
+                } else {
+                    IconName::Pause
+                })
+                .separated(),
+            MenuItem::action(t!("process_list.trim_memory"), Action::Trim, eligible),
         ];
-        let (resume, can_suspend) = suspend_options(selection, status, eligible);
-        if settings.global().advanced.show_advanced_controls {
-            items.push(
-                MenuItem::action(suspend_label(resume), Action::Suspend(!resume), can_suspend)
-                    .icon(if resume {
-                        IconName::Play
-                    } else {
-                        IconName::Pause
-                    })
-                    .separated(),
-            );
-        }
-        let trim = MenuItem::action(t!("process_list.trim_memory"), Action::Trim, eligible);
-        items.push(if settings.global().advanced.show_advanced_controls {
-            trim
-        } else {
-            trim.separated()
-        });
         for (show, key, tree) in [
             (
                 selection.processes.len() == 1,
@@ -542,15 +532,13 @@ fn immediate(
         {
             action = Some(Action::Trim);
         }
-        if settings.global().advanced.show_advanced_controls {
-            let (resume, suspend) = suspend_options(selection, status, eligible);
-            if ui
-                .button(suspend_label(resume))
-                .disabled(!suspend)
-                .clicked()
-            {
-                action = Some(Action::Suspend(!resume));
-            }
+        let (resume, suspend) = suspend_options(selection, status, eligible);
+        if ui
+            .button(suspend_label(resume))
+            .disabled(!suspend)
+            .clicked()
+        {
+            action = Some(Action::Suspend(!resume));
         }
     });
     if selection.path().is_some() {
@@ -904,6 +892,8 @@ mod tests {
         };
         let close = t!("common.close");
         context.frame(&mut surface, &mut fixture);
+        let suspend = t!("process_list.suspend_process");
+        assert!(node(&context, Role::Button, &suspend).1.is_disabled());
         let close_button = node(&context, Role::Button, &close).0;
         let bounds = |context: &Context| {
             (

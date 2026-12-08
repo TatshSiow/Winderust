@@ -592,9 +592,9 @@ impl List {
                 if context.menu.needs_readback() {
                     context.readback.update(ui, &context.selection, settings);
                 }
-                let items =
-                    self.actions
-                        .menu_items(&context.selection, status, settings, processes);
+                let items = self
+                    .actions
+                    .menu_items(&context.selection, status, processes);
                 match context.menu.view(
                     ui,
                     &items,
@@ -1729,15 +1729,25 @@ mod interaction_tests {
     #[test]
     fn process_menu_keyboard_cascade_at_compact_size_and_dismissal() {
         let mut test = Harness::new(560.0, 470.0);
-        test.fixture.settings.edit_global(|settings| {
-            settings.advanced.show_advanced_controls = true;
-        });
+        let advanced = &test.fixture.settings.global().advanced;
+        assert!(!advanced.show_advanced_controls);
         let priority = t!("nav.priority_control");
         let process_priority = t!(actions::priority_label(Kind::Process));
         let efficiency = t!("process_list.efficiency_mode");
         test.move_to(Role::Label, "grouped.exe (2)");
         test.context.input.secondary = true;
         test.frame();
+        let suspend = t!("process_list.suspend_process");
+        let (_, suspend) = test
+            .context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::MenuItem && node.label() == Some(suspend.as_ref())
+            })
+            .expect("Suspend in the default context menu");
+        assert!(suspend.is_disabled());
         test.press(Key::Escape);
 
         test.context
