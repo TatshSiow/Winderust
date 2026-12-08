@@ -85,9 +85,9 @@ fn batch_processes(count: usize) -> Vec<ProcessInfo> {
                 id,
                 creation_time: Some(1),
                 parent_id: None,
-                session_id: None,
+                session_id: Some(1),
                 user_name: None,
-                is_service_account: None,
+                is_service_account: Some(false),
                 is_critical: Some(false),
                 can_set_information: true,
                 image_path: Some(PathBuf::from(r"C:\Apps").join(&name)),
@@ -103,9 +103,9 @@ fn batch_observations(processes: &[ProcessInfo], foreground_path: &str) -> Cycle
         id: u32::MAX,
         creation_time: Some(1),
         parent_id: None,
-        session_id: None,
+        session_id: Some(1),
         user_name: None,
-        is_service_account: None,
+        is_service_account: Some(false),
         is_critical: Some(false),
         can_set_information: true,
         image_path: Some(foreground_path.into()),
@@ -332,6 +332,84 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
             assert_eq!(actual, expected, "{mode:?}, {settings:?}");
         }
     }
+}
+
+#[test]
+fn bulk_trim_protects_services_and_checks_children_individually() {
+    const SERVICE_PID: u32 = u32::MAX - 1;
+    let mut processes = batch_processes(6);
+    processes[0].id = SERVICE_PID;
+    processes[1].session_id = Some(0);
+    processes[1].parent_id = Some(SERVICE_PID);
+    processes[2].is_service_account = Some(true);
+    processes[3].session_id = None;
+    processes[4].is_service_account = None;
+    processes[5].parent_id = Some(SERVICE_PID);
+    let interactive_child_pid = processes[5].id;
+
+    let start = Instant::now();
+    for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
+        let mut manager = MemoryTrimManager::default();
+        let mut run = |seconds| {
+            let mut observations = batch_observations(&processes, r"C:\Foreground\foreground.exe");
+            observations.set_service_process_ids_source(|| Ok(BTreeSet::from([SERVICE_PID])));
+            run_observed_batch_pass(
+                &mut manager,
+                observations,
+                mode,
+                BatchTestPlatform::new(start + Duration::from_secs(seconds), interactive_child_pid),
+                90,
+            )
+        };
+        let snapshot = if mode == MemoryTrimMode::Automatic {
+            assert_eq!(run(0).trimmed_processes, 0);
+            run(1)
+        } else {
+            run(0)
+        };
+        assert_eq!(snapshot.candidate_processes, 1, "{mode:?}");
+        assert_eq!(snapshot.trimmed_processes, 1, "{mode:?}");
+        assert_eq!(snapshot.failed_processes, 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn unavailable_services_pause_bulk_trim_and_break_automatic_idle_sampling() {
+    let processes = batch_processes(1);
+    let mut manager = MemoryTrimManager::default();
+    let start = Instant::now();
+    let mut run = |mode, seconds, load, service_source| {
+        let mut observations = batch_observations(&processes, r"C:\Foreground\foreground.exe");
+        observations.set_service_process_ids_source(service_source);
+        run_observed_batch_pass(
+            &mut manager,
+            observations,
+            mode,
+            BatchTestPlatform::new(start + Duration::from_secs(seconds), 0),
+            load,
+        )
+    };
+    let auto = MemoryTrimMode::Automatic;
+    let available = || Ok(BTreeSet::new());
+    let unavailable = || Err("service inventory unavailable".to_owned());
+    let low_pressure = run(auto, 0, 79, || {
+        panic!("service inventory should be deferred")
+    });
+    assert!(matches!(
+        low_pressure.status,
+        MemoryTrimStatus::WaitingForMemoryLoad { .. }
+    ));
+    assert_eq!(run(auto, 1, 90, available).trimmed_processes, 0);
+    for (mode, seconds) in [(auto, 2), (MemoryTrimMode::Manual, 3)] {
+        let result = run(mode, seconds, 90, unavailable);
+        assert_eq!(
+            result.status,
+            MemoryTrimStatus::Error("service inventory unavailable".into())
+        );
+        assert_eq!(result.trimmed_processes, 0);
+    }
+    assert_eq!(run(auto, 4, 90, available).trimmed_processes, 0);
+    assert_eq!(run(auto, 5, 90, available).trimmed_processes, 1);
 }
 
 #[test]

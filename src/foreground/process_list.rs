@@ -146,6 +146,12 @@ pub struct ProcessInfo {
 }
 
 impl ProcessInfo {
+    pub(crate) fn is_interactive_non_service(&self, service_ids: &BTreeSet<u32>) -> bool {
+        self.session_id.is_some_and(|id| id != 0)
+            && self.is_service_account == Some(false)
+            && !service_ids.contains(&self.id)
+    }
+
     fn from_entry(id: u32, parent_id: u32, name: String) -> Self {
         Self {
             id,

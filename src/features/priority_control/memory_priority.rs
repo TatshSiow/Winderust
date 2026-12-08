@@ -115,7 +115,7 @@ impl MemoryPriorityManager {
             );
         };
 
-        let processes = match observations.processes() {
+        let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(error) => {
                 return self.paused_snapshot(
@@ -162,6 +162,7 @@ impl MemoryPriorityManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_process_ids = observations.service_process_ids();
         let mut targets = Vec::new();
         for process in processes.iter() {
             if process.is_critical != Some(false)
@@ -198,9 +199,18 @@ impl MemoryPriorityManager {
             let Some(path) = executable_path.to_str() else {
                 continue;
             };
-            let policy = rule_priority_policy(settings, path, tier);
+            let allow_default = service_process_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = rule_priority_policy(settings, path, tier, allow_default);
             if focus_unknown
-                && policy != rule_priority_policy(settings, path, PriorityProcessTier::Foreground)
+                && policy
+                    != rule_priority_policy(
+                        settings,
+                        path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.pause_rules_for_unknown_focus(controller, action_log);
             }
@@ -688,6 +698,7 @@ fn rule_priority_policy(
     settings: &MemoryPrioritySettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<(ProcessMemoryPriority, MemoryPriorityPreservation)> {
     let priority = settings
         .override_for(
@@ -696,11 +707,13 @@ fn rule_priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_priority,
+                    settings.visible_window_priority,
+                    settings.background_priority,
+                )
+            })
         })?
         .priority()?;
     let preservation = memory_priority_preservation(

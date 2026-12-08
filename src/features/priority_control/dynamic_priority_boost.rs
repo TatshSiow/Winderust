@@ -145,6 +145,7 @@ impl DynamicPriorityBoostManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
             if process.id == 0
@@ -180,10 +181,18 @@ impl DynamicPriorityBoostManager {
             if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
                 continue;
             }
-            let policy = boost_policy(settings, &executable_path, tier);
+            let allow_default = service_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = boost_policy(settings, &executable_path, tier, allow_default);
             if focus_unknown
                 && policy
-                    != boost_policy(settings, &executable_path, PriorityProcessTier::Foreground)
+                    != boost_policy(
+                        settings,
+                        &executable_path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.paused_snapshot(controller, action_log, "foreground app is unknown");
             }
@@ -469,6 +478,7 @@ fn boost_policy(
     settings: &DynamicPriorityBoostSettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<DynamicPriorityBoostState> {
     settings
         .override_for(
@@ -477,11 +487,13 @@ fn boost_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_boost,
-                settings.visible_window_boost,
-                settings.background_boost,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_boost,
+                    settings.visible_window_boost,
+                    settings.background_boost,
+                )
+            })
         })?
         .disabled_flag()
         .map(DynamicPriorityBoostState::from_disabled)

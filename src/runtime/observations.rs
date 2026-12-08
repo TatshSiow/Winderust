@@ -152,6 +152,7 @@ pub(crate) struct CycleObservations {
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
     priority_visible_children: Option<Arc<BTreeSet<u32>>>,
     cpu_topology: Observation<Arc<crate::cpu_topology::CpuTopology>>,
+    service_process_ids: Observation<Arc<BTreeSet<u32>>>,
 }
 
 fn enrich_observed_path(process: &mut ProcessInfo, enrich: fn(&mut ProcessInfo)) {
@@ -175,8 +176,18 @@ impl Default for CycleObservations {
 }
 
 impl CycleObservations {
-    pub(crate) fn service_process_ids(&self) -> Result<BTreeSet<u32>, String> {
-        (self.sources.service_process_ids)()
+    pub(crate) fn service_process_ids(&mut self) -> Result<Arc<BTreeSet<u32>>, String> {
+        if matches!(self.service_process_ids, Observation::NotRequested) {
+            self.service_process_ids = match (self.sources.service_process_ids)() {
+                Ok(ids) => Observation::Available(Arc::new(ids)),
+                Err(error) => Observation::Unavailable(error),
+            };
+        }
+        match &self.service_process_ids {
+            Observation::Available(ids) => Ok(Arc::clone(ids)),
+            Observation::Unavailable(error) => Err(error.clone()),
+            Observation::NotRequested => unreachable!("service processes were just observed"),
+        }
     }
 
     fn with_sources(sources: ObservationSources) -> Self {
@@ -195,6 +206,7 @@ impl CycleObservations {
             priority_focused_children: None,
             priority_visible_children: None,
             cpu_topology: Observation::NotRequested,
+            service_process_ids: Observation::NotRequested,
         }
     }
 
@@ -227,10 +239,29 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_processes(processes: Vec<ProcessInfo>) -> Self {
         Self {
+            sources: ObservationSources {
+                enrich_process_path: |_| {},
+                service_process_ids: || Ok(BTreeSet::new()),
+                ..ObservationSources::default()
+            },
             processes: Observation::Available(Arc::from(processes)),
             partial_process_metadata: None,
             ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_service_process_ids_source(
+        &mut self,
+        source: fn() -> Result<BTreeSet<u32>, String>,
+    ) {
+        self.sources.service_process_ids = source;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_service_process_ids(mut self, ids: BTreeSet<u32>) -> Self {
+        self.service_process_ids = Observation::Available(Arc::new(ids));
+        self
     }
 
     #[cfg(test)]
@@ -1046,6 +1077,19 @@ mod tests {
                     Some("Services database unavailable in test")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn service_inventory_reuses_the_first_result_until_the_next_pass() {
+        for source in [(|| Ok(BTreeSet::from([101]))) as fn() -> _, || {
+            Err("Service enumeration failed in test".to_owned())
+        }] {
+            let mut observations = CycleObservations::default();
+            observations.set_service_process_ids_source(source);
+            let first = observations.service_process_ids();
+            observations.set_service_process_ids_source(|| panic!("inventory already read"));
+            assert_eq!(observations.service_process_ids(), first);
         }
     }
 

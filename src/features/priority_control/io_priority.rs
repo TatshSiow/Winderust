@@ -140,6 +140,7 @@ impl IoPriorityManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_process_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
             if process.id == 0
@@ -175,10 +176,18 @@ impl IoPriorityManager {
             if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
                 continue;
             }
-            let policy = priority_policy(settings, &executable_path, tier);
+            let allow_default = service_process_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = priority_policy(settings, &executable_path, tier, allow_default);
             if focus_unknown
                 && policy
-                    != priority_policy(settings, &executable_path, PriorityProcessTier::Foreground)
+                    != priority_policy(
+                        settings,
+                        &executable_path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.paused_snapshot(controller, action_log, "foreground app is unknown");
             }
@@ -475,6 +484,7 @@ fn priority_policy(
     settings: &IoPrioritySettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<(ProcessIoPriority, IoPriorityPreservation)> {
     let priority = settings
         .override_for(
@@ -483,11 +493,13 @@ fn priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_priority,
+                    settings.visible_window_priority,
+                    settings.background_priority,
+                )
+            })
         })?
         .priority()?;
     Some((priority, tier_preservation(settings, tier)))

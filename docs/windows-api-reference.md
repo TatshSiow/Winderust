@@ -719,15 +719,19 @@ Implementation entry points:
 | `SetProcessWorkingSetSize` | `src/platform/windows/memory_trim.rs` alone passes `SIZE_T(-1)` for both bounds to remove as many pages as possible. `MemoryTrimController` supplies a handle with exact creation/path identity, critical/PPL, current-session policy, and `PROCESS_SET_QUOTA` validation immediately before the irreversible call. | https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setprocessworkingsetsize |
 
 
-## Adaptive Engine service hosts
+## Service host detection
 
 `src/platform/windows/service_hosts.rs` opens the local Service Control Manager with
 `SC_MANAGER_ENUMERATE_SERVICE` and reads active `SERVICE_WIN32` service process IDs.
 The adapter pages aligned `SC_ENUM_PROCESS_INFO` buffers within the documented 256 KiB
 limit and closes its SCM handle. Windows may omit services when the caller lacks
-`SERVICE_QUERY_STATUS`. `CycleObservations` supplies the list only when a guarded
-Adaptive policy is otherwise eligible. Session 0, unknown sessions, and known service
-accounts are independently excluded. An enumeration failure withdraws guarded claims.
+`SERVICE_QUERY_STATUS`. `src/runtime/observations.rs` lazily shares the enumeration
+result within the current reconciliation pass. Adaptive Engine uses it for eligible
+policies with Exclude service hosts on. Priority Control defaults and bulk Memory
+Trim also require a known non-service account and a nonzero session. An enumeration
+failure withdraws guarded Adaptive Engine and default Priority Control claims and
+pauses bulk trimming. Policy selection still precedes exact-target validation and
+Windows access checks.
 [OpenSCManagerW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-openscmanagerw) ·
 [EnumServicesStatusExW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-enumservicesstatusexw) ·
 [CloseServiceHandle](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-closeservicehandle)

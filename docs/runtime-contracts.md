@@ -604,6 +604,10 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Memory Trim
 
+- Automatic trimming and bulk Trim now skip detected service processes and
+  require a verified interactive session and a known non-service account. When
+  service enumeration fails, the bulk pass reports an error and breaks idle
+  qualification. Exact-target trim actions retain their own eligibility checks.
 - Automatic trimming and Trim now honor Exclude focused apps and Exclude apps
   with visible windows on either power source. Focus exclusion is on by
   default and requires an observed foreground executable path for the catalog
@@ -1049,6 +1053,11 @@ Read the relevant section before changing feature policy, ownership, restoration
   only its Efficiency Mode claims and rechecks the source while paused, or
   when a dormant profile could become active without power notifications.
 - Every Priority Control page uses three ordered default tiers: Focus App, then apps with visible windows, then background. Visible Window Detection defaults off and has its own selectable value; custom process rules independently override all three tiers. Retired Auto priority values are rejected rather than mapped to current defaults.
+- All Priority Control defaults require a verified interactive session, a known
+  non-service account, and absence from the detected service process list. An
+  unavailable service list also withdraws default claims. Explicit rules and
+  Process List actions keep their own eligibility checks. A child process is
+  evaluated by its own session and account.
 - Process Priority, Efficiency Mode, Thread Priority, Dynamic Priority Boost,
   I/O Priority, GPU Priority, and Memory Priority each configure child process
   protection independently for each power source. Both switches default on and

@@ -125,7 +125,7 @@ impl EfficiencyModeManager {
                 None,
             );
         };
-        let processes = match observations.processes() {
+        let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(error) => {
                 return self.paused_snapshot(
@@ -161,6 +161,7 @@ impl EfficiencyModeManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_process_ids = observations.service_process_ids();
         let active_audio_process_ids = active_audio_process_ids().ok();
         let targets = processes
             .iter()
@@ -196,10 +197,18 @@ impl EfficiencyModeManager {
                 let visible_window = !focus
                     && needs_visible_windows
                     && visible_processes.contains(process.id, &executable_path);
+                let exclude_from_defaults = guarded
+                    || !service_process_ids
+                        .as_deref()
+                        .is_ok_and(|ids| process.is_interactive_non_service(ids));
                 if (!focus && !visible_window && child_protection.contains(process.id))
-                    || !efficiency_mode_enabled_for(settings, path, focus, guarded, || {
-                        visible_window
-                    })
+                    || !efficiency_mode_enabled_for(
+                        settings,
+                        path,
+                        focus,
+                        exclude_from_defaults,
+                        || visible_window,
+                    )
                 {
                     return None;
                 }
@@ -582,13 +591,12 @@ fn efficiency_mode_enabled_for(
     settings: &EfficiencyModeSettings,
     executable_path: &str,
     focus: bool,
-    guarded: bool,
+    exclude_from_defaults: bool,
     visible_window: impl FnOnce() -> bool,
 ) -> bool {
     let focus = settings.foreground_detection_enabled && focus;
     let visible_window = !focus && settings.visible_window_detection_enabled && visible_window();
-    // A Process Guard exception can only apply an explicitly enabled exact-path rule.
-    let default_enabled = !guarded
+    let default_enabled = !exclude_from_defaults
         && if focus {
             settings.foreground_efficiency_mode
         } else if visible_window {

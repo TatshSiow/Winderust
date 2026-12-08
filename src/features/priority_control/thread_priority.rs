@@ -146,6 +146,7 @@ impl ThreadPriorityManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_ids = observations.service_process_ids();
         let mut targets = BTreeMap::<ProcessTargetKey, AutomaticTarget>::new();
         for process in processes.iter() {
             if process.id == 0
@@ -177,9 +178,18 @@ impl ThreadPriorityManager {
             if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
                 continue;
             }
-            let policy = priority_policy(settings, path, tier);
+            let allow_default = service_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = priority_policy(settings, path, tier, allow_default);
             if focus_unknown
-                && policy != priority_policy(settings, path, PriorityProcessTier::Foreground)
+                && policy
+                    != priority_policy(
+                        settings,
+                        path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.paused_snapshot(
                     controller,
@@ -478,6 +488,7 @@ fn priority_policy(
     settings: &ThreadPrioritySettings,
     executable_path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<(ProcessThreadPrioritySetting, ThreadPriorityPreservation)> {
     let priority = settings
         .override_for(
@@ -486,11 +497,13 @@ fn priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_priority,
+                    settings.visible_window_priority,
+                    settings.background_priority,
+                )
+            })
         })?;
     thread_priority_is_actionable(priority)
         .then(|| (priority, preservation_for_tier(settings, tier)))

@@ -1326,6 +1326,7 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     let expected_efficiency = !baseline_efficiency;
     let mut controller = PriorityEfficiencyController::default();
 
+    verify_live_process_priority_service_guard(&mut controller, &target, baseline_priority)?;
     verify_live_adaptive_restraint_power(&mut controller, &target)?;
 
     controller
@@ -1343,6 +1344,99 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     assert_eq!(
         current_efficiency_mode(&target, true).map_err(|error| error.to_string())?,
         baseline_efficiency
+    );
+    Ok(())
+}
+
+fn verify_live_process_priority_service_guard(
+    controller: &mut PriorityEfficiencyController,
+    target: &ProcessActionTarget,
+    baseline: ProcessPrioritySetting,
+) -> Result<(), String> {
+    use crate::{
+        action_log::ActionLog,
+        config::{ProcessExclusionRule, ProcessGuardSettings, ProcessPrioritySettings},
+        features::priority_control::process_priority::ProcessPriorityManager,
+        foreground::{process_list::observe_policy_process_metadata, ProcessInfo},
+        runtime::observations::CycleObservations,
+    };
+
+    let mut observed = ProcessInfo {
+        id: target.id,
+        creation_time: None,
+        parent_id: Some(std::process::id()),
+        session_id: None,
+        user_name: None,
+        is_service_account: None,
+        is_critical: None,
+        can_set_information: false,
+        name: target.name.clone(),
+        image_path: None,
+    };
+    observe_policy_process_metadata(&mut observed, true);
+    let priority = if baseline == ProcessPrioritySetting::Idle {
+        ProcessPrioritySetting::BelowNormal
+    } else {
+        ProcessPrioritySetting::Idle
+    };
+    let mut settings = ProcessPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_priority: priority,
+        preserve_background_priority: false,
+        ..Default::default()
+    };
+    let mut manager = ProcessPriorityManager::default();
+    let mut action_log = ActionLog::default();
+    let mut reconcile = |settings: &ProcessPrioritySettings, service_ids| {
+        let mut observations = CycleObservations::with_processes(vec![observed.clone()])
+            .with_service_process_ids(service_ids);
+        manager.update(
+            controller,
+            settings,
+            &ProcessGuardSettings::default(),
+            true,
+            false,
+            None,
+            &mut observations,
+            &mut action_log,
+        )
+    };
+    let read_priority =
+        || current_process_priority(target, false).map_err(|error| error.to_string());
+    let service_ids = BTreeSet::from([target.id]);
+
+    assert_eq!(
+        reconcile(&settings, service_ids.clone()).adjusted_processes,
+        0
+    );
+    assert_eq!(read_priority()?, baseline);
+
+    assert_eq!(reconcile(&settings, BTreeSet::new()).adjusted_processes, 1);
+    assert_eq!(read_priority()?, priority);
+    assert_eq!(
+        reconcile(&settings, service_ids.clone()).adjusted_processes,
+        0
+    );
+    assert_eq!(read_priority()?, baseline);
+
+    settings.exclusions.push(ProcessExclusionRule {
+        executable_path: target.executable_path.to_string_lossy().into_owned(),
+        process_background_priority: Some(priority),
+        ..Default::default()
+    });
+    assert_eq!(
+        reconcile(&settings, service_ids.clone()).adjusted_processes,
+        1
+    );
+    assert_eq!(read_priority()?, priority);
+    settings.exclusions.clear();
+    assert_eq!(reconcile(&settings, service_ids).adjusted_processes, 0);
+    assert_eq!(read_priority()?, baseline);
+    assert_eq!(
+        controller.policy_managed_process_count(ControlOwner::ProcessPriority),
+        0
     );
     Ok(())
 }

@@ -266,7 +266,7 @@ impl MemoryTrimManager {
         // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
         let current_process_id = unsafe { GetCurrentProcessId() };
 
-        let processes = match observations.processes() {
+        let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(err) => {
                 self.break_idle_intervals();
@@ -312,6 +312,20 @@ impl MemoryTrimManager {
             None
         };
 
+        let service_process_ids = match observations.service_process_ids() {
+            Ok(ids) => ids,
+            Err(err) => {
+                self.break_idle_intervals();
+                return MemoryTrimSnapshot {
+                    enabled: true,
+                    memory_load_percent: Some(memory_load_percent),
+                    status: MemoryTrimStatus::Error(err.clone()),
+                    last_error: Some(err),
+                    ..Default::default()
+                };
+            }
+        };
+
         let mut target_processes = BTreeMap::new();
         let mut active_target_paths = BTreeSet::new();
         let mut observed_tracked_processes = BTreeSet::new();
@@ -327,6 +341,7 @@ impl MemoryTrimManager {
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
                 || is_builtin_process_excluded(&process.name)
+                || !process.is_interactive_non_service(&service_process_ids)
             {
                 continue;
             }
