@@ -1,44 +1,27 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    thread,
-    time::Duration,
-};
-
-use cpui::{Align, Bitmap, CursorIcon, IconName, TableColumn, Ui};
+use cpui::{Align, CursorIcon, IconName, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
     application::SettingsEditor,
     config::{
-        ExecutableNamePattern, ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit,
-        ResourceThresholdsMetric, ResourceThresholdsResource as Resource, ResourceThresholdsRule,
+        ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit, ResourceThresholdsMetric,
+        ResourceThresholdsResource as Resource, ResourceThresholdsRule,
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::process_list::executable_icon,
-    features::watchdog::resource_thresholds::{matching_path, selector_basename_matches},
-    foreground::{process_list::same_executable_name, same_executable_path},
-    runtime::observations::CycleObservations,
+    cpui_preview::table::rule_target,
 };
 
 use super::{
-    commit_rule, enable_card, file_name, remove_rule, rule_actions, rule_editor_buttons,
-    rule_enabled, rule_identity, rule_notify, rule_search, rule_table, setting_row, settings_card,
-    settings_section, slider_stepper, Job, NumberFields, PathField, Tab,
+    commit_rule, enable_card, path_field::MatchPreview, remove_rule, rule_actions,
+    rule_editor_buttons, rule_enabled, rule_notify, rule_search, rule_table, setting_row,
+    settings_card, settings_section, slider_stepper, NumberFields, PathField, Tab,
 };
 
 const DIALOG: &str = "cpui-resource-thresholds-rule";
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(DIALOG)
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum MatchBy {
-    #[default]
-    Path,
-    Name,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +38,7 @@ struct RuleDraft {
     expanded: [bool; 2],
     memory_unit: ResourceThresholdsMemoryUnit,
     alternate_memory: ThresholdFields,
-    preview: Preview,
+    preview: MatchPreview,
 }
 
 #[derive(Default)]
@@ -67,8 +50,6 @@ struct ThresholdFields {
 #[derive(Default)]
 pub(super) struct Editor {
     path: PathField,
-    name: String,
-    match_by: MatchBy,
     numbers: NumberFields,
     draft: Option<RuleDraft>,
 }
@@ -76,7 +57,6 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn reset_drafts(&mut self) {
         self.path = PathField::default();
-        self.name.clear();
         self.numbers.0.clear();
         self.draft = None;
     }
@@ -123,43 +103,23 @@ impl Editor {
 
     fn rules(&mut self, ui: &mut Ui<'_>, draft: &mut ResourceThresholdsSettings) {
         settings_card(ui).children(|ui| {
-            let modes = [
-                (MatchBy::Path, t!("common.executable_path")),
-                (MatchBy::Name, t!("common.executable_name")),
-            ];
-            ui.tabs(&mut self.match_by, &modes);
-            let new_rule = match self.match_by {
-                MatchBy::Path => self
-                    .path
-                    .add(ui, "resource_thresholds.add_rule", |path| {
-                        Path::new(path).is_absolute()
-                            && !is_self(file_name(path))
-                            && !draft.rules.iter().any(|rule| {
-                                rule.selector.exact_path().is_some_and(|existing| {
-                                    same_executable_path(Path::new(existing), Path::new(path))
-                                })
-                            })
-                    })
-                    .map(ResourceThresholdsRule::new),
-                MatchBy::Name => ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text_input(&mut self.name)
-                        .aria_label(t!("common.executable_name"))
-                        .placeholder(t!("resource_thresholds.name_placeholder"))
-                        .w_fill()
-                        .clearable();
-                    let selector = name_selector(self.name.trim(), &draft.rules);
-                    if ui
-                        .button(t!("resource_thresholds.add_rule"))
-                        .primary()
-                        .disabled(selector.is_none())
-                        .clicked()
-                    {
-                        selector.map(ResourceThresholdsRule::with_selector)
-                    } else {
-                        None
-                    }
-                }),
-            };
+            let new_rule = self
+                .path
+                .add_target(ui, "resource_thresholds.add_rule", None, |selector| {
+                    !match selector {
+                        Selector::ExactName { executable_name } => {
+                            executable_name.eq_ignore_ascii_case("winderust.exe")
+                        }
+                        Selector::ExactPath { executable_path } => {
+                            super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
+                        }
+                        Selector::NamePattern { .. } => false,
+                    } && !draft
+                        .rules
+                        .iter()
+                        .any(|rule| rule.selector.same_target(selector))
+                })
+                .map(ResourceThresholdsRule::with_selector);
             if let Some(rule) = new_rule {
                 self.draft = Some(RuleDraft::new(None, rule));
                 ui.open_dialog(DIALOG);
@@ -223,7 +183,6 @@ impl Editor {
             if let Some(rule) = editor.view(ui) {
                 commit_rule(&mut draft.rules, editor.index, rule);
                 self.path.text.clear();
-                self.name.clear();
             }
         }
         if !ui.is_dialog_open(DIALOG) {
@@ -252,7 +211,7 @@ impl RuleDraft {
             memory_unit: rule.memory_unit,
             alternate_memory: ThresholdFields::default(),
             rule,
-            preview: Preview::default(),
+            preview: MatchPreview::default(),
         }
     }
 
@@ -304,7 +263,7 @@ impl RuleDraft {
             ui.tabs(&mut self.tab, &tabs);
             match self.tab {
                 RuleTab::Monitor(resource) => {
-                    self.preview = Preview::default();
+                    self.preview = MatchPreview::default();
                     ui.key(resource as usize, |ui| self.monitor(ui, resource));
                 }
                 RuleTab::Preview => self.preview.view(ui, &self.rule.selector),
@@ -446,25 +405,6 @@ impl RuleDraft {
     }
 }
 
-fn rule_target(ui: &mut Ui<'_>, selector: &Selector) {
-    let match_type = match selector {
-        Selector::ExactPath { .. } => None,
-        Selector::ExactName { .. } => Some("common.executable_name"),
-        Selector::NamePattern { .. } => Some("common.executable_name_pattern"),
-    };
-    ui.column().w_fill().gap(2).children(|ui| {
-        rule_identity(ui, selector.value());
-        if let Some(key) = match_type {
-            let target = format!("{} · {}", t!(key), t!("common.any_path"));
-            ui.text(&target)
-                .text_sm()
-                .muted()
-                .truncate()
-                .tooltip(&target);
-        }
-    });
-}
-
 fn action_label(action: Action) -> &'static str {
     match action {
         Action::None => "resource_thresholds.no_action",
@@ -473,141 +413,6 @@ fn action_label(action: Action) -> &'static str {
         Action::Restart => "resource_thresholds.restart",
         Action::Terminate => "resource_thresholds.terminate",
     }
-}
-
-fn is_self(name: &str) -> bool {
-    name.eq_ignore_ascii_case("winderust.exe")
-}
-
-fn name_selector(name: &str, rules: &[ResourceThresholdsRule]) -> Option<Selector> {
-    if is_self(name)
-        || rules.iter().any(|rule| {
-            rule.selector.exact_path().is_none()
-                && same_executable_name(rule.selector.value(), name)
-        })
-    {
-        return None;
-    }
-    let selector = if name.contains(['*', '?']) {
-        Selector::NamePattern {
-            executable_name_pattern: ExecutableNamePattern::try_from(name.to_owned()).ok()?,
-        }
-    } else {
-        Selector::ExactName {
-            executable_name: name.into(),
-        }
-    };
-    selector.validate().ok()?;
-    Some(selector)
-}
-
-struct Match {
-    pid: u32,
-    name: String,
-    path: PathBuf,
-    icon: Option<Bitmap>,
-}
-
-#[derive(Default)]
-struct Preview {
-    job: Job<Vec<Match>>,
-    result: Option<Result<Vec<Match>, String>>,
-}
-
-impl Preview {
-    fn view(&mut self, ui: &mut Ui<'_>, selector: &Selector) {
-        if let Some(result) = self.job.take() {
-            self.result = Some(result);
-        }
-        if !self.job.pending() {
-            let selector = selector.clone();
-            let refreshing = self.result.is_some();
-            let icons = self
-                .result
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .map_or_else(HashMap::new, |rows| {
-                    rows.iter()
-                        .map(|row| (row.path.clone(), row.icon.clone()))
-                        .collect()
-                });
-            if let Err(error) = self.job.start(ui, move || {
-                if refreshing {
-                    thread::sleep(Duration::from_secs(3));
-                }
-                load_matches(&selector, icons)
-            }) {
-                self.result = Some(Err(error));
-            }
-        }
-        match &self.result {
-            None => {
-                ui.text(t!("resource_thresholds.preview_loading")).muted();
-            }
-            Some(Err(error)) => {
-                ui.alert(t!("resource_thresholds.preview_failed", error = error))
-                    .danger();
-            }
-            Some(Ok(matches)) if matches.is_empty() => {
-                ui.text(t!("resource_thresholds.preview_no_matches"))
-                    .muted();
-            }
-            Some(Ok(matches)) => {
-                ui.scroll().h(200).children(|ui| {
-                    for entry in matches {
-                        ui.key(entry.pid, |ui| {
-                            ui.row().items_center().gap(8).children(|ui| {
-                                if let Some(icon) = &entry.icon {
-                                    ui.image(icon).size(20, 20);
-                                } else {
-                                    ui.icon(IconName::FloatingWindow);
-                                }
-                                ui.text(t!("resource_thresholds.preview_pid", pid = entry.pid));
-                                ui.text(&entry.name);
-                            });
-                            let path = entry.path.to_string_lossy();
-                            ui.text(&path).muted().tooltip(&path);
-                        });
-                    }
-                });
-            }
-        }
-    }
-}
-
-fn load_matches(
-    selector: &Selector,
-    mut icons: HashMap<PathBuf, Option<Bitmap>>,
-) -> Result<Vec<Match>, String> {
-    let mut observations = CycleObservations::default();
-    let processes = observations.processes_for_path_matching(|process| {
-        selector_basename_matches(selector, &process.name)
-    })?;
-    let current_pid = std::process::id();
-    let mut matches: Vec<_> = processes
-        .iter()
-        .filter_map(|process| {
-            if process.id == current_pid
-                || process.creation_time.is_none()
-                || process.is_critical != Some(false)
-            {
-                return None;
-            }
-            let path = matching_path(selector, process)?.to_path_buf();
-            let icon = icons
-                .entry(path.clone())
-                .or_insert_with(|| executable_icon(&path))
-                .clone();
-            Some(Match {
-                pid: process.id,
-                name: process.name.clone(),
-                path,
-                icon,
-            })
-        })
-        .collect();
-    matches.sort_unstable_by_key(|entry| entry.pid);
-    Ok(matches)
 }
 
 #[cfg(test)]

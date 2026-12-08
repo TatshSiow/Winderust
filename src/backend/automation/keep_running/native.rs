@@ -20,7 +20,17 @@ fn spec(rule: &KeepRunningRule) -> Result<control::LaunchSpec, Failure> {
         message,
         kind: FailureKind::UnsupportedContext,
     })?;
-    control::LaunchSpec::new(Path::new(&rule.executable_path), &rule.arguments).map_err(failure)
+    let spec = control::LaunchSpec::new(Path::new(rule.launch_executable()), &rule.arguments)
+        .map_err(failure)?;
+    if rule.selector.exact_path().is_none() && !rule.selector.matches_path(spec.executable()) {
+        return Err(Failure {
+            message:
+                "The resolved Keep Running launch path does not match the executable name rule."
+                    .into(),
+            kind: FailureKind::UnsupportedContext,
+        });
+    }
+    Ok(spec)
 }
 
 impl Platform for Windows {
@@ -54,7 +64,11 @@ impl Platform for Windows {
         exclude: Option<&ProcessTargetKey>,
         catalog: Option<&Self::Catalog>,
     ) -> Result<Vec<Self::Member>, Failure> {
-        control::scan_members(&spec(rule)?, context, exclude, catalog).map_err(failure)
+        if rule.selector.exact_path().is_some() {
+            control::scan_members(&spec(rule)?, context, exclude, catalog).map_err(failure)
+        } else {
+            control::scan_named_members(&rule.selector, context, exclude, catalog).map_err(failure)
+        }
     }
     fn key(member: &Self::Member) -> ProcessTargetKey {
         member.key()

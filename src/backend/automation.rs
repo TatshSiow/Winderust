@@ -1369,7 +1369,7 @@ fn run_background_automation(
             configured_settings.general.enabled,
         );
         let instance_balancing_reset = snapshot.instance_balancing_resets.all
-            || !snapshot.instance_balancing_resets.paths.is_empty();
+            || !snapshot.instance_balancing_resets.targets.is_empty();
         runner.instance_balancing.sync(
             &configured_settings.instance_balancing,
             configured_settings.general.enabled,
@@ -2641,7 +2641,7 @@ fn keep_running_notification_is_current(
     keep_running_context_is_current(state, expected_watcher_active)
         && !state
             .pending_keep_running_resets
-            .affects(&rule.executable_path)
+            .affects(rule.launch_executable())
         && state.settings.keep_running.rules.contains(rule)
         && !state
             .process_control_commands
@@ -2650,7 +2650,7 @@ fn keep_running_notification_is_current(
                 ProcessControlCommand::KeepRunningResume { executable_path } => {
                     same_executable_path(
                         Path::new(executable_path),
-                        Path::new(&rule.executable_path),
+                        Path::new(rule.launch_executable()),
                     )
                 }
                 _ => false,
@@ -2886,7 +2886,7 @@ mod keep_running_intake_tests {
         state
             .process_control_commands
             .push_back(ProcessControlCommand::KeepRunningResume {
-                executable_path: rule.executable_path.clone(),
+                executable_path: rule.launch_executable().to_owned(),
             });
         assert!(!keep_running_notification_is_current(&state, rule, true));
         state.process_control_commands.clear();

@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(priority_policy(&settings, audiodg, tier, true), None);
 
         settings.exclusions.push(ProcessExclusionRule {
-            executable_path: audiodg.to_owned(),
+            selector: audiodg.to_owned().into(),
             process_background_priority: Some(ProcessPrioritySetting::High),
             ..Default::default()
         });
@@ -677,7 +677,7 @@ mod tests {
             foreground_detection_enabled: false,
             visible_window_detection_enabled: false,
             exclusions: vec![ProcessExclusionRule {
-                executable_path: path.to_string_lossy().into_owned(),
+                selector: path.to_string_lossy().into_owned().into(),
                 process_background_priority: Some(ProcessPrioritySetting::High),
                 ..Default::default()
             }],
@@ -784,7 +784,7 @@ mod tests {
         assert!(!update(&settings, vec![helper.clone()]).observation_paused);
 
         settings.exclusions.push(ProcessExclusionRule {
-            executable_path: path.to_owned(),
+            selector: path.to_owned().into(),
             process_foreground_priority: Some(ProcessPrioritySetting::AboveNormal),
             ..Default::default()
         });
@@ -845,7 +845,7 @@ mod tests {
                 },
                 background_priority: ProcessPrioritySetting::Default,
                 exclusions: vec![ProcessExclusionRule {
-                    executable_path: child_path.to_owned(),
+                    selector: child_path.to_owned().into(),
                     process_visible_window_priority: Some(ProcessPrioritySetting::Idle),
                     process_background_priority: Some(ProcessPrioritySetting::Idle),
                     ..Default::default()

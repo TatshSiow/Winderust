@@ -5,7 +5,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 ## Application boundaries
 
 - Automation worker lifetime uses the complete AC/Battery configuration; policy application still uses only the active profile. An idle profile waits for events when the other profile requires automation.
-- Scoped path matching for Resource Thresholds, its Preview matches tab, and Sleep
+- Scoped path matching for Resource Thresholds, app rule previews, and Sleep
   Prevention selects candidates from one Toolhelp process snapshot using the
   rule selector or prior process ID before reading process metadata. Each row's
   first metadata attempt stays with that catalog. A later full catalog request
@@ -45,11 +45,31 @@ Read the relevant section before changing feature policy, ownership, restoration
   A Windows chord conflict is reported without polling. The tray host releases
   its registrations on exit.
 
+## App rule targets
+
+- An app rule saves one absolute `executable_path`, an exact `executable_name`,
+  or an `executable_name_pattern`. An exact path targets one location. An
+  executable name or pattern matches the whole basename case-insensitively
+  and can cover multiple installations and future processes.
+  In a pattern, `*` matches zero or more characters and `?` matches one.
+- Observed basenames can narrow the catalog before reading image paths. A
+  matching selector does not replace the feature's verified image, PID and
+  creation time, session, access, or process protection checks. Automatic
+  actions operate on eligible process identities. Name rules never select a
+  relaunch executable from the pattern text.
+- Priority Control, Efficiency Mode, and Timer Resolution prefer the most
+  specific enabled match. Exact paths take priority over exact names, then
+  wildcards. Rules of equal specificity use configured order. Power Plan Control keeps its configured
+  rule order within By Focus and By Running App. Threshold rules evaluate
+  independently, and exclusions match any enabled rule.
+
 ## Keep Running
 
-- Keep Running is a global, opt-in Watchdog feature. Each rule names one
-  executable and optional literal arguments. Keep Running launches from the
-  resolved executable's folder. Arguments are stored as plain text in the
+- Keep Running is a global, opt-in Watchdog feature. A path rule launches its
+  selected executable. An executable-name or wildcard rule watches matching
+  eligible processes and supplies a separate exact Launch path that satisfies
+  the selector. Keep Running launches from the resolved executable's folder.
+  Optional literal arguments are stored as plain text in the
   portable settings file. Enabling a rule with no
   existing eligible app never launches it. First observe an ordinary app with the
   current shell's verified user/logon/session token facts, then retain its exact
@@ -115,16 +135,19 @@ Read the relevant section before changing feature policy, ownership, restoration
 ## Instance Limits
 
 - Instance Limits is disabled by default and shares one configuration across power
-  sources. Rules count process objects at the selected full Win32 image path for
-  the current user SID and Windows session. Queryable elevated or restricted apps
-  are included; logon authentication IDs do not partition the count. The feature
-  neither prevents launches nor stops, suspends, relaunches, or places processes.
+  sources. Rules count process objects for the current user SID and Windows session.
+  Each verified full Win32 image path has its own count, qualification, and
+  recovery, including under a rule that matches multiple installations.
+  Queryable elevated or restricted apps are included. Logon authentication IDs
+  do not partition the count. The feature neither prevents launches nor stops,
+  suspends, relaunches, or places processes.
 - Paths compare by Windows ordinal-ignore-case after slash normalization. Different
   hardlink names and directories remain separate targets. Normal drive-rooted and
   UNC syntax is accepted; relative/device paths, dot components, ambiguous trailing
-  dots/spaces, invalid characters and duplicate rules are rejected. Each pass verifies
-  the selected file's final path spelling; missing, inaccessible or differently
-  resolved short/reparse aliases produce Unknown. Case-distinct paths intentionally
+  dots/spaces, invalid characters and duplicate rules are rejected. For an exact
+  path rule, each pass verifies the selected file's final path spelling. Missing,
+  inaccessible or differently resolved short/reparse aliases produce Unknown.
+  Case-distinct paths intentionally
   compare equivalent even on a case-sensitive filesystem; those directories and
   native UNC behavior have no controlled compatibility evidence yet.
 - One fresh Toolhelp catalog serves all rules. Only a complete usable executable
@@ -138,6 +161,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   safety, identity and settings preflight. A discovered catalog/image-name
   contradiction invalidates the pass. Basename agreement was measured on ordinary
   and elevated fixtures, not established for every rename or filesystem behavior.
+- Overlapping selectors assign each verified path to the most specific rule.
+  Exact paths take priority over exact names, then wildcards. Rules of equal
+  specificity use configured order. Equivalent targets encountered during
+  collection report a conflict.
 - Counts are sampled and non-atomic: short-lived processes may be missed. Incomplete
   counts provide a verified lower bound to the incident policy. A missing event
   watcher pauses sampling until coverage returns. Native queries run outside
@@ -289,7 +316,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   has its own combined usage total and incident. A failed sample or replaced
   process cannot carry qualification into a later instance. Enabled rules evaluate
   independently if their selectors overlap. Terminate, Restart, and Trim memory
-  require an Executable path rule. Trim memory is available for memory thresholds.
+  use verified process targets at that matching path for every selector. Trim
+  memory is available for memory thresholds.
 - CPU deltas are calculated per exact instance and summed against total processor
   capacity (capped at 100%). Working Set uses a percentage of physical RAM or
   decimal MB. Summed working sets may count shared pages more than once. Each response
@@ -426,13 +454,12 @@ Read the relevant section before changing feature policy, ownership, restoration
 - A failed active-plan observation appears on Power Plan Control and its rule
   Status views. A fresh successful read clears the error even if the plan GUID
   stays the same.
-- By Focus and By Running App rules choose one executable path or exact executable
-  filename. A name rule compares the whole basename of the observed absolute image
-  path using Windows ordinal case-insensitive matching. The first enabled rule
+- By Focus and By Running App use the shared app selectors with verified absolute
+  image paths. The first enabled rule
   with a matching target and selected plan wins within each mode. By Focus checks
   the protected state of the focused process. By Running App retains its current
   session and protected-process checks.
-- By Focus Preview matches uses the same rule order and selector matching as
+- By Focus Preview rule priority uses the same rule order and selector matching as
   automation. It shows the first eligible match followed by other eligible
   matches in the same order. It checks each valid path as it is entered against
   the draft, even when By Focus is disabled. The check is read-only.
@@ -440,7 +467,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   when an absolute image path already observed in the same pass rules it out.
   If the path is unavailable, the worker keeps the earlier selection while the
   saved profile still supports it.
-- By Running App Preview matches uses the same eligibility checks to report matches
+- By Running App Preview rule priority uses the same eligibility checks to report matches
   and the winning rule for the current draft. It reads immediately on open and
   refreshes while the preview is visible.
 - If an active-plan read fails, a confirmed absence of matches or a verified
@@ -681,11 +708,15 @@ Read the relevant section before changing feature policy, ownership, restoration
   IPv4 or IPv6 TCP connection.
 - App Suspension shares one policy across power sources. Power-source changes
   preserve background grace, rule-owned freezes, and active thaw holds.
+- An exact path rule wins even when disabled, which lets one installation opt
+  out of a broader rule. Otherwise, the most specific enabled name rule wins, with
+  ties in configured order. The selected rule supplies both its suspend decision
+  and its wake settings.
 - Auto resume when focused defaults on. Turning it off stops foreground and
   app-switch resume, including taskbar and tray restore pre-wakes. A focused app
   remains exempt from new rule freezes. Manual resume, configured temporary
   resumes, and cleanup continue to work.
-- App Suspension releases a rule-owned freeze when its stored executable path
+- App Suspension releases a rule-owned freeze when its verified executable path
   no longer matches an enabled rule, even if focus, session, or process
   observations are unavailable. Process List freezes have separate ownership.
   User-initiated recovery preserves the saved enablement mode and reports thaw
@@ -693,7 +724,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   confirms that their exact Job Object has no active processes. An absent root
   or unavailable accounting cannot establish that inherited processes have exited.
 - App Suspension shows Not running only for an enabled saved rule covered by a
-  successful scan with no unresolved candidate for that path. Suspend requires
+  successful scan with no unresolved candidate for that rule. Suspend requires
   a matching enabled rule in saved settings. Temporarily resume remains
   available for a matching known freeze.
 - Automatic rules, Suspend on the App Suspension page, and Process List
@@ -735,7 +766,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   When A/C and battery limits differ, CPU Limiter pauses and releases its limits until Windows
   reports the power source. App Suspension retains its own freeze claims.
   Process inventory and retained cleanup errors remain visible in the status rail.
-- Load-triggered affinity is a separate method for an exact executable path. Consecutive CPU
+- Load-triggered affinity is a separate method for an app target. Consecutive CPU
   samples are normalized to host logical processor capacity and tracked per process generation.
   A qualified rule requests a group-0 selection through the CPU allocation coordinator. It can
   only narrow the verified affinity mask. A verified limit stays active for at least 10 seconds
@@ -812,6 +843,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   SMT, and E-cores no SMT. CPU Sets (Soft) also shows one read-only preset per group on a
   multi-group system. Custom presets remain editable. Every rule independently selects Focus,
   Visible Window, and Background masks with Focus > Visible Window > Background precedence.
+- CPU Sets (Soft), Processor Affinity (Hard), and CPU Limiter select an exact path
+  rule before considering enabled exact names and wildcards, in that order.
+  A disabled exact path rule blocks a broader rule for that same installation
+  within the feature.
   Selecting a preset copies its complete selection and topology signature into that tier;
   later preset edits or deletion do not silently rewrite configured rules.
   Both features report Paused while an observation required for rule selection is
@@ -819,7 +854,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   policies pause explicit placement and restore their assignments. The comparison includes
   configured Soft exclusions, so even an inactive row or a different path spelling can
   require a pause. Equivalent settings continue to work. Adaptive Engine placement and
-  Instance Balancing reserve configured placement paths from both profiles during the pause.
+  Instance Balancing reserve configured placement targets from both profiles during the pause.
   Restoration failures remain current while the policy's released assignments
   remain owned. Once reconciliation settles them, Status keeps any independent observation
   error, and the original restoration failure remains in the Action Log.
@@ -864,10 +899,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   validation does not gate compensation, release, or crash restoration.
 - Instance Balancing has a guarded backend claim, below explicit CPU Sets (Soft)
   and Processor Affinity (Hard) and above Adaptive Engine. Its global configuration
-  defaults off and is shared across power sources. Its CPU Control page edits
-  executable-path rules and displays runtime status. Literal paths use Instance
-  Limits' scope and ordinal comparison,
-  with duplicate paths rejected even in disabled rules. Claims require a rule generation and a
+  defaults off and is shared across power sources. It uses the same selector
+  resolution and native observation scope as Instance Limits. Each verified
+  executable path forms a separate cohort, even under the same name rule.
+  Duplicate targets are rejected even in disabled rules. Claims require a rule generation and a
   topology-bound Soft CPU Set request, one group-0 topology, complete current CPU
   Set mappings, and whole physical cores with no allocated siblings. Every selected
   CPU must fit the original allowed hard mask and the current system mask; no partial share
@@ -899,7 +934,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   The live Status panel translates waiting reasons, assignments, and explicit CPU
   selection exclusions in the current UI language from the existing observation.
   The main table reads each exact saved rule's result from the same published
-  snapshot. An edited executable path waits for its own observation after Save.
+  snapshot. An edited selector waits for its own observation after Save.
   Relevant settings, session, watcher and placement-context changes clear row
   results before the next observation. Worker exit also clears these results.
   The live observation is shared across both editor power profiles.
@@ -1042,7 +1077,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection
   layers as Priority Control. Foreground Detection defaults on, Visible Window Detection defaults
   off, and each layer owns an Enabled/Disabled Efficiency Mode default. Automatic targeting
-  always uses the shared process exclusions. Custom rules match exact executable paths.
+  always uses the shared process exclusions. Custom rules use the shared app
+  selectors.
   Home and Status distinguish missing observations from a confirmed zero.
   Inventory and pending restoration failures surface as errors, with the
   restoration failure taking precedence until retry succeeds.

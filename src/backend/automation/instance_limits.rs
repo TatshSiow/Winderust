@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
-    control::instance_limits::{self, CountObservation},
+    control::instance_limits::{self, PathCounts},
 };
 use rust_i18n::t;
 
@@ -34,8 +34,12 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
             .iter()
             .filter(|rule| !other.iter().any(|other| rule.same_monitor(other)))
         {
-            if !pending.paths.contains(&rule.executable_path) {
-                pending.paths.push(rule.executable_path.clone());
+            if !pending
+                .paths
+                .iter()
+                .any(|path| path == rule.selector.value())
+            {
+                pending.paths.push(rule.selector.value().to_owned());
             }
         }
     }
@@ -51,11 +55,14 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
                 .rules
                 .iter()
                 .any(|old| !old.notify && rule.same_monitor(old))
-                && !pending.notification_paths.contains(&rule.executable_path)
+                && !pending
+                    .notification_paths
+                    .iter()
+                    .any(|path| path == rule.selector.value())
             {
                 pending
                     .notification_paths
-                    .push(rule.executable_path.clone());
+                    .push(rule.selector.value().to_owned());
             }
         }
     }
@@ -76,9 +83,7 @@ impl RuntimeCore {
             return;
         }
         let mut counts = vec![
-            CountObservation::Unavailable {
-                reason: "The rule is disabled.".into(),
-            };
+            PathCounts::no_sample("The rule is disabled.");
             settings.instance_limits.rules.len()
         ];
         let enabled: Vec<_> = settings
@@ -88,47 +93,38 @@ impl RuntimeCore {
             .enumerate()
             .filter(|(_, rule)| rule.enabled)
             .collect();
-        let paths: Vec<_> = enabled
-            .iter()
-            .map(|(_, rule)| rule.executable_path.clone())
-            .collect();
+        let selectors: Vec<_> = enabled.iter().map(|(_, rule)| &rule.selector).collect();
         // Native queries use one fresh catalog and never hold the shared intake mutex.
-        let observed = instance_limits::collect(&paths);
+        let observed = instance_limits::collect_selectors(&selectors);
         if observed.len() == enabled.len() {
             for ((index, _), count) in enabled.into_iter().zip(observed) {
                 counts[index] = count;
             }
         } else {
-            counts.fill(CountObservation::Unavailable {
-                reason: "Instance Limits received a mismatched collector result.".into(),
-            });
+            counts.fill(PathCounts::no_sample(
+                "Instance Limits received a mismatched collector result.",
+            ));
         }
         let events = {
             let state = lock_unpoisoned(&shared.state);
             if sample_is_current(&state, settings, watcher_active) {
-                self.instance_limits.observe(&counts, Instant::now())
+                self.instance_limits.observe_groups(&counts, Instant::now())
             } else {
                 self.instance_limits.invalidate();
                 Vec::new()
             }
         };
-        for event in events {
-            let index = match &event {
+        for entry in events {
+            let index = match &entry.event {
                 InstanceLimitsEvent::Excess(index)
                 | InstanceLimitsEvent::Recovered(index)
                 | InstanceLimitsEvent::Notify(index)
                 | InstanceLimitsEvent::Error(index, _) => *index,
             };
             let rule = &settings.instance_limits.rules[index];
-            let count = match counts[index] {
-                CountObservation::Complete(count) => count,
-                CountObservation::Incomplete {
-                    known_lower_bound, ..
-                } => known_lower_bound,
-                CountObservation::Unavailable { .. } | CountObservation::Conflict => 0,
-            };
+            let count = entry.count;
             let maximum = rule.max_instances;
-            let (outcome, reason) = match event {
+            let (outcome, reason) = match entry.event {
                 InstanceLimitsEvent::Excess(_) => (
                     ActionLogResult::Skipped,
                     t!(
@@ -153,7 +149,7 @@ impl RuntimeCore {
                         &t!("instance_limits.notification_title"),
                         &t!(
                             "instance_limits.notification_body",
-                            path = rule.executable_path,
+                            path = entry.path,
                             count = count,
                             maximum = maximum
                         ),
@@ -175,7 +171,7 @@ impl RuntimeCore {
             self.action_log.record(
                 ActionLogFeature::InstanceLimits,
                 None,
-                &rule.executable_path,
+                &entry.path,
                 outcome,
                 reason,
             );
@@ -202,6 +198,7 @@ fn sample_is_current(
 mod tests {
     use super::*;
     use crate::application::settings::RuntimeSettingsSnapshot;
+    use crate::control::instance_limits::CountObservation;
 
     fn runtime() -> RuntimeHandle {
         RuntimeHandle::start(&RuntimeSettingsSnapshot {

@@ -17,7 +17,7 @@ fn settings() -> Settings {
                 .into_iter()
                 .map(|path| InstanceBalancingRule {
                     enabled: true,
-                    executable_path: path.into(),
+                    selector: path.into(),
                 })
                 .collect(),
         },
@@ -45,11 +45,11 @@ fn rapid_toggles_and_reverted_edits_survive_until_snapshot_intake() {
             record_settings_changes(&mut state, &original);
             state.settings = Arc::new(original.clone());
             assert!(state.pending_instance_balancing_resets.all);
-            assert!(state.pending_instance_balancing_resets.paths.is_empty());
+            assert!(state.pending_instance_balancing_resets.targets.is_empty());
         }
         state.pending_instance_balancing_resets = PendingResets::default();
         let mut edited = original.clone();
-        edited.instance_balancing.rules[0].executable_path = r"C:\Apps\replacement.exe".into();
+        edited.instance_balancing.rules[0].selector = r"C:\Apps\replacement.exe".into();
         record_settings_changes(&mut state, &edited);
         state.settings = Arc::new(edited);
         record_settings_changes(&mut state, &original);
@@ -58,12 +58,15 @@ fn rapid_toggles_and_reverted_edits_survive_until_snapshot_intake() {
     }
     let snapshot = automation_snapshot(&runtime.shared).unwrap();
     assert_eq!(
-        snapshot.instance_balancing_resets.paths,
-        [r"C:\Apps\first.exe", r"C:\Apps\replacement.exe"]
+        snapshot.instance_balancing_resets.targets,
+        [
+            r"C:\Apps\first.exe".into(),
+            r"C:\Apps\replacement.exe".into()
+        ]
     );
     let next = automation_snapshot(&runtime.shared).unwrap();
     assert!(!next.instance_balancing_resets.all);
-    assert!(next.instance_balancing_resets.paths.is_empty());
+    assert!(next.instance_balancing_resets.targets.is_empty());
 }
 
 #[test]
@@ -142,9 +145,7 @@ fn only_explicitly_rearmed_rules_get_new_generations() {
         true,
         PendingResets {
             all: false,
-            paths: vec![configured.instance_balancing.rules[0]
-                .executable_path
-                .clone()],
+            targets: vec![configured.instance_balancing.rules[0].selector.clone()],
         },
     );
     let reverted_edit_generation = runtime.rules[0].generation.unwrap();
@@ -176,12 +177,38 @@ fn only_explicitly_rearmed_rules_get_new_generations() {
         true,
         PendingResets {
             all: true,
-            paths: Vec::new(),
+            targets: Vec::new(),
         },
     );
     for (rule, previous) in runtime.rules.iter().zip(before_global_rearm) {
         assert!(rule.generation.unwrap() > previous.unwrap());
     }
+}
+
+#[test]
+fn name_cohorts_keep_separate_paths_when_membership_becomes_uncertain() {
+    let paths = [r"C:\One\worker.exe", r"C:\Two\worker.exe"];
+    let rule = Rule {
+        settings: Arc::new(InstanceBalancingRule {
+            enabled: true,
+            selector: ExecutableSelector::from_name("worker*.exe").unwrap(),
+        }),
+        generation: Some(1),
+        cohorts: paths
+            .into_iter()
+            .map(|path| (Some(path.to_owned()), CohortState::default()))
+            .collect(),
+    };
+    let stage = rule.observations(MembershipObservation::Incomplete {
+        members: Vec::new(),
+        reason: "missing".to_owned(),
+    });
+    for path in paths {
+        assert!(
+            matches!(stage.get(&Some(path.to_owned())), Some(MembershipObservation::Incomplete { reason, .. }) if reason == "missing")
+        );
+    }
+    assert_eq!(stage.len(), 2);
 }
 
 #[test]
@@ -194,7 +221,7 @@ fn context_gate_rejects_pending_intents_and_watcher_interruptions() {
         battery.enabled = true;
         battery.rules.push(CpuAllocationRule {
             enabled: true,
-            executable_path: r"C:\Apps\first.exe".into(),
+            selector: r"C:\Apps\first.exe".into(),
             focus_selection: crate::cpu_topology::test_selection(1),
             visible_window_selection: crate::cpu_topology::test_selection(1),
             background_selection: crate::cpu_topology::test_selection(1),
@@ -240,7 +267,7 @@ fn context_gate_rejects_pending_intents_and_watcher_interruptions() {
         ("rule reset", |state| {
             state
                 .pending_instance_balancing_resets
-                .paths
+                .targets
                 .push(r"C:\Apps\first.exe".into())
         }),
         ("shutdown", |state| state.stop_requested = true),

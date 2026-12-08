@@ -56,9 +56,11 @@ impl TimerResolutionManager {
             );
         }
 
-        if !settings.rules.iter().any(|rule| {
-            rule.enabled && std::path::Path::new(rule.executable_path.trim()).is_absolute()
-        }) {
+        if !settings
+            .rules
+            .iter()
+            .any(|rule| rule.enabled && rule.selector.is_configured())
+        {
             return self.release_inactive(
                 controller,
                 true,

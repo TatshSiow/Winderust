@@ -1,7 +1,35 @@
-use cpui::{Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
+use std::{borrow::Cow, path::Path};
+
+use cpui::{IconName, Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
 use rust_i18n::t;
 
 use super::workspace::SETTINGS_NOTICE_CLEARANCE;
+use crate::config::ExecutableSelector;
+
+pub(super) fn rule_target(ui: &mut Ui<'_>, target: &ExecutableSelector) {
+    let (name, detail) = if let Some(path) = target.exact_path() {
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(path);
+        (name, (name != path).then_some(Cow::Borrowed(path)))
+    } else {
+        (target.value(), Some(t!("common.any_path")))
+    };
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.icon(IconName::FloatingWindow).size(18);
+        ui.column().w_fill().gap(2).children(|ui| {
+            ui.text(name).truncate().tooltip(name);
+            if let Some(detail) = detail {
+                ui.text(&detail)
+                    .text_sm()
+                    .muted()
+                    .truncate()
+                    .tooltip(&detail);
+            }
+        });
+    });
+}
 
 pub(super) const SCROLLBAR_GUTTER: i32 = 10;
 

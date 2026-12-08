@@ -237,7 +237,7 @@ fn native_producer_replans_complete_cohorts_and_restores_on_disable() {
                 .into_iter()
                 .map(|path| InstanceBalancingRule {
                     enabled: true,
-                    executable_path: path.to_str().unwrap().into(),
+                    selector: path.to_str().unwrap().into(),
                 })
                 .collect(),
         },

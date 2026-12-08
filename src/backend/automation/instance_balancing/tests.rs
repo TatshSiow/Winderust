@@ -52,7 +52,7 @@ fn waiting_detail_preserves_capacity_and_only_its_diagnostic() {
 fn explicit_cpu_rules_exclude_matching_instances_without_rejecting_unrelated_paths() {
     let explicit_rule = |path: &str| CpuAllocationRule {
         enabled: true,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         focus_selection: test_selection(1),
         visible_window_selection: test_selection(0),
         background_selection: test_selection(0),
@@ -70,7 +70,7 @@ fn explicit_cpu_rules_exclude_matching_instances_without_rejecting_unrelated_pat
     };
     let instance = r"C:\Apps\worker.exe";
     let excluded = |settings: &Settings| {
-        cpu_allocation::contains_process(&explicit_cpu_allocation_paths(settings, None), instance)
+        cpu_allocation::contains_process(&explicit_cpu_allocation_rules(settings, None), instance)
     };
     assert!(!excluded(&settings));
 

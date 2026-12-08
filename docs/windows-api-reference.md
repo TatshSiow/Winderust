@@ -575,7 +575,7 @@ unprotected status. The controller retains the exact identity for restoration.
 | `OpenProcess` | `src/platform/windows/process.rs` maps each typed control operation to its minimal access profile and owns raw acquisition for process-control commands. `src/control/process.rs` then validates PID, creation time, absolute executable path, session policy, process name, critical/protected state, and operation-specific capability on that same retained handle. Other read-only discovery and recovery paths keep their independently justified openers. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess |
 | `GetProcessTimes` | Captures creation time when the shared process catalog reads a row's metadata using its existing query handle. Adaptive Engine samples candidate CPU counters in `src/foreground/process_list.rs` and requires creation time to match the catalog row's generation. Without an exact-path exclusion, a candidate that still needs its executable path can use the same `PROCESS_QUERY_LIMITED_INFORMATION` handle for both `GetProcessTimes` and `QueryFullProcessImageNameW`. Typed controls revalidate creation time and exact path immediately before mutation. `src/runtime/observations.rs` sums verified foreground descendant CPU counters. When Adaptive Processor Power is the sole consumer, `src/foreground/process_list.rs` supplies an ancestry snapshot using query access only. By Running App checks the captured creation time before accepting a candidate path. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes |
 | `QueryFullProcessImageNameW` | `src/platform/windows/process.rs` shares a checked image-path read across the Process List, Keep Running, Instance Limits, and crash recovery. It starts with 512 UTF-16 units on the stack, grows on `ERROR_INSUFFICIENT_BUFFER` up to 32,768 units including the terminator, and checks the returned count before converting it to a Windows `OsString`. The Process List and Keep Running preserve those code units in paths. Instance Limits rejects invalid Unicode. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Built-in Windows safety exclusions remain filename-based. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
-| `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/foreground/process_list.rs::same_executable_path` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), and Resource Thresholds (`src/features/watchdog/resource_thresholds.rs` and its preview in `src/cpui_preview/watchdog/resource_thresholds.rs`) also use it to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts the match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
+| `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/foreground/process_list.rs::same_executable_path` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), Resource Thresholds (`src/features/watchdog/resource_thresholds.rs`), and the shared match preview (`src/cpui_preview/watchdog/path_field.rs`) use ordinal name matching to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts a path match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
 | `GetExitCodeProcess` | After an identity-query failure, `src/control/process.rs` asks `src/platform/windows/process.rs::exit_confirmed` for positive termination evidence on the same handle. Confirmed exits enter existing restoration cleanup; `STILL_ACTIVE` (including explicit exit code 259) and failed queries preserve the original identity error. Existing query rights suffice; no debug privilege or additional access is requested. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess |
 | Process handles and identifiers | Documents that a process ID is valid only until process termination and can be reused, while an open handle continues to identify that process object. Winderust pairs executable-path checks with creation-time checks wherever sampled state crosses into a later mutation. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers |
 | Process Security and Access Rights | Documents the query-only `PROCESS_QUERY_LIMITED_INFORMATION` right and the `PROCESS_SET_INFORMATION` right required by `SetProcessInformation`. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights |
@@ -1704,7 +1704,10 @@ acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
   while armed; it cannot make native disarm and result publication atomic.
 - Toolhelp enumeration inspects accessible candidates and uses
   [CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
-  on the original UTF-16 filenames. Inspection failures for a possible match
+  on the original UTF-16 filenames for path rules. Name rules use the shared
+  filename matcher on the candidate and require agreement with the verified
+  image basename. The explicit launch path still receives the pinned file-identity
+  check. Inspection failures for a possible match
   leave absence unknown. Resolved aliases use volume serial
   plus [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
   file ID. The control layer checks retained members against the same verified
@@ -1730,8 +1733,9 @@ compatibility evidence; unsupported contexts fail closed.
 and liveness queries. `src/control/instance_limits.rs` applies shared protected-process
 checks on the same retained handle. The native result retains exact PID, creation
 time, observed image path and observation handle after a final liveness check;
-`collect_members` preserves those observations, while `collect` projects them to
-counts and releases the handles. Scope is sampled during acquisition, so retained
+`collect_selector_members` preserves those observations, while
+`collect_selectors` projects them to counts per verified image path and releases
+the handles. Scope is sampled during acquisition, so retained
 membership alone does not authorize a later process mutation. `member_state`
 refreshes retained-handle liveness and current SID/session scope for Instance Balancing,
 distinguishing confirmed exit from a known scope mismatch or unavailable evidence.
@@ -1751,7 +1755,8 @@ ordering live in `src/backend/automation/instance_limits.rs`.
   with flags zero supplies the Win32 full image path, using limited-query access.
   [CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
   compares explicit UTF-16 lengths with ordinal case ignoring; zero is an error.
-  Slash normalization does not resolve aliases or identify files.
+  Name selectors match the verified image basename. Slash normalization does not
+  resolve aliases or identify files.
 - [GetFinalPathNameByHandleW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
   checks the selected file's normalized DOS path through a read-attributes handle
   shared for read, write and deletion. Only documented extended DOS/UNC prefixes

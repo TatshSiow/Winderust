@@ -1488,7 +1488,7 @@ fn native_guarded_efficiency_mode_applies_and_restores_an_owned_process() {
         background_efficiency_mode: true,
         custom_rules: vec![EfficiencyModeRule {
             enabled: true,
-            executable_path: path.to_owned(),
+            selector: path.to_owned().into(),
             focus_efficiency_mode: ProcessRuleMode::Default,
             visible_window_efficiency_mode: ProcessRuleMode::Default,
             background_efficiency_mode: ProcessRuleMode::Enabled,

@@ -1,5 +1,5 @@
 mod adaptive_engine_exclusion;
-pub use adaptive_engine_exclusion::{AdaptiveEngineExclusionRule, AdaptiveEngineExclusionSelector};
+pub use adaptive_engine_exclusion::AdaptiveEngineExclusionRule;
 mod search_hotkeys;
 pub(crate) use search_hotkeys::ShowWinderustShortcutKey;
 pub use search_hotkeys::{KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut};
@@ -24,7 +24,6 @@ mod instance_balancing;
 pub use instance_balancing::{InstanceBalancingRule, InstanceBalancingSettings};
 pub mod storage;
 
-pub(crate) use settings::same_rule_executable_path;
 pub use settings::{
     AccentColorSource, AccentSettings, ActionLogMode, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,

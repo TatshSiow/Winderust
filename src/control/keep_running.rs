@@ -58,6 +58,10 @@ impl LaunchSpec {
     pub(crate) fn identity(&self) -> Result<ExecutableIdentity, KeepRunningError> {
         self.0.identity().map_err(Into::into)
     }
+
+    pub(crate) fn executable(&self) -> &Path {
+        self.0.executable()
+    }
 }
 
 pub(crate) struct Member {
@@ -105,8 +109,32 @@ pub(crate) fn scan_members(
     catalog: Option<&ProcessCatalog>,
 ) -> Result<Vec<Member>, KeepRunningError> {
     let (identity, candidates) = native::matching_processes(&spec.0, catalog)?;
+    retain_observed(
+        candidates
+            .into_iter()
+            .map(|candidate| (candidate, &identity)),
+        context,
+        exclude,
+    )
+}
+
+pub(crate) fn scan_named_members(
+    selector: &crate::config::ExecutableSelector,
+    context: &DesktopContext,
+    exclude: Option<&ProcessTargetKey>,
+    catalog: Option<&ProcessCatalog>,
+) -> Result<Vec<Member>, KeepRunningError> {
+    let candidates = native::matching_named_processes(selector, catalog)?;
+    retain_observed(candidates, context, exclude)
+}
+
+fn retain_observed<I: std::borrow::Borrow<ExecutableIdentity>>(
+    candidates: impl IntoIterator<Item = (native::ObservedProcess, I)>,
+    context: &DesktopContext,
+    exclude: Option<&ProcessTargetKey>,
+) -> Result<Vec<Member>, KeepRunningError> {
     let mut members = Vec::new();
-    for candidate in candidates {
+    for (candidate, identity) in candidates {
         let target = ProcessControlTarget::automatic(
             candidate.id,
             candidate.name,
@@ -116,16 +144,14 @@ pub(crate) fn scan_members(
         if exclude.is_some_and(|key| *key == target.key()) {
             continue;
         }
-        members.push(retain_member(&target, context)?);
-    }
-    if members
-        .iter()
-        .any(|member| member.executable_identity() != &identity)
-    {
-        return Err(native::KeepRunningError::Unsupported(
-            "Keep Running executable identity changed during observation.",
-        )
-        .into());
+        let member = retain_member(&target, context)?;
+        if member.executable_identity() != identity.borrow() {
+            return Err(native::KeepRunningError::Unsupported(
+                "Keep Running executable identity changed during observation.",
+            )
+            .into());
+        }
+        members.push(member);
     }
     Ok(members)
 }

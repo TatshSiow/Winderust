@@ -248,10 +248,10 @@ pub(super) fn cpu_allocation_source_difference(
     // Hard yields to configured Soft paths even if those Soft rules are disabled.
     let has_rule = |feature: &CpuAllocationSettings| {
         feature.enabled
-            && feature.rules.iter().any(|rule| {
-                enabled_executable_path_rule(rule.enabled, &rule.executable_path)
-                    && rule.has_cpu_selection()
-            })
+            && feature
+                .rules
+                .iter()
+                .any(cpu_allocation::cpu_allocation_rule_is_active)
     };
     let soft = has_rule(&settings.cpu_sets_soft) || has_rule(&battery.cpu_sets_soft);
     let hard =
@@ -261,20 +261,21 @@ pub(super) fn cpu_allocation_source_difference(
 
 pub(super) fn cpu_sets_soft_required(settings: &Settings) -> bool {
     settings.cpu_sets_soft.enabled
-        && settings.cpu_sets_soft.rules.iter().any(|rule| {
-            enabled_executable_path_rule(rule.enabled, &rule.executable_path)
-                && rule.has_cpu_selection()
-        })
+        && settings
+            .cpu_sets_soft
+            .rules
+            .iter()
+            .any(cpu_allocation::cpu_allocation_rule_is_active)
 }
 
 pub(super) fn processor_affinity_hard_required(settings: &Settings) -> bool {
     settings.processor_affinity_hard.enabled
         && settings.processor_affinity_hard.rules.iter().any(|rule| {
-            enabled_executable_path_rule(rule.enabled, &rule.executable_path)
-                && rule.has_cpu_selection()
-                && !settings
-                    .cpu_sets_soft
-                    .contains_rule_for(rule.executable_path.trim_start())
+            cpu_allocation::cpu_allocation_rule_is_active(rule)
+                && !cpu_allocation::hard_target_reserved_by_soft(
+                    &settings.cpu_sets_soft.rules,
+                    &rule.selector,
+                )
         })
 }
 
@@ -309,7 +310,7 @@ pub(super) fn timer_resolution_required(settings: &Settings) -> bool {
             .timer_resolution
             .rules
             .iter()
-            .any(|rule| enabled_executable_path_rule(rule.enabled, &rule.executable_path))
+            .any(|rule| rule.enabled && rule.selector.is_configured())
 }
 
 pub(super) fn timer_resolution_enablement_varies_by_source(settings: &Settings) -> bool {
@@ -322,16 +323,20 @@ pub(super) fn timer_resolution_enablement_varies_by_source(settings: &Settings) 
 }
 
 pub(super) fn timer_resolution_policy_varies_by_source(settings: &Settings) -> bool {
-    fn intents(profile: &Settings) -> impl Iterator<Item = (&str, u32)> {
+    fn intents(profile: &Settings) -> impl Iterator<Item = (u8, &str, u32)> {
         let enabled = feature_refresh_required(profile, profile.timer_resolution.enabled);
         profile
             .timer_resolution
             .rules
             .iter()
-            .filter(move |rule| {
-                enabled && enabled_executable_path_rule(rule.enabled, &rule.executable_path)
+            .filter(move |rule| enabled && rule.enabled && rule.selector.is_configured())
+            .map(|rule| {
+                (
+                    rule.selector.specificity(),
+                    rule.selector.value().trim_start(),
+                    rule.desired_100ns,
+                )
             })
-            .map(|rule| (rule.executable_path.trim_start(), rule.desired_100ns))
     }
 
     settings
@@ -346,7 +351,7 @@ pub(super) fn sleep_prevention_required(settings: &Settings) -> bool {
             .sleep_prevention
             .rules
             .iter()
-            .any(|rule| enabled_executable_path_rule(rule.enabled, &rule.executable_path))
+            .any(|rule| rule.enabled && rule.selector.is_configured())
 }
 
 pub(super) fn process_appearance_scan_required(settings: &Settings) -> bool {
@@ -483,7 +488,7 @@ pub(super) fn keep_running_required(settings: &Settings) -> bool {
             .keep_running
             .rules
             .iter()
-            .any(|rule| enabled_executable_path_rule(rule.enabled, &rule.executable_path))
+            .any(|rule| enabled_executable_path_rule(rule.enabled, rule.launch_executable()))
 }
 
 pub(super) fn instance_limits_required(settings: &Settings) -> bool {

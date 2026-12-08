@@ -907,12 +907,20 @@ fn scoped_placement_requires_current_verified_priority_on_the_exact_process() {
         (&previously_verified, AdaptiveRestraintState::Verified),
         (&explicit, AdaptiveRestraintState::Verified),
     ];
+    let selection = crate::cpu_topology::test_selection(1);
+    let explicit_rule = CpuAllocationRule {
+        enabled: true,
+        selector: r"C:\Pinned\worker.exe".into(),
+        focus_selection: selection.clone(),
+        visible_window_selection: selection.clone(),
+        background_selection: selection.clone(),
+    };
     let targets = verified_restraint_allocation_targets(
         audit.into_iter(),
         &successful,
-        &[r"C:\Pinned\worker.exe"],
+        &[std::slice::from_ref(&explicit_rule)],
         CpuAllocationMode::HardAffinity,
-        &crate::cpu_topology::test_selection(1),
+        &selection,
     );
 
     let [target] = targets.as_slice() else {
@@ -1363,7 +1371,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
             total_cpu_usage_percent: None,
             user_idle_for: None,
             excluded_process_id: None,
-            explicit_cpu_allocation_paths: &[],
+            explicit_cpu_allocation_rules: &[],
             observations: &mut CycleObservations::default(),
         },
         &mut allocation,
@@ -1531,7 +1539,7 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(if exclude_by_name { 0 } else { 30 })),
                 excluded_process_id: None,
-                explicit_cpu_allocation_paths: &[],
+                explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
             &mut CpuAllocationCoordinator::default(),
@@ -1622,7 +1630,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
                     total_cpu_usage_percent: Some(100.0),
                     user_idle_for: Some(Duration::ZERO),
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut allocation,
@@ -1739,7 +1747,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(if idle { 30 } else { 0 })),
                 excluded_process_id: None,
-                explicit_cpu_allocation_paths: &[],
+                explicit_cpu_allocation_rules: &[],
                 observations: &mut restraint_target_observations(&target),
             },
             &mut allocation,

@@ -227,7 +227,7 @@ fn instance_balancing_global_toggles_preserve_unsaved_rules_and_profile_edits() 
                 .rules
                 .push(crate::config::InstanceBalancingRule {
                     enabled: true,
-                    executable_path: r"C:\Apps\app.exe".into(),
+                    selector: r"C:\Apps\app.exe".into(),
                 });
         });
         assert_eq!(
@@ -275,7 +275,7 @@ fn instance_balancing_global_toggles_preserve_unsaved_rules_and_profile_edits() 
         );
 
         editor.edit_global(|settings| {
-            settings.instance_balancing.rules[0].executable_path = r"C:\Apps\changed.exe".into();
+            settings.instance_balancing.rules[0].selector = r"C:\Apps\changed.exe".into();
             settings.instance_balancing.rules[0].enabled = false;
         });
         assert_eq!(
@@ -681,7 +681,7 @@ fn patch_merge_keeps_unrelated_changes() {
         .process_priority
         .exclusions
         .iter()
-        .any(|rule| rule.executable_path == expected_path));
+        .any(|rule| rule.selector.exact_path() == Some(expected_path)));
     let saved = storage.saved_payloads();
     assert_eq!(saved.len(), 1);
     assert_eq!(
@@ -692,7 +692,7 @@ fn patch_merge_keeps_unrelated_changes() {
         .process_priority
         .exclusions
         .iter()
-        .any(|rule| rule.executable_path == expected_path));
+        .any(|rule| rule.selector.exact_path() == Some(expected_path)));
     assert_eq!(draft.base_revision, coordinator.persisted_revision());
 }
 
@@ -774,9 +774,9 @@ fn auto_exclusion_patch_preserves_literal_executable_path_suffix() {
         &draft.battery_profile().process_priority.exclusions,
     ] {
         assert_eq!(exclusions.len(), 2);
-        assert_eq!(exclusions[0].executable_path, ordinary);
+        assert_eq!(exclusions[0].selector.exact_path(), Some(ordinary));
         assert!(!exclusions[0].enabled);
-        assert_eq!(exclusions[1].executable_path, distinct);
+        assert_eq!(exclusions[1].selector.exact_path(), Some(distinct));
         assert!(exclusions[1].enabled);
     }
 }
@@ -1156,7 +1156,7 @@ fn import_normalizes_shared_fields_without_flattening_feature_profiles() {
         .rules
         .push(crate::config::InstanceBalancingRule {
             enabled: true,
-            executable_path: r"C:\Apps\imported.exe".into(),
+            selector: r"C:\Apps\imported.exe".into(),
         });
     let storage = FakeStorage::new(Settings::default(), Ok(imported.clone()), Ok(()), Ok(()));
     let (mut coordinator, mut draft) = SettingsCoordinator::load_from(Box::new(storage.clone()));

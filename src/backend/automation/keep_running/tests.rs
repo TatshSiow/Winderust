@@ -76,14 +76,14 @@ impl Platform for Fake {
         match IDENTITY_READS
             .get()
             .iter()
-            .find(|(path, _)| *path == rule.executable_path)
+            .find(|(path, _)| *path == rule.launch_executable())
         {
             Some((_, Some(identity))) => Ok((*identity).to_owned()),
             Some((_, None)) => Err(Failure {
                 message: "temporary identity read failure".into(),
                 kind: FailureKind::Retryable,
             }),
-            None => Ok(rule.executable_path.clone()),
+            None => Ok(rule.launch_executable().to_owned()),
         }
     }
     fn action_identity(target: &ProcessActionTarget, _: &()) -> Result<String, Failure> {
@@ -121,7 +121,7 @@ impl Platform for Fake {
         Ok(present
             .iter()
             .filter(|member| {
-                Some(*member) != exclude && **member == key(member.id, &rule.executable_path)
+                Some(*member) != exclude && **member == key(member.id, rule.launch_executable())
             })
             .cloned()
             .collect())
@@ -157,7 +157,7 @@ impl Platform for Fake {
         while state.held {
             state = changed.wait(state).unwrap();
         }
-        let key = key(100 + state.prepared as u32, &rule.executable_path);
+        let key = key(100 + state.prepared as u32, rule.launch_executable());
         state.present.push(key.clone());
         Ok(Launch {
             key,
@@ -301,7 +301,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     edit(|state| {
         state
             .present
-            .push(key(1, &settings.rules[0].executable_path))
+            .push(key(1, settings.rules[0].launch_executable()))
     });
     tick(&mut coordinator, &settings, now, true);
     edit(|state| {
@@ -335,7 +335,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     edit(|state| {
         state
             .present
-            .push(key(9, &settings.rules[1].executable_path))
+            .push(key(9, settings.rules[1].launch_executable()))
     });
     tick(
         &mut coordinator,
@@ -393,7 +393,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     settings.rules.truncate(1);
     edit(|state| {
         *state = State {
-            present: vec![key(2, &settings.rules[0].executable_path)],
+            present: vec![key(2, settings.rules[0].launch_executable())],
             held: true,
             ..Default::default()
         }
@@ -468,7 +468,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     settings.enabled = true;
     edit(|state| {
         *state = State {
-            present: vec![key(3, &settings.rules[0].executable_path)],
+            present: vec![key(3, settings.rules[0].launch_executable())],
             held: true,
             ..Default::default()
         }
@@ -546,7 +546,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     // A slow final verification must use its completion time, not the cycle's old timestamp.
     edit(|state| {
         *state = State {
-            present: vec![key(4, &settings.rules[0].executable_path)],
+            present: vec![key(4, settings.rules[0].launch_executable())],
             held: true,
             ..Default::default()
         }
@@ -599,7 +599,7 @@ fn bounded_worker_routes_late_results_and_never_disposes_accepted_children() {
     settings
         .rules
         .push(KeepRunningRule::new(r"C:\Apps\second.exe".into()));
-    let path = &settings.rules[0].executable_path;
+    let path = settings.rules[0].launch_executable();
     edit(|state| {
         *state = State {
             present: vec![key(5, path)],
@@ -677,7 +677,7 @@ fn path_resets_preserve_the_other_rules_pending_retry() {
     let now = Instant::now();
     let context = DesktopBindingKey::new("desktop".into());
     for (index, owner) in coordinator.owners.iter_mut().enumerate() {
-        let member = key(index as u32 + 1, &owner.rule.executable_path);
+        let member = key(index as u32 + 1, owner.rule.launch_executable());
         owner.policy.observe(
             now,
             Observation::Complete {
@@ -691,7 +691,7 @@ fn path_resets_preserve_the_other_rules_pending_retry() {
     let second = coordinator.owners[1].policy.state();
     assert!(matches!(second, KeepRunningState::Retrying { .. }));
     coordinator.invalidate_settings(&PendingResets {
-        paths: [settings.rules[0].executable_path.clone()].into(),
+        paths: [settings.rules[0].launch_executable().to_owned()].into(),
         ..PendingResets::default()
     });
     coordinator.sync_settings(&settings, true);

@@ -1,17 +1,11 @@
-use crate::config::{is_valid_executable_name, ByFocusRule, ByRunningAppRule, ExecutableSelector};
 use crate::config::{
-    same_rule_executable_path, CpuLimiterRule, CpuLimiterSettings, ProcessRuleMode,
+    AppSuspensionRule, NetworkThresholdUnit, ProcessExclusionRule, ProcessGuardSettings, Settings,
+    TimerResolutionRule, TimerResolutionSettings,
 };
-use crate::config::{
-    AppSuspensionRule, AppSuspensionSettings, MemoryTrimSettings, NetworkThresholdUnit,
-    ProcessExclusionRule, ProcessGuardSettings, Settings, TimerResolutionRule,
-    TimerResolutionSettings,
-};
+use crate::config::{ByFocusRule, ByRunningAppRule, ExecutableSelector};
+use crate::config::{CpuLimiterRule, CpuLimiterSettings, ProcessRuleMode};
 use crate::control::instance_limits::validate_path;
-use crate::foreground::{
-    process_list::{normalize_path_slashes, same_executable_name},
-    same_executable_path,
-};
+use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
 use std::path::Path;
 
 pub(crate) fn can_add_exact_process_candidate(
@@ -27,27 +21,39 @@ pub(crate) fn can_add_exact_process_candidate(
     process_path.is_absolute() && !contains_process(process) && !is_builtin_excluded(process_name)
 }
 
-pub(crate) fn can_add_cpu_limiter_process(
+pub(crate) fn can_add_process_target<'a>(
+    target: &ExecutableSelector,
+    existing: impl IntoIterator<Item = &'a ExecutableSelector>,
+    guard: impl FnOnce(&str) -> bool,
+) -> bool {
+    if !target.is_configured() || existing.into_iter().any(|other| target.same_target(other)) {
+        return false;
+    }
+    match target {
+        ExecutableSelector::ExactPath { executable_path } => {
+            can_add_exact_process_candidate(executable_path, |_| false, guard)
+        }
+        ExecutableSelector::ExactName { executable_name } => !guard(executable_name),
+        ExecutableSelector::NamePattern { .. } => true,
+    }
+}
+
+pub(crate) fn can_add_cpu_limiter_target(
     settings: &CpuLimiterSettings,
     process_guard: &ProcessGuardSettings,
-    process: &str,
+    target: &ExecutableSelector,
 ) -> bool {
-    can_add_exact_process_candidate(
-        process,
-        |process| {
-            settings
-                .rules
-                .iter()
-                .any(|rule| same_rule_executable_path(&rule.executable_path, process))
-        },
+    can_add_process_target(
+        target,
+        settings.rules.iter().map(|rule| &rule.selector),
         |name| process_guard.excludes(name),
     )
 }
 
-pub(crate) fn new_cpu_limiter_rule(process: &str) -> CpuLimiterRule {
+pub(crate) fn new_cpu_limiter_rule(selector: ExecutableSelector) -> CpuLimiterRule {
     CpuLimiterRule {
         enabled: true,
-        executable_path: normalize_path_slashes(process).into_owned(),
+        selector,
         focus_mode: ProcessRuleMode::Default,
         visible_window_mode: ProcessRuleMode::Default,
         background_mode: ProcessRuleMode::Default,
@@ -97,23 +103,26 @@ pub(crate) fn addable_by_focus_path<'a>(settings: &Settings, path: &'a str) -> O
     .then_some(path)
 }
 
-pub(crate) fn can_add_by_focus_name(settings: &Settings, name: &str) -> bool {
-    can_add_executable_name(
-        settings.by_focus.rules.iter().map(|rule| &rule.selector),
-        name,
-    )
+pub(crate) fn can_add_by_focus_target(settings: &Settings, selector: &ExecutableSelector) -> bool {
+    match selector.exact_path() {
+        Some(path) => addable_by_focus_path(settings, path).is_some(),
+        None => !settings
+            .by_focus
+            .rules
+            .iter()
+            .any(|rule| rule.selector.same_target(selector)),
+    }
 }
 
-pub(crate) fn new_by_focus_rule(process: &str, power_plan_guid: Option<String>) -> ByFocusRule {
-    let executable_path = normalize_path_slashes(process).into_owned();
+pub(crate) fn new_by_focus_rule(
+    selector: impl Into<ExecutableSelector>,
+    power_plan_guid: Option<String>,
+) -> ByFocusRule {
+    let (selector, name) = power_rule_target(selector.into());
     ByFocusRule {
         enabled: true,
-        name: Path::new(process)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(process)
-            .to_owned(),
-        selector: ExecutableSelector::ExactPath { executable_path },
+        name,
+        selector,
         power_plan_guid,
     }
 }
@@ -143,86 +152,62 @@ pub(crate) fn selector_path_matches(selector: &ExecutableSelector, path: &str) -
         .is_some_and(|target| same_executable_path(Path::new(target.trim_start()), Path::new(path)))
 }
 
-pub(crate) fn can_add_by_running_app_name(settings: &Settings, name: &str) -> bool {
-    !crate::foreground::is_builtin_process_excluded(name)
-        && can_add_executable_name(
-            settings
-                .by_running_app
-                .rules
-                .iter()
-                .map(|rule| &rule.selector),
-            name,
-        )
-}
-
-pub(crate) fn can_add_executable_name<'a>(
-    mut selectors: impl Iterator<Item = &'a ExecutableSelector>,
-    name: &str,
+pub(crate) fn can_add_by_running_app_target(
+    settings: &Settings,
+    selector: &ExecutableSelector,
 ) -> bool {
-    is_valid_executable_name(name)
-        && !selectors.any(|selector| {
-            matches!(selector, ExecutableSelector::ExactName { executable_name }
-                if same_executable_name(executable_name, name))
-        })
+    match selector.exact_path() {
+        Some(path) => addable_by_running_app_path(settings, path).is_some(),
+        None => {
+            !crate::foreground::is_builtin_process_excluded(selector.value())
+                && !settings
+                    .by_running_app
+                    .rules
+                    .iter()
+                    .any(|rule| rule.selector.same_target(selector))
+        }
+    }
 }
 
 pub(crate) fn new_by_running_app_rule(
-    process: &str,
+    selector: impl Into<ExecutableSelector>,
     power_plan_guid: Option<String>,
 ) -> ByRunningAppRule {
-    let executable_path = normalize_path_slashes(process).into_owned();
+    let (selector, name) = power_rule_target(selector.into());
     ByRunningAppRule {
         enabled: true,
-        name: Path::new(process)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(process)
-            .to_owned(),
-        selector: ExecutableSelector::ExactPath { executable_path },
+        name,
+        selector,
         power_plan_guid,
     }
 }
 
-pub(crate) fn can_add_memory_trim_exclusion(
-    settings: &MemoryTrimSettings,
-    process_guard: &ProcessGuardSettings,
-    process: &str,
-) -> bool {
-    can_add_exact_process_candidate(
-        process,
-        |process| {
-            settings
-                .exclusions
-                .iter()
-                .any(|rule| same_rule_executable_path(&rule.executable_path, process))
-        },
-        |name| process_guard.excludes(name),
-    )
+fn power_rule_target(mut selector: ExecutableSelector) -> (ExecutableSelector, String) {
+    let name = match &mut selector {
+        ExecutableSelector::ExactPath { executable_path } => {
+            *executable_path = normalize_path_slashes(executable_path).into_owned();
+            Path::new(executable_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(executable_path)
+                .to_owned()
+        }
+        _ => selector.value().to_owned(),
+    };
+    (selector, name)
 }
 
 pub(crate) fn new_process_exclusion_rule(process: &str) -> ProcessExclusionRule {
     ProcessExclusionRule {
-        executable_path: normalize_path_slashes(process).into_owned(),
+        selector: normalize_path_slashes(process).into_owned().into(),
         ..Default::default()
     }
 }
 
-pub(crate) fn can_add_app_suspension_process(
-    settings: &AppSuspensionSettings,
-    process_guard: &ProcessGuardSettings,
-    process: &str,
-) -> bool {
-    can_add_exact_process_candidate(
-        process,
-        |process| settings.contains_suspendable_app(process),
-        |name| process_guard.excludes(name),
-    )
-}
-
-pub(crate) fn new_app_suspension_rule(process: &str) -> AppSuspensionRule {
+pub(crate) fn new_app_suspension_rule(selector: ExecutableSelector) -> AppSuspensionRule {
     AppSuspensionRule {
         enabled: true,
-        executable_path: normalize_path_slashes(process).into_owned(),
+        selector,
         network_wake_enabled: true,
         audio_wake_enabled: true,
         network_download_threshold_bytes: 1,
@@ -234,42 +219,44 @@ pub(crate) fn new_app_suspension_rule(process: &str) -> AppSuspensionRule {
 
 pub(crate) fn can_add_timer_resolution_process(
     settings: &TimerResolutionSettings,
-    process: &str,
+    target: &ExecutableSelector,
 ) -> bool {
-    can_add_exact_process_candidate(
-        process,
-        |process| settings.contains_rule_for(process),
+    can_add_process_target(
+        target,
+        settings.rules.iter().map(|rule| &rule.selector),
         |_| false,
     )
 }
 
-pub(crate) fn new_timer_resolution_rule(process: &str, desired_100ns: u32) -> TimerResolutionRule {
+pub(crate) fn new_timer_resolution_rule(
+    selector: ExecutableSelector,
+    desired_100ns: u32,
+) -> TimerResolutionRule {
     TimerResolutionRule {
         enabled: true,
-        executable_path: normalize_path_slashes(process).into_owned(),
+        selector,
         desired_100ns,
     }
 }
 
 #[test]
 fn memory_trim_add_rejects_enabled_and_disabled_equivalent_exclusions() {
-    let mut settings = MemoryTrimSettings::default();
+    let mut settings = crate::config::MemoryTrimSettings::default();
     let process_guard = ProcessGuardSettings::default();
-    assert!(can_add_memory_trim_exclusion(
-        &settings,
-        &process_guard,
-        "C:/Apps/example.exe"
-    ));
+    let can_add = |settings: &crate::config::MemoryTrimSettings, path: &str| {
+        can_add_process_target(
+            &path.into(),
+            settings.exclusions.iter().map(|rule| &rule.selector),
+            |name| process_guard.excludes(name),
+        )
+    };
+    assert!(can_add(&settings, "C:/Apps/example.exe"));
     settings
         .exclusions
         .push(new_process_exclusion_rule("C:/Apps/example.exe"));
     for enabled in [true, false] {
         settings.exclusions[0].enabled = enabled;
-        assert!(!can_add_memory_trim_exclusion(
-            &settings,
-            &process_guard,
-            "c:/apps/EXAMPLE.exe"
-        ));
+        assert!(!can_add(&settings, "c:/apps/EXAMPLE.exe"));
     }
 }
 
@@ -282,22 +269,39 @@ fn custom_rule_eligibility_tracks_the_shared_process_guard() {
         settings.advanced.process_guard.set_enabled(name, !allowed);
         let guard = &settings.advanced.process_guard;
         assert_eq!(
-            can_add_cpu_limiter_process(&settings.cpu_limiter, guard, path),
+            can_add_cpu_limiter_target(&settings.cpu_limiter, guard, &path.into()),
             allowed
         );
         assert_eq!(
-            can_add_memory_trim_exclusion(&settings.memory_trim, guard, path),
+            can_add_process_target(
+                &path.into(),
+                settings
+                    .memory_trim
+                    .exclusions
+                    .iter()
+                    .map(|rule| &rule.selector),
+                |name| guard.excludes(name),
+            ),
             allowed
         );
         assert_eq!(
-            can_add_app_suspension_process(&settings.app_suspension, guard, path),
+            can_add_process_target(
+                &path.into(),
+                settings
+                    .app_suspension
+                    .suspendable_apps
+                    .iter()
+                    .map(|rule| &rule.selector),
+                |name| guard.excludes(name),
+            ),
             allowed
         );
         assert_eq!(
             addable_by_running_app_path(&settings, path),
             allowed.then_some(path)
         );
-        assert!(!can_add_by_running_app_name(&settings, name));
+        let selector = ExecutableSelector::from_name(name).unwrap();
+        assert!(!can_add_by_running_app_target(&settings, &selector));
     }
 }
 

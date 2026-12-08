@@ -58,7 +58,7 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
                         .iter()
                         .any(|current| current.same_policy(rule))
                 })
-                .map(|rule| rule.executable_path.clone()),
+                .map(|rule| rule.launch_executable().to_owned()),
         );
     }
 }
@@ -217,7 +217,7 @@ impl<P: Platform> Owner<P> {
         log.record(
             ActionLogFeature::KeepRunning,
             None,
-            &self.rule.executable_path,
+            self.rule.launch_executable(),
             ActionLogResult::Failed,
             &failure.message,
         );
@@ -299,8 +299,8 @@ impl<P: Platform> Coordinator<P> {
         }
         for rule in &settings.rules {
             let index = self.owners.iter().position(|owner| {
-                lexical_path_bytes(&owner.rule.executable_path)
-                    .eq(lexical_path_bytes(&rule.executable_path))
+                lexical_path_bytes(owner.rule.launch_executable())
+                    .eq(lexical_path_bytes(rule.launch_executable()))
             });
             let owner = if let Some(index) = index {
                 &mut self.owners[index]
@@ -374,7 +374,7 @@ impl<P: Platform> Coordinator<P> {
         }
         let flight_owner = self.flight.as_ref().map(|flight| &flight.owner);
         for owner in &mut self.owners {
-            if !resets.affects(&owner.rule.executable_path) {
+            if !resets.affects(owner.rule.launch_executable()) {
                 continue;
             }
             owner.policy.launch_settings_changed();
@@ -399,10 +399,7 @@ impl<P: Platform> Coordinator<P> {
                     target.id,
                     target.creation_time,
                     &target.executable_path,
-                )) || same_executable_path(
-                    &target.executable_path,
-                    std::path::Path::new(&owner.rule.executable_path),
-                )
+                )) || owner.rule.selector.matches_path(&target.executable_path)
             }) {
                 owner.policy.pause(reason);
             } else if let Some(identity) = owner.identity.as_ref().filter(|_| {
@@ -454,7 +451,7 @@ impl<P: Platform> Coordinator<P> {
             if owner.active
                 && same_executable_path(
                     std::path::Path::new(path),
-                    std::path::Path::new(&owner.rule.executable_path),
+                    std::path::Path::new(owner.rule.launch_executable()),
                 )
             {
                 owner.last_error = None;
@@ -553,7 +550,7 @@ impl<P: Platform> Coordinator<P> {
                             log.record(
                                 ActionLogFeature::KeepRunning,
                                 Some(process_id),
-                                &owner.rule.executable_path,
+                                owner.rule.launch_executable(),
                                 result,
                                 reason,
                             );
@@ -675,7 +672,7 @@ impl<P: Platform> Coordinator<P> {
             {
                 continue;
             }
-            let path = &owner.rule.executable_path;
+            let path = owner.rule.launch_executable();
             let app = std::path::Path::new(path)
                 .file_name()
                 .and_then(std::ffi::OsStr::to_str)
@@ -1075,7 +1072,7 @@ impl<P: Platform> Coordinator<P> {
                     log.record(
                         ActionLogFeature::KeepRunning,
                         None,
-                        &owner.rule.executable_path,
+                        owner.rule.launch_executable(),
                         ActionLogResult::Failed,
                         error.message(),
                     );

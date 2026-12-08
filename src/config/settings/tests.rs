@@ -60,7 +60,7 @@ fn sleep_prevention_is_opt_in_and_round_trips_shared_policy() {
     settings.sleep_prevention.enabled = true;
     settings.sleep_prevention.rules.push(SleepPreventionRule {
         enabled: true,
-        executable_path: r"C:\Apps\worker.exe".into(),
+        selector: r"C:\Apps\worker.exe".into(),
         keep_display_on: true,
     });
     settings.sync_shared_settings_to_battery();
@@ -68,12 +68,9 @@ fn sleep_prevention_is_opt_in_and_round_trips_shared_policy() {
         settings.battery_profile().sleep_prevention,
         settings.sleep_prevention
     );
-    assert!(settings
-        .sleep_prevention
-        .contains_rule_for(r"c:/apps/WORKER.exe"));
-    assert!(!settings
-        .sleep_prevention
-        .contains_rule_for(r"C:\Other\worker.exe"));
+    let selector = &settings.sleep_prevention.rules[0].selector;
+    assert!(selector.matches_path(Path::new(r"c:/apps/WORKER.exe")));
+    assert!(!selector.matches_path(Path::new(r"C:\Other\worker.exe")));
     let raw = toml::to_string(&settings).unwrap();
     assert_eq!(toml::from_str::<Settings>(&raw).unwrap(), settings);
     let rule: SleepPreventionRule =
@@ -95,7 +92,7 @@ fn sleep_prevention_validates_paths_in_the_shared_policy() {
             };
             profile.sleep_prevention.rules.push(SleepPreventionRule {
                 enabled: false,
-                executable_path: path,
+                selector: path.into(),
                 keep_display_on: false,
             });
             let result = settings.validate();
@@ -287,7 +284,7 @@ fn visible_window_default_remains_independent_from_background() {
 fn visible_window_priority_override_is_not_an_exclusion() {
     let path = r"C:\Apps\editor.exe";
     let rule = ProcessExclusionRule {
-        executable_path: path.to_owned(),
+        selector: path.to_owned().into(),
         io_visible_window_priority: Some(ProcessIoPrioritySetting::Low),
         gpu_visible_window_priority: Some(ProcessGpuPrioritySetting::BelowNormal),
         memory_visible_window_priority: Some(ProcessMemoryPrioritySetting::Low),
@@ -573,19 +570,24 @@ fn high_gpu_priority_downgrades_when_advanced_is_hidden() {
 }
 
 #[test]
-fn timer_resolution_rules_match_only_the_foreground_executable_path() {
+fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
     let settings = TimerResolutionSettings {
         enabled: true,
         desired_100ns: 10_000,
         rules: vec![
             TimerResolutionRule {
                 enabled: true,
-                executable_path: "C:\\Games\\game.exe".to_owned(),
+                selector: ExecutableSelector::from_name("game*.exe").unwrap(),
+                desired_100ns: 30_000,
+            },
+            TimerResolutionRule {
+                enabled: true,
+                selector: r"C:\Games\game.exe".into(),
                 desired_100ns: 20_000,
             },
             TimerResolutionRule {
                 enabled: false,
-                executable_path: "C:\\Apps\\disabled.exe".to_owned(),
+                selector: "C:\\Apps\\disabled.exe".to_owned().into(),
                 desired_100ns: 10_000,
             },
         ],
@@ -597,7 +599,7 @@ fn timer_resolution_rules_match_only_the_foreground_executable_path() {
     );
     assert_eq!(
         settings.desired_resolution_for_foreground("C:\\Other\\game.exe"),
-        None
+        Some(("game*.exe", 30_000))
     );
     assert_eq!(
         settings.desired_resolution_for_foreground("C:\\Apps\\disabled.exe"),
@@ -606,8 +608,10 @@ fn timer_resolution_rules_match_only_the_foreground_executable_path() {
 }
 
 #[test]
-fn disabled_suspendable_apps_remain_configured_but_do_not_match() {
-    let settings = AppSuspensionSettings {
+fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
+    let excluded = r"C:\Apps\chat.exe";
+    let matched = r"D:\Apps\chat.exe";
+    let mut settings = AppSuspensionSettings {
         enabled: true,
         background_delay_seconds: 60,
         auto_resume_when_focused: true,
@@ -620,7 +624,7 @@ fn disabled_suspendable_apps_remain_configured_but_do_not_match() {
         audio_wake_duration_seconds: default_audio_wake_duration_seconds(),
         suspendable_apps: vec![AppSuspensionRule {
             enabled: false,
-            executable_path: "chat.exe".to_owned(),
+            selector: excluded.into(),
             network_wake_enabled: true,
             audio_wake_enabled: true,
             network_download_threshold_bytes: 1,
@@ -630,11 +634,20 @@ fn disabled_suspendable_apps_remain_configured_but_do_not_match() {
         }],
     };
 
-    assert!(settings.contains_suspendable_app("CHAT.EXE"));
-    assert!(!settings.suspendable_app_enabled_for("chat.exe"));
-    assert!(!settings.network_wake_enabled_for("chat.exe"));
-    assert!(!settings.audio_wake_enabled_for("chat.exe"));
-    assert_eq!(settings.network_wake_thresholds_for("chat.exe"), None);
+    let pattern = AppSuspensionRule {
+        enabled: true,
+        selector: ExecutableSelector::from_name("chat*.exe").unwrap(),
+        ..settings.suspendable_apps[0].clone()
+    };
+    settings.suspendable_apps.insert(0, pattern);
+    assert!(!settings.suspendable_app_enabled_for(excluded));
+    assert!(!settings.network_wake_enabled_for(excluded));
+    assert!(!settings.audio_wake_enabled_for(excluded));
+    assert_eq!(settings.network_wake_thresholds_for(excluded), None);
+    assert!(settings.suspendable_app_enabled_for(matched));
+    assert!(settings.network_wake_enabled_for(matched));
+    assert!(settings.audio_wake_enabled_for(matched));
+    assert_eq!(settings.network_wake_thresholds_for(matched), Some((1, 0)));
 }
 
 #[test]
@@ -649,7 +662,7 @@ fn app_suspension_enables_focus_resume_by_default() {
 fn process_custom_rules_use_first_enabled_exact_path_override_for_every_priority_property() {
     let disabled = ProcessExclusionRule {
         enabled: false,
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
+        selector: r"C:\Apps\worker.exe".to_owned().into(),
         process_foreground_priority: Some(ProcessPrioritySetting::Idle),
         thread_foreground_priority: Some(ProcessThreadPrioritySetting::Idle),
         dynamic_priority_boost_foreground: Some(ProcessDynamicPriorityBoostSetting::Disabled),
@@ -660,7 +673,7 @@ fn process_custom_rules_use_first_enabled_exact_path_override_for_every_priority
     };
     let expected = ProcessExclusionRule {
         enabled: true,
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
+        selector: r"C:\Apps\worker.exe".to_owned().into(),
         process_foreground_priority: Some(ProcessPrioritySetting::AboveNormal),
         process_visible_window_priority: Some(ProcessPrioritySetting::Normal),
         process_background_priority: Some(ProcessPrioritySetting::BelowNormal),
@@ -678,7 +691,7 @@ fn process_custom_rules_use_first_enabled_exact_path_override_for_every_priority
     };
     let later_duplicate = ProcessExclusionRule {
         enabled: true,
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
+        selector: r"C:\Apps\worker.exe".to_owned().into(),
         process_foreground_priority: Some(ProcessPrioritySetting::High),
         thread_foreground_priority: Some(ProcessThreadPrioritySetting::TimeCritical),
         dynamic_priority_boost_foreground: Some(ProcessDynamicPriorityBoostSetting::Disabled),
@@ -689,7 +702,7 @@ fn process_custom_rules_use_first_enabled_exact_path_override_for_every_priority
     };
     let exclusion = ProcessExclusionRule {
         enabled: true,
-        executable_path: r"C:\Apps\excluded.exe".to_owned(),
+        selector: r"C:\Apps\excluded.exe".to_owned().into(),
         ..Default::default()
     };
     let rules = vec![disabled, expected, later_duplicate, exclusion];

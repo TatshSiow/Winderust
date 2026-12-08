@@ -348,14 +348,12 @@ hover/press; background shading supplies feedback.
   automation decision, and lower-priority modes that also selected a plan in
   the same pass. Ordinary rule Status rails identify a confirmed pause due to
   Adaptive Processor Power, A/C, or missing observations.
-- By Focus and By Running App default to matching an executable path. Executable
-  name rules match the same filename across paths. By Focus evaluates the app with
-  input focus. Process List edits individual path rules. The rule editors accept
-  full drive or network paths and show guidance for unsupported path formats.
-- In By Focus, Preview matches checks a full executable path against the draft
-  rules as the user enters it. It shows the first eligible rule and its selected
-  plan, followed by any other eligible matches in rule order.
-- In By Running App, Preview matches lists the processes each rule covers,
+- By Focus and By Running App use the shared app target form. By Focus evaluates
+  the app with input focus. Process List edits individual path rules.
+- In By Focus, Preview rule priority checks a full executable path against the
+  draft rules as the user enters it. It shows the first eligible rule and its
+  selected plan, followed by any other eligible matches in rule order.
+- In By Running App, Preview rule priority lists the processes each rule covers,
   same-name copies outside path rules, and processes with unavailable details.
   The list loads on open and refreshes every three seconds while visible. The
   winner shows its selected plan using the same rule number and name as its card.
@@ -364,9 +362,9 @@ hover/press; background shading supplies feedback.
 - CPU Sets (Soft) and Processor Affinity (Hard) use Status and Presets tabs in the
   shared docked panel.
 - Instance Balancing lives under CPU Control and shares one configuration across
-  power sources. Use executable-path rules with activation, edit and delete actions;
-  keep configuration editable while disabled. The rule table shows each rule's latest
-  live result for an exact match to a saved rule, with details on hover. Its Status
+  power sources. Use the shared app target form and rule table with activation, edit,
+  and delete actions. Keep configuration editable while disabled. The table shows
+  each saved rule's latest live result, with details on hover. Its Status
   panel shows the overall scheduling preference assignment or waiting reason.
   When several cohorts are waiting, the rail prioritizes insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
@@ -385,17 +383,16 @@ hover/press; background shading supplies feedback.
   A separate explicit review action confirms the entire selection against the
   current topology. A topology change while editing blocks Save until explicit
   review or replacement; discovery failure disables confirmation.
-- Rule tables use Active, App Name, Executable Path, Focus, Visible Window, Background, and Actions
-  columns. Each policy column selects a Core or custom preset; do not restore expandable per-rule
-  CPU grids.
+- Rule tables show activation, app target, Focus, Visible Window, Background, and Actions.
+  Each policy column selects a Core or custom preset inline.
 
 ### Efficiency Mode
 
 - Place Efficiency Mode after Process Priority under Priority Control.
 - Keep the Background default visible in the master card. Show each detection
   switch, tier default, and child protection together in its card.
-- Custom rules match an exact executable path. The compact rule table has Active, App Name,
-  Executable Path, Focus, Visible Window, Background, and Actions columns. Each policy column
+- Custom rules use the shared app target form. The compact rule table shows the
+  target, activation, Focus, Visible Window, Background, and Actions. Each policy column
   selects Default, Enabled, or Disabled. Default inherits the matching page-wide value.
 - Save applies the tier defaults and custom rules. Discard restores the saved configuration.
 
@@ -485,8 +482,9 @@ hover/press; background shading supplies feedback.
   also retain their feature-wide notification switches. For Keep Running,
   Notify opts the rule into a single alert when retries run out and Resume is needed.
 - Put the Keep Running enable switch and Custom Rules on one page. Show the
-  app picker above the table. The rule editor shows the selected application and
-  one optional arguments field.
+  shared app target form above the table. The rule editor shows the target and
+  optional arguments. For a name rule, show Launch path and require an exact
+  executable matching the target. A path rule uses its selected path for launch.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
@@ -505,14 +503,9 @@ hover/press; background shading supplies feedback.
   notification. The rule dialog shows the app identity and CPU, Memory, and
   Preview matches tabs. OK stages the draft. Cancel, Close, and Escape discard it, including
   when a numeric field has focus. If a picker is open, Escape closes it first.
-- Give Executable path and Executable name the same input width, clear control,
-  and Add rule placement. The path input offers the running-app picker and
-  Browse. The name input accepts an exact filename or a wildcard pattern such
-  as `abc*def.exe`. Match the whole filename without regard to case. `*` matches
-  zero or more characters and `?` matches one.
-  Combine usage by executable path. Name rules can send notifications.
-  Terminate, Restart, and Trim memory require an executable path. Offer Trim
-  memory only for Working Set warning and critical actions.
+- Combine usage by executable path for every selector. Name rules have the same
+  response choices as path rules. Offer Trim memory only for Working Set
+  warning and critical actions.
 - Preview matches reads a fresh process snapshot on tab entry and every three
   seconds while visible. Show each eligible match with its app icon, PID, name,
   and executable path. Keep the current rows visible while the next snapshot loads.
@@ -521,8 +514,8 @@ hover/press; background shading supplies feedback.
   CPU thresholds use percentages. Memory thresholds use Working Set in
   percent of physical RAM or MB. Switching units requires an explicit pair of
   thresholds for the new unit and preserves each unit's inputs while the rule
-  dialog is open. The action choices are No action, Alert, Restart, and Terminate.
-  Name rules offer No action and Alert.
+  dialog is open. The action choices are No action, Alert, Restart, and Terminate,
+  with Trim memory available for Working Set.
 - Notifications lead with the action result, including cooldown skips, then trigger
   details. Keep the registered tray icon for enabled notifications independently of
   hide-on-close and respect Windows notification suppression. Runtime sequencing
@@ -587,12 +580,22 @@ hover/press; background shading supplies feedback.
 
 ## Panels, rules, and dialogs
 
-- Use the shared executable picker in `src/cpui_preview/watchdog/path_field.rs`. Put the compact
-  search field beside Add rule and anchor results to the field. Show each result
-  with its name, path, and icon, with Browse local executable inside the menu.
-  Keep keyboard selection and outside-click dismissal within the viewport. Each
-  feature owns eligibility and duplicate checks. Unavailable App Suspension
-  targets stay visible and disabled.
+- Use the shared app target form in `src/cpui_preview/watchdog/path_field.rs`.
+  Put Match by above the target input and default to Executable path. Give
+  Executable path and Executable name the same width, clear control, and Add rule
+  placement. Keep By Time and By CPU Load on their schedule and load inputs.
+- The path input accepts full drive and network paths. Anchor running-app
+  results to the field and show each result's name, path, and icon. Put Browse local
+  executable in the menu. Keep keyboard selection and outside-click dismissal
+  within the viewport. Each feature owns eligibility and duplicate checks.
+  Unavailable App Suspension targets stay visible and disabled.
+- Executable name accepts an exact filename or a pattern such as `worker*.exe`.
+  Match the whole filename case-insensitively. `*` matches zero or more characters
+  and `?` matches one. Explain that a name rule can match current and future
+  instances across executable paths.
+- Put Preview matches below the target input. Show the icon, PID, name, and
+  verified image path for current matches. Refresh while the preview is open.
+  A matching process still needs to pass the feature's eligibility checks.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.
@@ -615,9 +618,9 @@ hover/press; background shading supplies feedback.
   rule. Single-value edits use inline controls. Rule dialogs share a header and
   Cancel and OK footer, with target or name first and related controls grouped.
   OK stages a draft for the page's Save action.
-- Executable rule tables show App name and Executable path. Long paths wrap
-  within their column so the full target stays readable. Name-based rules
-  show their exact filename and Any path with an Executable name label.
+- Rule tables show the app target alongside feature-specific columns. Make the
+  full path available when a row truncates it. Show the literal filename or
+  wildcard pattern and Any path for name rules.
 - Keep the page title anchored at the top left. Power-source selectors stay beneath the title.
 - Quit confirmation is centered over a dimmed window. With unsaved changes show Cancel, Save and quit, and Quit without saving; otherwise show Cancel and Quit. Shutdown errors stay visible.
 

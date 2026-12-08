@@ -66,7 +66,7 @@ fn sleep_prevention_rules_use_shared_settings_and_only_needed_events() {
         .rules
         .push(crate::config::SleepPreventionRule {
             enabled: true,
-            executable_path: r"C:\Apps\worker.exe".into(),
+            selector: r"C:\Apps\worker.exe".into(),
             keep_display_on: false,
         });
     assert!(automation_worker_required(&settings));
@@ -195,7 +195,7 @@ fn instance_balancing_owns_a_worker_and_context_events_without_process_scans() {
         .rules
         .push(crate::config::InstanceBalancingRule {
             enabled: true,
-            executable_path: r"C:\Apps\worker.exe".into(),
+            selector: r"C:\Apps\worker.exe".into(),
         });
     assert!(instance_balancing_required(&settings));
     assert!(automation_worker_required(&settings));
@@ -232,7 +232,7 @@ fn runtime_settings_with_runtime_and_persisted_revisions(
 fn app_suspension_rule(executable_path: &str) -> AppSuspensionRule {
     AppSuspensionRule {
         enabled: true,
-        executable_path: executable_path.to_owned(),
+        selector: executable_path.to_owned().into(),
         network_wake_enabled: false,
         audio_wake_enabled: false,
         network_download_threshold_bytes: 0,
@@ -1163,7 +1163,7 @@ fn worker_exit_clears_the_last_instance_balancing_rule_status() {
     let shared = shared_automation_state(Settings::default());
     let rule = crate::config::InstanceBalancingRule {
         enabled: true,
-        executable_path: r"C:\Apps\example.exe".into(),
+        selector: r"C:\Apps\example.exe".into(),
     };
     {
         let mut state = lock_unpoisoned(&shared.state);
@@ -1281,14 +1281,14 @@ fn enabled_empty_rule_features_do_not_poll() {
         .push(app_suspension_rule(" "));
     settings.cpu_sets_soft.rules.push(CpuAllocationRule {
         enabled: true,
-        executable_path: " ".to_owned(),
+        selector: " ".into(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
     });
     settings.cpu_limiter.rules.push(CpuLimiterRule {
         enabled: true,
-        executable_path: " ".to_owned(),
+        selector: " ".into(),
         focus_mode: ProcessRuleMode::Disabled,
         visible_window_mode: ProcessRuleMode::Disabled,
         background_mode: ProcessRuleMode::Enabled,
@@ -1307,7 +1307,7 @@ fn enabled_empty_rule_features_do_not_poll() {
     });
     settings.timer_resolution.rules.push(TimerResolutionRule {
         enabled: true,
-        executable_path: " ".to_owned(),
+        selector: " ".to_owned().into(),
         desired_100ns: 5_000,
     });
     settings.by_focus.rules.push(ByFocusRule {
@@ -1341,7 +1341,7 @@ fn enabled_nonempty_rule_features_require_runtime_work() {
     settings.cpu_sets_soft.enabled = true;
     settings.cpu_sets_soft.rules.push(CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
@@ -1349,7 +1349,7 @@ fn enabled_nonempty_rule_features_require_runtime_work() {
     settings.cpu_limiter.enabled = true;
     settings.cpu_limiter.rules.push(CpuLimiterRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_mode: ProcessRuleMode::Disabled,
         visible_window_mode: ProcessRuleMode::Disabled,
         background_mode: ProcessRuleMode::Enabled,
@@ -1370,7 +1370,7 @@ fn enabled_nonempty_rule_features_require_runtime_work() {
     settings.timer_resolution.enabled = true;
     settings.timer_resolution.rules.push(TimerResolutionRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".to_owned().into(),
         desired_100ns: 5_000,
     });
     settings.by_focus.enabled = true;
@@ -1413,7 +1413,7 @@ fn all_unlimited_cpu_limiter_rules_do_not_require_runtime_work() {
     settings.cpu_limiter.background_allowed_cpu_time_percent = 100;
     settings.cpu_limiter.rules.push(CpuLimiterRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_mode: ProcessRuleMode::Default,
         visible_window_mode: ProcessRuleMode::Default,
         background_mode: ProcessRuleMode::Default,
@@ -1438,7 +1438,7 @@ fn cpu_sets_soft_owns_duplicate_cpu_allocation_rules() {
     let mut settings = Settings::default();
     let rule = CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
@@ -1457,7 +1457,7 @@ fn explicit_cpu_allocation_source_wait_accounts_for_configured_soft_precedence()
     settings.general.enabled = true;
     let rule = CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".into(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
@@ -1488,12 +1488,12 @@ fn explicit_cpu_allocation_source_wait_accounts_for_configured_soft_precedence()
 }
 
 #[test]
-fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
+fn explicit_cpu_allocation_rules_exclude_only_active_usable_rules() {
     let mut settings = Settings::default();
     settings.cpu_sets_soft.enabled = true;
     settings.cpu_sets_soft.rules.push(CpuAllocationRule {
         enabled: true,
-        executable_path: r"  C:\Apps\soft.exe ".to_owned(),
+        selector: r"  C:\Apps\soft.exe ".into(),
         focus_selection: crate::cpu_topology::test_selection(1),
         visible_window_selection: crate::cpu_topology::test_selection(1),
         background_selection: crate::cpu_topology::test_selection(1),
@@ -1504,7 +1504,7 @@ fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
         .processor_affinity_hard
         .rules
         .push(CpuAllocationRule {
-            executable_path: r"C:\Apps\hard.exe".to_owned(),
+            selector: r"C:\Apps\hard.exe".into(),
             ..settings.cpu_sets_soft.rules[0].clone()
         });
     settings.processor_affinity_hard.enabled = true;
@@ -1513,7 +1513,7 @@ fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
         .rules
         .push(CpuAllocationRule {
             enabled: false,
-            executable_path: r"C:\Apps\disabled.exe".to_owned(),
+            selector: r"C:\Apps\disabled.exe".into(),
             focus_selection: crate::cpu_topology::test_selection(1),
             visible_window_selection: crate::cpu_topology::test_selection(1),
             background_selection: crate::cpu_topology::test_selection(1),
@@ -1523,28 +1523,28 @@ fn explicit_cpu_allocation_paths_exclude_only_active_usable_rules() {
         .rules
         .push(CpuAllocationRule {
             enabled: true,
-            executable_path: r"C:\Apps\empty.exe".to_owned(),
+            selector: r"C:\Apps\empty.exe".into(),
             focus_selection: crate::cpu_topology::test_selection(0),
             visible_window_selection: crate::cpu_topology::test_selection(0),
             background_selection: crate::cpu_topology::test_selection(0),
         });
 
-    let paths = explicit_cpu_allocation_paths(&settings, None);
-
-    let path = settings.cpu_sets_soft.rules[0].executable_path.trim_start();
-    assert_eq!(paths, [r"C:\Apps\soft.exe "]);
-    assert!(std::ptr::eq(paths[0], path));
+    let rules = explicit_cpu_allocation_rules(&settings, None);
+    assert_eq!(rules, [settings.cpu_sets_soft.rules.as_slice()]);
     assert!(cpu_allocation::contains_process(
-        &paths,
+        &rules,
         r"C:\Apps\soft.exe "
     ));
     assert!(!cpu_allocation::contains_process(
-        &paths,
+        &rules,
         r"C:\Apps\soft.exe"
     ));
     assert_eq!(
-        explicit_cpu_allocation_paths(&settings, Some(&alternate)),
-        [r"C:\Apps\soft.exe ", r"C:\Apps\hard.exe"]
+        explicit_cpu_allocation_rules(&settings, Some(&alternate)),
+        [
+            settings.cpu_sets_soft.rules.as_slice(),
+            alternate.processor_affinity_hard.rules.as_slice()
+        ]
     );
 }
 
@@ -1645,7 +1645,7 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
     settings.timer_resolution.enabled = true;
     settings.timer_resolution.rules.push(TimerResolutionRule {
         enabled: true,
-        executable_path: r"C:\Apps\editor.exe".to_owned(),
+        selector: r"C:\Apps\editor.exe".to_owned().into(),
         desired_100ns: 10_000,
     });
     settings.general.accent.source = AccentColorSource::Windows;
@@ -1658,10 +1658,10 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
     assert!(!timer_resolution_policy_varies_by_source(&settings));
 
     let battery = &mut settings.battery_profile_mut().timer_resolution;
-    battery.rules[0].executable_path.insert(0, ' ');
+    battery.rules[0].selector = r" C:\Apps\editor.exe".into();
     battery.rules.push(TimerResolutionRule {
         enabled: false,
-        executable_path: r"C:\Apps\unused.exe".to_owned(),
+        selector: r"C:\Apps\unused.exe".to_owned().into(),
         desired_100ns: 100_000,
     });
     assert!(!timer_resolution_policy_varies_by_source(&settings));
@@ -1672,7 +1672,7 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
 
     let rule = &mut settings.battery_profile_mut().timer_resolution.rules[0];
     rule.desired_100ns = 10_000;
-    rule.executable_path.push('\u{3000}');
+    rule.selector = "C:\\Apps\\editor.exe\u{3000}".into();
     assert!(timer_resolution_policy_varies_by_source(&settings));
     assert_eq!(windows_event_watcher_mode(&settings), None);
 
@@ -1837,7 +1837,7 @@ fn active_cpu_limiter_keeps_process_discovery_at_one_second() {
     settings.cpu_limiter.enabled = true;
     settings.cpu_limiter.rules.push(CpuLimiterRule {
         enabled: true,
-        executable_path: r"C:\Apps\chat.exe".to_owned(),
+        selector: r"C:\Apps\chat.exe".into(),
         focus_mode: ProcessRuleMode::Disabled,
         visible_window_mode: ProcessRuleMode::Disabled,
         background_mode: ProcessRuleMode::Enabled,
@@ -2976,7 +2976,7 @@ fn shared_control_inputs_are_characterized() {
     assert!(workload.contains("priority_efficiency_controller"));
     assert!(workload.contains("by_running_app_manager.active_process_id()"));
     assert!(workload
-        .contains("explicit_cpu_allocation_paths(settings, alternate_cpu_allocation_profile)"));
+        .contains("explicit_cpu_allocation_rules(settings, alternate_cpu_allocation_profile)"));
 
     let process_priority = source_scope(
         source,
@@ -3210,14 +3210,14 @@ fn instance_balancing_status_rejects_samples_from_superseded_intake() {
         .rules
         .push(crate::config::InstanceBalancingRule {
             enabled: true,
-            executable_path: r"C:\Apps\original.exe".into(),
+            selector: r"C:\Apps\original.exe".into(),
         });
     settings
         .instance_balancing
         .rules
         .push(crate::config::InstanceBalancingRule {
             enabled: true,
-            executable_path: r"C:\Before\original.exe".into(),
+            selector: r"C:\Before\original.exe".into(),
         });
     let shared = shared_automation_state(settings.clone());
     let old = automation_snapshot(&shared).unwrap();
@@ -3234,7 +3234,7 @@ fn instance_balancing_status_rejects_samples_from_superseded_intake() {
         ActionLogResult::Applied,
         InstanceBalancingDetail::Assigned(2),
     );
-    settings.instance_balancing.rules[1].executable_path = r"C:\Other\original.exe".into();
+    settings.instance_balancing.rules[1].selector = r"C:\Other\original.exe".into();
     let current_rule = settings.instance_balancing.rules[1].clone();
     {
         let mut state = lock_unpoisoned(&shared.state);
@@ -3275,7 +3275,7 @@ fn instance_balancing_status_rejects_samples_from_superseded_intake() {
             ))
         ));
         let unsaved = crate::config::InstanceBalancingRule {
-            executable_path: r"C:\Draft\original.exe".into(),
+            selector: r"C:\Draft\original.exe".into(),
             ..current_rule.clone()
         };
         assert_eq!(status.rule_result(&unsaved), None);

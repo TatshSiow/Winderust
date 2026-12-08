@@ -7,13 +7,14 @@ use crate::{
     app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
-    config::{AppSuspensionSettings, NetworkThresholdUnit},
+    config::{AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
+    cpui_preview::table::rule_target,
     foreground::is_builtin_process_excluded,
 };
 
 use super::{
-    enable_card, process_rules, remove_rule, rule_enabled, rule_identity, rule_remove, rule_search,
-    rule_table, settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
+    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_search, rule_table,
+    settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
 };
 
 const RULES_WIDTH: i32 = 1120;
@@ -173,19 +174,28 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         let added = settings_card(ui).children(|ui| {
             ui.text(t!("app_suspension.suspendable_help")).muted();
-            let path = self.path.add_guarded(ui, "common.add_rule", guard, |path| {
-                process_rules::can_add_app_suspension_process(draft, guard, path)
-                    && (!guard.is_enabled(path)
-                        || !app_suspension::contains_process(&status.auto_excluded_processes, path))
-            });
+            let selector = self
+                .path
+                .add_target(ui, "common.add_rule", Some(guard), |selector| {
+                    process_rules::can_add_process_target(
+                        selector,
+                        draft.suspendable_apps.iter().map(|rule| &rule.selector),
+                        |target| guard.excludes(target),
+                    ) && selector.exact_path().is_none_or(|path| {
+                        !guard.is_enabled(path)
+                            || !app_suspension::contains_process(
+                                &status.auto_excluded_processes,
+                                path,
+                            )
+                    })
+                });
             ui.text(t!("app_suspension.tcp_thresholds_help")).muted();
-            path
+            selector
         });
-        if let Some(path) = added {
+        if let Some(selector) = added {
             draft
                 .suspendable_apps
-                .push(process_rules::new_app_suspension_rule(&path));
-            self.path.text.clear();
+                .push(process_rules::new_app_suspension_rule(selector));
         }
 
         let mut remove = None;
@@ -213,34 +223,48 @@ impl Editor {
                 TableColumn::new(&actions).w(88).align(Align::Center),
             ];
             let rows = rule_search(ui, &draft.suspendable_apps, |query, rule| {
-                query.matches(&rule.executable_path)
+                query.matches(rule.selector.value())
             });
             rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index| {
                 let rule = &mut draft.suspendable_apps[index];
-                let path = &rule.executable_path;
-                let frozen = app_suspension::contains_process(&status.suspended_apps, path);
-                let guarded = is_builtin_process_excluded(path);
-                let blocked =
+                let selector = &rule.selector;
+                let target = selector.value();
+                let exact_path = selector.exact_path();
+                let frozen = selector_matches_paths(selector, &status.suspended_apps);
+                let guarded = exact_path.is_some_and(is_builtin_process_excluded);
+                let blocked = exact_path.is_some_and(|path| {
                     app_suspension::contains_process(&status.auto_excluded_processes, path)
-                        || self.path.unavailable(path);
+                        || self.path.unavailable(path)
+                });
                 let saved_enabled = status.enabled
                     && saved.general.enabled
                     && saved.app_suspension.enabled
-                    && saved.app_suspension.suspendable_app_enabled_for(path);
-                row.cell(|ui| ui.key(path, |ui| rule_enabled(ui, &mut rule.enabled)));
+                    && saved
+                        .app_suspension
+                        .suspendable_apps
+                        .iter()
+                        .any(|rule| rule.enabled && rule.selector.same_target(selector));
+                row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
                 let can_suspend = rule.enabled
                     && !status.unsupported
                     && !guarded
                     && !blocked
-                    && Path::new(path).is_absolute()
+                    && exact_path.is_some_and(|path| Path::new(path).is_absolute())
                     && saved_enabled;
                 let state = t!(if guarded {
                     "app_suspension.indicator.protected"
                 } else {
-                    rule_state(status, path, rule.enabled, frozen, blocked, saved_enabled)
+                    rule_state(
+                        status,
+                        selector,
+                        rule.enabled,
+                        frozen,
+                        blocked,
+                        saved_enabled,
+                    )
                 });
                 row.text(&state).truncate().tooltip(&state);
-                row.cell(|ui| rule_identity(ui, path));
+                row.cell(|ui| rule_target(ui, selector));
                 row.cell(|ui| {
                     ui.checkbox(&mut rule.audio_wake_enabled, "")
                         .aria_label(&audio)
@@ -251,7 +275,7 @@ impl Editor {
                         .aria_label(&tcp)
                         .tooltip(&tcp);
                 });
-                let fields = self.traffic.entry(path.clone()).or_default();
+                let fields = self.traffic.entry(target.to_owned()).or_default();
                 for (index, (label, bytes, unit)) in [
                     (
                         &download,
@@ -287,11 +311,12 @@ impl Editor {
                             .disabled(
                                 runtime.is_none()
                                     || self.action.pending()
+                                    || exact_path.is_none()
                                     || !(frozen || can_suspend),
                             )
                             .clicked()
                         {
-                            if let Some(runtime) = runtime {
+                            if let (Some(runtime), Some(path)) = (runtime, exact_path) {
                                 self.last_error = runtime
                                     .request_app_suspension_path_action(path, !frozen)
                                     .map_err(|error| error.to_string())
@@ -308,7 +333,7 @@ impl Editor {
         }
         if let Some(index) = remove {
             self.traffic
-                .remove(&draft.suspendable_apps[index].executable_path);
+                .remove(draft.suspendable_apps[index].selector.value());
         }
         remove_rule(&mut draft.suspendable_apps, remove, ui);
         if self.traffic.values().flatten().any(|field| field.invalid) {
@@ -358,9 +383,15 @@ fn traffic_field(
     });
 }
 
+fn selector_matches_paths(selector: &ExecutableSelector, paths: &[String]) -> bool {
+    paths
+        .iter()
+        .any(|path| selector.matches_path(Path::new(path)))
+}
+
 fn rule_state(
     s: &AppSuspensionSnapshot,
-    path: &str,
+    selector: &ExecutableSelector,
     enabled: bool,
     frozen: bool,
     blocked: bool,
@@ -368,33 +399,33 @@ fn rule_state(
 ) -> &'static str {
     if blocked {
         "app_suspension.indicator.unavailable"
-    } else if app_suspension::contains_process(&s.network_wake_apps, path) {
+    } else if selector_matches_paths(selector, &s.network_wake_apps) {
         "app_suspension.indicator.network"
-    } else if app_suspension::contains_process(&s.audio_wake_apps, path) {
+    } else if selector_matches_paths(selector, &s.audio_wake_apps) {
         "app_suspension.indicator.audio"
     } else if frozen {
         "app_suspension.indicator.suspended"
-    } else if app_suspension::contains_process(&s.temporary_thawed_apps, path) {
+    } else if selector_matches_paths(selector, &s.temporary_thawed_apps) {
         "app_suspension.indicator.temporarily_resumed"
     } else if s.enabled
         && enabled
-        && app_suspension::contains_process(&s.wake_detection_unavailable_apps, path)
+        && selector_matches_paths(selector, &s.wake_detection_unavailable_apps)
     {
         "app_suspension.indicator.wake_detection_unavailable"
-    } else if app_suspension::contains_process(&s.background_grace_apps, path) {
+    } else if selector_matches_paths(selector, &s.background_grace_apps) {
         "app_suspension.indicator.waiting"
     } else if !enabled {
         "app_suspension.indicator.off"
     } else if s.status_unknown {
         "app_suspension.indicator.unknown"
-    } else if app_suspension::contains_process(&s.running_apps, path) {
+    } else if selector_matches_paths(selector, &s.running_apps) {
         "app_suspension.indicator.running"
     } else if !s.enabled {
         "app_suspension.indicator.off"
     } else if saved_enabled
         && s.observed_rule_paths
             .as_deref()
-            .is_some_and(|paths| app_suspension::contains_process(paths, path))
+            .is_some_and(|paths| paths.iter().any(|target| target == selector.value()))
     {
         "app_suspension.indicator.not_running"
     } else {
@@ -452,7 +483,7 @@ mod tests {
     fn suspension_rule_controls_stay_reachable_and_stage_only_valid_inline_edits() {
         for width in [560.0, 1180.0] {
             let mut settings = crate::config::Settings::default();
-            let rule = process_rules::new_app_suspension_rule("C:/Apps/sample.exe");
+            let rule = process_rules::new_app_suspension_rule("C:/Apps/sample.exe".into());
             settings.app_suspension.suspendable_apps.push(rule.clone());
             let mut rules = Rules {
                 editor: Editor::default(),
@@ -528,11 +559,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            rule_state(&status, path, true, false, false, false),
+            rule_state(&status, &path.into(), true, false, false, false),
             "app_suspension.indicator.unknown"
         );
         assert_eq!(
-            rule_state(&status, path, true, false, false, true),
+            rule_state(&status, &path.into(), true, false, false, true),
             "app_suspension.indicator.not_running"
         );
     }

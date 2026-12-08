@@ -57,6 +57,8 @@ instance_limits:
   recovered_log: "Count recovered to %{count} processes (maximum %{maximum}), confirmed by two complete samples."
 
 keep_running:
+  launch_path: "Launch path"
+  launch_path_help: "Choose a full executable path that matches this rule."
   relaunched: "Relaunched app."
   enable: "Enable Keep Running"
   enable_help: "Automatically restart apps in Custom Rules when they exit or crash."
@@ -213,8 +215,12 @@ common:
   executable_path: "Executable path"
   executable_path_format_hint: "Enter a full drive or network path without dot segments, trailing dots, or spaces at the end of a name."
   executable_name: "Executable name"
+  executable_name_rule_scope: "Matches any path, including future launches. Use * or ? for wildcards."
+  hide_matches: "Hide matches"
+  no_process_matches: "No matching processes."
+  match_preview_failed: "Could not preview matches. %{error}"
+  match_preview_pid: "PID %{pid}"
   any_path: "Any path"
-  executable_name_pattern: "Executable name pattern"
   executable_name_pattern_invalid: "Enter an executable name with * or ?, up to 255 characters. Leave out the folder path."
   search_running_apps: "Search running apps..."
   no_custom_rules: "No custom rules are configured."
@@ -897,8 +903,6 @@ adaptive_engine_process:
   restore_affinity_before_managed_restart_help: "When Resource Thresholds restarts an app, restore the affinity Adaptive Engine changed so the replacement inherits the app’s original affinity."
   custom_rules_help: "Exclude matching processes from CPU Pressure Restraint and processor placement. Name rules apply across installation paths."
   custom_rule_name_invalid: "An exact-name exclusion requires an executable name."
-  rule_match_details: "Match details"
-  custom_rule_pattern_help: "Use * for any number of characters and ? for one character. Patterns match the file name only."
 
 priority_control:
   caution: "Caution"
@@ -1194,6 +1198,7 @@ update_channel:
   stable: "Stable"
   pre_release: "Pre-release"
 power_plan_control:
+  preview_rules: "Preview rule priority"
   preview_no_winner: "No confirmed match for an enabled rule with a selected plan."
   preview_winner: "First matching rule is %{rule} (%{plan})."
   automation: "Automation"
@@ -1254,10 +1259,6 @@ resource_thresholds:
   cpu_tab: "CPU"
   memory_tab: "Memory"
   name_placeholder: "app.exe or abc*def.exe"
-  preview_loading: "Checking running processes…"
-  preview_failed: "Couldn't check running processes. %{error}"
-  preview_no_matches: "No matching processes."
-  preview_pid: "PID %{pid}"
   monitor_cpu: "Enable CPU monitoring"
   monitor_memory: "Enable memory monitoring"
   cpu_warning: "CPU Warning"

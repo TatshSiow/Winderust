@@ -598,7 +598,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.app_suspension,
         false,
         app_suspension_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -606,7 +606,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.cpu_sets_soft,
         false,
         cpu_allocation_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -614,7 +614,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.processor_affinity_hard,
         false,
         cpu_allocation_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -622,7 +622,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.cpu_limiter,
         false,
         cpu_limiter_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -638,7 +638,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.io_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -646,7 +646,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.process_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -654,7 +654,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.thread_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -662,7 +662,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.dynamic_priority_boost,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -670,7 +670,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.gpu_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -678,7 +678,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.memory_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -686,7 +686,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.memory_trim,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed
@@ -728,7 +728,7 @@ fn apply_auto_exclusion_paths<T>(
 fn app_suspension_rule(path: &str) -> crate::config::AppSuspensionRule {
     crate::config::AppSuspensionRule {
         enabled: false,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         network_wake_enabled: true,
         audio_wake_enabled: true,
         network_download_threshold_bytes: 1,
@@ -741,7 +741,7 @@ fn app_suspension_rule(path: &str) -> crate::config::AppSuspensionRule {
 fn cpu_allocation_rule(path: &str) -> crate::config::CpuAllocationRule {
     crate::config::CpuAllocationRule {
         enabled: false,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         focus_selection: crate::cpu_topology::CpuSelection::default(),
         visible_window_selection: crate::cpu_topology::CpuSelection::default(),
         background_selection: crate::cpu_topology::CpuSelection::default(),
@@ -751,7 +751,7 @@ fn cpu_allocation_rule(path: &str) -> crate::config::CpuAllocationRule {
 fn cpu_limiter_rule(path: &str) -> crate::config::CpuLimiterRule {
     crate::config::CpuLimiterRule {
         enabled: false,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         focus_mode: crate::config::ProcessRuleMode::Default,
         visible_window_mode: crate::config::ProcessRuleMode::Default,
         background_mode: crate::config::ProcessRuleMode::Default,
@@ -765,7 +765,7 @@ fn cpu_limiter_rule(path: &str) -> crate::config::CpuLimiterRule {
 fn process_exclusion_rule(path: &str) -> crate::config::ProcessExclusionRule {
     crate::config::ProcessExclusionRule {
         enabled: true,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         ..Default::default()
     }
 }

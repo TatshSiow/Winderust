@@ -221,6 +221,10 @@ impl LaunchSpec {
         Ok(spec)
     }
 
+    pub(crate) fn executable(&self) -> &Path {
+        &self.executable
+    }
+
     pub(crate) fn identity(&self) -> Result<ExecutableIdentity> {
         let current = file_identity(&self.executable)?;
         if current != self.executable_identity {
@@ -903,6 +907,64 @@ impl ProcessCatalog {
         rows.completion.clone()?;
         Ok(matches)
     }
+}
+
+pub(crate) fn matching_named_processes(
+    selector: &crate::config::ExecutableSelector,
+    catalog: Option<&ProcessCatalog>,
+) -> Result<Vec<(ObservedProcess, ExecutableIdentity)>> {
+    let fresh = ProcessCatalog::default();
+    let rows = catalog
+        .unwrap_or(&fresh)
+        .0
+        .get_or_init(CatalogRows::capture);
+    let mut matches = Vec::new();
+    for row in &rows.entries {
+        if row.id == std::process::id() || crate::backend::is_helper_process(row.id) {
+            continue;
+        }
+        let name = String::from_utf16(&row.name).map_err(|_| {
+            KeepRunningError::Unsupported("A catalog executable name could not be verified.")
+        })?;
+        if !selector.matches_name(&name) || crate::foreground::is_builtin_process_excluded(&name) {
+            continue;
+        }
+        let probe = row.probe.get_or_init(|| {
+            probe_process(row.id, |process| {
+                process.process_times().map(|(creation, _)| creation)
+            })
+        });
+        let (path, identity, creation) = match probe {
+            ProcessProbe::Exited => continue,
+            ProcessProbe::Unreadable(reason) => return Err(KeepRunningError::Unsupported(reason)),
+            ProcessProbe::Failed(error) => return Err(error.clone()),
+            ProcessProbe::Image {
+                path,
+                identity,
+                creation,
+            } => (path, identity, creation),
+        };
+        if !crate::foreground::process_list::path_has_executable_name(path, &name) {
+            return Err(KeepRunningError::Unsupported(
+                "A verified executable no longer matches its catalog name.",
+            ));
+        }
+        let creation_time = creation.map_err(|code| KeepRunningError::Failed {
+            operation: "GetProcessTimes(observation)",
+            code,
+        })?;
+        matches.push((
+            ObservedProcess {
+                id: row.id,
+                name,
+                path: path.clone(),
+                creation_time,
+            },
+            identity.clone(),
+        ));
+    }
+    rows.completion.clone()?;
+    Ok(matches)
 }
 
 pub(crate) fn matching_processes(

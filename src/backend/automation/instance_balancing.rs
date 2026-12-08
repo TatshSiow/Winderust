@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
-    config::{CpuAllocationSettings, InstanceBalancingRule, InstanceBalancingSettings},
+    config::{
+        CpuAllocationRule, CpuAllocationSettings, ExecutableSelector, InstanceBalancingRule,
+        InstanceBalancingSettings,
+    },
     control::{
         cpu_allocation::{
             CpuAllocationApplyError, CpuAllocationApplyOutcome, CpuAllocationClaim,
@@ -58,6 +61,32 @@ impl InstanceBalancingSnapshot {
         result: ActionLogResult,
         detail: InstanceBalancingDetail,
     ) {
+        // One configured rule's installation cohorts are recorded together.
+        if let Some(existing) = self.rules.last_mut().filter(|entry| entry.rule == rule) {
+            match (&mut existing.detail, &detail) {
+                (
+                    InstanceBalancingDetail::Assigned(current),
+                    InstanceBalancingDetail::Assigned(count),
+                ) => {
+                    *current += count;
+                }
+                (InstanceBalancingDetail::Diagnostic(_), _) => {}
+                (InstanceBalancingDetail::Assigned(_), _) if result != ActionLogResult::Failed => {}
+                (
+                    _,
+                    InstanceBalancingDetail::Assigned(_) | InstanceBalancingDetail::Diagnostic(_),
+                ) => {
+                    existing.result = result;
+                    existing.detail = detail;
+                }
+                (current, _) if detail.waiting_priority() > current.waiting_priority() => {
+                    existing.result = result;
+                    existing.detail = detail;
+                }
+                _ => {}
+            }
+            return;
+        }
         self.rules.push(RuleStatusEntry {
             rule,
             result,
@@ -167,7 +196,7 @@ impl InstanceBalancingExclusion {
 #[derive(Default)]
 pub(super) struct PendingResets {
     pub(super) all: bool,
-    pub(super) paths: Vec<String>,
+    pub(super) targets: Vec<ExecutableSelector>,
 }
 
 pub(super) fn record_settings_changes(
@@ -189,8 +218,8 @@ pub(super) fn record_settings_changes(
         ),
     ] {
         for rule in rules.iter().filter(|rule| !other.contains(rule)) {
-            if !pending.paths.contains(&rule.executable_path) {
-                pending.paths.push(rule.executable_path.clone());
+            if !pending.targets.contains(&rule.selector) {
+                pending.targets.push(rule.selector.clone());
             }
         }
     }
@@ -199,7 +228,7 @@ pub(super) fn record_settings_changes(
             || previous.processor_affinity_hard != current.processor_affinity_hard
     };
     (pending.all
-        || !pending.paths.is_empty()
+        || !pending.targets.is_empty()
         || previous.general.allow_cross_session_process_control
             != settings.general.allow_cross_session_process_control
         || placements_changed(previous, settings)
@@ -227,6 +256,11 @@ pub(super) fn clear_rule_status(state: &mut AutomationWorkerState) -> bool {
 struct Rule {
     settings: Arc<InstanceBalancingRule>,
     generation: Option<u64>,
+    cohorts: BTreeMap<Option<String>, CohortState>,
+}
+
+#[derive(Default)]
+struct CohortState {
     policy: Policy,
     retained: BTreeMap<ProcessTargetKey, Member>,
     exited: BTreeMap<ProcessTargetKey, ProcessControlTarget>,
@@ -258,7 +292,7 @@ impl Runtime {
         let enabled = master_enabled && settings.enabled;
         let reset_all = resets.all || enabled != self.enabled;
         if !reset_all
-            && resets.paths.is_empty()
+            && resets.targets.is_empty()
             && self
                 .rules
                 .iter()
@@ -269,11 +303,17 @@ impl Runtime {
         }
         self.dirty = true;
         let mut previous = std::mem::take(&mut self.rules);
+        let order_changed = previous
+            .iter()
+            .map(|rule| &rule.settings.selector)
+            .ne(settings.rules.iter().map(|rule| &rule.selector));
         self.rules = settings
             .rules
             .iter()
             .map(|settings| {
-                if !reset_all && !resets.paths.contains(&settings.executable_path) {
+                let broad_rearm = settings.selector.exact_path().is_none()
+                    && (order_changed || !resets.targets.is_empty());
+                if !reset_all && !broad_rearm && !resets.targets.contains(&settings.selector) {
                     if let Some(index) = previous
                         .iter()
                         .position(|rule| rule.settings.as_ref() == settings)
@@ -288,11 +328,7 @@ impl Runtime {
                 Rule {
                     settings: Arc::new(settings.clone()),
                     generation,
-                    policy: Policy::default(),
-                    retained: BTreeMap::new(),
-                    exited: BTreeMap::new(),
-                    accepted: BTreeSet::new(),
-                    last_action: None,
+                    cohorts: BTreeMap::new(),
                 }
             })
             .collect();
@@ -301,15 +337,19 @@ impl Runtime {
 
     pub(super) fn invalidate(&mut self) {
         self.dirty |= (self.enabled && self.rules.iter().any(|rule| rule.settings.enabled))
-            || self.rules.iter().any(|rule| !rule.accepted.is_empty());
-        for rule in &mut self.rules {
-            rule.policy.invalidate();
-            rule.accepted.clear();
+            || self.cohorts().any(|cohort| !cohort.accepted.is_empty());
+        for cohort in self
+            .rules
+            .iter_mut()
+            .flat_map(|rule| rule.cohorts.values_mut())
+        {
+            cohort.policy.invalidate();
+            cohort.accepted.clear();
         }
     }
 
     pub(super) fn active(&self) -> bool {
-        self.dirty || self.rules.iter().any(|rule| !rule.accepted.is_empty())
+        self.dirty || self.cohorts().any(|cohort| !cohort.accepted.is_empty())
     }
 
     pub(super) fn take_settled_release_status(
@@ -335,14 +375,87 @@ impl Runtime {
     }
 
     fn accepted_targets(&self) -> BTreeSet<ProcessTargetKey> {
-        self.rules
-            .iter()
-            .flat_map(|rule| rule.accepted.iter().cloned())
+        self.cohorts()
+            .flat_map(|cohort| cohort.accepted.iter().cloned())
             .collect()
+    }
+
+    fn cohorts(&self) -> impl Iterator<Item = &CohortState> {
+        self.rules.iter().flat_map(|rule| rule.cohorts.values())
     }
 }
 
 impl Rule {
+    fn observations(
+        &self,
+        observation: MembershipObservation,
+    ) -> BTreeMap<Option<String>, MembershipObservation> {
+        use MembershipObservation::{Complete, Incomplete};
+        if let Some(path) = self.settings.selector.exact_path() {
+            return [(Some(path.to_owned()), observation)].into();
+        }
+        let (members, incomplete) = match observation {
+            Complete(members) => (members, None),
+            Incomplete { members, reason } => (members, Some(reason)),
+            unavailable => {
+                return if self.cohorts.is_empty() {
+                    [(None, unavailable)].into()
+                } else {
+                    self.cohorts
+                        .keys()
+                        .map(|path| {
+                            let observation = match &unavailable {
+                                MembershipObservation::Unavailable { reason } => {
+                                    MembershipObservation::Unavailable {
+                                        reason: reason.clone(),
+                                    }
+                                }
+                                _ => MembershipObservation::Conflict,
+                            };
+                            (path.clone(), observation)
+                        })
+                        .collect()
+                };
+            }
+        };
+        let mut grouped: BTreeMap<Option<String>, Vec<Member>> = self
+            .cohorts
+            .keys()
+            .filter_map(|path| path.as_ref())
+            .map(|path| (Some(path.clone()), Vec::new()))
+            .collect();
+        for member in members {
+            let path = grouped
+                .keys()
+                .find(|path| {
+                    path.as_ref().is_some_and(|path| {
+                        matches!(membership::paths_equal(path, &member.path), Ok(true))
+                    })
+                })
+                .cloned()
+                .unwrap_or_else(|| Some(member.path.clone()));
+            grouped.entry(path).or_default().push(member);
+        }
+        if grouped.is_empty() {
+            grouped.insert(None, Vec::new());
+        }
+        grouped
+            .into_iter()
+            .map(|(path, members)| {
+                let observation = match &incomplete {
+                    Some(reason) => Incomplete {
+                        members,
+                        reason: reason.clone(),
+                    },
+                    None => Complete(members),
+                };
+                (path, observation)
+            })
+            .collect()
+    }
+}
+
+impl CohortState {
     fn observe_members(&mut self, observation: MembershipObservation) -> Result<(), String> {
         let (members, mut issue) = match observation {
             MembershipObservation::Complete(members) => (members, None),
@@ -425,21 +538,19 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
     coordinator: &mut CpuAllocationCoordinator<P>,
     inventory: &mut CpuSetInventory,
     topology: &CpuTopology,
-    rule: &Rule,
+    state: &CohortState,
+    generation: u64,
     settings: &Settings,
-    explicit_paths: &[&str],
+    explicit_rules: &[&[CpuAllocationRule]],
 ) -> Result<(Cohort, Vec<InstanceBalancingExclusion>), String> {
-    let generation = rule
-        .generation
-        .ok_or_else(|| "Instance Balancing exhausted its rule generations.".to_owned())?;
     let mut members = Vec::new();
     let mut excluded = Vec::new();
-    for member in rule.retained.values() {
+    for member in state.retained.values() {
         if membership::member_state(member)? != MemberState::Current {
             return Err(t!("instance_balancing.changed").to_string());
         }
         let target = target(member)?;
-        if cpu_allocation::contains_process(explicit_paths, &member.path) {
+        if cpu_allocation::contains_process(explicit_rules, &member.path) {
             excluded.push(InstanceBalancingExclusion::ExplicitSelection {
                 process_name: target.name,
                 pid: target.id,
@@ -500,7 +611,7 @@ fn intake_is_current(
         && !state.pending_events.session_changed
         && state.pending_events.windows_event_watcher_change.is_none()
         && !state.pending_instance_balancing_resets.all
-        && state.pending_instance_balancing_resets.paths.is_empty()
+        && state.pending_instance_balancing_resets.targets.is_empty()
 }
 
 pub(super) fn publish_status(
@@ -672,11 +783,11 @@ impl RuntimeCore {
         }
         let topology = cpu_allocation::processor_topology();
         let enabled = enabled.collect::<Vec<_>>();
-        let paths = enabled
+        let selectors = enabled
             .iter()
-            .map(|index| runtime.rules[*index].settings.executable_path.clone())
+            .map(|index| &runtime.rules[*index].settings.selector)
             .collect::<Vec<_>>();
-        let observations = membership::collect_members(&paths);
+        let observations = membership::collect_selector_members(&selectors);
         if observations.len() != enabled.len() {
             runtime.invalidate();
             snapshot.last_error =
@@ -691,38 +802,58 @@ impl RuntimeCore {
             runtime.dirty = false;
             return snapshot;
         }
+        let cohort_observations: Vec<_> = enabled
+            .into_iter()
+            .zip(observations)
+            .flat_map(|(index, observation)| {
+                runtime.rules[index]
+                    .observations(observation)
+                    .into_iter()
+                    .map(move |(path, observation)| (index, path, observation))
+            })
+            .collect();
+        let rule_count = cohort_observations.len();
         let mut waiting_exclusions = Vec::new();
-        let mut explicit_paths = None;
-        let rule_count = enabled.len();
+        let mut explicit_rules = None;
         let mut observed_rules = 0;
-        for (index, observation) in enabled.into_iter().zip(observations) {
+        for (index, path, observation) in cohort_observations {
             let rule = &mut runtime.rules[index];
+            if path.is_some() {
+                rule.cohorts.remove(&None);
+            }
+            let generation = rule.generation;
+            let cohort_state = rule.cohorts.entry(path.clone()).or_default();
             let mut inventory = CpuSetInventory::default();
             let mut observed_counts = None;
             let mut exclusions = Vec::new();
             let mut waiting = InstanceBalancingDetail::WaitingForStableCohort;
             let result = (|| -> Result<Option<Vec<Assignment>>, PlanRejection> {
-                rule.observe_members(observation)?;
+                cohort_state.observe_members(observation)?;
+                let generation = generation.ok_or_else(|| {
+                    "Instance Balancing exhausted its rule generations.".to_owned()
+                })?;
                 let topology = topology.as_ref().map_err(Clone::clone)?;
-                rule.policy
+                cohort_state
+                    .policy
                     .check_topology(topology)
                     .map_err(|error| error.to_string())?;
-                let explicit_paths = explicit_paths.get_or_insert_with(|| {
-                    explicit_cpu_allocation_paths(active, alternate_cpu_allocation_profile)
+                let explicit_rules = explicit_rules.get_or_insert_with(|| {
+                    explicit_cpu_allocation_rules(active, alternate_cpu_allocation_profile)
                 });
                 let (cohort, excluded) = prepare_cohort(
                     &mut self.cpu_allocation_coordinator,
                     &mut inventory,
                     topology,
-                    rule,
+                    cohort_state,
+                    generation,
                     active,
-                    explicit_paths,
+                    explicit_rules,
                 )?;
-                let counts = (rule.retained.len(), excluded.len());
+                let counts = (cohort_state.retained.len(), excluded.len());
                 observed_counts = Some(counts);
                 exclusions = excluded;
                 let now = Instant::now();
-                let plan = match rule.policy.observe(topology, &cohort, now) {
+                let plan = match cohort_state.policy.observe(topology, &cohort, now) {
                     Err(PlanError::WaitingForInstances) => {
                         waiting = InstanceBalancingDetail::WaitingForInstances;
                         return Ok(None);
@@ -739,15 +870,18 @@ impl RuntimeCore {
                 // Report complete coverage only after the additional preflight agrees.
                 observed_counts = None;
                 // The second catalog and fresh allocation facts reserve only this exact observed cohort.
-                let mut fresh = membership::collect_members(std::slice::from_ref(
-                    &rule.settings.executable_path,
-                ));
+                let path = path.as_ref().ok_or_else(|| {
+                    "Instance Balancing lost its verified cohort path.".to_owned()
+                })?;
+                let target = ExecutableSelector::from(path.as_str());
+                let mut fresh = membership::collect_selector_members(&[&target]);
                 let observation = fresh.pop().ok_or_else(|| {
                     "Instance Balancing lost its membership observation.".to_owned()
                 })?;
-                rule.observe_members(observation)?;
+                cohort_state.observe_members(observation)?;
                 let fresh_topology = cpu_allocation::processor_topology()?;
-                rule.policy
+                cohort_state
+                    .policy
                     .check_topology(&fresh_topology)
                     .map_err(|error| error.to_string())?;
                 let mut final_inventory = CpuSetInventory::default();
@@ -755,9 +889,10 @@ impl RuntimeCore {
                     &mut self.cpu_allocation_coordinator,
                     &mut final_inventory,
                     topology,
-                    rule,
+                    cohort_state,
+                    generation,
                     active,
-                    explicit_paths,
+                    explicit_rules,
                 )?;
                 if fresh_cohort != cohort || fresh_excluded != exclusions {
                     return Err(t!("instance_balancing.changed").to_string().into());
@@ -768,11 +903,10 @@ impl RuntimeCore {
                     &mut final_inventory,
                     topology,
                     &plan,
-                    rule.generation
-                        .ok_or_else(|| "Instance Balancing has no rule generation.".to_owned())?,
+                    generation,
                     active.general.allow_cross_session_process_control,
                     |target| {
-                        let member = rule
+                        let member = cohort_state
                             .retained
                             .get(&target.key())
                             .ok_or_else(|| t!("instance_balancing.changed").to_string())?;
@@ -791,7 +925,7 @@ impl RuntimeCore {
                         Ok(())
                     },
                 )?;
-                rule.policy.accepted(plan.clone(), Instant::now());
+                cohort_state.policy.accepted(plan.clone(), Instant::now());
                 Ok(Some(plan))
             })();
             if let Some((scanned, skipped)) = observed_counts {
@@ -799,7 +933,7 @@ impl RuntimeCore {
                 snapshot.scanned_processes += scanned;
                 snapshot.skipped_processes += skipped;
             }
-            rule.exited.retain(|_, target| {
+            cohort_state.exited.retain(|_, target| {
                 !self
                     .cpu_allocation_coordinator
                     .retire_exited_instance_balancing(
@@ -809,7 +943,7 @@ impl RuntimeCore {
             });
             let (outcome, detail) = match result {
                 Ok(Some(plan)) => {
-                    rule.accepted = plan
+                    cohort_state.accepted = plan
                         .iter()
                         .map(|assignment| assignment.target.key())
                         .collect();
@@ -820,18 +954,18 @@ impl RuntimeCore {
                     )
                 }
                 Ok(None) => {
-                    rule.accepted.clear();
+                    cohort_state.accepted.clear();
                     (ActionLogResult::Skipped, waiting)
                 }
                 Err(PlanRejection { outcome, reason }) => {
-                    rule.accepted.clear();
-                    rule.policy.invalidate();
+                    cohort_state.accepted.clear();
+                    cohort_state.policy.invalidate();
                     snapshot.failed_processes += 1;
                     snapshot.last_error = Some(reason.clone());
                     (outcome, InstanceBalancingDetail::Diagnostic(reason))
                 }
             };
-            if rule.last_action.as_ref().is_none_or(
+            if cohort_state.last_action.as_ref().is_none_or(
                 |(previous_outcome, previous_detail, previous_exclusions)| {
                     *previous_outcome != outcome
                         || previous_detail != &detail
@@ -841,14 +975,23 @@ impl RuntimeCore {
                 self.action_log.record(
                     ActionLogFeature::InstanceBalancing,
                     None,
-                    &rule.settings.executable_path,
+                    path.as_deref()
+                        .unwrap_or_else(|| rule.settings.selector.value()),
                     outcome,
                     detail.message(&exclusions),
                 );
-                rule.last_action = Some((outcome, detail.clone(), exclusions.clone()));
+                cohort_state.last_action = Some((outcome, detail.clone(), exclusions.clone()));
             }
             snapshot.record_rule(Arc::clone(&rule.settings), outcome, detail.clone());
             snapshot.record_rule_detail(detail, exclusions, &mut waiting_exclusions);
+            if rule.settings.selector.exact_path().is_none()
+                && path.is_some()
+                && cohort_state.retained.is_empty()
+                && cohort_state.exited.is_empty()
+                && cohort_state.accepted.is_empty()
+            {
+                rule.cohorts.remove(&path);
+            }
             if let Some(error) = release(
                 runtime,
                 &mut self.cpu_allocation_coordinator,

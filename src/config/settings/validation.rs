@@ -80,18 +80,15 @@ impl Settings {
             }
             for rule in &limiter.rules {
                 if let Some(limit) = &rule.affinity_limit {
-                    if !std::path::Path::new(&rule.executable_path).is_absolute()
-                        || rule.executable_path.contains('\0')
-                    {
+                    if !rule.selector.is_configured() {
                         return Err(
-                            "CPU Limiter affinity rules require an absolute executable path."
-                                .into(),
+                            "CPU Limiter affinity rules require a valid executable target.".into(),
                         );
                     }
                     if !limit.is_valid() {
                         return Err(format!(
                             "CPU Limiter affinity rule '{}' requires a trigger of 1–100%, a duration of 1–600 seconds, and at least one processor in group 0.",
-                            rule.executable_path
+                            rule.selector.value()
                         ));
                     }
                 }
@@ -218,7 +215,7 @@ impl AdaptiveEngineProcessSettings {
             );
         }
         if self.custom_rules.iter().any(|rule| {
-            matches!(rule.selector.exact(), Some(ExecutableSelector::ExactName { executable_name })
+            matches!(&rule.selector, ExecutableSelector::ExactName { executable_name }
                 if !is_valid_executable_name(executable_name))
         }) {
             return Err(
@@ -265,11 +262,8 @@ impl TimerResolutionSettings {
 
 impl SleepPreventionSettings {
     pub fn validate(&self) -> Result<(), String> {
-        for rule in &self.rules {
-            let path = rule.executable_path.trim();
-            if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
-                return Err("Sleep Prevention rules require an absolute executable path.".into());
-            }
+        if self.rules.iter().any(|rule| !rule.selector.is_configured()) {
+            return Err("Sleep Prevention rules require a valid executable target.".into());
         }
         Ok(())
     }

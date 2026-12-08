@@ -66,7 +66,7 @@ fn timer_resolution_zero_periods_fail_persistence_preflight_in_both_profiles() {
     settings.timer_resolution.desired_100ns = 1;
     settings.timer_resolution.rules.push(TimerResolutionRule {
         enabled: true,
-        executable_path: r"C:\Apps\game.exe".into(),
+        selector: r"C:\Apps\game.exe".into(),
         desired_100ns: 1,
     });
     let battery = &mut settings.battery_profile_mut().timer_resolution;
@@ -263,7 +263,7 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
         let mut rule = crate::config::InstanceLimitsRule::new(r"C:\Apps\app.exe".into());
         match invalid {
             0 => rule.max_instances = 0,
-            1 => rule.executable_path = "relative.exe".into(),
+            1 => rule.selector = "relative.exe".into(),
             _ => settings.instance_limits.rules.push(rule.clone()),
         }
         settings.instance_limits.rules.push(rule);
@@ -290,7 +290,7 @@ fn keep_running_launch_validation_guards_load_import_save_and_export() {
         let mut settings = Settings::default();
         let mut rule = crate::config::KeepRunningRule::new(r"C:\Apps\test.exe".into());
         match invalid {
-            0 => rule.executable_path = "relative.exe".into(),
+            0 => rule.selector = "relative.exe".into(),
             1 => rule.arguments.push('\0'),
             2 => rule.arguments = "x".repeat(32_767),
             _ => settings.keep_running.rules.push(rule.clone()),
@@ -519,14 +519,14 @@ fn resource_thresholds_settings_keep_supported_rules_and_reject_removed_options(
         crate::config::ResourceThresholdsAction::Restart;
     settings.sync_shared_settings_to_battery();
     let raw = toml::to_string(&settings).unwrap();
-    assert!(parse_toml_settings(&path, &raw).is_err());
-    assert!(write_toml_settings(&path, &settings).is_err());
-    assert_eq!(load_from_path(&path).unwrap(), saved);
+    assert_eq!(parse_toml_settings(&path, &raw).unwrap(), settings);
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
     fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn resource_thresholds_name_patterns_round_trip_as_alert_only_selectors() {
+fn resource_thresholds_name_patterns_round_trip_with_actions() {
     use crate::config::{
         ExecutableNamePattern, ResourceThresholdsAction, ResourceThresholdsRule,
         ResourceThresholdsSelector,
@@ -563,7 +563,7 @@ fn resource_thresholds_name_patterns_round_trip_as_alert_only_selectors() {
     ] {
         settings.resource_thresholds.rules[0].cpu.critical.action = action;
         let raw = toml::to_string(&settings).unwrap();
-        assert!(parse_toml_settings(path, &raw).is_err());
+        assert_eq!(parse_toml_settings(path, &raw).unwrap(), settings);
     }
 }
 
@@ -595,11 +595,11 @@ fn process_power_plan_rules_keep_flat_selectors_on_both_power_profiles() {
                     "executable_name = \"Game Tool.exe\"",
                     "executable_name = \"Game Tool.exe\"\nexecutable_path = \"C:/Apps/game.exe\"",
                 ),
-                "exactly one executable path or executable name".to_owned(),
+                "exactly one executable path, name, or name pattern".to_owned(),
             ),
             (
                 raw.replace("executable_name = \"Game Tool.exe\"\n", ""),
-                "exactly one executable path or executable name".to_owned(),
+                "exactly one executable path, name, or name pattern".to_owned(),
             ),
             (
                 raw.replace(
@@ -656,16 +656,16 @@ fn adaptive_custom_rules_keep_flat_selectors_for_profiles_and_presets() {
     for (invalid, error) in [
         (
             "executable_path = 'C:/Apps/game.exe'\nexecutable_name = 'Game Tool.exe'",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         (
             "enabled = true",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         ("executable_name = '*.exe'", invalid_name.as_ref()),
         (
             "executable_name = 'game.exe'\nexecutable_name_pattern = 'g*.exe'",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         (
             "executable_name_pattern = 'C:/Apps/*.exe'",
@@ -743,7 +743,7 @@ use crate::config::{
 fn set_cpu_allocation_selections(settings: &mut Settings, mask: u64) {
     let rule = CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\test.exe".into(),
+        selector: r"C:\Apps\test.exe".into(),
         focus_selection: crate::cpu_topology::test_selection(mask),
         visible_window_selection: crate::cpu_topology::test_selection(mask),
         background_selection: crate::cpu_topology::test_selection(mask),
@@ -1369,7 +1369,7 @@ fn efficiency_mode_reads_only_its_current_section_on_both_profiles() {
         .custom_rules
         .push(EfficiencyModeRule {
             enabled: true,
-            executable_path: r"C:\Apps\worker.exe".into(),
+            selector: r"C:\Apps\worker.exe".into(),
             focus_efficiency_mode: ProcessRuleMode::Disabled,
             visible_window_efficiency_mode: ProcessRuleMode::Disabled,
             background_efficiency_mode: ProcessRuleMode::Enabled,
@@ -1427,7 +1427,7 @@ fn cpu_limiter_schema_defaults_rules_to_the_page_policy() {
 fn cpu_limiter_tier_percentages_round_trip_at_boundaries() {
     let rule = CpuLimiterRule {
         enabled: true,
-        executable_path: r"C:\Apps\encoder.exe".to_owned(),
+        selector: r"C:\Apps\encoder.exe".into(),
         focus_mode: ProcessRuleMode::Enabled,
         visible_window_mode: ProcessRuleMode::Enabled,
         background_mode: ProcessRuleMode::Enabled,
@@ -1671,14 +1671,14 @@ fn toml_round_trip_preserves_settings() {
             custom_rules: vec![
                 EfficiencyModeRule {
                     enabled: true,
-                    executable_path: "mouse.exe".to_owned(),
+                    selector: "mouse.exe".to_owned().into(),
                     focus_efficiency_mode: ProcessRuleMode::Disabled,
                     visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                     background_efficiency_mode: ProcessRuleMode::Disabled,
                 },
                 EfficiencyModeRule {
                     enabled: false,
-                    executable_path: "comma,app.exe".to_owned(),
+                    selector: "comma,app.exe".to_owned().into(),
                     focus_efficiency_mode: ProcessRuleMode::Disabled,
                     visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                     background_efficiency_mode: ProcessRuleMode::Disabled,
@@ -1699,7 +1699,7 @@ fn toml_round_trip_preserves_settings() {
             suspendable_apps: vec![
                 AppSuspensionRule {
                     enabled: true,
-                    executable_path: "chat.exe".to_owned(),
+                    selector: "chat.exe".to_owned().into(),
                     network_wake_enabled: true,
                     audio_wake_enabled: true,
                     network_download_threshold_bytes: 1,
@@ -1709,7 +1709,7 @@ fn toml_round_trip_preserves_settings() {
                 },
                 AppSuspensionRule {
                     enabled: false,
-                    executable_path: "comma,app.exe".to_owned(),
+                    selector: "comma,app.exe".to_owned().into(),
                     network_wake_enabled: false,
                     audio_wake_enabled: false,
                     network_download_threshold_bytes: 1,
@@ -1724,14 +1724,14 @@ fn toml_round_trip_preserves_settings() {
             rules: vec![
                 CpuAllocationRule {
                     enabled: true,
-                    executable_path: "backup.exe".to_owned(),
+                    selector: "backup.exe".into(),
                     focus_selection: crate::cpu_topology::test_selection(0b1111),
                     visible_window_selection: crate::cpu_topology::test_selection(0b0111),
                     background_selection: crate::cpu_topology::test_selection(0b0011),
                 },
                 CpuAllocationRule {
                     enabled: false,
-                    executable_path: "indexer.exe".to_owned(),
+                    selector: "indexer.exe".into(),
                     focus_selection: crate::cpu_topology::test_selection(0b1111),
                     visible_window_selection: crate::cpu_topology::test_selection(0b1100),
                     background_selection: crate::cpu_topology::test_selection(0b1000),
@@ -1742,7 +1742,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![CpuAllocationRule {
                 enabled: true,
-                executable_path: "game.exe".to_owned(),
+                selector: "game.exe".into(),
                 focus_selection: crate::cpu_topology::test_selection(0b1111),
                 visible_window_selection: crate::cpu_topology::test_selection(0b0111),
                 background_selection: crate::cpu_topology::test_selection(0b0101),
@@ -1770,7 +1770,7 @@ fn toml_round_trip_preserves_settings() {
             background_allowed_cpu_time_percent: 50,
             rules: vec![CpuLimiterRule {
                 enabled: true,
-                executable_path: "encoder.exe".to_owned(),
+                selector: "encoder.exe".into(),
                 focus_mode: ProcessRuleMode::Disabled,
                 visible_window_mode: ProcessRuleMode::Disabled,
                 background_mode: ProcessRuleMode::Enabled,
@@ -1873,7 +1873,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1888,7 +1888,7 @@ fn toml_round_trip_preserves_settings() {
             background_boost: ProcessDynamicPriorityBoostSetting::Disabled,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1905,7 +1905,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1922,7 +1922,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "render.exe".to_owned(),
+                selector: "render.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1939,7 +1939,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1948,7 +1948,7 @@ fn toml_round_trip_preserves_settings() {
             desired_100ns: 10_000,
             rules: vec![TimerResolutionRule {
                 enabled: true,
-                executable_path: "game.exe".to_owned(),
+                selector: "game.exe".to_owned().into(),
                 desired_100ns: 20_000,
             }],
         },
@@ -1956,7 +1956,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![crate::config::SleepPreventionRule {
                 enabled: true,
-                executable_path: r"C:\Apps\encoder.exe".into(),
+                selector: r"C:\Apps\encoder.exe".into(),
                 keep_display_on: true,
             }],
         },
@@ -1966,7 +1966,8 @@ fn toml_round_trip_preserves_settings() {
             rules: vec![crate::config::KeepRunningRule {
                 enabled: true,
                 notify: true,
-                executable_path: r"C:\Apps\keeper.exe".into(),
+                selector: r"C:\Apps\keeper.exe".into(),
+                launch_path: None,
                 arguments: r#"--document "C:\Documents\notes.txt""#.into(),
             }],
         },
@@ -1981,7 +1982,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![crate::config::InstanceBalancingRule {
                 enabled: true,
-                executable_path: r"C:\Apps\app.exe".into(),
+                selector: r"C:\Apps\app.exe".into(),
             }],
         },
         memory_trim: MemoryTrimSettings {
@@ -1993,7 +1994,7 @@ fn toml_round_trip_preserves_settings() {
             process_idle_seconds: 300,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "keep.exe".to_owned(),
+                selector: "keep.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -2196,7 +2197,7 @@ fn retired_adaptive_engine_schema_is_rejected() {
 fn process_custom_priority_overrides_round_trip_with_their_semantics() {
     let rule = ProcessExclusionRule {
         enabled: true,
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
+        selector: r"C:\Apps\worker.exe".to_owned().into(),
         process_foreground_priority: Some(ProcessPrioritySetting::AboveNormal),
         process_visible_window_priority: Some(ProcessPrioritySetting::Normal),
         process_background_priority: Some(ProcessPrioritySetting::BelowNormal),

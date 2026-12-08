@@ -1115,6 +1115,7 @@ impl RuntimeCore {
             &mut self.cpu_allocation_coordinator,
             ControlOwner::CpuSetsSoft,
             &settings.cpu_sets_soft,
+            &[],
             &settings.advanced.process_guard,
             (
                 cpu_allocation::CpuAllocationMode::SoftCpuSets,
@@ -1137,6 +1138,7 @@ impl RuntimeCore {
             &mut self.cpu_allocation_coordinator,
             ControlOwner::ProcessorAffinityHard,
             &processor_affinity_hard,
+            &settings.cpu_sets_soft.rules,
             &settings.advanced.process_guard,
             (
                 cpu_allocation::CpuAllocationMode::HardAffinity,
@@ -1324,8 +1326,8 @@ impl RuntimeCore {
             self.refresh_cpu_usage();
         }
         let foreground_process_id = observations.foreground_process_id();
-        let explicit_cpu_allocation_paths =
-            explicit_cpu_allocation_paths(settings, alternate_cpu_allocation_profile);
+        let explicit_cpu_allocation_rules =
+            explicit_cpu_allocation_rules(settings, alternate_cpu_allocation_profile);
         let policy = &settings.adaptive_engine_process;
         let automation_enabled = settings.general.enabled && settings.adaptive_engine.enabled;
         let user_idle_for = (automation_enabled
@@ -1344,7 +1346,7 @@ impl RuntimeCore {
                 total_cpu_usage_percent: self.cpu_usage.percent,
                 user_idle_for,
                 excluded_process_id: self.by_running_app_manager.active_process_id(),
-                explicit_cpu_allocation_paths: &explicit_cpu_allocation_paths,
+                explicit_cpu_allocation_rules: &explicit_cpu_allocation_rules,
                 observations,
             },
             &mut self.cpu_allocation_coordinator,
@@ -3121,28 +3123,26 @@ fn collect_restore_error(errors: &mut Vec<String>, feature: &str, error: Option<
 pub(super) fn processor_affinity_hard_settings(settings: &Settings) -> CpuAllocationSettings {
     let mut processor_affinity_hard = settings.processor_affinity_hard.clone();
     processor_affinity_hard.rules.retain(|rule| {
-        !settings
-            .cpu_sets_soft
-            .contains_rule_for(rule.executable_path.trim_start())
+        !cpu_allocation::hard_target_reserved_by_soft(&settings.cpu_sets_soft.rules, &rule.selector)
     });
     processor_affinity_hard
 }
 
-pub(super) fn explicit_cpu_allocation_paths<'a>(
+pub(super) fn explicit_cpu_allocation_rules<'a>(
     settings: &'a Settings,
     alternate: Option<&'a Settings>,
-) -> Vec<&'a str> {
+) -> Vec<&'a [crate::config::CpuAllocationRule]> {
     std::iter::once(settings)
         .chain(alternate)
         .flat_map(|profile| [&profile.cpu_sets_soft, &profile.processor_affinity_hard])
         .filter(|feature| feature.enabled)
-        .flat_map(|feature| &feature.rules)
-        .filter(|rule| {
-            rule.enabled
-                && rule.has_cpu_selection()
-                && Path::new(rule.executable_path.trim()).is_absolute()
+        .filter(|feature| {
+            feature
+                .rules
+                .iter()
+                .any(cpu_allocation::cpu_allocation_rule_is_active)
         })
-        .map(|rule| rule.executable_path.trim_start())
+        .map(|feature| feature.rules.as_slice())
         .collect()
 }
 

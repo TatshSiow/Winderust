@@ -12,7 +12,7 @@ use crate::{
     audio_activity::active_audio_process_ids,
     config::{
         AdaptiveEngineProcessSettings, AdaptivePressureSource, AdaptiveRestraintPriority,
-        BackgroundProcessorSelection, CpuAllocationMethod, PowerSourceProfile,
+        BackgroundProcessorSelection, CpuAllocationMethod, CpuAllocationRule, PowerSourceProfile,
     },
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
@@ -293,7 +293,7 @@ pub struct AdaptiveEngineProcessUpdate<'a> {
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
     pub excluded_process_id: Option<u32>,
-    pub explicit_cpu_allocation_paths: &'a [&'a str],
+    pub explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub observations: &'a mut CycleObservations,
 }
 
@@ -386,7 +386,7 @@ impl AdaptiveEngineProcessManager {
             total_cpu_usage_percent,
             user_idle_for,
             excluded_process_id,
-            explicit_cpu_allocation_paths,
+            explicit_cpu_allocation_rules,
             observations,
         } = input;
 
@@ -800,7 +800,7 @@ impl AdaptiveEngineProcessManager {
                             )
                             && !settings.excludes_executable_path(&path)
                             && !cpu_allocation::contains_process(
-                                explicit_cpu_allocation_paths,
+                                explicit_cpu_allocation_rules,
                                 &path,
                             )
                     },
@@ -1080,7 +1080,7 @@ impl AdaptiveEngineProcessManager {
                     independent_placement_applies
                         && *tier == AdaptiveEngineProcessTier::Background
                         && !cpu_allocation::contains_process(
-                            explicit_cpu_allocation_paths,
+                            explicit_cpu_allocation_rules,
                             executable_path,
                         )
                 }) {
@@ -1238,7 +1238,7 @@ impl AdaptiveEngineProcessManager {
                     };
                     if (exact_paths_required && settings.excludes_executable_path(executable_path))
                         || cpu_allocation::contains_process(
-                            explicit_cpu_allocation_paths,
+                            explicit_cpu_allocation_rules,
                             executable_path,
                         )
                     {
@@ -1310,7 +1310,7 @@ impl AdaptiveEngineProcessManager {
             if placement_only
                 && (restraint_allocation_selection.is_none()
                     || cpu_allocation::contains_process(
-                        explicit_cpu_allocation_paths,
+                        explicit_cpu_allocation_rules,
                         &executable_path,
                     ))
             {
@@ -1493,7 +1493,7 @@ impl AdaptiveEngineProcessManager {
             cpu_allocation_targets = verified_restraint_allocation_targets(
                 priority_efficiency_controller.adaptive_restraint_processes(),
                 &successful_priority_targets,
-                explicit_cpu_allocation_paths,
+                explicit_cpu_allocation_rules,
                 cpu_allocation_method(settings),
                 &selection,
             );
@@ -2148,7 +2148,7 @@ fn cached_executable_path_with<'a>(
 fn verified_restraint_allocation_targets<'a>(
     restraint_processes: impl Iterator<Item = (&'a ProcessIdentity, AdaptiveRestraintState)>,
     successful_priority_targets: &BTreeSet<ProcessTargetKey>,
-    explicit_cpu_allocation_paths: &[&str],
+    explicit_cpu_allocation_rules: &[&[CpuAllocationRule]],
     mode: CpuAllocationMode,
     selection: &CpuSelection,
 ) -> Vec<CpuAllocationTarget> {
@@ -2160,7 +2160,7 @@ fn verified_restraint_allocation_targets<'a>(
                 return None;
             }
             let path = process.executable_path.to_str()?;
-            if cpu_allocation::contains_process(explicit_cpu_allocation_paths, path) {
+            if cpu_allocation::contains_process(explicit_cpu_allocation_rules, path) {
                 return None;
             }
             Some(CpuAllocationTarget {

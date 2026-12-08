@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 
 use crate::{
+    config::ExecutableSelector,
     foreground::{
         ensure_process_action_target_access_on_handle, ProcessActionAccess, ProcessActionTarget,
     },
@@ -13,16 +14,95 @@ pub(crate) use native::{
     MembershipObservation,
 };
 
-pub(crate) fn collect(paths: &[String]) -> Vec<CountObservation> {
-    collect_members(paths)
-        .iter()
-        .map(MembershipObservation::count)
+#[derive(Clone)]
+pub(crate) struct PathCounts {
+    pub(crate) present: Vec<(String, CountObservation)>,
+    pub(crate) absent: CountObservation,
+}
+
+impl PathCounts {
+    pub(crate) fn no_sample(reason: &str) -> Self {
+        Self {
+            present: Vec::new(),
+            absent: CountObservation::Unavailable {
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
+pub(crate) fn collect_selectors(selectors: &[&ExecutableSelector]) -> Vec<PathCounts> {
+    collect_selector_members(selectors)
+        .into_iter()
+        .zip(selectors)
+        .map(|(observation, selector)| {
+            if let Some(path) = selector.exact_path() {
+                return PathCounts {
+                    present: vec![(path.into(), observation.count())],
+                    absent: CountObservation::Complete(0),
+                };
+            }
+            let (members, absent) = match observation {
+                MembershipObservation::Complete(members) => {
+                    (members, CountObservation::Complete(0))
+                }
+                MembershipObservation::Incomplete { members, reason } => (
+                    members,
+                    CountObservation::Incomplete {
+                        known_lower_bound: 0,
+                        reason,
+                    },
+                ),
+                other => (Vec::new(), other.count()),
+            };
+            let mut counts: Vec<(String, u32)> = Vec::new();
+            for member in members {
+                if let Some((_, count)) = counts.iter_mut().find(|(path, _)| {
+                    crate::foreground::same_executable_path(
+                        std::path::Path::new(path),
+                        std::path::Path::new(&member.path),
+                    )
+                }) {
+                    *count += 1;
+                } else {
+                    counts.push((member.path, 1));
+                }
+            }
+            let present = counts
+                .into_iter()
+                .map(|(path, count)| {
+                    let observation = match &absent {
+                        CountObservation::Incomplete { reason, .. } => {
+                            CountObservation::Incomplete {
+                                known_lower_bound: count,
+                                reason: reason.clone(),
+                            }
+                        }
+                        _ => CountObservation::Complete(count),
+                    };
+                    (path, observation)
+                })
+                .collect();
+            PathCounts { present, absent }
+        })
         .collect()
 }
 
-/// Captures read-only exact members; callers must acquire fresh mutation authority separately.
+#[cfg(test)]
 pub(crate) fn collect_members(paths: &[String]) -> Vec<MembershipObservation> {
-    native::collect(paths, |id, path, creation_time, process| {
+    let selectors: Vec<_> = paths
+        .iter()
+        .cloned()
+        .map(ExecutableSelector::from)
+        .collect();
+    collect_selector_members(&selectors.iter().collect::<Vec<_>>())
+}
+
+/// Captures read-only verified members; callers must acquire fresh mutation authority separately.
+pub(crate) fn collect_selector_members(
+    selectors: &[&ExecutableSelector],
+) -> Vec<MembershipObservation> {
+    native::collect(selectors, |id, path, creation_time, process| {
         if id == std::process::id() || crate::backend::is_helper_process(id) {
             return Err("Winderust and its recovery helper cannot be monitored.".into());
         }
@@ -168,6 +248,29 @@ mod tests {
         let retained_first = await_members(target, &[first.0.id()]);
         let second = Worker::start(&selected);
         await_members(target, &[first.0.id(), second.0.id()]);
+        let selector = ExecutableSelector::from_name("worker *.exe").unwrap();
+        let name_counts = collect_selectors(&[&selector]);
+        assert_eq!(name_counts[0].absent, CountObservation::Complete(0));
+        let mut groups = name_counts[0].present.clone();
+        groups.sort_by_key(|(_, count)| match count {
+            CountObservation::Complete(n) => *n,
+            _ => 0,
+        });
+        assert_eq!(groups.len(), 2);
+        assert!(native::paths_equal(&groups[0].0, other_path.to_str().unwrap()).unwrap());
+        assert_eq!(groups[0].1, CountObservation::Complete(1));
+        assert!(native::paths_equal(&groups[1].0, target).unwrap());
+        assert_eq!(groups[1].1, CountObservation::Complete(2));
+
+        let literal =
+            ExecutableSelector::from_name(selected.file_name().unwrap().to_str().unwrap()).unwrap();
+        let exact: ExecutableSelector = target.into();
+        let priorities = collect_selectors(&[&selector, &literal, &exact]);
+        assert!(priorities[0].present.is_empty());
+        assert_eq!(priorities[1].present.len(), 1);
+        assert_eq!(priorities[1].present[0].1, CountObservation::Complete(1));
+        assert_eq!(priorities[2].present.len(), 1);
+        assert_eq!(priorities[2].present[0].1, CountObservation::Complete(2));
         drop(first);
         assert_eq!(member_state(&retained_first[0]), Ok(MemberState::Exited));
         drop(retained_first);

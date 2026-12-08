@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use cpui::{Align, IconName, TableColumn, Ui};
 use rust_i18n::t;
@@ -12,21 +12,21 @@ use crate::{
         SettingsEditor, Win32PrioritySeparationError, Win32PrioritySeparationService,
     },
     backend::automation::RuntimeFeatureStatus,
-    config::PowerSourceProfile,
+    config::{ExecutableSelector, PowerSourceProfile},
     timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
 };
 
 use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
-    table::rule_search,
-    watchdog::{remove_rule, rule_enabled, rule_identity, rule_remove, PathField},
+    table::{rule_search, rule_target},
+    watchdog::{remove_rule, rule_enabled, rule_remove, PathField},
 };
 
 #[derive(Default)]
 pub(super) struct Editor {
     path: PathField,
-    timer_inputs: [BTreeMap<String, TimerInput>; 2],
+    timer_inputs: [HashMap<ExecutableSelector, TimerInput>; 2],
     priority: PrioritySeparation,
 }
 
@@ -46,7 +46,7 @@ impl Editor {
     pub(super) fn has_invalid_inputs(&self) -> bool {
         self.timer_inputs
             .iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(HashMap::values)
             .any(|input| !input.valid)
     }
 
@@ -80,13 +80,12 @@ impl Editor {
         settings_heading(ui, &t!("common.rules"));
         settings_card(ui).children(|ui| {
             ui.text(t!("timer_resolution.rules_help")).muted();
-            if let Some(path) = self.path.add(ui, "common.add_rule", |path| {
-                can_add_timer_resolution_process(&draft, path)
+            if let Some(target) = self.path.add_target(ui, "common.add_rule", None, |target| {
+                can_add_timer_resolution_process(&draft, target)
             }) {
                 draft
                     .rules
-                    .push(new_timer_resolution_rule(&path, draft.desired_100ns));
-                self.path.text.clear();
+                    .push(new_timer_resolution_rule(target, draft.desired_100ns));
             }
         });
         let mut remove = None;
@@ -103,16 +102,16 @@ impl Editor {
             ];
             let invalid_request = t!("timer_resolution.invalid_request");
             let rows = rule_search(ui, &draft.rules, |query, rule| {
-                query.matches(&rule.executable_path)
+                query.matches(rule.selector.value())
             });
             rule_table(ui, &columns, rows, 520, 50, |row, index| {
                 let rule = &mut draft.rules[index];
-                let path = &rule.executable_path;
-                row.cell(|ui| ui.key(path, |ui| rule_enabled(ui, &mut rule.enabled)));
-                row.cell(|ui| rule_identity(ui, path));
+                let target = &rule.selector;
+                row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
+                row.cell(|ui| rule_target(ui, target));
                 row.cell(|ui| {
-                    ui.key(path, |ui| {
-                        let mut raw = inputs.get(path).map_or_else(
+                    ui.key(target, |ui| {
+                        let mut raw = inputs.get(target).map_or_else(
                             || {
                                 format_resolution_ms(rule.desired_100ns)
                                     .trim_end_matches(" ms")
@@ -121,7 +120,7 @@ impl Editor {
                             |input| input.text.clone(),
                         );
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            let label = format!("{requested} · {path}");
+                            let label = format!("{requested} · {}", target.value());
                             let input =
                                 ui.text_input(&mut raw).aria_label(&label).w(112).response();
                             if input.changed() || input.submitted() {
@@ -134,10 +133,10 @@ impl Editor {
                                     rule.desired_100ns = value;
                                 }
                                 if parsed.is_some() && input.submitted() {
-                                    inputs.remove(path);
+                                    inputs.remove(target);
                                 } else {
                                     inputs.insert(
-                                        path.clone(),
+                                        target.clone(),
                                         TimerInput {
                                             text: raw,
                                             valid: parsed.is_some(),
@@ -145,7 +144,7 @@ impl Editor {
                                     );
                                 }
                             }
-                            if inputs.get(path).is_some_and(|input| !input.valid) {
+                            if inputs.get(target).is_some_and(|input| !input.valid) {
                                 let danger = ui.theme().danger;
                                 ui.icon(IconName::Warning)
                                     .size(16)
@@ -156,9 +155,9 @@ impl Editor {
                         });
                     });
                 });
-                if row.cell(|ui| ui.key(path, rule_remove)) {
+                if row.cell(|ui| ui.key(target, rule_remove)) {
                     remove = Some(index);
-                    inputs.remove(path);
+                    inputs.remove(target);
                 }
             });
         }
@@ -415,7 +414,7 @@ mod tests {
         stored
             .timer_resolution
             .rules
-            .push(new_timer_resolution_rule(PATH, 10_000));
+            .push(new_timer_resolution_rule(PATH.into(), 10_000));
         let mut fixture = Fixture(Editor::default(), SettingsEditor::with_settings(stored));
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create timer rules surface");
         let mut context = Context::new(Theme::dark());

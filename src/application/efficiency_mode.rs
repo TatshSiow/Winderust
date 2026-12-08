@@ -1,7 +1,7 @@
 use super::priority_control::{ChildProtection, Tier};
-use crate::application::process_rules::can_add_exact_process_candidate;
+use crate::application::process_rules::can_add_process_target;
 use crate::application::SettingsEditor;
-use crate::config::{EfficiencyModeRule, ProcessRuleMode, Settings};
+use crate::config::{EfficiencyModeRule, ExecutableSelector, ProcessRuleMode, Settings};
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -9,10 +9,10 @@ pub(crate) enum Message {
     Detection(Tier, bool),
     ProtectChildren(ChildProtection, bool),
     Default(Tier, bool),
-    Add(String),
+    Add(ExecutableSelector),
     RuleEnabled(usize, bool),
     RuleMode(usize, Tier, ProcessRuleMode),
-    Remove(String),
+    Remove(usize),
 }
 pub(crate) fn update(settings: &mut SettingsEditor, message: Message) {
     let current = &settings.efficiency_mode;
@@ -46,14 +46,14 @@ pub(crate) fn update(settings: &mut SettingsEditor, message: Message) {
         {
             settings.efficiency_mode.background_efficiency_mode = value;
         }
-        Message::Add(path) => {
-            if can_add(settings, &path) {
+        Message::Add(selector) => {
+            if can_add(settings, &selector) {
                 settings
                     .efficiency_mode
                     .custom_rules
                     .push(EfficiencyModeRule {
                         enabled: true,
-                        executable_path: path,
+                        selector,
                         focus_efficiency_mode: ProcessRuleMode::Default,
                         visible_window_efficiency_mode: ProcessRuleMode::Default,
                         background_efficiency_mode: ProcessRuleMode::Default,
@@ -83,16 +83,9 @@ pub(crate) fn update(settings: &mut SettingsEditor, message: Message) {
                 } = mode;
             }
         }
-        Message::Remove(path) => {
-            if current
-                .custom_rules
-                .iter()
-                .any(|rule| rule.executable_path == path)
-            {
-                settings
-                    .efficiency_mode
-                    .custom_rules
-                    .retain(|rule| rule.executable_path != path);
+        Message::Remove(index) => {
+            if index < current.custom_rules.len() {
+                settings.efficiency_mode.custom_rules.remove(index);
             }
         }
         Message::Enabled(_) | Message::Detection(..) | Message::Default(..) => {}
@@ -106,10 +99,14 @@ pub(crate) fn rule_mode(rule: &EfficiencyModeRule, tier: Tier) -> ProcessRuleMod
         Tier::Background => rule.background_efficiency_mode,
     }
 }
-pub(crate) fn can_add(settings: &Settings, path: &str) -> bool {
-    can_add_exact_process_candidate(
-        path,
-        |path| settings.efficiency_mode.contains_custom_rule(path),
+pub(crate) fn can_add(settings: &Settings, target: &ExecutableSelector) -> bool {
+    can_add_process_target(
+        target,
+        settings
+            .efficiency_mode
+            .custom_rules
+            .iter()
+            .map(|rule| &rule.selector),
         |name| settings.advanced.process_guard.excludes(name),
     )
 }

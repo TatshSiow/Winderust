@@ -10,10 +10,7 @@ use crate::{
         },
         SettingsEditor,
     },
-    config::{
-        same_rule_executable_path, CpuAllocationRule, CpuAllocationSettings, PowerSourceProfile,
-        Settings,
-    },
+    config::{CpuAllocationRule, CpuAllocationSettings, PowerSourceProfile, Settings},
     cpu_allocation,
     cpu_topology::CpuTopology,
     foreground::process_list::normalize_path_slashes,
@@ -182,8 +179,7 @@ fn allocation_rule(
     hard: bool,
     topology: Option<&CpuTopology>,
 ) {
-    let matching =
-        |rule: &CpuAllocationRule| same_rule_executable_path(&rule.executable_path, path);
+    let matching = |rule: &CpuAllocationRule| selector_path_matches(&rule.selector, path);
     let index = allocation(settings, hard).rules.iter().position(matching);
     let blocked = allocation(settings, !hard).contains_rule_for(path)
         || settings.global().advanced.process_guard.excludes(path);
@@ -207,7 +203,7 @@ fn allocation_rule(
                         .rules
                         .push(CpuAllocationRule {
                             enabled: true,
-                            executable_path: normalize_path_slashes(path).into_owned(),
+                            selector: normalize_path_slashes(path).into_owned().into(),
                             focus_selection: selection.clone(),
                             visible_window_selection: selection.clone(),
                             background_selection: selection,
@@ -251,9 +247,8 @@ fn cpu_time_rule(
     path: &str,
     topology: Option<&CpuTopology>,
 ) {
-    let matching = |rule: &crate::config::CpuLimiterRule| {
-        same_rule_executable_path(&rule.executable_path, path)
-    };
+    let matching =
+        |rule: &crate::config::CpuLimiterRule| selector_path_matches(&rule.selector, path);
     let index = settings.cpu_limiter.rules.iter().position(matching);
     ui.card().children(|ui| {
         let mut present = index.is_some();
@@ -263,7 +258,9 @@ fn cpu_time_rule(
             .changed()
         {
             if present {
-                settings.cpu_limiter.rules.push(new_cpu_limiter_rule(path));
+                settings.cpu_limiter.rules.push(new_cpu_limiter_rule(
+                    normalize_path_slashes(path).into_owned().into(),
+                ));
             } else {
                 settings.cpu_limiter.rules.retain(|rule| !matching(rule));
             }

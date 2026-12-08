@@ -24,7 +24,10 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::win_util::{filetime_to_u64, last_error, WinHandle};
+use crate::{
+    config::ExecutableSelector,
+    win_util::{filetime_to_u64, last_error, WinHandle},
+};
 
 use super::{
     ordinal_equal,
@@ -358,9 +361,35 @@ pub(crate) fn member_state(member: &Member) -> Result<MemberState> {
     })
 }
 
-struct Rule {
-    path: Vec<u16>,
-    basename: Vec<u16>,
+enum Target<'a> {
+    Path { path: Vec<u16>, basename: Vec<u16> },
+    Name(&'a ExecutableSelector),
+}
+
+impl<'a> Target<'a> {
+    fn new(selector: &'a ExecutableSelector) -> Result<Self> {
+        let Some(path) = selector.exact_path() else {
+            return Ok(Self::Name(selector));
+        };
+        let path = normalized_path(path)?;
+        let basename = path
+            .rsplit(|value| *value == u16::from(b'\\'))
+            .next()
+            .unwrap_or_default()
+            .to_vec();
+        Ok(Self::Path { path, basename })
+    }
+
+    fn matches(&self, image: &[u16], basename: &str) -> Result<bool> {
+        match self {
+            Self::Path { path, .. } => ordinal_equal(image, path),
+            Self::Name(selector) => Ok(selector.matches_name(basename)),
+        }
+    }
+}
+
+struct Rule<'a> {
+    target: Target<'a>,
     members: BTreeMap<(u32, u64), Member>,
     issue: Option<String>,
 }
@@ -382,7 +411,8 @@ impl From<&str> for CandidateError {
     }
 }
 
-fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
+fn relevant_rules(row: &Row, rules: &[Option<Rule<'_>>]) -> Result<Vec<usize>> {
+    let mut name_utf8 = None;
     rules
         .iter()
         .enumerate()
@@ -390,7 +420,13 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
             let rule = rule.as_ref()?;
             match &row.name {
                 None => Some(Ok(index)),
-                Some(name) => match ordinal_equal(name, &rule.basename) {
+                Some(name) => match match &rule.target {
+                    Target::Path { basename, .. } => ordinal_equal(name, basename),
+                    Target::Name(selector) => Ok(name_utf8
+                        .get_or_insert_with(|| String::from_utf16(name).ok())
+                        .as_deref()
+                        .is_none_or(|name| selector.matches_name(name))),
+                } {
                     Ok(true) => Some(Ok(index)),
                     Ok(false) => None,
                     Err(error) => Some(Err(error)),
@@ -402,22 +438,16 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
 
 /// The callback applies shared process safety checks using the same retained handle.
 pub(crate) fn collect(
-    paths: &[String],
+    selectors: &[&ExecutableSelector],
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Vec<MembershipObservation> {
-    let mut results = Vec::with_capacity(paths.len());
-    let mut rules = Vec::with_capacity(paths.len());
-    for path in paths {
-        match normalized_path(path) {
-            Ok(path) => {
-                let basename = path
-                    .rsplit(|value| *value == u16::from(b'\\'))
-                    .next()
-                    .unwrap_or_default()
-                    .to_vec();
+    let mut results = Vec::with_capacity(selectors.len());
+    let mut rules = Vec::with_capacity(selectors.len());
+    for selector in selectors {
+        match Target::new(selector) {
+            Ok(target) => {
                 rules.push(Some(Rule {
-                    path,
-                    basename,
+                    target,
                     members: BTreeMap::new(),
                     issue: None,
                 }));
@@ -456,7 +486,7 @@ pub(crate) fn collect(
 }
 
 fn collect_pass(
-    rules: &mut [Option<Rule>],
+    rules: &mut [Option<Rule<'_>>],
     results: &mut [MembershipObservation],
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Result<()> {
@@ -464,10 +494,16 @@ fn collect_pass(
     for (index, rule) in rules.iter().enumerate() {
         let Some(rule) = rule else { continue };
         for (other_index, other) in rules.iter().enumerate().skip(index + 1) {
-            if let Some(other) = other {
-                if ordinal_equal(&rule.path, &other.path)? {
-                    conflicts.extend([index, other_index]);
+            let Some(other) = other else { continue };
+            let equivalent = match (&rule.target, &other.target) {
+                (Target::Path { path, .. }, Target::Path { path: other, .. }) => {
+                    ordinal_equal(path, other)?
                 }
+                (Target::Name(selector), Target::Name(other)) => selector.same_target(other),
+                _ => false,
+            };
+            if equivalent {
+                conflicts.extend([index, other_index]);
             }
         }
     }
@@ -476,8 +512,12 @@ fn collect_pass(
         results[index] = MembershipObservation::Conflict;
     }
     for (index, rule) in rules.iter_mut().enumerate() {
-        if let Some(active) = rule {
-            if let Err(reason) = verify_selected_path(&active.path) {
+        if let Some(Rule {
+            target: Target::Path { path, .. },
+            ..
+        }) = rule
+        {
+            if let Err(reason) = verify_selected_path(path) {
                 *rule = None;
                 results[index] = MembershipObservation::Unavailable { reason };
             }
@@ -528,39 +568,34 @@ fn collect_pass(
                 path: process_path(&process)?,
                 process,
             };
-            let basename = member
-                .path
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or_default()
-                .encode_utf16()
-                .collect::<Vec<_>>();
+            let basename = member.path.rsplit(['\\', '/']).next().unwrap_or_default();
             if let Some(name) = &row.name {
-                if !ordinal_equal(name, &basename)? {
+                let actual_name: Vec<_> = basename.encode_utf16().collect();
+                if !ordinal_equal(name, &actual_name)? {
                     return Err(CandidateError::Contradiction(
                         "The process catalog and queried image names disagree; counts are unavailable for this pass.",
                     ));
                 }
             }
             let image = normalized_path(&member.path)?;
-            let mut matching = Vec::new();
-            for index in &relevant {
-                let rule = rules[*index]
+            let mut selected = None;
+            let mut specificity = u8::MAX;
+            for &index in &relevant {
+                let rule = rules[index]
                     .as_ref()
                     .ok_or("Instance Limits lost an active rule during collection.")?;
-                if ordinal_equal(&image, &rule.path)? {
-                    matching.push(*index)
+                let candidate_specificity = match rule.target {
+                    Target::Path { .. } => 0,
+                    Target::Name(selector) => selector.specificity(),
+                };
+                if candidate_specificity < specificity && rule.target.matches(&image, basename)? {
+                    selected = Some(index);
+                    specificity = candidate_specificity;
                 }
             }
-            relevant = matching;
-            let index =
-                match relevant.as_slice() {
-                    [] => return Ok(()),
-                    [index] => *index,
-                    _ => return Err(CandidateError::Contradiction(
-                        "Equivalent executable paths survived Instance Limits conflict detection.",
-                    )),
-                };
+            let Some(index) = selected else { return Ok(()) };
+            relevant.clear();
+            relevant.push(index);
             let actual = scope(member.process.raw())?;
             if actual.sid != expected.sid || actual.session != expected.session {
                 return Ok(());
@@ -688,8 +723,10 @@ mod tests {
             assert!(!usable_basename(&name, terminated));
         }
         let rules = vec![Some(Rule {
-            path: Vec::new(),
-            basename: "app.exe".encode_utf16().collect(),
+            target: Target::Path {
+                path: Vec::new(),
+                basename: "app.exe".encode_utf16().collect(),
+            },
             members: BTreeMap::new(),
             issue: None,
         })];
@@ -712,7 +749,7 @@ mod tests {
     fn equivalent_rules_are_conflicts_without_native_enumeration() {
         assert_eq!(
             collect(
-                &["C:/Apps/app.exe".into(), "c:\\apps\\APP.exe".into()],
+                &[&"C:/Apps/app.exe".into(), &"c:\\apps\\APP.exe".into()],
                 |_, _, _, _| panic!("conflicts cannot acquire targets")
             )
             .iter()

@@ -1910,7 +1910,7 @@ mod tests {
         let mut saved = Settings::default();
         saved.general.enabled = false;
         saved.app_suspension.suspendable_apps = (0..32)
-            .map(|index| new_app_suspension_rule(&format!(r"C:\Apps\Fixture{index}.exe")))
+            .map(|index| new_app_suspension_rule(format!(r"C:\Apps\Fixture{index}.exe").into()))
             .collect();
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
@@ -1955,7 +1955,9 @@ mod tests {
             settings
                 .app_suspension
                 .suspendable_apps
-                .push(new_app_suspension_rule(r"C:\Apps\UnsavedFixture.exe"));
+                .push(new_app_suspension_rule(
+                    r"C:\Apps\UnsavedFixture.exe".into(),
+                ));
         });
         surface.invalidate();
         context.frame(&mut surface, &mut app);

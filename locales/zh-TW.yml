@@ -57,6 +57,8 @@ instance_limits:
   recovered_log: "計數已恢復至 %{count} 個處理程序（上限 %{maximum}），經兩次完整取樣確認。"
 
 keep_running:
+  launch_path: "啟動路徑"
+  launch_path_help: "選擇符合此規則的完整執行檔路徑。"
   relaunched: "已重新啟動應用程式。"
   enable: "啟用持續執行"
   enable_help: "當自訂規則中的應用程式結束或當機時，自動重新啟動。"
@@ -213,8 +215,12 @@ common:
   executable_path: "執行檔路徑"
   executable_path_format_hint: "請輸入完整的磁碟機或網路路徑。請勿使用 . 或 .. 路徑區段，名稱結尾也不可有句點或空格。"
   executable_name: "執行檔名稱"
+  executable_name_rule_scope: "符合任何路徑，也會套用至日後啟動的處理程序。可使用 * 或 ? 萬用字元。"
+  hide_matches: "隱藏符合項目"
+  no_process_matches: "目前沒有相符的處理程序。"
+  match_preview_failed: "無法預覽符合項目。%{error}"
+  match_preview_pid: "PID %{pid}"
   any_path: "不限路徑"
-  executable_name_pattern: "執行檔名稱模式"
   executable_name_pattern_invalid: "請輸入含有 * 或 ? 的執行檔名稱，最多 255 個字元，且不含資料夾路徑。"
   search_running_apps: "搜尋執行中的應用程式..."
   no_custom_rules: "尚未設定自訂規則。"
@@ -899,8 +905,6 @@ adaptive_engine_process:
   restore_affinity_before_managed_restart_help: "資源門檻重新啟動應用程式時，先還原自適應引擎調整的親和性，讓新執行個體繼承應用程式原有的親和性。"
   custom_rules_help: "將符合規則的處理程序排除於 CPU 壓力限制與處理器配置之外。名稱規則適用於不同的安裝路徑。"
   custom_rule_name_invalid: "依確切名稱排除時，請輸入執行檔名稱。"
-  rule_match_details: "比對詳細資料"
-  custom_rule_pattern_help: "以 * 代表任意數量的字元，以 ? 代表一個字元。模式僅比對檔案名稱。"
 
 
 priority_control:
@@ -1197,6 +1201,7 @@ update_channel:
   stable: "穩定版"
   pre_release: "預覽版"
 power_plan_control:
+  preview_rules: "預覽規則優先順序"
   preview_no_winner: "未確認有任何已啟用且已選取電源計畫的規則符合條件。"
   preview_winner: "第一個符合的規則為 %{rule}（%{plan}）。"
   automation: "自動化"
@@ -1257,10 +1262,6 @@ resource_thresholds:
   cpu_tab: "CPU"
   memory_tab: "記憶體"
   name_placeholder: "app.exe 或 abc*def.exe"
-  preview_loading: "正在檢查執行中的處理程序…"
-  preview_failed: "無法檢查執行中的處理程序。%{error}"
-  preview_no_matches: "目前沒有相符的處理程序。"
-  preview_pid: "PID %{pid}"
   monitor_cpu: "啟用 CPU 監控"
   monitor_memory: "啟用記憶體監控"
   cpu_warning: "CPU 警告門檻"

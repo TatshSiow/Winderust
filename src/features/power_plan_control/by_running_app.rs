@@ -226,13 +226,13 @@ fn preview_rule_processes(
         .iter()
         .enumerate()
         .map(|(rule_index, rule)| {
-            let Some((file_name, configured_path)) = rule_executable(rule) else {
+            let Some(target) = RuleExecutable::new(&rule.selector) else {
                 return Vec::new();
             };
             let mut rows: Vec<_> = processes
                 .iter()
                 .filter_map(|process| {
-                    let (kind, path) = matcher.classify(process, configured_path, file_name)?;
+                    let (kind, path) = matcher.classify(process, target)?;
                     Some(ByRunningAppPreviewRow {
                         pid: process.id,
                         path: path.map(Path::to_path_buf),
@@ -276,14 +276,12 @@ fn matching_rule_process<'a>(
         let Some(target_guid) = rule.configured_plan() else {
             continue;
         };
-        let Some((file_name, configured_path)) = rule_executable(rule) else {
+        let Some(target) = RuleExecutable::new(&rule.selector) else {
             continue;
         };
 
         for process in processes {
-            let kind = matcher
-                .classify(process, configured_path, file_name)
-                .map(|(kind, _)| kind);
+            let kind = matcher.classify(process, target).map(|(kind, _)| kind);
             match kind {
                 Some(ByRunningAppPreviewMatch::Match) => {
                     return (
@@ -306,16 +304,27 @@ fn matching_rule_process<'a>(
     (None, known)
 }
 
-fn rule_executable(rule: &ByRunningAppRule) -> Option<(&str, Option<&Path>)> {
-    match &rule.selector {
-        ExecutableSelector::ExactPath { executable_path } => {
-            let path = Path::new(executable_path.trim_start());
-            Some((path.file_name()?.to_str()?, Some(path)))
-        }
-        ExecutableSelector::ExactName { executable_name } => {
-            let name = executable_name.trim();
-            (!name.is_empty()).then_some((name, None))
-        }
+#[derive(Clone, Copy)]
+struct RuleExecutable<'a> {
+    selector: &'a ExecutableSelector,
+    name: &'a str,
+    path: Option<&'a Path>,
+}
+
+impl<'a> RuleExecutable<'a> {
+    fn new(selector: &'a ExecutableSelector) -> Option<Self> {
+        let path = selector
+            .exact_path()
+            .map(|path| Path::new(path.trim_start()));
+        let name = match path {
+            Some(path) => path.file_name()?.to_str()?,
+            None => selector.value().trim(),
+        };
+        (!name.is_empty()).then_some(Self {
+            selector,
+            name,
+            path,
+        })
     }
 }
 
@@ -324,23 +333,23 @@ pub(crate) fn same_exclusion_selectors(
     right: &ByRunningAppSettings,
 ) -> bool {
     let mut right = exclusion_selectors(right);
-    exclusion_selectors(left).all(|(name, path)| {
-        right.next().is_some_and(|(other_name, other_path)| {
-            path.map(Path::as_os_str) == other_path.map(Path::as_os_str)
-                && same_executable_name(name, other_name)
+    exclusion_selectors(left).all(|left| {
+        right.next().is_some_and(|right| {
+            left.path.map(Path::as_os_str) == right.path.map(Path::as_os_str)
+                && same_executable_name(left.name, right.name)
         })
     }) && right.next().is_none()
 }
 
 fn exclusion_selectors(
     settings: &ByRunningAppSettings,
-) -> impl Iterator<Item = (&str, Option<&Path>)> {
+) -> impl Iterator<Item = RuleExecutable<'_>> {
     settings.rules.iter().filter_map(move |rule| {
         if !settings.enabled || rule.configured_plan().is_none() {
             return None;
         }
-        let (name, path) = rule_executable(rule)?;
-        path.is_none_or(Path::is_absolute).then_some((name, path))
+        let target = RuleExecutable::new(&rule.selector)?;
+        target.path.is_none_or(Path::is_absolute).then_some(target)
     })
 }
 
@@ -386,8 +395,7 @@ where
     fn classify(
         &mut self,
         process: &ProcessInfo,
-        configured_path: Option<&Path>,
-        file_name: &str,
+        target: RuleExecutable<'_>,
     ) -> Option<(ByRunningAppPreviewMatch, Option<&Path>)> {
         if process.id == 0
             || process.id == self.current_process_id
@@ -395,15 +403,15 @@ where
         {
             return None;
         }
-        let name_matches = if configured_path.is_some() {
-            executable_basename_may_match(&process.name, file_name)
+        let name_matches = if target.path.is_some() {
+            executable_basename_may_match(&process.name, target.name)
         } else {
-            same_executable_name(&process.name, file_name)
+            target.selector.matches_name(&process.name)
         };
         if !name_matches
             || (is_builtin_process_excluded(&process.name)
                 && (self.process_guard.is_enabled(&process.name)
-                    || !configured_path.is_some_and(is_process_guard_override_path)))
+                    || !target.path.is_some_and(is_process_guard_override_path)))
         {
             return None;
         }
@@ -431,11 +439,11 @@ where
             return None;
         };
         let path = path.as_deref();
-        let kind = match (path, configured_path) {
+        let kind = match (path, target.path) {
             (Some(path), Some(expected_path)) if !same_executable_path(path, expected_path) => {
                 ByRunningAppPreviewMatch::SameNameDifferentPath
             }
-            (Some(path), None) if !path_has_executable_name(path, file_name) => {
+            (Some(path), None) if !path_has_executable_name(path, &process.name) => {
                 ByRunningAppPreviewMatch::Unavailable
             }
             (Some(_), _) if process.is_critical == Some(false) && *session_known => {
@@ -922,10 +930,55 @@ mod tests {
     }
 
     #[test]
+    fn wildcard_preview_and_runtime_verify_each_matching_path() {
+        use ByRunningAppPreviewMatch::{Match, Unavailable};
+
+        let settings = ByRunningAppSettings {
+            enabled: true,
+            rules: vec![ByRunningAppRule {
+                enabled: true,
+                name: String::new(),
+                selector: ExecutableSelector::from_name("game-?.EXE").unwrap(),
+                power_plan_guid: Some("pattern-plan".into()),
+            }],
+        };
+        let processes = [
+            observed_process(2, "game-a.exe", Some(r"C:\Games\game-z.exe"), Some(false)),
+            observed_process(3, "game-a.exe", Some(r"C:\Games\GAME-A.EXE"), Some(false)),
+            observed_process(4, "game-b.exe", Some(r"D:\Tools\game-b.exe"), Some(false)),
+            observed_process(5, "game-ab.exe", Some(r"C:\Games\game-ab.exe"), Some(false)),
+        ];
+        let preview = preview_rule_processes(
+            &settings,
+            &ProcessGuardSettings::default(),
+            &processes,
+            1,
+            1,
+            |_| Some(1),
+            |process| process.image_path.clone(),
+        );
+        assert_eq!(
+            preview.rules[0]
+                .iter()
+                .map(|row| (row.pid, row.kind))
+                .collect::<Vec<_>>(),
+            [(2, Unavailable), (3, Match), (4, Match)]
+        );
+        let (selected, known) = match_processes(&settings, &processes);
+        let selected = selected.unwrap();
+        assert!(known);
+        assert_eq!(preview.winner, Some(selected.rule_index));
+        assert_eq!(selected.process_id, 3);
+        assert_eq!(selected.target_guid, "pattern-plan");
+    }
+
+    #[test]
     fn process_matcher_keeps_observations_with_their_process_generation() {
         use ByRunningAppPreviewMatch::{Match, Unavailable};
 
         let game_path = r"C:\Games\game.exe";
+        let selector = ExecutableSelector::from_name("game.exe").unwrap();
+        let target = RuleExecutable::new(&selector).unwrap();
         let mut process = observed_process(42, "game.exe", Some(game_path), Some(false));
         let process_guard = ProcessGuardSettings::default();
         let mut matcher = ProcessMatcher::new(
@@ -938,18 +991,18 @@ mod tests {
 
         process.creation_time = None;
         assert_eq!(
-            matcher.classify(&process, None, "game.exe"),
+            matcher.classify(&process, target),
             Some((Unavailable, None))
         );
         process.creation_time = Some(1);
         assert_eq!(
-            matcher.classify(&process, None, "game.exe"),
+            matcher.classify(&process, target),
             Some((Match, Some(Path::new(game_path))))
         );
         process.creation_time = Some(2);
         process.image_path = None;
         assert_eq!(
-            matcher.classify(&process, None, "game.exe"),
+            matcher.classify(&process, target),
             Some((Unavailable, None))
         );
     }
@@ -1050,6 +1103,16 @@ mod tests {
     #[test]
     fn guard_disabled_allows_only_matching_exact_paths() {
         let path = Path::new(r"C:\Windows\System32\audiodg.exe");
+        let exact = ExecutableSelector::ExactPath {
+            executable_path: r"C:\Windows\System32\audiodg.exe".into(),
+        };
+        let other = ExecutableSelector::ExactPath {
+            executable_path: r"C:\Other\audiodg.exe".into(),
+        };
+        let name = ExecutableSelector::from_name("audiodg.exe").unwrap();
+        let pattern = ExecutableSelector::from_name("audio*.exe").unwrap();
+        let exact = RuleExecutable::new(&exact).unwrap();
+        let other = RuleExecutable::new(&other).unwrap();
         let mut process = observed_process(42, "audiodg.exe", path.to_str(), Some(false));
         let mut process_guard = ProcessGuardSettings::default();
         process_guard.set_enabled("audiodg.exe", false);
@@ -1060,21 +1123,22 @@ mod tests {
             |_| Some(1),
             |process: &ProcessInfo| process.image_path.clone(),
         );
-        assert_eq!(matcher.classify(&process, None, "audiodg.exe"), None);
+        for selector in [name, pattern] {
+            assert_eq!(
+                matcher.classify(&process, RuleExecutable::new(&selector).unwrap()),
+                None
+            );
+        }
         assert_eq!(
-            matcher.classify(
-                &process,
-                Some(Path::new(r"C:\Other\audiodg.exe")),
-                "audiodg.exe"
-            ),
+            matcher.classify(&process, other),
             Some((ByRunningAppPreviewMatch::SameNameDifferentPath, Some(path))),
         );
         assert_eq!(
-            matcher.classify(&process, Some(path), "audiodg.exe"),
+            matcher.classify(&process, exact),
             Some((ByRunningAppPreviewMatch::Match, Some(path))),
         );
         process.is_critical = Some(true);
-        assert_eq!(matcher.classify(&process, Some(path), "audiodg.exe"), None);
+        assert_eq!(matcher.classify(&process, exact), None);
     }
 
     #[test]

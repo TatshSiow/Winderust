@@ -1,17 +1,25 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
 use cpui::{Bitmap, FileDialog, IconName, Key, Place, Rect, Response, Ui};
 use rust_i18n::t;
 
 use crate::{
     application::process_rules::{exact_path_input, picked_path_input},
-    config::ProcessGuardSettings,
+    config::{ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::validate_path,
     cpui_preview::process_list::executable_icon,
+    cpui_preview::settings_pages::setting_row,
     foreground::{
-        list_process_candidates, process_list::normalize_path_slashes, same_executable_path,
-        ProcessCandidateInfo,
+        list_process_candidates,
+        process_list::{normalize_path_slashes, verified_process_executable_path},
+        same_executable_path, ProcessCandidateInfo,
     },
+    runtime::observations::CycleObservations,
 };
 
 use super::Job;
@@ -20,11 +28,16 @@ const BROWSE: &str = "cpui-watchdog-executable";
 const FIELD_WIDTH: u32 = 460;
 const OPTION_HEIGHT: f32 = 40.0;
 const MENU_MAX_LIST_HEIGHT: f32 = 240.0;
+const PREVIEW_ROW_HEIGHT: f32 = 44.0;
 
 #[derive(Default)]
 pub(in crate::cpui_preview) struct PathField {
     pub(in crate::cpui_preview) text: String,
     pub(super) suspendable_only: bool,
+    by_name: bool,
+    name: String,
+    show_matches: bool,
+    preview: MatchPreview,
     focused: bool,
     open: bool,
     selected: Option<usize>,
@@ -44,23 +57,116 @@ enum Selection {
 }
 
 impl PathField {
-    pub(in crate::cpui_preview) fn add(
-        &mut self,
-        ui: &mut Ui<'_>,
-        label: &'static str,
-        valid: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        self.add_path(ui, label, None, valid)
+    pub(in crate::cpui_preview) fn set_target(&mut self, target: &ExecutableSelector) {
+        self.by_name = target.exact_path().is_none();
+        if let Some(path) = target.exact_path() {
+            self.text = picked_path_input(path.to_owned());
+        } else {
+            self.name = target.value().to_owned();
+        }
     }
 
-    pub(in crate::cpui_preview) fn add_guarded(
+    pub(in crate::cpui_preview) fn add_target(
         &mut self,
         ui: &mut Ui<'_>,
         label: &'static str,
-        guard: &ProcessGuardSettings,
-        valid: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        self.add_path(ui, label, Some(guard), valid)
+        guard: Option<&ProcessGuardSettings>,
+        valid: impl Fn(&ExecutableSelector) -> bool,
+    ) -> Option<ExecutableSelector> {
+        let match_by = t!("common.match_by");
+        setting_row(ui, &match_by, None, |ui| {
+            ui.select(
+                &mut self.by_name,
+                &[
+                    (false, t!("common.executable_path")),
+                    (true, t!("common.executable_name")),
+                ],
+            )
+            .aria_label(&match_by)
+            .w(216);
+        });
+        ui.separator();
+        let added = if self.by_name {
+            self.open = false;
+            self.focused = false;
+            self.selected = None;
+            ui.row()
+                .w_fill()
+                .max_w(FIELD_WIDTH)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    let name_label = t!("common.executable_name");
+                    let input = ui.row().w_fill().children(|ui| {
+                        ui.text_input(&mut self.name)
+                            .aria_label(&name_label)
+                            .placeholder(&name_label)
+                            .icon(IconName::Search)
+                            .w_fill()
+                            .clearable()
+                            .response()
+                    });
+                    let selector = ExecutableSelector::from_name(self.name.trim()).filter(&valid);
+                    let clicked = ui
+                        .button(t!(label))
+                        .primary()
+                        .disabled(selector.is_none())
+                        .clicked();
+                    selector.filter(|_| clicked || input.submitted())
+                })
+        } else {
+            self.add_path(ui, label, guard, |path| valid(&path.to_owned().into()))
+                .map(Into::into)
+        };
+        if added.is_some() {
+            if self.by_name {
+                self.name.clear();
+            } else {
+                self.text.clear();
+            }
+            self.show_matches = false;
+        }
+        let selector = if self.by_name {
+            ExecutableSelector::from_name(self.name.trim())
+        } else {
+            let path = exact_path_input(&self.text);
+            let target = ExecutableSelector::from(path);
+            target.is_configured().then_some(target)
+        };
+        ui.row()
+            .w_fill()
+            .max_w(FIELD_WIDTH)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                if self.by_name {
+                    ui.text(t!("common.executable_name_rule_scope"))
+                        .text_sm()
+                        .muted();
+                }
+                let preview = if self.show_matches {
+                    "common.hide_matches"
+                } else {
+                    "common.preview_matches"
+                };
+                if ui
+                    .button(t!(preview))
+                    .outline()
+                    .disabled(selector.is_none() && !self.show_matches)
+                    .clicked()
+                {
+                    self.show_matches = !self.show_matches;
+                    if self.show_matches {
+                        self.preview.refresh();
+                    }
+                }
+            });
+        if self.show_matches {
+            if let Some(selector) = selector.as_ref() {
+                self.preview.view(ui, selector);
+            }
+        }
+        added
     }
 
     fn add_path(
@@ -364,6 +470,134 @@ impl PathField {
     }
 }
 
+struct Match {
+    pid: u32,
+    name: String,
+    path: PathBuf,
+    icon: Option<Bitmap>,
+}
+
+type PreviewResult = Result<Vec<Match>, String>;
+
+#[derive(Default)]
+pub(in crate::cpui_preview) struct MatchPreview {
+    job: Job<(ExecutableSelector, PreviewResult)>,
+    result: Option<(ExecutableSelector, PreviewResult)>,
+}
+
+impl MatchPreview {
+    fn refresh(&mut self) {
+        self.result = None;
+    }
+
+    pub(in crate::cpui_preview) fn view(&mut self, ui: &mut Ui<'_>, selector: &ExecutableSelector) {
+        if let Some(result) = self.job.take() {
+            self.result = Some(match result {
+                Ok(result) => result,
+                Err(error) => (selector.clone(), Err(error)),
+            });
+        }
+        let result = self
+            .result
+            .as_ref()
+            .filter(|(target, _)| target == selector)
+            .map(|(_, result)| result);
+        if !self.job.pending() {
+            let selector = selector.clone();
+            let refreshing = result.is_some();
+            let icons =
+                result
+                    .and_then(|result| result.as_ref().ok())
+                    .map_or_else(HashMap::new, |rows| {
+                        rows.iter()
+                            .map(|row| (row.path.clone(), row.icon.clone()))
+                            .collect()
+                    });
+            if let Err(error) = self.job.start(ui, move || {
+                if refreshing {
+                    thread::sleep(Duration::from_secs(3));
+                }
+                let result = load_matches(&selector, icons);
+                Ok((selector, result))
+            }) {
+                ui.alert(t!("common.match_preview_failed", error = error))
+                    .danger();
+                return;
+            }
+        }
+        match result {
+            None => {
+                ui.text(t!("common.loading")).muted();
+            }
+            Some(Err(error)) => {
+                ui.alert(t!("common.match_preview_failed", error = error))
+                    .danger();
+            }
+            Some(Ok(matches)) if matches.is_empty() => {
+                ui.text(t!("common.no_process_matches")).muted();
+            }
+            Some(Ok(matches)) => {
+                let height = (matches.len() as f32 * PREVIEW_ROW_HEIGHT).min(200.0);
+                ui.list(matches.len())
+                    .row_height(PREVIEW_ROW_HEIGHT)
+                    .h(height)
+                    .show(|ui, index| {
+                        let entry = &matches[index];
+                        ui.key(entry.pid, |ui| {
+                            ui.column().w_fill().gap(0).children(|ui| {
+                                ui.row().items_center().gap(8).children(|ui| {
+                                    if let Some(icon) = &entry.icon {
+                                        ui.image(icon).size(20, 20);
+                                    } else {
+                                        ui.icon(IconName::FloatingWindow).size(20);
+                                    }
+                                    ui.text(t!("common.match_preview_pid", pid = entry.pid));
+                                    ui.text(&entry.name).truncate();
+                                });
+                                let path = entry.path.to_string_lossy();
+                                ui.text(&path).text_sm().muted().truncate().tooltip(&path);
+                            });
+                        });
+                    });
+            }
+        }
+    }
+}
+
+fn load_matches(
+    selector: &ExecutableSelector,
+    mut icons: HashMap<PathBuf, Option<Bitmap>>,
+) -> PreviewResult {
+    let mut observations = CycleObservations::default();
+    let processes = observations
+        .processes_for_path_matching(|process| selector.basename_may_match(&process.name))?;
+    let current_pid = std::process::id();
+    let mut matches: Vec<_> = processes
+        .iter()
+        .filter_map(|process| {
+            if process.id == current_pid || process.is_critical != Some(false) {
+                return None;
+            }
+            let path = verified_process_executable_path(process)?;
+            if !selector.matches_observed_path(&path, &process.name) {
+                return None;
+            }
+            let icon = icons
+                .entry(path.to_path_buf())
+                .or_insert_with(|| executable_icon(&path))
+                .clone();
+            Some(Match {
+                pid: process.id,
+                name: process.name.clone(),
+                path: path.into_owned(),
+                icon,
+            })
+        })
+        .collect();
+    matches.sort_unstable_by_key(|entry| entry.pid);
+    Ok(matches)
+}
+
 fn option(
     ui: &mut Ui<'_>,
     candidate: &Candidate,
@@ -429,6 +663,60 @@ mod tests {
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
     #[test]
+    fn target_modes_use_the_same_input_and_action_bounds() {
+        #[derive(Default)]
+        struct Editor(PathField, Option<ExecutableSelector>);
+
+        impl App for Editor {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
+                    if let Some(target) = self.0.add_target(ui, "common.add_rule", None, |_| true) {
+                        self.1 = Some(target);
+                    }
+                });
+            }
+        }
+
+        let path: ExecutableSelector = r"C:\Apps\worker.exe".into();
+        let pattern = ExecutableSelector::from_name("Worker*.exe").expect("valid pattern");
+        for width in [560.0, 1440.0] {
+            let mut surface = Offscreen::new(width, 480.0, 1.0).expect("target form surface");
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            let mut editor = Editor::default();
+            let bounds = |context: &Context, role, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("visible target control")
+            };
+            editor.0.set_target(&path);
+            context.frame(&mut surface, &mut editor);
+            let add = t!("common.add_rule");
+            let path_bounds = bounds(&context, Role::TextInput, &t!("common.search_running_apps"));
+            let add_bounds = bounds(&context, Role::Button, &add);
+            editor.0.set_target(&pattern);
+            surface.invalidate();
+            context.frame(&mut surface, &mut editor);
+            assert_eq!(
+                bounds(&context, Role::TextInput, &t!("common.executable_name")),
+                path_bounds
+            );
+            assert_eq!(bounds(&context, Role::Button, &add), add_bounds);
+            context.input.pointer = Some((add_bounds.x0 as f32 + 5.0, add_bounds.y0 as f32 + 5.0));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut editor);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut editor);
+            assert_eq!(editor.1.as_ref(), Some(&pattern));
+        }
+    }
+
+    #[test]
     fn running_apps_search_filters_paths_and_skips_unavailable_options() {
         const AVAILABLE: &str = r"C:\Programs\writable.exe";
         let entry = |name: &str, path: &str, suspendable| Candidate {
@@ -450,9 +738,10 @@ mod tests {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().p(16).children(|ui| {
                     crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
-                        if let Some(path) = self
-                            .field
-                            .add(ui, "common.add_rule", |path| Path::new(path).is_absolute())
+                        if let Some(path) =
+                            self.field.add_path(ui, "common.add_rule", None, |path| {
+                                Path::new(path).is_absolute()
+                            })
                         {
                             self.added = Some(path);
                         }

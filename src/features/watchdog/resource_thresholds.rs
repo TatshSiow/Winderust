@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn name_rules_can_alert_and_cannot_dispatch_process_actions() {
+    fn name_rules_can_restart_verified_targets() {
         let mut settings = settings();
         settings.rules[0].selector = ResourceThresholdsSelector::ExactName {
             executable_name: "test.exe".into(),
@@ -1367,9 +1367,10 @@ mod tests {
         assert!(tick(&mut manager, &settings, &process, start, 1, Some(950)).is_empty());
         let events = tick(&mut manager, &settings, &process, start, 2, Some(950));
         assert_eq!(events.len(), 1);
-        assert!(events[0].notify && !events[0].critical);
-        assert_eq!(events[0].response.action, ResourceThresholdsAction::Alert);
-        assert!(events[0].targets.is_empty());
+        assert!(events[0].notify && events[0].critical);
+        assert_eq!(events[0].response.action, ResourceThresholdsAction::Restart);
+        assert_eq!(events[0].targets.len(), 1);
+        assert_eq!(events[0].targets[0].id, process.id);
 
         settings.notify = false;
         for second in 3..=5 {
@@ -1378,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn name_pattern_alerts_track_each_verified_path_without_dispatching_actions() {
+    fn name_pattern_actions_track_each_verified_path() {
         let mut settings = settings();
         settings.rules[0].selector = ResourceThresholdsSelector::NamePattern {
             executable_name_pattern: ExecutableNamePattern::try_from("test*.exe".to_owned())
@@ -1421,10 +1422,12 @@ mod tests {
             [r"C:\Apps\test.exe", r"C:\Other\test-extra.exe"]
         );
         assert!(events.iter().all(|event| {
-            event.response.action == ResourceThresholdsAction::Alert
+            event.response.action == ResourceThresholdsAction::Terminate
                 && event.notify
                 && event.process_count == 1
-                && event.targets.is_empty()
+                && event.targets.len() == 1
+                && event.targets[0].executable_path == Path::new(&event.name)
+                && event.targets[0].creation_time > 0
         }));
     }
 

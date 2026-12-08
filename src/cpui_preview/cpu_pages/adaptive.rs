@@ -10,30 +10,29 @@ use crate::{
             has_default_tuning, set_enabled, BuiltInAdaptiveEnginePreset,
         },
         navigation::Page,
-        process_rules::{can_add_exact_process_candidate, can_add_executable_name},
+        process_rules::can_add_exact_process_candidate,
         SettingsEditor,
     },
     config::{
-        same_rule_executable_path, AdaptiveEngineExclusionRule, AdaptiveEngineExclusionSelector,
-        AdaptiveEnginePreset, AdaptiveEngineProcessSettings, AdaptivePressureSource,
-        AdaptiveRestraintIoPriority, AdaptiveRestraintPriority, BackgroundProcessorSelection,
-        CpuAllocationMethod, CpuAllocationPreset, ExecutableNamePattern, ExecutableSelector,
-        PowerSourceProfile, Settings, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
-        ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS, ADAPTIVE_RESTRAINT_MAX_TIME_MS,
-        ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
+        AdaptiveEngineExclusionRule, AdaptiveEnginePreset, AdaptiveEngineProcessSettings,
+        AdaptivePressureSource, AdaptiveRestraintIoPriority, AdaptiveRestraintPriority,
+        BackgroundProcessorSelection, CpuAllocationMethod, CpuAllocationPreset, PowerSourceProfile,
+        Settings, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS, ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS,
+        ADAPTIVE_RESTRAINT_MAX_TIME_MS, ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS,
+        ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
     },
     cpu_topology::{CpuSelection, CpuTopology},
-    foreground::{is_builtin_process_excluded, process_list::same_executable_name},
+    foreground::is_builtin_process_excluded,
 };
 
 use super::{
     numeric_setting, percentage_setting, processor_picker, profile_index, select, Editor,
-    ExclusionKind, LimitDrafts, Tab,
+    LimitDrafts, Tab,
 };
 use crate::cpui_preview::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, CARD_RADIUS},
-    table::rule_search,
+    table::{rule_search, rule_target},
     watchdog::{remove_rule, rule_enabled, rule_remove},
 };
 
@@ -173,67 +172,29 @@ impl Editor {
                     .exclude_service_hosts = exclude;
             }
             ui.separator();
-            ui.text(t!("adaptive_engine_process.custom_rules_help")).muted();
-            let choices = [
-                (ExclusionKind::Path, t!("common.executable_path")),
-                (ExclusionKind::Name, t!("common.executable_name")),
-                (ExclusionKind::Pattern, t!("common.executable_name_pattern")),
-            ];
-            if select(ui, "common.match_by", &mut self.exclusion_kind, &choices) {
-                self.path.text.clear();
-            }
-            let rule = match self.exclusion_kind {
-                ExclusionKind::Path => {
-                    let guard = &settings.global().advanced.process_guard;
-                    self.path
-                        .add_guarded(ui, "common.add_rule", guard, |path| {
-                            can_add_exact_process_candidate(
+            ui.text(t!("adaptive_engine_process.custom_rules_help"))
+                .muted();
+            let guard = &settings.global().advanced.process_guard;
+            if let Some(selector) =
+                self.path
+                    .add_target(ui, "common.add_rule", Some(guard), |selector| {
+                        if rules.iter().any(|rule| rule.selector.same_target(selector)) {
+                            return false;
+                        }
+                        match selector.exact_path() {
+                            Some(path) => can_add_exact_process_candidate(
                                 path,
-                                |path| {
-                                    rules.iter().any(|rule| {
-                                        rule.selector.exact_path().is_some_and(|current| {
-                                            same_rule_executable_path(current, path)
-                                        })
-                                    })
-                                },
+                                |_| false,
                                 |name| guard.excludes(name),
-                            )
-                        })
-                        .map(AdaptiveEngineExclusionRule::exact_path)
-                }
-                ExclusionKind::Name => {
-                    ui.text_input(&mut self.path.text).placeholder(t!("common.executable_name"))
-                        .aria_label(t!("common.executable_name"));
-                    let name = self.path.text.trim();
-                    (!is_builtin_process_excluded(name)
-                        && can_add_executable_name(rules.iter().filter_map(|rule| rule.selector.exact()), name))
-                        .then(|| AdaptiveEngineExclusionRule::exact_name(name))
-                }
-                ExclusionKind::Pattern => {
-                    ui.text_input(&mut self.path.text).placeholder(t!("common.executable_name_pattern"))
-                        .aria_label(t!("common.executable_name_pattern"));
-                    let pattern = ExecutableNamePattern::try_from(self.path.text.clone());
-                    match &pattern {
-                        Err(error) if !self.path.text.is_empty() => ui.text(error.as_str()).muted(),
-                        _ => ui.text(t!("adaptive_engine_process.custom_rule_pattern_help")).muted(),
-                    };
-                    pattern.ok().filter(|pattern| {
-                        !rules.iter().any(|rule| matches!(&rule.selector,
-                            AdaptiveEngineExclusionSelector::NamePattern { executable_name_pattern }
-                            if same_executable_name(pattern.as_str(), executable_name_pattern.as_str())))
-                    }).map(|executable_name_pattern| AdaptiveEngineExclusionRule {
-                        enabled: true,
-                        selector: AdaptiveEngineExclusionSelector::NamePattern { executable_name_pattern },
+                            ),
+                            None => !is_builtin_process_excluded(selector.value()),
+                        }
                     })
-                }
-            };
-            if self.exclusion_kind == ExclusionKind::Path
-                || ui.button(t!("common.add_rule")).primary().disabled(rule.is_none()).clicked()
             {
-                if let Some(rule) = rule {
-                    rules.push(rule);
-                    self.path.text.clear();
-                }
+                rules.push(AdaptiveEngineExclusionRule {
+                    enabled: true,
+                    selector,
+                });
             }
         });
         exclusion_table(ui, &mut rules);
@@ -249,69 +210,19 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
     let mut remove = None;
     if !rules.is_empty() {
         let rows = rule_search(ui, rules, |query, rule| {
-            query.matches(match &rule.selector {
-                AdaptiveEngineExclusionSelector::Exact(selector) => selector.value(),
-                AdaptiveEngineExclusionSelector::NamePattern {
-                    executable_name_pattern,
-                } => executable_name_pattern.as_str(),
-            })
+            query.matches(rule.selector.value())
         });
-        let [enable, app, details, actions] = [
-            "common.enable",
-            "process_list.app_name",
-            "adaptive_engine_process.rule_match_details",
-            "common.actions",
-        ]
-        .map(|key| t!(key));
+        let [enable, app, actions] =
+            ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
         let columns = [
             TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&app).w(176),
-            TableColumn::new(&details),
+            TableColumn::new(&app),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
         rule_table(ui, &columns, rows, 600, 50, |row, index| {
             let rule = &mut rules[index];
-            let (name, kind, target) = match &rule.selector {
-                AdaptiveEngineExclusionSelector::Exact(ExecutableSelector::ExactPath {
-                    executable_path,
-                }) => (
-                    std::path::Path::new(executable_path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(executable_path),
-                    "common.executable_path",
-                    Some(executable_path.as_str().into()),
-                ),
-                AdaptiveEngineExclusionSelector::Exact(ExecutableSelector::ExactName {
-                    executable_name,
-                }) => (
-                    executable_name.as_str(),
-                    "common.executable_name",
-                    Some(t!("common.any_path")),
-                ),
-                AdaptiveEngineExclusionSelector::NamePattern {
-                    executable_name_pattern,
-                } => (
-                    executable_name_pattern.as_str(),
-                    "common.executable_name_pattern",
-                    None,
-                ),
-            };
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.icon(IconName::FloatingWindow).size(18);
-                    ui.text(name).truncate().tooltip(name);
-                });
-            });
-            row.cell(|ui| {
-                ui.column().w_fill().gap(2).children(|ui| {
-                    if let Some(target) = target {
-                        ui.text(&target).truncate().tooltip(&target);
-                    }
-                    ui.text(t!(kind)).text_sm().muted().truncate();
-                });
-            });
+            row.cell(|ui| rule_target(ui, &rule.selector));
             if row.cell(rule_remove) {
                 remove = Some(index);
             }

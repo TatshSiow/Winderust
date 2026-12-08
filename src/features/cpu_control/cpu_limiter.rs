@@ -24,7 +24,7 @@ use crate::{
             catalog_process_executable_path, power_profile_executable_path_key,
             verified_process_executable_path,
         },
-        process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
+        process_session_id, ProcessInfo, ProtectedProcesses,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
@@ -362,13 +362,16 @@ impl CpuLimiterManager {
             );
         }
 
-        for rule in &settings.rules {
-            let executable_path = rule.executable_path.trim_start();
+        for executable_path in settings
+            .rules
+            .iter()
+            .filter_map(|rule| rule.selector.exact_path().map(str::trim_start))
+        {
             if self
                 .failure_suppression
                 .has_key_failure(&process_failure_key(executable_path))
                 && !self.limited.values().any(|process| {
-                    same_executable_path(
+                    crate::foreground::same_executable_path(
                         Path::new(&process.executable_path),
                         Path::new(executable_path),
                     )
@@ -514,7 +517,7 @@ fn eligible_process(process: &ProcessInfo, self_id: u32, session: Option<u32>) -
 
 fn valid_rule(rule: &CpuLimiterRule) -> bool {
     rule.enabled
-        && Path::new(rule.executable_path.trim_start()).is_absolute()
+        && rule.selector.is_configured()
         && (rule.affinity_limit.is_some() || rule.has_valid_allowed_cpu_time())
 }
 
@@ -522,17 +525,25 @@ fn valid_duty_rule(rule: &CpuLimiterRule) -> bool {
     rule.affinity_limit.is_none() && valid_rule(rule)
 }
 
-fn matching_rule<'a>(
+pub(crate) fn matching_rule<'a>(
     settings: &'a CpuLimiterSettings,
     executable_path: &Path,
 ) -> Option<&'a CpuLimiterRule> {
-    settings.rules.iter().find(|rule| {
-        valid_rule(rule)
-            && same_executable_path(
-                Path::new(rule.executable_path.trim_start()),
-                executable_path,
-            )
-    })
+    // An explicit path rule can pause the limit for one installation of a name match.
+    if let Some(rule) = settings.rules.iter().find(|rule| {
+        rule.selector.exact_path().is_some() && rule.selector.matches_path(executable_path)
+    }) {
+        return valid_rule(rule).then_some(rule);
+    }
+    settings
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.exact_path().is_none()
+                && valid_rule(rule)
+                && rule.selector.matches_path(executable_path)
+        })
+        .min_by_key(|rule| rule.selector.specificity())
 }
 
 fn detected_process_tier(
@@ -628,21 +639,33 @@ pub(crate) fn same_limit_policy(ac: &CpuLimiterSettings, battery: &CpuLimiterSet
         settings: &CpuLimiterSettings,
     ) -> impl Iterator<
         Item = (
-            std::borrow::Cow<'_, str>,
+            &crate::config::ExecutableSelector,
             Option<&crate::config::CpuLimiterAffinityLimit>,
             [Option<u8>; 3],
         ),
     > {
+        let has_name_targets = settings
+            .rules
+            .iter()
+            .any(|rule| rule.selector.exact_path().is_none() && valid_rule(rule));
         settings
             .rules
             .iter()
-            .filter(|rule| valid_rule(rule))
+            .filter(move |rule| {
+                valid_rule(rule)
+                    || (has_name_targets
+                        && rule
+                            .selector
+                            .exact_path()
+                            .is_some_and(|path| Path::new(path.trim_start()).is_absolute()))
+            })
             .map(|rule| {
+                let enabled = valid_rule(rule);
                 (
-                    power_profile_executable_path_key(rule.executable_path.trim_start()),
-                    rule.affinity_limit.as_ref(),
+                    &rule.selector,
+                    rule.affinity_limit.as_ref().filter(|_| enabled),
                     [(true, false), (false, true), (false, false)].map(|(focused, visible)| {
-                        if rule.affinity_limit.is_some() {
+                        if !enabled || rule.affinity_limit.is_some() {
                             None
                         } else {
                             resolved_allowed_cpu_time_percent(settings, rule, focused, visible)
@@ -651,7 +674,22 @@ pub(crate) fn same_limit_policy(ac: &CpuLimiterSettings, battery: &CpuLimiterSet
                 )
             })
     }
-    resolved_rules(ac).eq(resolved_rules(battery))
+    let mut battery_rules = resolved_rules(battery);
+    resolved_rules(ac).all(|(target, affinity, limits)| {
+        battery_rules
+            .next()
+            .is_some_and(|(other_target, other_affinity, other_limits)| {
+                let same_target = match (target.exact_path(), other_target.exact_path()) {
+                    (Some(path), Some(other)) => {
+                        power_profile_executable_path_key(path.trim_start())
+                            == power_profile_executable_path_key(other.trim_start())
+                    }
+                    (None, None) => target.same_target(other_target),
+                    _ => false,
+                };
+                same_target && affinity == other_affinity && limits == other_limits
+            })
+    }) && battery_rules.next().is_none()
 }
 
 fn requires_visible_window_observation(settings: &CpuLimiterSettings) -> bool {
@@ -745,7 +783,7 @@ mod tests {
     fn rule() -> CpuLimiterRule {
         CpuLimiterRule {
             enabled: true,
-            executable_path: r"C:\Apps\encoder.exe".to_owned(),
+            selector: r"C:\Apps\encoder.exe".into(),
             focus_mode: ProcessRuleMode::Default,
             visible_window_mode: ProcessRuleMode::Default,
             background_mode: ProcessRuleMode::Default,
@@ -761,7 +799,7 @@ mod tests {
         let ordinary = r"C:\Apps\encoder.exe";
         let distinct = concat!(r"C:\Apps\encoder.exe", "\u{3000}");
         let mut rule = rule();
-        rule.executable_path = format!(" {distinct}");
+        rule.selector = format!(" {distinct}").into();
         let mut settings = CpuLimiterSettings {
             rules: vec![rule],
             ..Default::default()
@@ -769,9 +807,37 @@ mod tests {
 
         assert!(matching_rule(&settings, Path::new(ordinary)).is_none());
         assert!(matching_rule(&settings, Path::new(distinct)).is_some());
-        settings.rules[0].executable_path = ordinary.to_owned();
+        settings.rules[0].selector = ordinary.into();
         assert!(matching_rule(&settings, Path::new(ordinary)).is_some());
         assert!(matching_rule(&settings, Path::new(distinct)).is_none());
+    }
+
+    #[test]
+    fn a_disabled_path_overrides_name_limits_without_releasing_other_installations() {
+        let exact = CpuLimiterRule {
+            enabled: false,
+            ..rule()
+        };
+        let name = |name| CpuLimiterRule {
+            selector: crate::config::ExecutableSelector::from_name(name).unwrap(),
+            ..rule()
+        };
+        let settings = CpuLimiterSettings {
+            rules: vec![name("enc*.exe"), name("encoder.exe"), exact],
+            ..Default::default()
+        };
+        assert!(matching_rule(&settings, Path::new(r"C:\Apps\encoder.exe")).is_none());
+        assert_eq!(
+            matching_rule(&settings, Path::new(r"D:\Other\Encoder.EXE")),
+            Some(&settings.rules[1])
+        );
+        assert_eq!(
+            matching_rule(&settings, Path::new(r"D:\Other\enc64.exe")),
+            Some(&settings.rules[0])
+        );
+        let mut without_override = settings.clone();
+        without_override.rules.pop();
+        assert!(!same_limit_policy(&settings, &without_override));
     }
 
     #[test]

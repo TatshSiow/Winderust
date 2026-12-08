@@ -724,7 +724,7 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
 
     let configured = MemoryTrimSettings {
         exclusions: vec![crate::config::ProcessExclusionRule {
-            executable_path: replacement.to_owned(),
+            selector: replacement.to_owned().into(),
             ..Default::default()
         }],
         ..settings

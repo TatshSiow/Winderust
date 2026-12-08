@@ -1,6 +1,4 @@
-use crate::application::process_rules::{
-    can_add_exact_process_candidate, new_process_exclusion_rule,
-};
+use crate::application::process_rules::can_add_process_target;
 use crate::application::SettingsEditor;
 use crate::config::*;
 use rust_i18n::t;
@@ -105,10 +103,10 @@ pub(crate) enum Message {
     ProtectChildren(ChildProtection, bool),
     Preserve(Tier, bool),
     Default(Tier, Value),
-    Add(String),
+    Add(ExecutableSelector),
     RuleEnabled(usize, bool),
     RuleValue(usize, Tier, Value),
-    Remove(String),
+    Remove(usize),
 }
 impl Kind {
     pub(crate) fn key(self) -> &'static str {
@@ -323,14 +321,10 @@ impl Kind {
                 .collect(),
         }
     }
-    pub(crate) fn can_add(self, settings: &Settings, path: &str) -> bool {
-        can_add_exact_process_candidate(
-            path,
-            |path| {
-                self.rules(settings)
-                    .iter()
-                    .any(|rule| same_rule_executable_path(&rule.executable_path, path))
-            },
+    pub(crate) fn can_add(self, settings: &Settings, target: &ExecutableSelector) -> bool {
+        can_add_process_target(
+            target,
+            self.rules(settings).iter().map(|rule| &rule.selector),
             |name| settings.advanced.process_guard.excludes(name),
         )
     }
@@ -345,20 +339,17 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                 protection.set(kind.child_protection_mut(settings), value);
             }
         }
-        Message::Add(path) => {
-            if kind.can_add(settings, &path) {
-                kind.rules_mut(settings)
-                    .push(new_process_exclusion_rule(&path));
+        Message::Add(selector) => {
+            if kind.can_add(settings, &selector) {
+                kind.rules_mut(settings).push(ProcessExclusionRule {
+                    selector,
+                    ..Default::default()
+                });
             }
         }
-        Message::Remove(path) => {
-            if kind
-                .rules(settings)
-                .iter()
-                .any(|rule| rule.executable_path == path)
-            {
-                kind.rules_mut(settings)
-                    .retain(|rule| rule.executable_path != path);
+        Message::Remove(index) => {
+            if index < kind.rules(settings).len() {
+                kind.rules_mut(settings).remove(index);
             }
         }
         Message::RuleEnabled(index, value) => {

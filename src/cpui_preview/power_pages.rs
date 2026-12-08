@@ -70,7 +70,6 @@ pub(super) struct Editor {
     switching: Option<Receiver<Result<(), RuntimeCommandError>>>,
     switch_error: Option<String>,
     executable: PathField,
-    match_name: bool,
     page: Option<Page>,
     focus_preview: FocusPreview,
     running_preview: Option<RunningPreview>,
@@ -111,7 +110,6 @@ impl Editor {
 
     fn reset_rule_drafts(&mut self) {
         self.executable = PathField::default();
-        self.match_name = false;
         self.time_rule = None;
         self.load_rule = None;
         self.focus_rule = None;
@@ -501,7 +499,7 @@ impl Editor {
             !settings.by_running_app.rules.is_empty()
         };
         if setting_row(ui, &t!("common.rules"), None, |ui| {
-            ui.button(t!("common.preview_matches"))
+            ui.button(t!("power_plan_control.preview_rules"))
                 .outline()
                 .disabled(!has_rules)
                 .clicked()
@@ -509,79 +507,29 @@ impl Editor {
             self.reset_preview();
             ui.open_dialog(PREVIEW);
         }
-        let value = settings_card(ui).children(|ui| {
-            let label = t!("common.match_by");
-            setting_row(ui, &label, None, |ui| {
-                ui.select(
-                    &mut self.match_name,
-                    &[
-                        (false, t!("common.executable_path")),
-                        (true, t!("common.executable_name")),
-                    ],
-                )
-                .aria_label(&label)
-                .w(216);
-            });
-            ui.separator();
-            if self.match_name {
-                let label = t!("common.executable_name");
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text_input(&mut self.executable.text)
-                        .aria_label(&label)
-                        .placeholder(&label)
-                        .w_fill();
-                    let value = self.executable.text.trim();
-                    let can_add = if focus {
-                        process_rules::can_add_by_focus_name(settings, value)
+        let selector = settings_card(ui).children(|ui| {
+            let guard = (!focus).then(|| &settings.global().advanced.process_guard);
+            self.executable
+                .add_target(ui, "common.add_rule", guard, |selector| {
+                    if focus {
+                        process_rules::can_add_by_focus_target(settings, selector)
                     } else {
-                        process_rules::can_add_by_running_app_name(settings, value)
-                    };
-                    ui.button(t!("common.add_rule"))
-                        .primary()
-                        .disabled(!can_add)
-                        .clicked()
-                        .then(|| value.to_owned())
+                        process_rules::can_add_by_running_app_target(settings, selector)
+                    }
                 })
-            } else if focus {
-                self.executable.add(ui, "common.add_rule", |path| {
-                    process_rules::addable_by_focus_path(settings, path).is_some()
-                })
-            } else {
-                let guard = &settings.global().advanced.process_guard;
-                self.executable
-                    .add_guarded(ui, "common.add_rule", guard, |path| {
-                        process_rules::addable_by_running_app_path(settings, path).is_some()
-                    })
-            }
         });
-        if let Some(value) = value {
-            match (focus, self.match_name) {
-                (true, true) => settings.by_focus.rules.push(ByFocusRule {
-                    enabled: true,
-                    name: value.clone(),
-                    selector: ExecutableSelector::ExactName {
-                        executable_name: value,
-                    },
-                    power_plan_guid: None,
-                }),
-                (false, true) => settings.by_running_app.rules.push(ByRunningAppRule {
-                    enabled: true,
-                    name: value.clone(),
-                    selector: ExecutableSelector::ExactName {
-                        executable_name: value,
-                    },
-                    power_plan_guid: None,
-                }),
-                (true, false) => settings
+        if let Some(selector) = selector {
+            if focus {
+                settings
                     .by_focus
                     .rules
-                    .push(process_rules::new_by_focus_rule(&value, None)),
-                (false, false) => settings
+                    .push(process_rules::new_by_focus_rule(selector, None));
+            } else {
+                settings
                     .by_running_app
                     .rules
-                    .push(process_rules::new_by_running_app_rule(&value, None)),
+                    .push(process_rules::new_by_running_app_rule(selector, None));
             }
-            self.executable.text.clear();
         }
         if focus {
             if let Some(rules) = app_rules(
@@ -636,7 +584,7 @@ impl Editor {
     fn preview(&mut self, ui: &mut Ui<'_>, focus: bool, settings: &SettingsEditor) {
         if ui
             .dialog(PREVIEW)
-            .title(t!("common.preview_matches"))
+            .title(t!("power_plan_control.preview_rules"))
             .children(|ui| {
                 if focus {
                     self.focus_preview.view(ui, &settings.by_focus, &self.plans);
@@ -2095,6 +2043,36 @@ mod tests {
                 rows,
                 [(second, paths[1], Some("allowed")), (first, paths[0], None)]
             );
+
+            click(&mut context, Role::ComboBox, &t!("common.match_by"));
+            context.frame(&mut surface, &mut app);
+            let name_label = t!("common.executable_name");
+            click(&mut context, Role::ListBoxOption, &name_label);
+            context.frame(&mut surface, &mut app);
+            let (name, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(name_label.as_ref())
+                })
+                .expect("executable name field");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: name,
+                data: Some(ActionData::Value("worker?.exe".into())),
+            }));
+            context.frame(&mut surface, &mut app);
+            click(&mut context, Role::Button, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut app);
+            let selector = if page == Page::ByFocus {
+                &app.1.by_focus.rules[2].selector
+            } else {
+                &app.1.by_running_app.rules[2].selector
+            };
+            assert!(selector.matches_name("WORKERA.EXE"));
+            assert!(!selector.matches_name("WORKERAB.EXE"));
         }
     }
 

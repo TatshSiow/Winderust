@@ -15,8 +15,8 @@ use crate::{
     },
     backend::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
     config::{
-        same_rule_executable_path, AdaptiveEngineExclusionRule, EfficiencyModeRule,
-        ProcessDynamicPriorityBoostSetting, ProcessRuleMode,
+        AdaptiveEngineExclusionRule, EfficiencyModeRule, ProcessDynamicPriorityBoostSetting,
+        ProcessRuleMode,
     },
     control::dynamic_priority_boost::DynamicPriorityBoostState,
     foreground::{self, ProcessInfo},
@@ -729,7 +729,6 @@ fn toast(ui: &mut Ui<'_>, result: Result<String, String>) {
 }
 
 fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
-    let path_match = |stored: &str| same_rule_executable_path(stored, path);
     let excluded_by_name = Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -738,28 +737,26 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
                 .adaptive_engine_process
                 .excludes_executable_name(name)
         });
-    let exact = |rule: &AdaptiveEngineExclusionRule| {
-        rule.selector
-            .exact()
-            .is_some_and(|selector| selector_path_matches(selector, path))
-    };
+    let exact = |rule: &AdaptiveEngineExclusionRule| selector_path_matches(&rule.selector, path);
     let mut adaptive = !excluded_by_name
         && !settings
             .adaptive_engine_process
             .custom_rules
             .iter()
             .any(|rule| rule.enabled && exact(rule));
-    let mut efficiency = !settings.efficiency_mode.custom_rules.iter().any(|rule| {
-        rule.enabled
-            && path_match(&rule.executable_path)
-            && [
-                rule.focus_efficiency_mode,
-                rule.visible_window_efficiency_mode,
-                rule.background_efficiency_mode,
-            ]
-            .into_iter()
-            .all(|value| value == ProcessRuleMode::Disabled)
-    });
+    let excludes_efficiency = |rule: &EfficiencyModeRule| {
+        [
+            rule.focus_efficiency_mode,
+            rule.visible_window_efficiency_mode,
+            rule.background_efficiency_mode,
+        ]
+        .into_iter()
+        .all(|mode| mode == ProcessRuleMode::Disabled)
+    };
+    let mut efficiency = !settings
+        .efficiency_mode
+        .custom_rule_for(path)
+        .is_some_and(excludes_efficiency);
     ui.card().children(|ui| {
         if ui
             .switch(&mut adaptive, t!("nav.adaptive_engine"))
@@ -777,14 +774,24 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
             .changed()
         {
             let rules = &mut settings.efficiency_mode.custom_rules;
-            rules.retain(|rule| !path_match(&rule.executable_path));
-            if !efficiency {
+            rules.retain(|rule| !selector_path_matches(&rule.selector, path));
+            let covered_by_exclusion = rules
+                .iter()
+                .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(path)))
+                .min_by_key(|rule| rule.selector.specificity())
+                .is_some_and(excludes_efficiency);
+            if !efficiency || covered_by_exclusion {
+                let mode = if efficiency {
+                    ProcessRuleMode::Default
+                } else {
+                    ProcessRuleMode::Disabled
+                };
                 rules.push(EfficiencyModeRule {
-                    executable_path: path.into(),
+                    selector: path.into(),
                     enabled: true,
-                    focus_efficiency_mode: ProcessRuleMode::Disabled,
-                    visible_window_efficiency_mode: ProcessRuleMode::Disabled,
-                    background_efficiency_mode: ProcessRuleMode::Disabled,
+                    focus_efficiency_mode: mode,
+                    visible_window_efficiency_mode: mode,
+                    background_efficiency_mode: mode,
                 });
             }
         }
@@ -797,7 +804,7 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
                 let existing = kind
                     .rules(settings)
                     .iter()
-                    .position(|rule| path_match(&rule.executable_path));
+                    .position(|rule| selector_path_matches(&rule.selector, path));
                 let mut draft = existing.map_or_else(
                     || new_process_exclusion_rule(path),
                     |index| kind.rules(settings)[index].clone(),
@@ -832,7 +839,7 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
                     .clicked()
                 {
                     kind.rules_mut(settings)
-                        .retain(|rule| !path_match(&rule.executable_path));
+                        .retain(|rule| !selector_path_matches(&rule.selector, path));
                 }
             });
         });

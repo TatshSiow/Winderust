@@ -740,7 +740,7 @@ fn timer_resolution_sidebar_shows_power_source_pause_and_release_failure() {
     battery.enabled = true;
     battery.rules.push(crate::config::TimerResolutionRule {
         enabled: true,
-        executable_path: r"C:\Apps\timer.exe".into(),
+        selector: r"C:\Apps\timer.exe".into(),
         desired_100ns: 100_000,
     });
     let mut runtime = RuntimeStatusSnapshot {

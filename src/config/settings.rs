@@ -2,10 +2,10 @@ use jiff::civil::Weekday;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+use super::executable_selector::ExecutableSelectorFields;
 use super::{AdaptiveEngineExclusionRule, ExecutableSelector, RuleTime};
 
 use crate::cpu_topology::CpuSelection;
-use crate::foreground::same_executable_path;
 use crate::power::plan::{
     AdaptivePowerBoostValues, AdvancedPowerPlanTuningValues, ProcessorBoostMode,
     ProcessorPowerValues,
@@ -460,6 +460,7 @@ impl ByFocusRule {
                     ExecutableSelector::ExactName { executable_name } => {
                         !executable_name.is_empty()
                     }
+                    ExecutableSelector::NamePattern { .. } => true,
                 }
         })
     }
@@ -606,7 +607,8 @@ const fn default_adaptive_focus_and_launch_profile() -> AdaptivePowerBoostValues
 pub struct EfficiencyModeRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default = "default_disabled_process_rule_mode")]
     pub focus_efficiency_mode: ProcessRuleMode,
     #[serde(default = "default_disabled_process_rule_mode")]
@@ -765,7 +767,8 @@ pub struct AdvancedPowerPlanTuningPreset {
 pub struct ProcessExclusionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_foreground_priority: Option<ProcessPrioritySetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -808,7 +811,7 @@ impl Default for ProcessExclusionRule {
     fn default() -> Self {
         Self {
             enabled: true,
-            executable_path: String::new(),
+            selector: String::new().into(),
             process_foreground_priority: None,
             process_visible_window_priority: None,
             process_background_priority: None,
@@ -1060,14 +1063,47 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "CpuAllocationRuleFields")]
 pub struct CpuAllocationRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     pub focus_selection: CpuSelection,
     pub visible_window_selection: CpuSelection,
     pub background_selection: CpuSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CpuAllocationRuleFields {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    executable_path: Option<String>,
+    executable_name: Option<String>,
+    executable_name_pattern: Option<super::ExecutableNamePattern>,
+    focus_selection: CpuSelection,
+    visible_window_selection: CpuSelection,
+    background_selection: CpuSelection,
+}
+
+impl TryFrom<CpuAllocationRuleFields> for CpuAllocationRule {
+    type Error = &'static str;
+
+    fn try_from(fields: CpuAllocationRuleFields) -> Result<Self, Self::Error> {
+        let selector = ExecutableSelector::try_from(ExecutableSelectorFields {
+            executable_path: fields.executable_path,
+            executable_name: fields.executable_name,
+            executable_name_pattern: fields.executable_name_pattern,
+        })?;
+        Ok(Self {
+            enabled: fields.enabled,
+            selector,
+            focus_selection: fields.focus_selection,
+            visible_window_selection: fields.visible_window_selection,
+            background_selection: fields.background_selection,
+        })
+    }
 }
 
 impl CpuAllocationRule {
@@ -1095,7 +1131,8 @@ pub struct CpuLimiterSettings {
 pub struct CpuLimiterRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default)]
     pub focus_mode: ProcessRuleMode,
     #[serde(default)]
@@ -1709,7 +1746,8 @@ pub struct SleepPreventionSettings {
 pub struct SleepPreventionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default)]
     pub keep_display_on: bool,
 }
@@ -1736,7 +1774,8 @@ pub struct MemoryTrimSettings {
 pub struct TimerResolutionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default = "default_timer_resolution_100ns")]
     pub desired_100ns: u32,
 }
@@ -2058,7 +2097,8 @@ impl ProcessDynamicPriorityBoostSetting {
 pub struct AppSuspensionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default = "default_true")]
     pub network_wake_enabled: bool,
     #[serde(default = "default_true")]
@@ -2955,7 +2995,7 @@ impl MemoryPrioritySettings {
 }
 
 fn process_exclusion_rule_matches(rule: &ProcessExclusionRule, process_name: &str) -> bool {
-    rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
+    rule.enabled && rule.selector.matches_path(Path::new(process_name))
 }
 
 fn process_custom_rule_override<T>(
@@ -2968,7 +3008,8 @@ where
 {
     rules
         .iter()
-        .find(|rule| process_exclusion_rule_matches(rule, process_name))
+        .filter(|rule| process_exclusion_rule_matches(rule, process_name))
+        .min_by_key(|rule| rule.selector.specificity())
         .map(|rule| {
             let value = value(rule);
             (value != T::default()).then_some(value)
@@ -2979,79 +3020,60 @@ impl TimerResolutionSettings {
     pub fn desired_resolution_for_foreground(&self, process_name: &str) -> Option<(&str, u32)> {
         self.rules
             .iter()
-            .find(|rule| {
-                rule.enabled
-                    && !rule.executable_path.trim().is_empty()
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
-            .map(|rule| (rule.executable_path.as_str(), rule.desired_100ns))
-    }
-
-    pub fn contains_rule_for(&self, process_name: &str) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
-    }
-}
-
-impl SleepPreventionSettings {
-    pub fn contains_rule_for(&self, executable_path: &str) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, executable_path))
+            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .min_by_key(|rule| rule.selector.specificity())
+            .map(|rule| (rule.selector.value(), rule.desired_100ns))
     }
 }
 
 impl MemoryTrimSettings {
     pub fn exclusion_enabled_for(&self, process_name: &str) -> bool {
-        self.exclusions.iter().any(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+        self.exclusions
+            .iter()
+            .any(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
     }
 }
 
 impl AppSuspensionSettings {
-    pub fn contains_suspendable_app(&self, process_name: &str) -> bool {
+    fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
         self.suspendable_apps
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
+            // A disabled exact path is also used by the runtime to exclude an app after failures.
+            .filter(|rule| {
+                (rule.enabled || rule.selector.exact_path().is_some())
+                    && rule.selector.matches_path(Path::new(path))
+            })
+            .min_by_key(|rule| rule.selector.specificity())
+            .filter(|rule| rule.enabled)
     }
 
-    pub fn suspendable_app_enabled_for(&self, process_name: &str) -> bool {
-        self.suspendable_apps.iter().any(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+    pub fn suspendable_app_enabled_for(&self, path: &str) -> bool {
+        self.matching_suspendable_app(path).is_some()
     }
 
-    pub fn network_wake_enabled_for(&self, process_name: &str) -> bool {
+    pub fn network_wake_enabled_for(&self, path: &str) -> bool {
         self.network_wake_enabled
-            && self.suspendable_apps.iter().any(|rule| {
-                rule.enabled
-                    && rule.network_wake_enabled
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
+            && self
+                .matching_suspendable_app(path)
+                .is_some_and(|rule| rule.network_wake_enabled)
     }
 
-    pub fn audio_wake_enabled_for(&self, process_name: &str) -> bool {
+    pub fn audio_wake_enabled_for(&self, path: &str) -> bool {
         self.audio_wake_enabled
-            && self.suspendable_apps.iter().any(|rule| {
-                rule.enabled
-                    && rule.audio_wake_enabled
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
+            && self
+                .matching_suspendable_app(path)
+                .is_some_and(|rule| rule.audio_wake_enabled)
     }
 
-    pub fn network_wake_thresholds_for(&self, process_name: &str) -> Option<(u64, u64)> {
+    pub fn network_wake_thresholds_for(&self, path: &str) -> Option<(u64, u64)> {
         self.network_wake_enabled.then_some(())?;
-        self.suspendable_apps.iter().find_map(|rule| {
-            (rule.enabled
-                && rule.network_wake_enabled
-                && same_rule_executable_path(&rule.executable_path, process_name))
-            .then_some((
-                rule.network_download_threshold_bytes,
-                rule.network_upload_threshold_bytes,
-            ))
-        })
+        let rule = self
+            .matching_suspendable_app(path)
+            .filter(|rule| rule.network_wake_enabled)?;
+        Some((
+            rule.network_download_threshold_bytes,
+            rule.network_upload_threshold_bytes,
+        ))
     }
 }
 
@@ -3069,16 +3091,11 @@ impl EfficiencyModeSettings {
                     .resolve(self.visible_window_efficiency_mode)
     }
 
-    pub fn contains_custom_rule(&self, process_name: &str) -> bool {
+    pub fn custom_rule_for(&self, process_name: &str) -> Option<&EfficiencyModeRule> {
         self.custom_rules
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
-    }
-
-    pub fn custom_rule_for(&self, process_name: &str) -> Option<&EfficiencyModeRule> {
-        self.custom_rules.iter().find(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .min_by_key(|rule| rule.selector.specificity())
     }
 }
 
@@ -3086,7 +3103,7 @@ impl CpuAllocationSettings {
     pub fn contains_rule_for(&self, process_name: &str) -> bool {
         self.rules
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
+            .any(|rule| rule.selector.matches_path(Path::new(process_name)))
     }
 }
 
@@ -3185,19 +3202,10 @@ impl AdaptiveEngineProcessSettings {
     pub(crate) fn excludes_executable_path(&self, path: &str) -> bool {
         self.custom_rules.iter().any(|rule| {
             rule.enabled
-                && rule
-                    .selector
-                    .exact_path()
-                    .is_some_and(|target| same_rule_executable_path(target, path))
+                && rule.selector.exact_path().is_some()
+                && rule.selector.matches_path(Path::new(path))
         })
     }
-}
-
-pub(crate) fn same_rule_executable_path(configured_path: &str, observed_path: &str) -> bool {
-    let configured_path = configured_path.trim_start();
-    !configured_path.is_empty()
-        && !observed_path.is_empty()
-        && same_executable_path(Path::new(configured_path), Path::new(observed_path))
 }
 
 impl InputDetectionSettings {

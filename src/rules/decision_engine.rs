@@ -1,8 +1,7 @@
 use crate::{
     activity::ActivityState,
-    config::{ByFocusRule, ByFocusSettings, ExecutableSelector, Settings},
+    config::{ByFocusRule, ByFocusSettings, Settings},
     features::power_plan_control::{ByCpuLoadDecision, ByCpuLoadMatch, ByTimeDecision},
-    foreground::{process_list::path_has_executable_name, same_executable_path},
 };
 use std::path::{Path, PathBuf};
 
@@ -121,15 +120,9 @@ pub(crate) fn matching_by_focus_rules<'a>(
         .enumerate()
         .filter_map(move |(index, rule)| {
             let plan = rule.configured_plan()?;
-            let matches = match &rule.selector {
-                ExecutableSelector::ExactPath {
-                    executable_path: target,
-                } => same_executable_path(Path::new(target.trim_start()), executable_path),
-                ExecutableSelector::ExactName { executable_name } => {
-                    path_has_executable_name(executable_path, executable_name)
-                }
-            };
-            matches.then_some((index, rule, plan))
+            rule.selector
+                .matches_path(executable_path)
+                .then_some((index, rule, plan))
         })
 }
 
@@ -341,7 +334,7 @@ impl DecisionOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::PowerPlanSettings;
+    use crate::config::{ExecutableSelector, PowerPlanSettings};
 
     fn test_settings() -> Settings {
         let mut settings = Settings::default();
@@ -608,6 +601,17 @@ mod tests {
         assert_eq!(rule.name, "Path rule");
         assert_eq!(plan, "path-plan");
         assert_ne!(decide(&settings, input).state, DecisionState::ByFocus);
+
+        let name_rule = &mut settings.by_focus.rules[0];
+        name_rule.enabled = true;
+        name_rule.selector = ExecutableSelector::from_name("edi*or.EXE").unwrap();
+        let candidate = Path::new(r"D:\Tools\Editor.exe");
+        assert_eq!(
+            matching_by_focus_rules(&settings.by_focus, candidate)
+                .map(|(index, _, plan)| (index, plan))
+                .collect::<Vec<_>>(),
+            [(0, "name-plan")]
+        );
     }
 
     #[test]

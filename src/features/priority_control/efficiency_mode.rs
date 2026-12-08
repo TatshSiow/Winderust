@@ -705,7 +705,7 @@ mod tests {
         let mut settings = EfficiencyModeSettings {
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: false,
-                executable_path: "mouse.exe".to_owned(),
+                selector: "mouse.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Disabled,
                 visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                 background_efficiency_mode: ProcessRuleMode::Disabled,
@@ -713,7 +713,6 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(settings.contains_custom_rule("MOUSE.EXE"));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "mouse.exe",
@@ -738,7 +737,7 @@ mod tests {
             visible_window_detection_enabled: true,
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "app.exe".to_owned(),
+                selector: "app.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Enabled,
                 visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                 background_efficiency_mode: ProcessRuleMode::Enabled,
@@ -779,7 +778,7 @@ mod tests {
             visible_window_efficiency_mode: true,
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "app.exe".to_owned(),
+                selector: "app.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Default,
                 visible_window_efficiency_mode: ProcessRuleMode::Default,
                 background_efficiency_mode: ProcessRuleMode::Default,
@@ -820,13 +819,13 @@ mod tests {
             .custom_rules
             .push(crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "audiodg.exe".to_owned(),
+                selector: "audiodg.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Enabled,
                 visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                 background_efficiency_mode: ProcessRuleMode::Enabled,
             });
         assert!(!background_efficiency(&settings));
-        settings.custom_rules[0].executable_path = path.to_owned();
+        settings.custom_rules[0].selector = path.into();
         assert!(background_efficiency(&settings));
         settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
         assert!(!background_efficiency(&settings));

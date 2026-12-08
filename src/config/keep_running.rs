@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+use super::ExecutableSelector;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepRunningSettings {
     pub enabled: bool,
@@ -13,19 +15,35 @@ pub struct KeepRunningRule {
     pub enabled: bool,
     #[serde(default)]
     pub notify: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_path: Option<String>,
     #[serde(default)]
     pub arguments: String,
 }
 
 impl KeepRunningRule {
+    #[cfg(test)]
     pub fn new(executable_path: String) -> Self {
+        Self::with_selector(executable_path.into())
+    }
+
+    pub fn with_selector(selector: ExecutableSelector) -> Self {
         Self {
             enabled: true,
             notify: false,
-            executable_path,
+            selector,
+            launch_path: None,
             arguments: String::new(),
         }
+    }
+
+    pub fn launch_executable(&self) -> &str {
+        self.selector
+            .exact_path()
+            .or(self.launch_path.as_deref())
+            .unwrap_or_default()
     }
 
     pub(crate) fn same_policy(&self, other: &Self) -> bool {
@@ -33,19 +51,30 @@ impl KeepRunningRule {
     }
 
     pub(crate) fn same_launch_command(&self, other: &Self) -> bool {
-        self.executable_path == other.executable_path && self.arguments == other.arguments
+        self.selector == other.selector
+            && self.launch_path == other.launch_path
+            && self.arguments == other.arguments
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !Path::new(&self.executable_path).is_absolute()
-            || self.executable_path.contains(['\0', '"'])
-            || self.executable_path.trim() != self.executable_path
+        let executable = self.launch_executable();
+        if !Path::new(executable).is_absolute()
+            || executable.contains(['\0', '"'])
+            || executable.trim() != executable
             || self.arguments.contains('\0')
         {
             return Err("Keep Running requires an absolute executable path without quotes or NUL characters, and arguments without NUL characters.".into());
         }
+        if !self.selector.is_configured()
+            || (self.selector.exact_path().is_some() && self.launch_path.is_some())
+            || !self.selector.matches_path(Path::new(executable))
+        {
+            return Err(
+                "Keep Running requires a launch path matching the executable name rule.".into(),
+            );
+        }
         // Quoted executable, optional separating space, literal argument tail, and terminating NUL.
-        let command_line_units = self.executable_path.encode_utf16().count()
+        let command_line_units = executable.encode_utf16().count()
             + 3
             + usize::from(!self.arguments.is_empty())
             + self.arguments.encode_utf16().count();
@@ -63,10 +92,16 @@ impl KeepRunningSettings {
 
     pub fn validate(&self) -> Result<(), String> {
         let mut paths = BTreeSet::new();
-        for rule in &self.rules {
+        for (index, rule) in self.rules.iter().enumerate() {
             rule.validate()?;
-            let key = crate::foreground::executable_path_key(Path::new(&rule.executable_path))
+            let key = crate::foreground::executable_path_key(Path::new(rule.launch_executable()))
                 .to_ascii_lowercase();
+            if self.rules[..index]
+                .iter()
+                .any(|other| other.selector.same_target(&rule.selector))
+            {
+                return Err("Keep Running permits only one rule per executable target.".into());
+            }
             if !paths.insert(key) {
                 return Err("Keep Running permits only one rule per executable path.".into());
             }
@@ -99,11 +134,11 @@ mod tests {
             " C:\\Apps\\app.exe",
         ] {
             let mut invalid_rule = rule.clone();
-            invalid_rule.executable_path = invalid.into();
+            invalid_rule.selector = invalid.into();
             assert!(invalid_rule.validate().is_err());
         }
         let mut duplicate = rule.clone();
-        duplicate.executable_path = "c:/apps/APP.exe".into();
+        duplicate.selector = "c:/apps/APP.exe".into();
         assert!(KeepRunningSettings {
             rules: vec![rule, duplicate],
             ..Default::default()
@@ -113,9 +148,33 @@ mod tests {
     }
 
     #[test]
+    fn name_rules_require_a_concrete_launch_path_that_matches() {
+        let selector = ExecutableSelector::from_name("worker*.exe").unwrap();
+        let mut rule = KeepRunningRule::with_selector(selector);
+        assert!(rule.validate().is_err());
+        rule.launch_path = Some(r"C:\Apps\unrelated.exe".into());
+        assert!(rule.validate().is_err());
+        rule.launch_path = Some(r"C:\Apps\WorkerTool.exe".into());
+        rule.arguments = "--resume".into();
+        assert!(rule.validate().is_ok());
+        let raw = toml::to_string(&rule).unwrap();
+        assert!(raw.contains("executable_name_pattern = \"worker*.exe\""));
+        assert!(raw.contains("launch_path = "));
+        assert_eq!(toml::from_str::<KeepRunningRule>(&raw).unwrap(), rule);
+
+        let exact = KeepRunningRule::new(r"C:\Apps\WorkerTool.exe".into());
+        assert_eq!(exact.launch_executable(), rule.launch_executable());
+        let settings = KeepRunningSettings {
+            rules: vec![rule, exact],
+            ..Default::default()
+        };
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
     fn command_line_limit_counts_utf16_and_the_quoted_prefix() {
         let mut rule = KeepRunningRule::new(r"C:\Apps\app.exe".into());
-        let prefix = rule.executable_path.encode_utf16().count() + 4;
+        let prefix = rule.launch_executable().encode_utf16().count() + 4;
         rule.arguments = "x".repeat(32_767 - prefix);
         assert!(rule.validate().is_ok());
         rule.arguments.push('x');

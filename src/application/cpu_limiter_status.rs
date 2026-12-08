@@ -1,9 +1,13 @@
+use std::path::Path;
+
 use rust_i18n::t;
 
 use crate::{
-    config::CpuLimiterRule,
+    config::{CpuLimiterRule, CpuLimiterSettings},
     control::cpu_limiter::CpuLimiterActivation,
-    features::cpu_control::cpu_limiter::{CpuLimiterAffinityStatus, CpuLimiterSnapshot},
+    features::cpu_control::cpu_limiter::{
+        matching_rule, CpuLimiterAffinityStatus, CpuLimiterSnapshot,
+    },
 };
 
 pub(super) fn observations_paused(status: &CpuLimiterSnapshot) -> bool {
@@ -12,6 +16,7 @@ pub(super) fn observations_paused(status: &CpuLimiterSnapshot) -> bool {
 }
 
 pub(crate) fn rule_status(
+    settings: &CpuLimiterSettings,
     rule: &CpuLimiterRule,
     enabled: bool,
     status: Option<&CpuLimiterSnapshot>,
@@ -19,11 +24,11 @@ pub(crate) fn rule_status(
     if !enabled || !rule.enabled {
         return "common.inactive";
     }
-    let rule_path = rule.executable_path.trim_start();
-    let Some(status) = status.filter(|_| !rule_path.is_empty()) else {
+    let selector = &rule.selector;
+    let Some(status) = status.filter(|_| selector.is_configured()) else {
         return "common.unknown";
     };
-    let matches_rule = |path: &String| matches_rule_path(rule_path, path);
+    let matches_rule = |path: &String| rule_owns_path(settings, rule, path);
     if status.failed_apps.iter().any(matches_rule) {
         "common.error"
     } else if status.waiting_for_power_source
@@ -35,7 +40,7 @@ pub(crate) fn rule_status(
     } else if status.restore_pending_apps.iter().any(matches_rule) {
         "cpu_limiter.restore_pending"
     } else if rule.affinity_limit.is_some() {
-        matching_affinity_statuses(rule_path, status)
+        matching_affinity_statuses(settings, rule, status)
             .map(|status| match status {
                 CpuLimiterAffinityStatus::RestorationPending => (0, "cpu_limiter.restore_pending"),
                 CpuLimiterAffinityStatus::Active(_) => (1, "common.applied"),
@@ -46,36 +51,41 @@ pub(crate) fn rule_status(
             })
             .min_by_key(|(priority, _)| *priority)
             .map_or("common.waiting", |(_, key)| key)
-    } else if matching_active_limits(rule_path, status).next().is_some() {
+    } else if matching_active_limits(settings, rule, status)
+        .next()
+        .is_some()
+    {
         "common.applied"
     } else {
         "common.waiting"
     }
 }
 
-fn matches_rule_path(rule_path: &str, actual_path: &str) -> bool {
-    crate::foreground::same_executable_path(
-        std::path::Path::new(rule_path),
-        std::path::Path::new(actual_path),
-    )
+fn rule_owns_path(settings: &CpuLimiterSettings, rule: &CpuLimiterRule, path: &str) -> bool {
+    let path = Path::new(path);
+    rule.selector.matches_path(path)
+        && (rule.selector.exact_path().is_some()
+            || matching_rule(settings, path).is_some_and(|winner| std::ptr::eq(winner, rule)))
 }
 
 fn matching_affinity_statuses<'a>(
-    rule_path: &'a str,
+    settings: &'a CpuLimiterSettings,
+    rule: &'a CpuLimiterRule,
     status: &'a CpuLimiterSnapshot,
 ) -> impl Iterator<Item = CpuLimiterAffinityStatus> + 'a {
     status
         .active_affinity
         .iter()
-        .filter_map(move |(path, status)| matches_rule_path(rule_path, path).then_some(*status))
+        .filter_map(move |(path, status)| rule_owns_path(settings, rule, path).then_some(*status))
 }
 
 pub(crate) fn active_affinity_label(
-    rule_path: &str,
+    settings: &CpuLimiterSettings,
+    rule: &CpuLimiterRule,
     status: &CpuLimiterSnapshot,
 ) -> Option<String> {
     let mut counts =
-        matching_affinity_statuses(rule_path, status).filter_map(|status| match status {
+        matching_affinity_statuses(settings, rule, status).filter_map(|status| match status {
             CpuLimiterAffinityStatus::Active(count) => Some(count),
             _ => None,
         });
@@ -88,19 +98,24 @@ pub(crate) fn active_affinity_label(
 }
 
 fn matching_active_limits<'a>(
-    rule_path: &'a str,
+    settings: &'a CpuLimiterSettings,
+    rule: &'a CpuLimiterRule,
     status: &'a CpuLimiterSnapshot,
 ) -> impl Iterator<Item = CpuLimiterActivation> + 'a {
     status
         .active_limits
         .iter()
-        .filter_map(move |(path, limit)| matches_rule_path(rule_path, path).then_some(*limit))
+        .filter_map(move |(path, limit)| rule_owns_path(settings, rule, path).then_some(*limit))
 }
 
-pub(crate) fn active_limit_label(rule_path: &str, status: &CpuLimiterSnapshot) -> Option<String> {
+pub(crate) fn active_limit_label(
+    settings: &CpuLimiterSettings,
+    rule: &CpuLimiterRule,
+    status: &CpuLimiterSnapshot,
+) -> Option<String> {
     use CpuLimiterActivation::{AncestorJob, Job, ThreadFallback};
 
-    let mut limits = matching_active_limits(rule_path, status);
+    let mut limits = matching_active_limits(settings, rule, status);
     let first = limits.next()?;
     let label = if limits.all(|limit| limit == first) {
         match first {
@@ -112,4 +127,35 @@ pub(crate) fn active_limit_label(rule_path: &str, status: &CpuLimiterSnapshot) -
         t!("cpu_limiter.active_varies")
     };
     Some(label.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{application::process_rules::new_cpu_limiter_rule, config::ExecutableSelector};
+
+    #[test]
+    fn activity_belongs_to_the_winning_target_rule() {
+        let path = r"C:\Apps\worker.exe";
+        let settings = CpuLimiterSettings {
+            rules: vec![
+                new_cpu_limiter_rule(ExecutableSelector::from_name("worker*.exe").unwrap()),
+                new_cpu_limiter_rule(path.into()),
+            ],
+            ..Default::default()
+        };
+        let snapshot = CpuLimiterSnapshot {
+            enabled: true,
+            active_limits: vec![(path.to_owned(), CpuLimiterActivation::Job(50))],
+            ..Default::default()
+        };
+        assert_eq!(
+            rule_status(&settings, &settings.rules[0], true, Some(&snapshot)),
+            "common.waiting"
+        );
+        assert_eq!(
+            rule_status(&settings, &settings.rules[1], true, Some(&snapshot)),
+            "common.applied"
+        );
+    }
 }

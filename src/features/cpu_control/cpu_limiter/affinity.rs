@@ -286,6 +286,7 @@ impl AffinityLimiter {
             let Some(limit) = rule.affinity_limit.as_ref() else {
                 continue;
             };
+            let observed_path = path.to_string_lossy().into_owned();
             let target = ProcessControlTarget::automatic(
                 process.id,
                 process.name.clone(),
@@ -293,13 +294,13 @@ impl AffinityLimiter {
                 created,
             );
             if duty_targets.contains(&target.key()) {
-                statuses.push((rule.executable_path.clone(), Shadowed));
+                statuses.push((observed_path, Shadowed));
                 snapshot.skipped_processes += 1;
             } else if !limit.is_valid() || !eligible_process(process, self_id, session) {
-                statuses.push((rule.executable_path.clone(), Unavailable));
+                statuses.push((observed_path, Unavailable));
                 snapshot.skipped_processes += 1;
             } else {
-                candidates.push((process, target, rule, limit));
+                candidates.push((process, target, observed_path, limit));
             }
         }
         if candidates.is_empty() {
@@ -308,8 +309,8 @@ impl AffinityLimiter {
         }
         let topology = cycle.observations.cpu_topology();
         let Ok(topology) = topology else {
-            for (_, _, rule, _) in candidates {
-                statuses.push((rule.executable_path.clone(), Unavailable));
+            for (_, _, path, _) in candidates {
+                statuses.push((path, Unavailable));
             }
             return topology.map(|_| ());
         };
@@ -320,7 +321,7 @@ impl AffinityLimiter {
         );
         let mut previous = std::mem::take(&mut self.processes);
         let mut inventory = CpuSetInventory::default();
-        for (process, target, rule, limit) in candidates {
+        for (process, target, path, limit) in candidates {
             let key = target.key();
             let mut observed = previous
                 .remove(&key)
@@ -399,7 +400,7 @@ impl AffinityLimiter {
                                 );
                                 snapshot.last_error.get_or_insert(error);
                                 snapshot.failed_processes += 1;
-                                snapshot.failed_apps.push(rule.executable_path.clone());
+                                snapshot.failed_apps.push(path.clone());
                                 Unavailable
                             }
                         };
@@ -422,7 +423,7 @@ impl AffinityLimiter {
             };
             snapshot.tracked_processes += 1;
             self.processes.insert(key, observed);
-            statuses.push((rule.executable_path.clone(), status));
+            statuses.push((path, status));
         }
         Ok(())
     }

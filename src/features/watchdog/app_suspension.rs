@@ -25,8 +25,7 @@ use crate::audio_activity::active_audio_process_ids;
 use crate::config::{AppSuspensionRule, AppSuspensionSettings};
 use crate::foreground::{
     process_list::{
-        catalog_process_executable_path, executable_basename_may_match, normalize_path_slashes,
-        verified_process_executable_path,
+        catalog_process_executable_path, normalize_path_slashes, verified_process_executable_path,
     },
     process_session_id, same_executable_path, ProcessActionTarget,
 };
@@ -493,13 +492,8 @@ impl AppSuspensionManager {
             );
         }
 
-        let enabled_paths = enabled_rules(settings).map(|(_, path)| path);
-        let enabled_process_names = enabled_paths
-            .clone()
-            .filter_map(|path| Path::new(path).file_name())
-            .filter_map(|name| name.to_str())
-            .collect::<Vec<_>>();
-        if enabled_process_names.is_empty() {
+        let rules = enabled_rules(settings);
+        if rules.clone().next().is_none() {
             let failed = self.clear_automatic(
                 controller,
                 action_log,
@@ -555,9 +549,9 @@ impl AppSuspensionManager {
         };
 
         let matches_enabled_name = |name: &str| {
-            enabled_process_names
-                .iter()
-                .any(|basename| executable_basename_may_match(name, basename))
+            rules
+                .clone()
+                .any(|rule| rule.selector.basename_may_match(name))
         };
         let processes = match observations.processes_for_path_matching(|process| {
             process.id == foreground_process_id || matches_enabled_name(&process.name)
@@ -673,27 +667,21 @@ impl AppSuspensionManager {
             );
         }
         self.running_apps = running_apps;
-        let enabled_paths = enabled_paths.filter(|executable_path| {
-            if unresolved.is_empty() {
-                return true;
-            }
-            let path = Path::new(executable_path);
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_none_or(|name| {
-                    !unresolved.iter().any(|(candidate, observed_path)| {
-                        executable_basename_may_match(candidate, name)
-                            && observed_path
-                                .is_none_or(|observed| same_executable_path(observed, path))
-                    })
+        let observed_targets = rules
+            .filter(|rule| {
+                !unresolved.iter().any(|(candidate, observed_path)| {
+                    rule.selector.basename_may_match(candidate)
+                        && observed_path.is_none_or(|path| rule.selector.matches_path(path))
                 })
-        });
-        if !self
-            .observed_rule_paths
-            .as_ref()
-            .is_some_and(|paths| paths.iter().map(String::as_str).eq(enabled_paths.clone()))
-        {
-            self.observed_rule_paths = Some(enabled_paths.map(str::to_owned).collect());
+            })
+            .map(|rule| rule.selector.value());
+        if !self.observed_rule_paths.as_ref().is_some_and(|paths| {
+            paths
+                .iter()
+                .map(String::as_str)
+                .eq(observed_targets.clone())
+        }) {
+            self.observed_rule_paths = Some(observed_targets.map(str::to_owned).collect());
         }
 
         let stale_process_ids = target_processes
@@ -2035,15 +2023,14 @@ impl AppSuspensionManager {
 
 fn enabled_rules(
     settings: &AppSuspensionSettings,
-) -> impl Iterator<Item = (&AppSuspensionRule, &str)> + Clone {
-    settings.suspendable_apps.iter().filter_map(|rule| {
-        let path = rule.executable_path.trim_start();
-        let executable = Path::new(path);
-        (rule.enabled
-            && executable.is_absolute()
-            && executable.file_name().is_some()
-            && !is_builtin_process_excluded(path))
-        .then_some((rule, path))
+) -> impl Iterator<Item = &AppSuspensionRule> + Clone {
+    settings.suspendable_apps.iter().filter(|rule| {
+        rule.enabled
+            && rule.selector.is_configured()
+            && rule.selector.exact_path().is_none_or(|path| {
+                let path = path.trim_start();
+                Path::new(path).file_name().is_some() && !is_builtin_process_excluded(path)
+            })
     })
 }
 
@@ -2131,7 +2118,7 @@ mod tests {
     fn suspension_rule(executable_path: &str) -> crate::config::AppSuspensionRule {
         crate::config::AppSuspensionRule {
             enabled: true,
-            executable_path: executable_path.to_owned(),
+            selector: executable_path.to_owned().into(),
             network_wake_enabled: false,
             audio_wake_enabled: false,
             network_download_threshold_bytes: 0,
