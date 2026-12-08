@@ -252,8 +252,20 @@ enum RowAction {
     Stop,
 }
 
+#[derive(Default)]
+struct RowProjection {
+    rows: Vec<Row>,
+    sort: Option<(Column, SortDirection)>,
+    search: String,
+    grouped: bool,
+    hide_inaccessible: bool,
+    suspended: Vec<(u32, u64)>,
+    user_locale: Option<String>,
+}
+
 pub(super) struct List {
     snapshot: Option<LiveSnapshot>,
+    projection: RowProjection,
     search: String,
     grouped: bool,
     hide_inaccessible: bool,
@@ -274,6 +286,7 @@ impl Default for List {
     fn default() -> Self {
         Self {
             snapshot: None,
+            projection: RowProjection::default(),
             search: String::new(),
             grouped: true,
             hide_inaccessible: true,
@@ -297,10 +310,12 @@ impl Default for List {
 impl List {
     pub(super) fn record(&mut self, snapshot: LiveSnapshot) {
         self.snapshot = Some(snapshot);
+        self.projection = RowProjection::default();
     }
 
     pub(super) fn clear_snapshot(&mut self) {
         self.snapshot = None;
+        self.projection = RowProjection::default();
     }
 
     pub(super) fn gpu_usage_visible(&self) -> bool {
@@ -329,6 +344,7 @@ impl List {
     ) {
         let context_requested = std::mem::take(&mut self.context_requested);
         self.tools(ui);
+        self.refresh_rows(status);
         let snapshot = match &self.snapshot {
             Some(Ok(snapshot)) => snapshot,
             Some(Err(error)) => {
@@ -342,10 +358,11 @@ impl List {
             }
         };
         let processes = &snapshot.population.processes;
-        let rows = self.rows(snapshot, status);
-        let mut selected = rows
-            .iter()
-            .position(|row| Some(&row.key) == self.selected.as_ref());
+        let rows = &self.projection.rows;
+        let mut selected = self
+            .selected
+            .as_ref()
+            .and_then(|key| rows.iter().position(|row| &row.key == key));
         let selection = |index: usize| {
             let row = &rows[index];
             actions::Selection::new(row.processes(snapshot).cloned().collect(), row.nested)
@@ -608,9 +625,14 @@ impl List {
             if !self.expanded.remove(&expand) {
                 self.expanded.insert(expand);
             }
+            self.projection.sort = None;
             ui.request_repaint();
         }
-        self.sort = sort.map(|sort| (columns[sort.column], sort.direction));
+        let sort = sort.map(|sort| (columns[sort.column], sort.direction));
+        if self.sort != sort {
+            self.sort = sort;
+            ui.request_repaint();
+        }
         self.actions.view(ui, runtime, status, settings, processes);
     }
 
@@ -694,6 +716,43 @@ impl List {
         });
     }
 
+    fn effective_sort(&self) -> (Column, SortDirection) {
+        self.sort
+            .unwrap_or((Column::Name, SortDirection::Ascending))
+    }
+
+    fn refresh_rows(&mut self, status: &RuntimeFeatureStatus) {
+        let Some(Ok(snapshot)) = &self.snapshot else {
+            return;
+        };
+        let sort = self.effective_sort();
+        let suspended = if sort.0 == Column::Status {
+            status.app_suspension.suspended_process_instances.as_slice()
+        } else {
+            &[]
+        };
+        let locale = (sort.0 == Column::User).then(rust_i18n::locale);
+        let locale = locale.as_deref();
+        if self.projection.sort == Some(sort)
+            && self.projection.search == self.search
+            && self.projection.grouped == self.grouped
+            && self.projection.hide_inaccessible == self.hide_inaccessible
+            && self.projection.suspended == suspended
+            && self.projection.user_locale.as_deref() == locale
+        {
+            return;
+        }
+        self.projection = RowProjection {
+            rows: self.rows(snapshot, status),
+            sort: Some(sort),
+            search: self.search.clone(),
+            grouped: self.grouped,
+            hide_inaccessible: self.hide_inaccessible,
+            suspended: suspended.to_vec(),
+            user_locale: locale.map(str::to_owned),
+        };
+    }
+
     fn rows(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Vec<Row> {
         let processes = &snapshot.population.processes;
         let query = self.search.trim().to_lowercase();
@@ -751,35 +810,26 @@ impl List {
                 });
             }
         }
-        let (column, direction) = self
-            .sort
-            .unwrap_or((Column::Name, SortDirection::Ascending));
+        let (column, direction) = self.effective_sort();
+        let descending = direction == SortDirection::Descending;
+        let pid = |row: &Row| processes[row.members()[0]].id;
         let compare = |left: &Row, right: &Row| {
-            left.compare(
-                right,
-                column,
-                snapshot,
-                status,
-                direction == SortDirection::Descending,
-            )
-            .then_with(|| {
-                processes[left.members()[0]]
-                    .id
-                    .cmp(&processes[right.members()[0]].id)
-            })
+            left.compare(right, column, snapshot, descending)
+                .then_with(|| pid(left).cmp(&pid(right)))
         };
-        if column == Column::User {
-            let user_key = |row: &Row| (row.user(snapshot), processes[row.members()[0]].id);
-            if direction == SortDirection::Descending {
-                rows.sort_by_cached_key(|row| {
-                    let (user, pid) = user_key(row);
-                    (Reverse(user), pid)
-                });
-            } else {
-                rows.sort_by_cached_key(user_key);
+        match column {
+            Column::Status => {
+                sort_rows_by_key(
+                    &mut rows,
+                    descending,
+                    |row| row.status(snapshot, status),
+                    pid,
+                );
             }
-        } else {
-            rows.sort_by(compare);
+            Column::User => {
+                sort_rows_by_key(&mut rows, descending, |row| row.user(snapshot), pid);
+            }
+            _ => rows.sort_by(compare),
         }
         if self.expanded.is_empty() {
             return rows;
@@ -808,6 +858,19 @@ impl List {
             }
         }
         expanded
+    }
+}
+
+fn sort_rows_by_key<K: Ord>(
+    rows: &mut [Row],
+    descending: bool,
+    key: impl Fn(&Row) -> K,
+    pid: impl Fn(&Row) -> u32,
+) {
+    if descending {
+        rows.sort_by_cached_key(|row| (Reverse(key(row)), pid(row)));
+    } else {
+        rows.sort_by_cached_key(|row| (key(row), pid(row)));
     }
 }
 
@@ -959,7 +1022,6 @@ impl Row {
         other: &Row,
         column: Column,
         snapshot: &Snapshot,
-        status: &RuntimeFeatureStatus,
         descending: bool,
     ) -> std::cmp::Ordering {
         let processes = &snapshot.population.processes;
@@ -971,10 +1033,7 @@ impl Row {
             Column::Pid => processes[self.members()[0]]
                 .id
                 .cmp(&processes[other.members()[0]].id),
-            Column::User => unreachable!("User sorting uses cached keys"),
-            Column::Status => self
-                .status(snapshot, status)
-                .cmp(other.status(snapshot, status)),
+            Column::Status | Column::User => unreachable!("column uses cached keys"),
             Column::Cpu | Column::Gpu => {
                 return compare_measurements(
                     self.percent(column, snapshot),
@@ -1176,9 +1235,11 @@ mod interaction_tests {
         processes[1].user_name = Some("ACCOUNT".into());
         let status = RuntimeFeatureStatus::default();
         let mut list = List::default();
+        list.record(Ok(snapshot));
         for (query, expected) in [("GROUPED.EXE ÉLODIE", 0), ("GROUPED.EXE account", 1)] {
             list.search = query.into();
-            let rows = list.rows(&snapshot, &status);
+            list.refresh_rows(&status);
+            let rows = &list.projection.rows;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].members(), [expected]);
         }
@@ -1287,6 +1348,52 @@ mod interaction_tests {
                 .collect();
             assert_eq!(ids, expected);
         }
+    }
+
+    #[test]
+    fn status_order_tracks_suspension_and_process_lifetime() {
+        let mut list = List {
+            grouped: false,
+            sort: Some((Column::Status, SortDirection::Ascending)),
+            ..List::default()
+        };
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let process = &snapshot.population.processes[1];
+        let suspended = (
+            process.id,
+            process.creation_time.expect("fixture creation time"),
+        );
+        let mut status = RuntimeFeatureStatus::default();
+        let order = |list: &mut List, status: &RuntimeFeatureStatus| {
+            list.refresh_rows(status);
+            list.projection
+                .rows
+                .iter()
+                .map(|row| row.members()[0])
+                .collect::<Vec<_>>()
+        };
+
+        list.record(grouped_fixture());
+        assert_eq!(order(&mut list, &status), [1, 0]);
+        let cached = list.projection.rows.as_ptr();
+        assert_eq!(order(&mut list, &status), [1, 0]);
+        assert_eq!(list.projection.rows.as_ptr(), cached);
+        status
+            .app_suspension
+            .suspended_process_instances
+            .push(suspended);
+        assert_eq!(order(&mut list, &status), [0, 1]);
+
+        list.sort = Some((Column::Status, SortDirection::Descending));
+        assert_eq!(order(&mut list, &status), [1, 0]);
+        list.sort = Some((Column::Status, SortDirection::Ascending));
+        assert_eq!(order(&mut list, &status), [0, 1]);
+
+        snapshot.population.processes[1].creation_time = Some(suspended.1 + 1);
+        list.record(Ok(snapshot));
+        assert_eq!(order(&mut list, &status), [1, 0]);
+        list.clear_snapshot();
+        assert!(order(&mut list, &status).is_empty());
     }
 
     struct Fixture {
