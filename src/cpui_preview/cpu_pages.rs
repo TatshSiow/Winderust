@@ -40,6 +40,7 @@ use crate::{
 use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
+    table::rule_search,
     watchdog::{remove_rule, rule_actions, rule_enabled, rule_identity, PathField},
 };
 
@@ -320,6 +321,9 @@ impl Editor {
         let mut remove = None;
         let mut edit_rule = None;
         if !rules.is_empty() {
+            let matching_rows = rule_search(ui, &rules, |query, rule| {
+                query.matches(&rule.executable_path)
+            });
             let [enable, status, app, method, focus, window, background, actions] = [
                 "common.enable",
                 "common.status",
@@ -345,7 +349,7 @@ impl Editor {
             rule_table(
                 ui,
                 &columns,
-                rules.len(),
+                matching_rows,
                 LIMITER_RULES_WIDTH,
                 50,
                 |row, index| {
@@ -575,6 +579,9 @@ impl Editor {
         let mut remove = None;
         let mut edit_rule = None;
         if !rules.is_empty() {
+            let rows = rule_search(ui, &rules, |query, rule| {
+                query.matches(&rule.executable_path)
+            });
             let [enable, state, app, actions] = [
                 "common.enable",
                 "common.status",
@@ -588,7 +595,7 @@ impl Editor {
                 TableColumn::new(&app),
                 TableColumn::new(&actions).w(86).align(Align::Center),
             ];
-            rule_table(ui, &columns, rules.len(), 430, 50, |row, index| {
+            rule_table(ui, &columns, rows, 430, 50, |row, index| {
                 let rule = &mut rules[index];
                 let result = status.rule_result(rule);
                 let enabled = master_enabled && rule.enabled;
@@ -842,6 +849,9 @@ fn allocation_rule_table(
     if rules.is_empty() {
         return (None, None);
     }
+    let rows = rule_search(ui, rules, |query, rule| {
+        query.matches(&rule.executable_path)
+    });
     let [enable, state, app, actions] = [
         "common.enable",
         "common.status",
@@ -873,7 +883,7 @@ fn allocation_rule_table(
     rule_table(
         ui,
         &columns,
-        rules.len(),
+        rows,
         ALLOCATION_RULES_WIDTH,
         50,
         |row, index| {
@@ -1685,16 +1695,34 @@ mod tests {
         };
         for width in [560.0, 1400.0] {
             let mut settings = Settings::default();
-            let mut rule = new_cpu_limiter_rule(r"C:\Apps\limit.exe");
+            let other = new_cpu_limiter_rule(r"C:\Apps\other.exe");
+            let path = r"C:\Apps\limit.exe";
+            let mut rule = new_cpu_limiter_rule(path);
             rule.focus_mode = ProcessRuleMode::Enabled;
             rule.focus_allowed_cpu_time_percent = 90;
-            settings.cpu_limiter.rules.push(rule);
+            settings.cpu_limiter.rules = vec![other.clone(), rule];
             let mut editor = Editor::default();
             editor.tabs.insert(Page::CpuLimiter, Tab::Rules);
             editor.topology = Some(Ok(crate::cpu_topology::test_topology()));
             let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
             let mut context = Context::new(Theme::dark());
+            context.frame(&mut surface, &mut fixture);
+            let search = t!("common.search_rules");
+            let (search_id, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(search.as_ref())
+                })
+                .expect("rule search field");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: search_id,
+                data: Some(ActionData::Value("LIMIT.EXE".into())),
+            }));
             context.frame(&mut surface, &mut fixture);
             let table = context
                 .accessibility()
@@ -1712,10 +1740,16 @@ mod tests {
                 invoke(&mut context, Role::Button, &t!("common.edit"));
                 context.frame(&mut surface, &mut fixture);
                 assert!(fixture.0.editor_open());
+                let draft = fixture
+                    .0
+                    .limiter_edit
+                    .as_ref()
+                    .expect("CPU Limiter rule draft");
+                assert_eq!(draft.rule.executable_path, path);
                 invoke(&mut context, Role::Switch, &t!("common.enabled"));
                 context.frame(&mut surface, &mut fixture);
                 assert!(!fixture.0.limiter_edit.as_ref().unwrap().rule.enabled);
-                assert!(fixture.1.cpu_limiter.rules[0].enabled);
+                assert!(fixture.1.cpu_limiter.rules[1].enabled);
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
                 for (raw, valid) in [("abc", false), ("101", false), ("57", true)] {
                     let tree = context.accessibility();
@@ -1749,7 +1783,7 @@ mod tests {
                             && node.value() == Some(raw)
                     }));
                     assert_eq!(
-                        fixture.1.cpu_limiter.rules[0].focus_allowed_cpu_time_percent,
+                        fixture.1.cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
                         90
                     );
                 }
@@ -1761,12 +1795,15 @@ mod tests {
                 invoke(&mut context, Role::Button, &command);
                 context.frame(&mut surface, &mut fixture);
                 assert!(!fixture.0.editor_open());
-                assert_eq!(fixture.1.cpu_limiter.rules[0].enabled, !save);
+                assert_eq!(fixture.1.cpu_limiter.rules[1].enabled, !save);
                 assert_eq!(
-                    fixture.1.cpu_limiter.rules[0].focus_allowed_cpu_time_percent,
+                    fixture.1.cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
                     if save { 57 } else { 90 }
                 );
             }
+            invoke(&mut context, Role::Button, &t!("common.remove"));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.1.cpu_limiter.rules, [other]);
         }
     }
 

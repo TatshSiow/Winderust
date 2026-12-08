@@ -1,8 +1,72 @@
 use cpui::{Key, Response, Sizing, Style, TableColumn, TableResponse, TableRow, Ui};
+use rust_i18n::t;
 
 use super::workspace::SETTINGS_NOTICE_CLEARANCE;
 
 pub(super) const SCROLLBAR_GUTTER: i32 = 10;
+
+pub(super) struct RuleQuery<'a> {
+    text: &'a str,
+    pub(super) source_index: usize,
+}
+
+impl RuleQuery<'_> {
+    pub(super) fn matches(&self, text: &str) -> bool {
+        if text.is_ascii() && self.text.is_ascii() {
+            text.as_bytes()
+                .windows(self.text.len())
+                .any(|part| part.eq_ignore_ascii_case(self.text.as_bytes()))
+        } else {
+            text.to_lowercase().contains(self.text)
+        }
+    }
+}
+
+pub(super) enum RuleRows {
+    All(usize),
+    Filtered { text: String, indices: Vec<usize> },
+}
+
+pub(super) fn rule_search<T>(
+    ui: &mut Ui<'_>,
+    rules: &[T],
+    mut matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
+) -> RuleRows {
+    if rules.is_empty() {
+        return RuleRows::All(0);
+    }
+    let mut search = ui.local("rule-search", String::new);
+    let label = t!("common.search_rules");
+    let changed = ui.column().w_fill().max_w(280).children(|ui| {
+        ui.text_input(&mut search)
+            .aria_label(&label)
+            .placeholder(&label)
+            .w_fill()
+            .clearable()
+            .changed()
+    });
+    if changed {
+        ui.local_mut("rule-search", String::new, |text| text.clone_from(&search));
+    }
+
+    let text = search.trim();
+    if text.is_empty() {
+        return RuleRows::All(rules.len());
+    }
+    let text = text.to_lowercase();
+    let indices = rules
+        .iter()
+        .enumerate()
+        .filter_map(|(source_index, rule)| {
+            let query = RuleQuery {
+                text: &text,
+                source_index,
+            };
+            matches(&query, rule).then_some(source_index)
+        })
+        .collect();
+    RuleRows::Filtered { text, indices }
+}
 
 pub(super) fn scroll_table<'a>(
     ui: &mut Ui<'a>,
@@ -76,36 +140,57 @@ pub(super) fn fitted_table<'a>(
 pub(super) fn rule_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
-    rows: usize,
+    rows: RuleRows,
     min_width: i32,
     row_height: i32,
-    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+    mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
+    let (search, indices, count) = match &rows {
+        RuleRows::All(0) => {
+            ui.text(t!("common.no_custom_rules")).muted();
+            return;
+        }
+        RuleRows::All(count) => (None, None, *count),
+        RuleRows::Filtered { indices, .. } if indices.is_empty() => {
+            ui.text(t!("common.no_matching_rules")).muted();
+            return;
+        }
+        RuleRows::Filtered { text, indices } => {
+            (Some(text.as_str()), Some(indices.as_slice()), indices.len())
+        }
+    };
+
     // CPUI uses one header row and 3 px for the frame and separator.
-    ui.column()
-        .w_fill()
-        .h_fill()
-        .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
-        .children(|ui| {
-            let table = selected_table(
-                ui,
-                columns,
-                rows,
-                min_width,
-                row_height,
-                Sizing::FILL,
-                render,
-            )
-            .response();
-            if ui.key_pressed_on(&table, Key::End) {
-                // Reveal the last row above the floating notice, even with keyboard-only input.
-                let (_, end) = ui
-                    .row()
-                    .style(Style::row().w(0).h(0).offset(0, SETTINGS_NOTICE_CLEARANCE))
-                    .children_with_response(|_| ());
-                ui.scroll_into_view(&end);
-            }
-        });
+    ui.key(search, |ui| {
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
+            .children(|ui| {
+                let table = selected_table(
+                    ui,
+                    columns,
+                    count,
+                    min_width,
+                    row_height,
+                    Sizing::FILL,
+                    |row, visible_index| {
+                        let source_index =
+                            indices.map_or(visible_index, |indices| indices[visible_index]);
+                        render(row, source_index);
+                    },
+                )
+                .response();
+                if ui.key_pressed_on(&table, Key::End) {
+                    // Reveal the last row above the floating notice, even with keyboard-only input.
+                    let (_, end) = ui
+                        .row()
+                        .style(Style::row().w(0).h(0).offset(0, SETTINGS_NOTICE_CLEARANCE))
+                        .children_with_response(|_| ());
+                    ui.scroll_into_view(&end);
+                }
+            });
+    });
 }
 
 fn selected_table<'a>(
@@ -138,9 +223,79 @@ fn selected_table<'a>(
 mod tests {
     use super::*;
     use cpui::{
-        accesskit::{Action, ActionRequest, Role, TreeId},
+        accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    #[test]
+    fn rule_search_keeps_order_and_recovers_from_no_matches() {
+        const APPS: [&str; 3] = ["HÉLPER.exe", "tool.exe", "héLPer-test.exe"];
+
+        struct Rules;
+        impl App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().h_fill().gap(8).children(|ui| {
+                    let rows = rule_search(ui, &APPS, |query, app| query.matches(app));
+                    rule_table(
+                        ui,
+                        &[TableColumn::new("App")],
+                        rows,
+                        440,
+                        48,
+                        |row, index| {
+                            row.text(APPS[index]);
+                        },
+                    );
+                });
+            }
+        }
+
+        let mut app = Rules;
+        let mut context = Context::new(Theme::light());
+        let mut surface = Offscreen::new(480.0, 300.0, 1.0).expect("compact rules surface");
+        context.frame(&mut surface, &mut app);
+        let names = |context: &Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| APPS.into_iter().find(|&name| node.value() == Some(name)))
+                .collect::<Vec<_>>()
+        };
+        let search = |context: &mut Context, value: &str| {
+            let label = t!("common.search_rules");
+            let (id, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&label))
+                .expect("search rules field");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::Value(value.into())),
+            }));
+        };
+
+        assert_eq!(names(&context), APPS);
+        search(&mut context, "  Hélper  ");
+        context.frame(&mut surface, &mut app);
+        assert_eq!(names(&context), [APPS[0], APPS[2]]);
+
+        search(&mut context, "missing.exe");
+        context.frame(&mut surface, &mut app);
+        let empty = t!("common.no_matching_rules");
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some(&empty)));
+
+        search(&mut context, "");
+        context.frame(&mut surface, &mut app);
+        assert_eq!(names(&context), APPS);
+    }
 
     #[test]
     fn rules_resize_with_the_window_and_keep_the_last_row_reachable() {
@@ -150,9 +305,16 @@ mod tests {
                 ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
                     ui.column().h(80);
                     let columns = [TableColumn::new("Rule")];
-                    rule_table(ui, &columns, self.0, 440, 48, |row, index| {
-                        row.text(format!("Rule {}", index + 1));
-                    });
+                    rule_table(
+                        ui,
+                        &columns,
+                        RuleRows::All(self.0),
+                        440,
+                        48,
+                        |row, index| {
+                            row.text(format!("Rule {}", index + 1));
+                        },
+                    );
                 });
             }
         }

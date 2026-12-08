@@ -1,5 +1,6 @@
 use super::rule_table;
 use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
+use super::table::{rule_search, RuleRows};
 use super::watchdog::{rule_enabled, rule_identity, rule_remove, PathField};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
@@ -149,7 +150,10 @@ impl Editor {
             .map(|value| (value, priority_label(value)))
             .collect();
         let mut remove = None;
-        policy_table(ui, kind.rules(settings).len(), |row, index| {
+        let rows = rule_search(ui, kind.rules(settings), |query, rule| {
+            query.matches(&rule.executable_path)
+        });
+        policy_table(ui, rows, |row, index| {
             let rule = kind.rules(settings)[index].clone();
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
@@ -259,30 +263,28 @@ impl Editor {
             (mode, t!(label))
         });
         let mut remove = None;
-        policy_table(
-            ui,
-            settings.efficiency_mode.custom_rules.len(),
-            |row, index| {
-                let rule = settings.efficiency_mode.custom_rules[index].clone();
-                let mut enabled = rule.enabled;
-                row.cell(|ui| rule_enabled(ui, &mut enabled));
-                if enabled != rule.enabled {
-                    efficiency_mode::update(settings, Message::RuleEnabled(index, enabled));
+        let rows = rule_search(ui, &settings.efficiency_mode.custom_rules, |query, rule| {
+            query.matches(&rule.executable_path)
+        });
+        policy_table(ui, rows, |row, index| {
+            let rule = settings.efficiency_mode.custom_rules[index].clone();
+            let mut enabled = rule.enabled;
+            row.cell(|ui| rule_enabled(ui, &mut enabled));
+            if enabled != rule.enabled {
+                efficiency_mode::update(settings, Message::RuleEnabled(index, enabled));
+            }
+            row.cell(|ui| rule_identity(ui, &rule.executable_path));
+            for tier in Tier::ALL {
+                let mut value = efficiency_mode::rule_mode(&rule, tier);
+                if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, &rule.executable_path))
+                {
+                    efficiency_mode::update(settings, Message::RuleMode(index, tier, value));
                 }
-                row.cell(|ui| rule_identity(ui, &rule.executable_path));
-                for tier in Tier::ALL {
-                    let mut value = efficiency_mode::rule_mode(&rule, tier);
-                    if row.cell(|ui| {
-                        rule_select(ui, tier, &mut value, &choices, &rule.executable_path)
-                    }) {
-                        efficiency_mode::update(settings, Message::RuleMode(index, tier, value));
-                    }
-                }
-                if row.cell(rule_remove) {
-                    remove = Some(rule.executable_path);
-                }
-            },
-        );
+            }
+            if row.cell(rule_remove) {
+                remove = Some(rule.executable_path);
+            }
+        });
         if let Some(path) = remove {
             efficiency_mode::update(settings, Message::Remove(path));
         }
@@ -311,13 +313,9 @@ fn priority_section<'a>(ui: &mut Ui<'a>, tier: Tier, rows: impl FnOnce(&mut Ui<'
 
 fn policy_table<'a>(
     ui: &mut Ui<'a>,
-    rows: usize,
+    rows: RuleRows,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
-    if rows == 0 {
-        ui.text(t!("common.no_custom_rules")).muted();
-        return;
-    }
     let enabled = t!("common.enable");
     let app = t!("process_list.app_name");
     let [focus, window, background] = Tier::ALL.map(Tier::label);

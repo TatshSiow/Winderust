@@ -223,6 +223,8 @@ common:
   rule: "規則 %{number}"
   rule_name: "規則"
   rules: "自訂規則"
+  search_rules: "搜尋規則"
+  no_matching_rules: "沒有符合的規則。"
   all: "全部"
   rule_count: "%{count} 個規則"
 

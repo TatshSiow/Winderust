@@ -19,6 +19,7 @@ use crate::{
 use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
+    table::rule_search,
     watchdog::{remove_rule, rule_enabled, rule_identity, rule_remove, PathField},
 };
 
@@ -101,7 +102,10 @@ impl Editor {
                 TableColumn::new(&actions).w(80).align(Align::Center),
             ];
             let invalid_request = t!("timer_resolution.invalid_request");
-            rule_table(ui, &columns, draft.rules.len(), 520, 50, |row, index| {
+            let rows = rule_search(ui, &draft.rules, |query, rule| {
+                query.matches(&rule.executable_path)
+            });
+            rule_table(ui, &columns, rows, 520, 50, |row, index| {
                 let rule = &mut draft.rules[index];
                 let path = &rule.executable_path;
                 row.cell(|ui| ui.key(path, |ui| rule_enabled(ui, &mut rule.enabled)));

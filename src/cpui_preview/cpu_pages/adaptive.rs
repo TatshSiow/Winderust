@@ -30,11 +30,12 @@ use super::{
     numeric_setting, percentage_setting, processor_picker, profile_index, select, Editor,
     ExclusionKind, LimitDrafts, Tab,
 };
-use crate::cpui_preview::rule_table;
-use crate::cpui_preview::settings_pages::{
-    setting_row, settings_card, settings_heading, CARD_RADIUS,
+use crate::cpui_preview::{
+    rule_table,
+    settings_pages::{setting_row, settings_card, settings_heading, CARD_RADIUS},
+    table::rule_search,
+    watchdog::{remove_rule, rule_enabled, rule_remove},
 };
-use crate::cpui_preview::watchdog::{remove_rule, rule_enabled, rule_remove};
 
 const PRESET_PREVIEW: &str = "adaptive-engine-preset-preview";
 const PRESET_EDIT: &str = "adaptive-engine-preset-edit";
@@ -247,6 +248,14 @@ impl Editor {
 fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>) {
     let mut remove = None;
     if !rules.is_empty() {
+        let rows = rule_search(ui, rules, |query, rule| {
+            query.matches(match &rule.selector {
+                AdaptiveEngineExclusionSelector::Exact(selector) => selector.value(),
+                AdaptiveEngineExclusionSelector::NamePattern {
+                    executable_name_pattern,
+                } => executable_name_pattern.as_str(),
+            })
+        });
         let [enable, app, details, actions] = [
             "common.enable",
             "process_list.app_name",
@@ -260,7 +269,7 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
             TableColumn::new(&details),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
-        rule_table(ui, &columns, rules.len(), 600, 50, |row, index| {
+        rule_table(ui, &columns, rows, 600, 50, |row, index| {
             let rule = &mut rules[index];
             let (name, kind, target) = match &rule.selector {
                 AdaptiveEngineExclusionSelector::Exact(ExecutableSelector::ExactPath {

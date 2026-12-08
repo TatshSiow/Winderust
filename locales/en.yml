@@ -223,6 +223,8 @@ common:
   rule: "Rule %{number}"
   rule_name: "Rule"
   rules: "Custom Rules"
+  search_rules: "Search rules"
+  no_matching_rules: "No matching rules."
   all: "All"
   rule_count: "%{count} rules"
 

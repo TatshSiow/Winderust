@@ -88,6 +88,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - CPUI rule tables fill the space below their controls. Long lists scroll under
   a fixed header. At short window heights, the page can scroll to a table that
   shows at least one full rule row.
+- Place Search rules above populated rule tables. Match rule names and executable
+  targets case-insensitively, and keep the configured order while filtering.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus

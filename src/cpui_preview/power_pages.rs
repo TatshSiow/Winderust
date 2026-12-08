@@ -45,6 +45,7 @@ use super::{
     process_list::executable_icon,
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
+    table::rule_search,
     watchdog::{rule_actions, rule_enabled, Job, PathField},
 };
 
@@ -879,7 +880,11 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
             TableColumn::new(&name),
             TableColumn::new(&actions).w(152).align(Align::End),
         ];
-        rule_table(ui, &columns, edited.len(), 500, 48, |row, index| {
+        let rows = rule_search(ui, rules, |query, _| {
+            let index = query.source_index;
+            query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
+        });
+        rule_table(ui, &columns, rows, 500, 48, |row, index| {
             let ScheduleRuleFields {
                 name,
                 enabled,
@@ -910,9 +915,17 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
 
 fn rule_name_label(ui: &mut Ui<'_>, name: &str, index: usize) {
     if name.trim().is_empty() {
-        ui.text(t!("common.rule", number = index + 1)).muted();
+        ui.text(visible_rule_name(name, index)).muted();
     } else {
         ui.text(name).truncate().tooltip(name);
+    }
+}
+
+fn visible_rule_name(name: &str, index: usize) -> Cow<'_, str> {
+    if name.trim().is_empty() {
+        t!("common.rule", number = index + 1)
+    } else {
+        Cow::Borrowed(name)
     }
 }
 
@@ -1560,7 +1573,12 @@ fn app_rules<T: Clone + PartialEq>(
         TableColumn::new(&plan).w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
-    rule_table(ui, &columns, edited.len(), 660, 52, |row, index| {
+    let rows = rule_search(ui, rules, |query, _| {
+        let index = query.source_index;
+        let rule = fields(&mut edited[index]);
+        query.matches(&visible_rule_name(rule.name, index)) || query.matches(rule.selector.value())
+    });
+    rule_table(ui, &columns, rows, 660, 52, |row, index| {
         let AppRuleFields {
             name,
             enabled,
@@ -1928,7 +1946,7 @@ mod tests {
     #[test]
     fn app_rule_tables_keep_plan_selection_and_priority() {
         use cpui::{
-            accesskit::{Action, ActionRequest, Role, TreeId},
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
             App, Context, Offscreen, Theme,
         };
 
@@ -1999,6 +2017,22 @@ mod tests {
             };
 
             context.frame(&mut surface, &mut app);
+            let search_label = t!("common.search_rules");
+            let (search, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(search_label.as_ref())
+                })
+                .expect("search rules field");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: search,
+                data: Some(ActionData::Value(r"c:\APPS\SECOND".into())),
+            }));
+            context.frame(&mut surface, &mut app);
             click(&mut context, Role::ComboBox, &t!("common.power_plan"));
             context.frame(&mut surface, &mut app);
             assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
@@ -2013,7 +2047,7 @@ mod tests {
                 } else {
                     DecisionState::ByRunningApp
                 }),
-                rule_index: Some(0),
+                rule_index: Some(1),
                 target_guid: Some("allowed".into()),
                 current_guid: Some("allowed".into()),
                 ..Default::default()
@@ -2023,7 +2057,7 @@ mod tests {
                     settings: Arc::new(app.1.global().clone()),
                     source: PowerSourceProfile::PluggedIn,
                 });
-            click(&mut context, Role::Button, &t!("common.move_rule_down"));
+            click(&mut context, Role::Button, &t!("common.move_rule_up"));
             context.frame(&mut surface, &mut app);
             context.frame(&mut surface, &mut app);
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
@@ -2059,7 +2093,7 @@ mod tests {
             };
             assert_eq!(
                 rows,
-                [(second, paths[1], None), (first, paths[0], Some("allowed"))]
+                [(second, paths[1], Some("allowed")), (first, paths[0], None)]
             );
         }
     }

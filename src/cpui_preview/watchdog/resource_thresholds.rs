@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     commit_rule, enable_card, file_name, remove_rule, rule_actions, rule_editor_buttons,
-    rule_enabled, rule_identity, rule_notify, rule_table, setting_row, settings_card,
+    rule_enabled, rule_identity, rule_notify, rule_search, rule_table, setting_row, settings_card,
     settings_section, slider_stepper, Job, NumberFields, PathField, Tab,
 };
 
@@ -182,7 +182,10 @@ impl Editor {
                 TableColumn::new(&actions).w(88).align(Align::Center),
             ];
             let mut edit_rule = None;
-            rule_table(ui, &columns, draft.rules.len(), 680, 50, |row, index| {
+            let rows = rule_search(ui, &draft.rules, |query, rule| {
+                query.matches(rule.selector.value())
+            });
+            rule_table(ui, &columns, rows, 680, 50, |row, index| {
                 let rule = &mut draft.rules[index];
                 row.cell(|ui| rule_target(ui, &rule.selector));
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
