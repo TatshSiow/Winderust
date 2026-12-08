@@ -1,5 +1,5 @@
 use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
-use super::table::{app_rule_table, rule_toolbar, RuleIcons, RuleRows};
+use super::table::{app_rule_table, rule_toolbar, ExecutableIcons, RuleRows};
 use super::watchdog::{rule_enabled, rule_remove, PathField};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
@@ -310,7 +310,7 @@ fn priority_section<'a>(ui: &mut Ui<'a>, tier: Tier, rows: impl FnOnce(&mut Ui<'
 fn policy_table<'a>(
     ui: &mut Ui<'a>,
     rows: RuleRows,
-    render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut RuleIcons),
+    render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut ExecutableIcons),
 ) {
     let enabled = t!("common.enable");
     let app = t!("process_list.app_name");

@@ -54,22 +54,28 @@ fn rule_target_with_icon(
 }
 
 #[derive(Default)]
-pub(super) struct RuleIcons {
+pub(super) struct ExecutableIcons {
     by_path: HashMap<PathBuf, Option<Bitmap>>,
     queued: Vec<PathBuf>,
     load: Job<Vec<(PathBuf, Option<Bitmap>)>>,
 }
 
-impl RuleIcons {
-    fn poll(&mut self) {
+impl ExecutableIcons {
+    pub(super) fn poll(&mut self) {
         match self.load.take() {
-            Some(Ok(icons)) => self.by_path.extend(icons),
-            Some(Err(error)) => diagnostics::error("ui.rule_icons.load_failed", &error),
+            Some(Ok(icons)) => {
+                for (path, icon) in icons {
+                    if let Some(cached) = self.by_path.get_mut(&path) {
+                        *cached = icon;
+                    }
+                }
+            }
+            Some(Err(error)) => diagnostics::error("ui.app_icons.load_failed", &error),
             None => {}
         }
     }
 
-    fn start_queued(&mut self, ui: &Ui<'_>) {
+    pub(super) fn start_queued(&mut self, ui: &Ui<'_>) {
         if self.queued.is_empty() || self.load.pending() {
             return;
         }
@@ -83,12 +89,20 @@ impl RuleIcons {
                 })
                 .collect())
         }) {
-            diagnostics::error("ui.rule_icons.start_failed", &error);
+            diagnostics::error("ui.app_icons.start_failed", &error);
         }
     }
 
-    fn bitmap(&mut self, target: &ExecutableSelector) -> Option<&Bitmap> {
-        let path = Path::new(target.exact_path()?.trim_start());
+    pub(super) fn retain(&mut self, mut is_present: impl FnMut(&Path) -> bool) {
+        self.by_path.retain(|path, _| is_present(path));
+        self.queued.retain(|path| self.by_path.contains_key(path));
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_path.is_empty()
+    }
+
+    pub(super) fn get(&mut self, path: &Path) -> Option<&Bitmap> {
         if !path.is_absolute() {
             return None;
         }
@@ -98,6 +112,10 @@ impl RuleIcons {
             self.queued.push(path.to_path_buf());
         }
         self.by_path.get(path).and_then(Option::as_ref)
+    }
+
+    fn bitmap(&mut self, target: &ExecutableSelector) -> Option<&Bitmap> {
+        self.get(Path::new(target.exact_path()?.trim_start()))
     }
 
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, target: &ExecutableSelector) {
@@ -337,10 +355,10 @@ pub(super) fn app_rule_table<'a>(
     rows: RuleRows,
     min_width: i32,
     row_height: i32,
-    mut render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut RuleIcons),
+    mut render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut ExecutableIcons),
 ) {
     let cache = ui.local("app-rule-icons", || {
-        Rc::new(RefCell::new(RuleIcons::default()))
+        Rc::new(RefCell::new(ExecutableIcons::default()))
     });
     let mut icons = cache.borrow_mut();
     icons.poll();
@@ -386,7 +404,7 @@ mod tests {
 
     #[test]
     fn rule_icon_cache_queues_each_absolute_path_once() {
-        let mut icons = RuleIcons::default();
+        let mut icons = ExecutableIcons::default();
         let target = ExecutableSelector::from(r"C:\Apps\worker.exe");
         assert!(icons.bitmap(&target).is_none());
         assert!(icons.bitmap(&target).is_none());
@@ -397,6 +415,9 @@ mod tests {
             .bitmap(&ExecutableSelector::from_name("worker-*.exe").unwrap())
             .is_none());
         assert_eq!(icons.queued, [PathBuf::from(target.value())]);
+        icons.retain(|_| false);
+        assert!(icons.is_empty());
+        assert!(icons.queued.is_empty());
     }
 
     #[test]

@@ -220,6 +220,7 @@ hover/press; background shading supplies feedback.
 - Copy executable path is available in the context menu and details header when
   the selected path can be represented as text. Copy the path exactly as observed.
 - Keep process icon, grouped process row, PID/count, and policy columns visible and stable.
+  Populate rows first, then load executable icons for visible rows in batches.
 - Reserve the chevron space for every process row so top-level icons and names
   align. Indent expanded group members.
 - A grouped CPU or memory total is available only when every displayed member has that measurement.

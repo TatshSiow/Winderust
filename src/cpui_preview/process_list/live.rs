@@ -4,13 +4,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
-    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use cpui::{
-    Align, Bitmap, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
-    Tone, Ui,
+    Align, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn, Tone, Ui,
 };
 use foldhash::fast::RandomState;
 use rust_i18n::t;
@@ -26,25 +24,28 @@ use crate::{
     },
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     cpu::process_cpu_usage_batch,
-    cpui_preview::{notifications::Observed, table::scroll_table},
+    cpui_preview::{
+        notifications::Observed,
+        table::{scroll_table, ExecutableIcons},
+    },
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
 };
 
-use super::{actions, executable_icon, menu, search_placeholder};
+use super::{actions, menu, search_placeholder};
+
+#[cfg(test)]
+use std::path::{Path, PathBuf};
 
 const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
-
-type ProcessIcons = HashMap<PathBuf, Option<Bitmap>>;
 
 #[derive(Default)]
 pub(in crate::cpui_preview) struct LiveSampler {
     gpu_usage_query: Option<GpuUsageQuery>,
     gpu_memory: GpuMemorySampler,
     previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
-    icons: Arc<ProcessIcons>,
 }
 
 pub(in crate::cpui_preview) type LiveSnapshot = Result<Snapshot, String>;
@@ -52,7 +53,6 @@ pub(in crate::cpui_preview) type LiveSnapshot = Result<Snapshot, String>;
 pub(in crate::cpui_preview) struct Snapshot {
     population: Population,
     cpu: HashMap<u32, f32, RandomState>,
-    icons: Arc<ProcessIcons>,
 }
 
 impl LiveSampler {
@@ -72,18 +72,7 @@ impl LiveSampler {
             gpu_usage.then_some(&mut self.gpu_usage_query),
         )?;
         let cpu = self.sample_cpu(&population.samples);
-        let icons = self.refresh_icons(
-            population
-                .processes
-                .iter()
-                .filter_map(|process| process.image_path.as_deref()),
-            executable_icon,
-        );
-        Ok(Snapshot {
-            population,
-            cpu,
-            icons,
-        })
+        Ok(Snapshot { population, cpu })
     }
 
     fn sample_cpu(
@@ -101,32 +90,6 @@ impl LiveSampler {
             .collect();
         self.previous = Arc::clone(samples);
         cpu
-    }
-
-    fn refresh_icons<'a>(
-        &mut self,
-        paths: impl IntoIterator<Item = &'a Path>,
-        mut load_icon: impl FnMut(&Path) -> Option<Bitmap>,
-    ) -> Arc<ProcessIcons> {
-        let paths = paths.into_iter().collect::<HashSet<_>>();
-        if paths.len() != self.icons.len()
-            || paths.iter().any(|&path| !self.icons.contains_key(path))
-        {
-            self.icons = Arc::new(
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        let icon = self
-                            .icons
-                            .get(path)
-                            .cloned()
-                            .unwrap_or_else(|| load_icon(path));
-                        (path.to_path_buf(), icon)
-                    })
-                    .collect(),
-            );
-        }
-        Arc::clone(&self.icons)
     }
 }
 
@@ -266,6 +229,7 @@ struct RowProjection {
 
 pub(super) struct List {
     snapshot: Option<LiveSnapshot>,
+    icons: ExecutableIcons,
     sample_error: Observed,
     projection: RowProjection,
     search: String,
@@ -288,6 +252,7 @@ impl Default for List {
     fn default() -> Self {
         Self {
             snapshot: None,
+            icons: ExecutableIcons::default(),
             sample_error: Observed::default(),
             projection: RowProjection::default(),
             search: String::new(),
@@ -312,12 +277,22 @@ impl Default for List {
 
 impl List {
     pub(super) fn record(&mut self, snapshot: LiveSnapshot) {
+        if let Some(snapshot) = snapshot.as_ref().ok().filter(|_| !self.icons.is_empty()) {
+            let paths: HashSet<_> = snapshot
+                .population
+                .processes
+                .iter()
+                .filter_map(|process| process.image_path.as_deref())
+                .collect();
+            self.icons.retain(|path| paths.contains(path));
+        }
         self.snapshot = Some(snapshot);
         self.projection = RowProjection::default();
     }
 
     pub(super) fn clear_snapshot(&mut self) {
         self.snapshot = None;
+        self.icons = ExecutableIcons::default();
         self.projection = RowProjection::default();
     }
 
@@ -350,6 +325,7 @@ impl List {
         settings: &mut SettingsEditor,
     ) {
         let context_requested = std::mem::take(&mut self.context_requested);
+        self.icons.poll();
         self.tools(ui);
         self.refresh_rows(status);
         if let Some(snapshot) = &self.snapshot {
@@ -433,6 +409,8 @@ impl List {
                     child_activated = Some(index);
                 }
             };
+            let keyboard_scroll = !self.overlay_open(ui);
+            let icons = &mut self.icons;
             let render_table = |ui: &mut Ui<'_>| {
                 ui.table(&headings, rows.len())
                     .row_height(ROW_HEIGHT)
@@ -481,10 +459,10 @@ impl List {
                                                 note_child_click(trigger, index);
                                             }
                                             let process = &processes[row.members()[0]];
-                                            let icon = if let Some(Some(icon)) = process
+                                            let icon = if let Some(icon) = process
                                                 .image_path
-                                                .as_ref()
-                                                .and_then(|path| snapshot.icons.get(path))
+                                                .as_deref()
+                                                .and_then(|path| icons.get(path))
                                             {
                                                 ui.image(icon).size(18, 18).response()
                                             } else {
@@ -521,10 +499,10 @@ impl List {
                         }
                     })
             };
-            let keyboard_scroll = !self.overlay_open(ui);
             let (result, viewport) = ui.key(self.table_key, |ui| {
                 scroll_table(ui, table_width, Sizing::FILL, keyboard_scroll, render_table)
             });
+            icons.start_queued(ui);
             let table = result.response();
             if std::mem::take(&mut self.reveal_selection) {
                 ui.focus(&table);
@@ -1132,7 +1110,6 @@ pub(in crate::cpui_preview) fn grouped_fixture() -> LiveSnapshot {
             total_memory_bytes: None,
         },
         cpu: HashMap::default(),
-        icons: Arc::default(),
     })
 }
 
@@ -1183,40 +1160,6 @@ mod interaction_tests {
         assert!(sampler.sample_cpu(&later_replacement)[&pid] > 0.0);
         assert!(Arc::ptr_eq(&sampler.previous, &later_replacement));
         assert_eq!(first[&pid].cpu.cpu_time_100ns, 1_000);
-    }
-
-    #[test]
-    fn icon_snapshots_reuse_unchanged_paths_and_forget_removed_icons() {
-        let present = Path::new(r"C:\Apps\present.exe");
-        let missing = Path::new(r"C:\Apps\missing.exe");
-        let replacement = Path::new(r"C:\Apps\replacement.exe");
-        let loads = std::cell::Cell::new(0);
-        let load = |path: &Path| {
-            loads.set(loads.get() + 1);
-            (path != missing).then(|| Bitmap::from_rgba(1, 1, vec![0, 0, 0, 255]).unwrap())
-        };
-        let mut sampler = LiveSampler::default();
-        let first = sampler.refresh_icons([present, missing, present], load);
-        assert_eq!(first.len(), 2);
-        assert!(matches!(first.get(present), Some(Some(_))));
-        assert!(matches!(first.get(missing), Some(None)));
-        assert_eq!(loads.get(), 2);
-
-        let reordered = sampler.refresh_icons([missing, present], load);
-        assert!(Arc::ptr_eq(&first, &reordered));
-        assert_eq!(loads.get(), 2);
-
-        let updated = sampler.refresh_icons([present, replacement], load);
-        assert_eq!(updated.len(), 2);
-        assert!(matches!(updated.get(replacement), Some(Some(_))));
-        assert!(!updated.contains_key(missing));
-        assert!(first.contains_key(missing));
-        assert_eq!(loads.get(), 3);
-
-        let restored = sampler.refresh_icons([missing], load);
-        assert_eq!(restored.len(), 1);
-        assert!(matches!(restored.get(missing), Some(None)));
-        assert_eq!(loads.get(), 4);
     }
 
     #[test]
