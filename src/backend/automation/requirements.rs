@@ -507,12 +507,17 @@ pub(super) fn instance_balancing_required(settings: &Settings) -> bool {
 }
 
 pub(super) fn windows_event_watcher_mode(settings: &Settings) -> Option<WindowsEventWatcherMode> {
-    if windows_event_watcher_required(settings)
-        || adaptive_enablement_varies_by_source(settings)
+    let power_source_events_required = adaptive_enablement_varies_by_source(settings)
         || cpu_limiter_policy_varies_by_source(settings)
-        || timer_resolution_enablement_varies_by_source(settings)
-    {
-        Some(WindowsEventWatcherMode::Full)
+        || timer_resolution_enablement_varies_by_source(settings);
+    if power_source_events_required || windows_event_watcher_required(settings) {
+        // An active worker can use full coverage even when appearance created the watcher.
+        let mode = if power_source_events_required || automation_worker_required(settings) {
+            WindowsEventWatcherMode::Full
+        } else {
+            WindowsEventWatcherMode::AppearanceOnly
+        };
+        Some(mode)
     } else if std::iter::once(settings)
         .chain(settings.on_battery.as_deref())
         .any(|profile| {

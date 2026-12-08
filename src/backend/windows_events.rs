@@ -65,6 +65,20 @@ pub enum WindowsEventWatcherMode {
     Full,
     SuspendResumeAndSession,
     SuspendResumeOnly,
+    AppearanceOnly,
+}
+
+impl WindowsEventWatcherMode {
+    fn accepts(self, event: WindowsAutomationEvent) -> bool {
+        use WindowsAutomationEvent::{AppearanceChanged, SessionChanged, SuspendResume};
+
+        match self {
+            Self::Full => true,
+            Self::SuspendResumeAndSession => matches!(event, SessionChanged | SuspendResume),
+            Self::SuspendResumeOnly => event == SuspendResume,
+            Self::AppearanceOnly => event == AppearanceChanged,
+        }
+    }
 }
 
 pub struct WindowsEventWatcher {
@@ -86,6 +100,7 @@ impl Drop for WatcherStopped {
     }
 }
 
+#[derive(Default)]
 struct PowerNotifications {
     settings: Vec<HPOWERNOTIFY>,
     suspend_resume: HPOWERNOTIFY,
@@ -170,7 +185,6 @@ fn event_thread(
     notification: WatcherStopped,
 ) {
     let full = mode == WindowsEventWatcherMode::Full;
-    let session = mode != WindowsEventWatcherMode::SuspendResumeOnly;
     let window = match create_event_window() {
         Ok(window) => window,
         Err(error) => {
@@ -183,9 +197,7 @@ fn event_thread(
         callback
     } else {
         Arc::new(move |event| {
-            if event == WindowsAutomationEvent::SuspendResume
-                || (session && event == WindowsAutomationEvent::SessionChanged)
-            {
+            if mode.accepts(event) {
                 callback(event);
             }
         })
@@ -203,8 +215,12 @@ fn event_thread(
         (null_mut(), null_mut())
     };
 
-    let power_notifications = register_power_notifications(window, full);
-    let session_notifications_registered = session
+    let power_notifications = if mode.accepts(WindowsAutomationEvent::SuspendResume) {
+        register_power_notifications(window, full)
+    } else {
+        PowerNotifications::default()
+    };
+    let session_notifications_registered = mode.accepts(WindowsAutomationEvent::SessionChanged)
         // SAFETY: window is the live hidden event window owned by this thread.
         && unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
 
@@ -251,8 +267,10 @@ fn event_sources_ready(
     power_notifications: &PowerNotifications,
     session_notifications_registered: bool,
 ) -> bool {
-    power_notifications.suspend_resume != 0
-        && (mode == WindowsEventWatcherMode::SuspendResumeOnly || session_notifications_registered)
+    (!mode.accepts(WindowsAutomationEvent::SuspendResume)
+        || power_notifications.suspend_resume != 0)
+        && (!mode.accepts(WindowsAutomationEvent::SessionChanged)
+            || session_notifications_registered)
         && (mode != WindowsEventWatcherMode::Full
             || (!foreground_hook.is_null()
                 && !window_hook.is_null()
@@ -650,6 +668,67 @@ mod tests {
             &no_suspend_resume,
             false,
         ));
+        assert!(event_sources_ready(
+            WindowsEventWatcherMode::AppearanceOnly,
+            no_hook,
+            no_hook,
+            &PowerNotifications::default(),
+            false,
+        ));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn appearance_only_dispatches_native_theme_messages() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::{
+            core::BOOL,
+            Win32::{
+                System::Threading::GetThreadId,
+                UI::WindowsAndMessaging::{EnumThreadWindows, SendMessageW},
+            },
+        };
+
+        unsafe extern "system" fn find_window(hwnd: HWND, slot: LPARAM) -> BOOL {
+            // SAFETY: The synchronous enumeration passes a unique pointer to its result slot.
+            unsafe { *(slot as *mut HWND) = hwnd };
+            0
+        }
+
+        let (events, received) = mpsc::channel();
+        let watcher = WindowsEventWatcher::start(
+            WindowsEventWatcherMode::AppearanceOnly,
+            Arc::new(move |event| events.send(event).unwrap()),
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let thread = watcher.thread.as_ref().unwrap();
+        // SAFETY: The watcher owns this live thread handle until it is dropped.
+        let thread_id = unsafe { GetThreadId(thread.as_raw_handle()) };
+        assert_ne!(thread_id, 0);
+        let mut window: HWND = null_mut();
+        // SAFETY: The result slot is live through the synchronous enumeration of the watcher.
+        unsafe {
+            EnumThreadWindows(
+                thread_id,
+                Some(find_window),
+                &mut window as *mut HWND as LPARAM,
+            )
+        };
+        assert!(!window.is_null());
+        // SAFETY: These messages go only to the fixture's own live window and carry no pointers.
+        unsafe {
+            SendMessageW(window, WM_TIMECHANGE, 0, 0);
+            SendMessageW(window, WM_WTSSESSION_CHANGE, 0, 0);
+            SendMessageW(window, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+        }
+        assert_eq!(
+            received.try_recv(),
+            Ok(WindowsAutomationEvent::AppearanceChanged)
+        );
+        assert!(received
+            .try_iter()
+            .all(|event| event == WindowsAutomationEvent::AppearanceChanged));
     }
 
     #[cfg(not(miri))]

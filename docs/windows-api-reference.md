@@ -211,6 +211,10 @@ result to defer ordinary plan rules when their policy depends on the source.
 
 `RuntimeHandle` owns `src/backend/windows_events.rs` as an RAII event source. The watcher retains one dedicated hidden-window thread for event-driven automation wakes. Full coverage requires the hidden window, foreground hook, window-creation hook, every configured power-setting notification, suspend/resume notification, and current-session notification. Adaptive CPU Pressure Restraint, Limit Background Processors, and Dynamic Resource Zones can request a hidden window with only the suspend/resume registration. Event-driven safety gates still require full watcher coverage. Each mode releases partial registrations on startup failure. Runtime mode changes join the previous watcher before starting a replacement. Runtime shutdown joins the watcher before joining the automation worker.
 
+When only Windows appearance matters, the hidden top-level window handles theme,
+system-color, and DWM colorization messages without installing global hooks or
+registering for power or session events. [Settings-change broadcast](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) · [DWM colorization broadcast](https://learn.microsoft.com/en-us/windows/win32/dwm/wm-dwmcolorizationcolorchanged).
+
 When A/C and Battery differ in whether Adaptive Engine CPU policies, System
 Bottleneck, or Adaptive Processor Power run, the worker requests full coverage
 for power-source notifications. Without full coverage it rechecks the source

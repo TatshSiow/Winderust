@@ -1642,13 +1642,18 @@ fn efficiency_mode_source_difference_needs_an_enabled_policy() {
 fn timer_resolution_requests_power_events_only_for_different_profile_enablement() {
     let mut settings = Settings::default();
     settings.general.theme_mode = AppThemeMode::Dark;
-    settings.general.accent.source = AccentColorSource::Custom;
     settings.timer_resolution.enabled = true;
     settings.timer_resolution.rules.push(TimerResolutionRule {
         enabled: true,
         executable_path: r"C:\Apps\editor.exe".to_owned(),
         desired_100ns: 10_000,
     });
+    settings.general.accent.source = AccentColorSource::Windows;
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::Full)
+    );
+    settings.general.accent.source = AccentColorSource::Custom;
     assert_eq!(windows_event_watcher_mode(&settings), None);
     assert!(!timer_resolution_policy_varies_by_source(&settings));
 
@@ -2530,7 +2535,11 @@ fn system_appearance_uses_windows_events_without_power_automation() {
     settings.general.enabled = false;
     settings.general.accent.source = AccentColorSource::Windows;
 
-    assert!(windows_event_watcher_required(&settings));
+    assert!(!automation_worker_required(&settings));
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::AppearanceOnly)
+    );
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::AppearanceChanged
@@ -2559,6 +2568,7 @@ fn system_appearance_uses_windows_events_without_power_automation() {
     assert!(appearance_events_required(&settings));
     settings.general.accent.source = AccentColorSource::Custom;
     assert!(!appearance_events_required(&settings));
+    assert_eq!(windows_event_watcher_mode(&settings), None);
 }
 
 #[test]
