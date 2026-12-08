@@ -257,6 +257,8 @@ hover/press; background shading supplies feedback.
 - Shift+F10 or the Menu key opens the context menu at the focused row. Tab,
   Shift+Tab, and Up and Down move between its actions, Enter activates the focused
   action, and Escape closes the menu and returns focus to the table.
+  Give the first enabled item initial focus when opened by keyboard. Right-click
+  starts without a focused menu item.
 - Use CPUI icons for context menu commands and place submenu chevrons at the
   trailing edge. Tint Suspend amber. Keep a leading checkmark for the current
   Efficiency or Priority choice and leave that space blank for other choices.

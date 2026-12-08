@@ -202,9 +202,9 @@ struct Context {
 }
 
 impl Context {
-    fn new(anchor: (f32, f32), ui: &Ui<'_>, selection: actions::Selection) -> Self {
+    fn new(anchor: (f32, f32), ui: &Ui<'_>, selection: actions::Selection, keyboard: bool) -> Self {
         Self {
-            menu: menu::Menu::new(anchor, ui.pointer()),
+            menu: menu::Menu::new(anchor, ui.pointer(), keyboard),
             selection,
             readback: actions::Readback::default(),
         }
@@ -516,8 +516,8 @@ impl List {
                 let activated = result.activated().or(child_activated);
                 if let Some((index, anchor)) = right_clicked.zip(ui.pointer()) {
                     selected = Some(index);
-                    self.context =
-                        selection(index).map(|selection| Context::new(anchor, ui, selection));
+                    self.context = selection(index)
+                        .map(|selection| Context::new(anchor, ui, selection, false));
                 } else if let Some(index) = selected.or(activated) {
                     let row_action = if table.focused()
                         && (context_requested
@@ -549,7 +549,7 @@ impl List {
                             match action {
                                 RowAction::ShowMenu => {
                                     self.context = selection(index).map(|selection| {
-                                        Context::new((rect.x, rect.bottom()), ui, selection)
+                                        Context::new((rect.x, rect.bottom()), ui, selection, true)
                                     });
                                 }
                                 RowAction::Details | RowAction::Stop => {
@@ -1735,8 +1735,16 @@ mod interaction_tests {
         let process_priority = t!(actions::priority_label(Kind::Process));
         let efficiency = t!("process_list.efficiency_mode");
         test.move_to(Role::Label, "grouped.exe (2)");
+        test.click();
+        test.press(Key::Space);
+        assert!(!test.fixture.list.expanded.is_empty());
+        let selected = test.fixture.list.selected.clone();
         test.context.input.secondary = true;
         test.frame();
+        assert_ne!(test.focused().as_deref(), Some(efficiency.as_ref()));
+        test.press(Key::Down);
+        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
+        assert!(test.fixture.list.selected == selected);
         let suspend = t!("process_list.suspend_process");
         let (_, suspend) = test
             .context

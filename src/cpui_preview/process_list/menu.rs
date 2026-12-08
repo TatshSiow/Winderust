@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use cpui::{accesskit::Role, Font, IconName, Key, Place, Response, Style, Ui};
+use cpui::{accesskit::Role, Font, IconName, Key, Place, Response, Sizing, Style, Ui};
 use rust_i18n::t;
 
 use crate::application::{
@@ -85,15 +85,17 @@ pub(super) struct Menu {
     pointer: Option<(f32, f32)>,
     branch: Option<Submenu>,
     focus: Option<(usize, usize)>,
+    focus_backdrop: bool,
 }
 
 impl Menu {
-    pub(super) fn new(anchor: (f32, f32), pointer: Option<(f32, f32)>) -> Self {
+    pub(super) fn new(anchor: (f32, f32), pointer: Option<(f32, f32)>, keyboard: bool) -> Self {
         Self {
             anchor,
             pointer,
             branch: None,
-            focus: Some((0, 0)),
+            focus: keyboard.then_some((0, 0)),
+            focus_backdrop: !keyboard,
         }
     }
 
@@ -112,14 +114,23 @@ impl Menu {
         let pointer = ui.pointer();
         let moved = self.pointer != pointer;
         self.pointer = pointer;
-        let (_, outside) = ui.key("process-menu-outside", |ui| {
-            ui.overlay(Place::Fill).children_with_response(|_| {})
+        let outside = ui.key("process-menu-outside", |ui| {
+            ui.overlay(Place::Fill).children(|ui| {
+                ui.canvas(Sizing::FILL, Sizing::FILL)
+                    .focusable()
+                    .aria_role(Role::Menu)
+                    .paint(|_| {})
+            })
         });
         if ui.input().keys.contains(&Key::Escape)
             || outside.pressed()
             || outside.secondary_clicked()
         {
             return Outcome::Dismiss;
+        }
+        // Keep keyboard input inside a mouse-opened menu without selecting its first item.
+        if std::mem::take(&mut self.focus_backdrop) {
+            ui.focus(&outside);
         }
         let enabled = root.first().is_some_and(|item| item.enabled);
         let middle: Vec<_> = match self.branch {
@@ -545,7 +556,7 @@ mod tests {
             let enabled = t!("common.enabled");
             let active = t!("process_list.status_active");
             let mut app = Fixture {
-                menu: Menu::new((anchor, 36.0), None),
+                menu: Menu::new((anchor, 36.0), None, true),
                 root: [
                     MenuItem::branch(efficiency.clone(), Submenu::Efficiency, true),
                     MenuItem::action(suspend.clone(), Action::Suspend(true), true)
