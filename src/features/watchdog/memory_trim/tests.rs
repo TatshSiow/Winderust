@@ -156,6 +156,50 @@ fn run_observed_batch_pass(
 }
 
 #[test]
+fn manual_trim_runs_with_both_switches_off_and_honors_exclusions() {
+    let processes = batch_processes(2);
+    let settings = MemoryTrimSettings {
+        enabled: false,
+        process_working_set_threshold_mb: 1,
+        exclusions: vec![crate::config::ProcessExclusionRule {
+            selector: crate::config::ExecutableSelector::ExactName {
+                executable_name: processes[0].name.clone(),
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut manager = MemoryTrimManager::default();
+    let mut controller =
+        MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0));
+    let mut log = ActionLog::new(16);
+    let mut run = |mode| {
+        manager.update_with_mode(
+            &mut controller,
+            &settings,
+            false,
+            false,
+            mode,
+            &mut batch_observations(&processes, r"C:\Foreground\foreground.exe"),
+            &mut log,
+            || Ok(0),
+        )
+    };
+
+    let automatic = run(MemoryTrimMode::Automatic);
+    assert_eq!(automatic.status, MemoryTrimStatus::AutomationDisabled);
+    assert_eq!(automatic.trimmed_processes, 0);
+
+    let manual = run(MemoryTrimMode::Manual);
+    assert_eq!(manual.status, MemoryTrimStatus::ManualCompleted);
+    assert!(!manual.enabled);
+    assert_eq!(manual.trimmed_processes, 1);
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(log.entries()[0].process_id, Some(processes[1].id));
+    assert_eq!(log.entries()[0].result, ActionLogResult::Applied);
+}
+
+#[test]
 fn trim_now_readback_keeps_zero_and_missing_samples_distinct() {
     let cases = [
         (vec![Some(0)], 1, 0, None),

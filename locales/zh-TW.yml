@@ -1023,7 +1023,6 @@ memory_trim:
   manual_trim: "手動修剪"
   manual_trim_running: "正在修剪記憶體…"
   trim_now: "立即修剪"
-  manual_automation_disabled: "Winderust 總開關已關閉，無法執行記憶體修剪。"
   manual_foreground_unknown: "記憶體修剪無法確認前景應用程式。"
   manual_visible_windows_unknown: "記憶體修剪無法確認哪些應用程式具有可見視窗。"
   manual_failed: "記憶體修剪已完成，成功 %{trimmed} 次，失敗 %{failed} 次。"

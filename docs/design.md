@@ -529,7 +529,8 @@ hover/press; background shading supplies feedback.
   Per-app policies live in Custom Rules, with a Status column for observed app
   state. Show one warning on both tabs when Windows suspension support is unavailable.
 - Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
-  sits on the right and uses saved settings even when automatic trimming is off.
+  sits on the right and uses saved settings and exclusions even when the master
+  switch or automatic trimming is off.
   Show the running state while a request is pending. Report the outcome in a
   toast and keep the last completed trim in the same card, with the observed
   working-set reduction and measurement coverage.

@@ -198,23 +198,20 @@ impl MemoryTrimManager {
         action_log: &mut ActionLog,
         read_memory_load: impl FnOnce() -> Result<u8, String>,
     ) -> MemoryTrimSnapshot {
-        if !automation_enabled {
+        let enabled = automation_enabled && settings.enabled;
+        if !enabled {
             self.clear_tracking();
-            self.clear_failure_suppression();
-            return MemoryTrimSnapshot {
-                enabled: false,
-                status: MemoryTrimStatus::AutomationDisabled,
-                ..Default::default()
-            };
-        }
-
-        if mode == MemoryTrimMode::Automatic && !settings.enabled {
-            self.clear_tracking();
-            self.clear_failure_suppression();
-            return MemoryTrimSnapshot {
-                enabled: false,
-                ..Default::default()
-            };
+            if mode == MemoryTrimMode::Automatic {
+                self.clear_failure_suppression();
+                return MemoryTrimSnapshot {
+                    status: if automation_enabled {
+                        MemoryTrimStatus::Disabled
+                    } else {
+                        MemoryTrimStatus::AutomationDisabled
+                    },
+                    ..Default::default()
+                };
+            }
         }
 
         let foreground_process_id = if settings.exclude_foreground {
@@ -225,7 +222,7 @@ impl MemoryTrimManager {
         if settings.exclude_foreground && foreground_process_id.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
-                enabled: settings.enabled,
+                enabled,
                 status: MemoryTrimStatus::ForegroundUnknown,
                 ..Default::default()
             };
@@ -236,7 +233,7 @@ impl MemoryTrimManager {
             Err(err) => {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: settings.enabled,
+                    enabled,
                     status: MemoryTrimStatus::Error(err.clone()),
                     last_error: Some(err),
                     ..Default::default()
@@ -251,7 +248,7 @@ impl MemoryTrimManager {
         }
         if mode == MemoryTrimMode::Automatic && below_threshold {
             return MemoryTrimSnapshot {
-                enabled: settings.enabled,
+                enabled,
                 memory_load_percent: Some(memory_load_percent),
                 status: MemoryTrimStatus::WaitingForMemoryLoad {
                     threshold_percent: threshold,
@@ -267,7 +264,7 @@ impl MemoryTrimManager {
             Err(err) => {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: settings.enabled,
+                    enabled,
                     memory_load_percent: Some(memory_load_percent),
                     status: MemoryTrimStatus::Error(err.clone()),
                     last_error: Some(err),
@@ -282,7 +279,7 @@ impl MemoryTrimManager {
         if settings.exclude_foreground && foreground_executable_path.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
-                enabled: settings.enabled,
+                enabled,
                 memory_load_percent: Some(memory_load_percent),
                 status: MemoryTrimStatus::ForegroundUnknown,
                 ..Default::default()
@@ -292,7 +289,7 @@ impl MemoryTrimManager {
             let Ok(process_ids) = observations.visible_window_process_ids() else {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: settings.enabled,
+                    enabled,
                     memory_load_percent: Some(memory_load_percent),
                     status: MemoryTrimStatus::VisibleWindowsUnknown,
                     ..Default::default()
@@ -480,7 +477,7 @@ impl MemoryTrimManager {
         }
 
         MemoryTrimSnapshot {
-            enabled: settings.enabled,
+            enabled,
             scanned_processes,
             candidate_processes,
             has_deferred_candidates,

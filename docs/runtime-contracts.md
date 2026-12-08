@@ -637,8 +637,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Memory Trim
 
-- Trim now does not require the Enable Memory Trim switch. It still respects
-  the Winderust master switch, saved exclusions, and protected-process checks.
+- Trim now runs with the Winderust master switch or Enable Memory Trim off.
+  It uses saved exclusions and protected-process checks.
 - Automatic trimming and Trim now honor Exclude focused apps and Exclude apps
   with visible windows on either power source. Focus exclusion is on by
   default and requires an observed foreground executable path for the catalog

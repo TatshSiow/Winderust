@@ -1078,7 +1078,6 @@ fn trim_summary(snapshot: &MemoryTrimSnapshot) -> std::borrow::Cow<'static, str>
 
 fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
     let key = match &snapshot.status {
-        MemoryTrimStatus::AutomationDisabled => "memory_trim.manual_automation_disabled",
         MemoryTrimStatus::ForegroundUnknown => "memory_trim.manual_foreground_unknown",
         MemoryTrimStatus::VisibleWindowsUnknown => "memory_trim.manual_visible_windows_unknown",
         MemoryTrimStatus::ManualCompleted if snapshot.failed_processes == 0 => {
@@ -1096,6 +1095,7 @@ fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
         }
         MemoryTrimStatus::Error(error) => return Some(error.clone()),
         MemoryTrimStatus::Disabled
+        | MemoryTrimStatus::AutomationDisabled
         | MemoryTrimStatus::WaitingForMemoryLoad { .. }
         | MemoryTrimStatus::Active => "memory_trim.manual_result_unavailable",
     };

@@ -615,9 +615,12 @@ fn runtime_handle_rejects_commands_after_shutdown_starts() {
 
 #[test]
 fn manual_memory_trim_request_starts_worker_and_always_replies() {
+    use crate::memory_trim::MemoryTrimStatus;
+
     let mut settings = Settings::default();
     settings.general.enabled = false;
     settings.memory_trim.enabled = true;
+    settings.memory_trim.process_working_set_threshold_mb = u64::MAX;
     let automation = RuntimeHandle::start(&runtime_settings(settings));
     assert!(lock_unpoisoned(&automation.thread).is_none());
 
@@ -631,10 +634,11 @@ fn manual_memory_trim_request_starts_worker_and_always_replies() {
         .expect("runtime should process the request");
 
     assert!(!status.enabled);
-    assert_eq!(
+    assert_eq!(status.trimmed_processes, 0);
+    assert!(matches!(
         status.status,
-        crate::memory_trim::MemoryTrimStatus::AutomationDisabled
-    );
+        MemoryTrimStatus::ManualCompleted | MemoryTrimStatus::ForegroundUnknown
+    ));
     automation.shutdown().expect("shutdown");
 }
 

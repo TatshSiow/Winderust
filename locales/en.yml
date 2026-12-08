@@ -1020,7 +1020,6 @@ memory_trim:
   manual_trim: "Manual trim"
   manual_trim_running: "Trimming memory…"
   trim_now: "Trim now"
-  manual_automation_disabled: "Memory Trim could not run because the Winderust master switch is off."
   manual_foreground_unknown: "Memory Trim could not verify the foreground app."
   manual_visible_windows_unknown: "Memory Trim could not verify which apps have visible windows."
   manual_failed: "Memory Trim completed with %{trimmed} successful and %{failed} failed attempts."
