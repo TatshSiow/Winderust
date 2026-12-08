@@ -1111,8 +1111,11 @@ using one `PROCESS_QUERY_LIMITED_INFORMATION` handle per process. The existing
 `PROCESS_SET_INFORMATION` access probe uses a separate handle while the query
 handle remains open. Windows retains the process ID until all handles close and
 the process object is freed. [Process IDs and handle lifetime](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-process_information)
-The running-app picker uses the same query handle for image and service-account
-checks after process discovery confirms non-critical status and control access.
+The running-app picker in `src/foreground/process_list.rs::list_process_candidates`
+uses the same query handle for image and service-account checks. The picker
+shows a live PID only when the process is non-critical and unprotected, has a
+known creation time, and its image path agrees with the snapshot filename.
+Control access determines which apps the picker offers as suggestions.
 `list_processes_with` keeps the query handle open while reading the session by
 PID so a returned session belongs to the same process as the handle metadata.
 A failed query open still allows a best-effort session lookup for display.

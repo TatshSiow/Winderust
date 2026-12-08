@@ -649,26 +649,51 @@ fn system_windows_directory() -> Result<PathBuf, u32> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessCandidateInstance {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessCandidateInfo {
     pub name: String,
     pub image_path: PathBuf,
     pub has_control_access: bool,
     pub has_suspendable_instance: bool,
+    /// A Process Guard exception verified by its live or installed executable path.
+    pub guard_override: bool,
+    /// Verified live instances. Installed-only candidates can have none.
+    pub running: Vec<ProcessCandidateInstance>,
 }
 
 pub fn list_process_candidates(
     allow_guard_path: impl Fn(&str) -> bool,
 ) -> Result<Vec<ProcessCandidateInfo>, String> {
-    let processes = list_processes_with(|process, handle, _| {
-        let has_control_access = has_candidate_access(process);
-        if has_control_access || allow_guard_path(&process.name) {
-            process.image_path = process_image_path_from_handle(handle);
-            if has_control_access {
-                process.is_service_account = process_runs_as_service_account_from_handle(handle);
-            }
+    let current_pid = std::process::id();
+    let mut candidates = BTreeMap::new();
+    for mut process in list_process_entries()? {
+        let Some(observation) = observe_process_metadata(&mut process) else {
+            continue;
+        };
+        let has_control_access = has_candidate_access(&process);
+        let can_observe_instance =
+            can_observe_candidate_instance(&process, current_pid, observation.is_unprotected);
+        let guard_path_allowed = !has_control_access && allow_guard_path(&process.name);
+        if !has_control_access && !can_observe_instance && !guard_path_allowed {
+            continue;
         }
-    })?;
-    let mut candidates = process_candidates_from_processes(&processes, &allow_guard_path);
+        process.image_path = process_image_path_from_handle(&observation.handle);
+        if has_control_access {
+            process.is_service_account =
+                process_runs_as_service_account_from_handle(&observation.handle);
+        }
+        insert_process_candidate(
+            &mut candidates,
+            process,
+            can_observe_instance,
+            guard_path_allowed,
+        );
+    }
     let guard_names = BUILT_IN_PROCESS_EXCLUSIONS
         .iter()
         .copied()
@@ -686,11 +711,14 @@ pub fn list_process_candidates(
                     if image_path.is_file() {
                         candidates
                             .entry(executable_grouping_key(&image_path).into_owned())
+                            .and_modify(|candidate| candidate.guard_override = true)
                             .or_insert_with(|| ProcessCandidateInfo {
                                 name: (*name).to_owned(),
                                 image_path,
                                 has_control_access: false,
                                 has_suspendable_instance: false,
+                                guard_override: true,
+                                running: Vec::new(),
                             });
                     }
                 }
@@ -704,44 +732,70 @@ fn has_candidate_access(process: &ProcessInfo) -> bool {
     process.is_critical == Some(false) && process.can_set_information
 }
 
-fn process_candidates_from_processes(
-    processes: &[ProcessInfo],
-    allow_guard_path: impl Fn(&str) -> bool,
-) -> BTreeMap<OsString, ProcessCandidateInfo> {
-    let mut candidates: BTreeMap<OsString, ProcessCandidateInfo> = BTreeMap::new();
-    for process in processes {
-        let Some(image_path) = process.image_path.as_ref() else {
-            continue;
-        };
-        let has_control_access = has_candidate_access(process);
-        if !has_control_access
-            && !(process.creation_time.is_some()
-                && allow_guard_path(&process.name)
-                && is_process_guard_override_path(image_path)
-                && image_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| same_process_name(name, &process.name)))
-        {
-            continue;
-        }
-        let has_suspendable_instance = has_control_access
-            && process.session_id.is_some_and(|session_id| session_id != 0)
-            && process.is_service_account == Some(false);
-        candidates
-            .entry(executable_grouping_key(image_path).into_owned())
-            .and_modify(|candidate| {
-                candidate.has_control_access |= has_control_access;
-                candidate.has_suspendable_instance |= has_suspendable_instance;
-            })
-            .or_insert_with(|| ProcessCandidateInfo {
-                name: process.name.clone(),
-                image_path: image_path.clone(),
-                has_control_access,
-                has_suspendable_instance,
-            });
+fn can_observe_candidate_instance(
+    process: &ProcessInfo,
+    current_pid: u32,
+    is_unprotected: bool,
+) -> bool {
+    process.id != current_pid
+        && process.creation_time.is_some()
+        && process.is_critical == Some(false)
+        && is_unprotected
+}
+
+fn insert_process_candidate(
+    candidates: &mut BTreeMap<OsString, ProcessCandidateInfo>,
+    process: ProcessInfo,
+    can_observe_instance: bool,
+    guard_path_allowed: bool,
+) {
+    let Some(image_path) = process.image_path.as_ref() else {
+        return;
+    };
+    let has_control_access = has_candidate_access(&process);
+    let guard_override = guard_path_allowed
+        && process.creation_time.is_some()
+        && is_process_guard_override_path(image_path)
+        && image_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| same_process_name(name, &process.name));
+    let is_running = can_observe_instance && path_has_executable_name(image_path, &process.name);
+    if !has_control_access && !guard_override && !is_running {
+        return;
     }
-    candidates
+
+    let has_suspendable_instance = has_control_access
+        && process.session_id.is_some_and(|session_id| session_id != 0)
+        && process.is_service_account == Some(false);
+    let candidate = candidates
+        .entry(executable_grouping_key(image_path).into_owned())
+        .or_insert_with(|| ProcessCandidateInfo {
+            name: process.name.clone(),
+            image_path: image_path.clone(),
+            has_control_access: false,
+            has_suspendable_instance: false,
+            guard_override: false,
+            running: Vec::new(),
+        });
+    candidate.has_control_access |= has_control_access;
+    candidate.has_suspendable_instance |= has_suspendable_instance;
+    candidate.guard_override |= guard_override;
+    if !is_running {
+        return;
+    }
+    if let Err(index) = candidate
+        .running
+        .binary_search_by_key(&process.id, |entry| entry.pid)
+    {
+        candidate.running.insert(
+            index,
+            ProcessCandidateInstance {
+                pid: process.id,
+                name: process.name,
+            },
+        );
+    }
 }
 
 fn list_processes_with(
@@ -749,29 +803,40 @@ fn list_processes_with(
 ) -> Result<Vec<ProcessInfo>, String> {
     let mut processes = list_process_entries()?;
     for process in &mut processes {
-        if let Some((handle, times)) = observe_process_metadata(process) {
-            enrich(process, &handle, times);
+        if let Some(observation) = observe_process_metadata(process) {
+            enrich(process, &observation.handle, observation.times);
         }
     }
     Ok(processes)
 }
 
-fn observe_process_metadata(process: &mut ProcessInfo) -> Option<(WinHandle, Option<(u64, u64)>)> {
+struct ProcessObservation {
+    handle: WinHandle,
+    times: Option<(u64, u64)>,
+    is_unprotected: bool,
+}
+
+fn observe_process_metadata(process: &mut ProcessInfo) -> Option<ProcessObservation> {
     let handle = open_process_for_query(process.id);
     process.session_id = process_session_id(process.id);
     let handle = handle?;
     process.is_critical = process_critical_from_handle(&handle);
-    process.can_set_information = process_protection_from_handle(&handle) == Some(false)
-        && process_has_access(process.id, PROCESS_SET_INFORMATION);
+    let is_unprotected = process_protection_from_handle(&handle) == Some(false);
+    process.can_set_information =
+        is_unprotected && process_has_access(process.id, PROCESS_SET_INFORMATION);
     let times = handle.process_times().ok();
     process.creation_time = times.map(|(creation, _)| creation);
-    Some((handle, times))
+    Some(ProcessObservation {
+        handle,
+        times,
+        is_unprotected,
+    })
 }
 
 pub(crate) fn observe_policy_process_metadata(process: &mut ProcessInfo, with_path: bool) {
-    let handle = observe_process_metadata(process);
-    if let Some((handle, _)) = handle.filter(|_| with_path) {
-        read_policy_process_path(process, &handle);
+    let observation = observe_process_metadata(process);
+    if let Some(observation) = observation.filter(|_| with_path) {
+        read_policy_process_path(process, &observation.handle);
     }
 }
 
@@ -2071,8 +2136,27 @@ mod tests {
         );
     }
 
+    fn process_candidates_from_processes(
+        processes: impl IntoIterator<Item = ProcessInfo>,
+        allow_guard_path: impl Fn(&str) -> bool,
+    ) -> BTreeMap<OsString, ProcessCandidateInfo> {
+        let mut candidates = BTreeMap::new();
+        for process in processes {
+            let can_observe_instance = can_observe_candidate_instance(&process, 99, true);
+            let guard_path_allowed =
+                !has_candidate_access(&process) && allow_guard_path(&process.name);
+            insert_process_candidate(
+                &mut candidates,
+                process,
+                can_observe_instance,
+                guard_path_allowed,
+            );
+        }
+        candidates
+    }
+
     #[test]
-    fn process_candidates_exclude_critical_and_unverifiable_processes() {
+    fn process_candidates_keep_control_access_separate_from_live_matches() {
         let process = ProcessInfo {
             id: 42,
             creation_time: Some(1),
@@ -2097,8 +2181,8 @@ mod tests {
         unverifiable.is_critical = None;
         let mut inaccessible = process.clone();
         inaccessible.id = 45;
-        inaccessible.name = "protected-service.exe".to_owned();
-        inaccessible.image_path = Some(PathBuf::from(r"C:\Apps\protected-service.exe"));
+        inaccessible.name = "reader.exe".to_owned();
+        inaccessible.image_path = Some(PathBuf::from(r"C:\Apps\reader.exe"));
         inaccessible.can_set_information = false;
         let mut session_zero = process.clone();
         session_zero.id = 46;
@@ -2106,26 +2190,66 @@ mod tests {
         let mut service_account = process.clone();
         service_account.id = 47;
         service_account.is_service_account = Some(true);
+        let mut read_only_editor = process.clone();
+        read_only_editor.id = 48;
+        read_only_editor.can_set_information = false;
+        let mut unverified = read_only_editor.clone();
+        unverified.id = 49;
+        unverified.creation_time = None;
+        let mut wrong_name = read_only_editor.clone();
+        wrong_name.id = 50;
+        wrong_name.name = "other.exe".to_owned();
+        let mut own_process = read_only_editor.clone();
+        own_process.id = 99;
 
-        let candidates = process_candidates_from_processes(
-            &[
+        let mut candidates = process_candidates_from_processes(
+            [
                 session_zero.clone(),
                 process,
                 critical,
                 unverifiable,
                 inaccessible,
+                read_only_editor.clone(),
+                read_only_editor.clone(),
+                unverified,
+                wrong_name,
+                own_process,
             ],
             |_| false,
         );
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates.values().next().unwrap().name, "editor.exe");
-        assert!(candidates.values().next().unwrap().has_suspendable_instance);
+        let mut protected_editor = read_only_editor;
+        protected_editor.id = 51;
+        let can_observe_instance = can_observe_candidate_instance(&protected_editor, 99, false);
+        insert_process_candidate(
+            &mut candidates,
+            protected_editor,
+            can_observe_instance,
+            false,
+        );
+        assert_eq!(candidates.len(), 2);
+        let editor = &candidates[OsStr::new(r"C:\Apps\editor.exe")];
+        assert!(editor.has_control_access);
+        assert!(editor.has_suspendable_instance);
+        assert!(!editor.guard_override);
+        assert_eq!(
+            editor
+                .running
+                .iter()
+                .map(|entry| entry.pid)
+                .collect::<Vec<_>>(),
+            [42, 46, 48]
+        );
+        let reader = &candidates[OsStr::new(r"C:\Apps\reader.exe")];
+        assert!(!reader.has_control_access);
+        assert!(!reader.has_suspendable_instance);
+        assert!(!reader.guard_override);
+        assert_eq!(reader.running[0].pid, 45);
 
-        let candidates = process_candidates_from_processes(&[session_zero], |_| false);
+        let candidates = process_candidates_from_processes([session_zero], |_| false);
         assert_eq!(candidates.len(), 1);
         assert!(!candidates.values().next().unwrap().has_suspendable_instance);
 
-        let candidates = process_candidates_from_processes(&[service_account], |_| false);
+        let candidates = process_candidates_from_processes([service_account], |_| false);
         assert_eq!(candidates.len(), 1);
         assert!(!candidates.values().next().unwrap().has_suspendable_instance);
     }
@@ -2154,9 +2278,9 @@ mod tests {
             ..protected.clone()
         };
         let processes = [protected, wrong_path, unidentified];
-        assert!(process_candidates_from_processes(&processes, |_| false).is_empty());
+        assert!(process_candidates_from_processes(processes.clone(), |_| false).is_empty());
 
-        let candidates = process_candidates_from_processes(&processes, |name| {
+        let candidates = process_candidates_from_processes(processes, |name| {
             name.eq_ignore_ascii_case("searchhost.exe")
         });
         assert_eq!(candidates.len(), 1);
@@ -2167,6 +2291,8 @@ mod tests {
         );
         assert!(!candidate.has_control_access);
         assert!(!candidate.has_suspendable_instance);
+        assert!(candidate.guard_override);
+        assert!(candidate.running.is_empty());
     }
 
     #[test]
@@ -2182,6 +2308,8 @@ mod tests {
             same_executable_path(&candidate.image_path, &path)
                 && !candidate.has_control_access
                 && !candidate.has_suspendable_instance
+                && candidate.guard_override
+                && candidate.running.is_empty()
         }));
     }
 
@@ -2211,7 +2339,7 @@ mod tests {
             ..valid.clone()
         };
 
-        let candidates = process_candidates_from_processes(&[raw, valid], |_| false);
+        let candidates = process_candidates_from_processes([raw, valid], |_| false);
         assert_eq!(candidates.len(), 2);
         assert!(candidates.values().any(|candidate| {
             candidate.image_path == Path::new(path) && !candidate.has_suspendable_instance

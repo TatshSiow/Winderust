@@ -1,5 +1,7 @@
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -14,7 +16,7 @@ use crate::{
     control::instance_limits::validate_path,
     cpui_preview::process_list::executable_icon,
     foreground::{
-        list_process_candidates,
+        executable_grouping_key, list_process_candidates,
         process_list::{normalize_path_slashes, verified_process_executable_path},
         same_executable_path, ProcessCandidateInfo,
     },
@@ -34,9 +36,8 @@ pub(in crate::cpui_preview) struct PathField {
     pub(super) suspendable_only: bool,
     by_name: bool,
     name: String,
-    show_matches: bool,
-    preview: MatchPreview,
-    selected: Option<usize>,
+    expanded: HashSet<OsString>,
+    selected: Option<PathBuf>,
     candidates: Option<Result<Vec<Candidate>, String>>,
     job: Job<Vec<Candidate>>,
     invalid_unicode: bool,
@@ -45,6 +46,23 @@ pub(in crate::cpui_preview) struct PathField {
 struct Candidate {
     info: ProcessCandidateInfo,
     icon: Option<Bitmap>,
+}
+
+enum PickerRow<'a> {
+    Suggestion(&'a Candidate, ExecutableSelector, bool),
+    Matches(&'a Candidate, usize),
+    Pid(u32),
+}
+
+impl PickerRow<'_> {
+    fn selectable_path(&self) -> Option<&Path> {
+        match self {
+            Self::Suggestion(candidate, _, true) | Self::Matches(candidate, _) => {
+                Some(&candidate.info.image_path)
+            }
+            Self::Suggestion(..) | Self::Pid(_) => None,
+        }
+    }
 }
 
 impl PathField {
@@ -115,8 +133,6 @@ impl PathField {
     ) -> (Option<ExecutableSelector>, bool) {
         if let Some(result) = self.job.take() {
             self.candidates = Some(result);
-        } else if self.candidates.is_none() && !self.job.pending() {
-            self.load_candidates(ui, guard.cloned());
         }
         if let Some([path]) = ui.file_dialog_result(BROWSE) {
             if let Some(path) = path.to_str() {
@@ -138,7 +154,7 @@ impl PathField {
             .changed()
         {
             self.selected = None;
-            self.show_matches = false;
+            self.expanded.clear();
         }
         let (value, key) = if self.by_name {
             (&mut self.name, "common.executable_name")
@@ -157,36 +173,37 @@ impl PathField {
         });
         if input.changed() {
             self.selected = None;
+            self.expanded.clear();
             if !self.by_name {
                 self.invalid_unicode = false;
             }
         }
         let target = self.selector();
-        if target.is_none() {
-            self.show_matches = false;
+        let matching = target.as_ref().filter(|target| self.is_complete(target));
+        if !self.job.pending() && (self.candidates.is_none() || matching.is_some()) {
+            self.load_candidates(ui, guard.cloned());
         }
-        self.picker_actions(ui, target.is_some());
+        self.picker_actions(ui);
 
         let height = (ui.window_size().1 - 312.0).clamp(80.0, 240.0);
-        let picked = ui.column().w_fill().h(height).children(|ui| {
-            if self.show_matches {
-                if let Some(target) = target.as_ref() {
-                    self.preview.view(ui, target, height);
-                }
-                None
+        let (picked, list_activated) = ui.column().w_fill().h(height).gap(4).children(|ui| {
+            let heading = if matching.is_some() {
+                "common.matching_apps"
             } else {
-                if !self.by_name {
-                    let path = exact_path_input(&self.text);
-                    if self.invalid_unicode {
-                        ui.alert(t!("common.unsupported_unicode_path")).danger();
-                    } else if path.contains(['\\', '/', ':']) && validate_path(path).is_err() {
-                        ui.text(t!("common.executable_path_format_hint")).muted();
-                    }
+                "common.suggested_apps"
+            };
+            ui.text(t!(heading)).text_sm().font_bold();
+            if !self.by_name {
+                let path = exact_path_input(&self.text);
+                if self.invalid_unicode {
+                    ui.alert(t!("common.unsupported_unicode_path")).danger();
+                } else if path.contains(['\\', '/', ':']) && validate_path(path).is_err() {
+                    ui.text(t!("common.executable_path_format_hint")).muted();
                 }
-                ui.key(self.by_name, |ui| {
-                    self.candidate_list(ui, &input, guard, valid)
-                })
             }
+            ui.key(self.by_name, |ui| {
+                self.candidate_list(ui, &input, matching, guard, valid)
+            })
         });
         let (target, submitted) = if let Some(picked) = picked {
             self.set_target(&picked);
@@ -195,7 +212,7 @@ impl PathField {
             ui.request_repaint();
             (Some(picked), false)
         } else {
-            (target, input.submitted())
+            (target, input.submitted() && !list_activated)
         };
         let target = target.filter(|target| {
             target.exact_path().is_none_or(|path| {
@@ -218,7 +235,23 @@ impl PathField {
         }
     }
 
-    fn picker_actions(&mut self, ui: &mut Ui<'_>, can_preview: bool) {
+    fn is_complete(&self, target: &ExecutableSelector) -> bool {
+        matches!(target, ExecutableSelector::NamePattern { .. })
+            || Path::new(target.value())
+                .extension()
+                .is_some_and(|extension| !extension.is_empty())
+            || self
+                .candidates
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|candidates| {
+                    candidates
+                        .iter()
+                        .any(|candidate| target.matches_path(&candidate.info.image_path))
+                })
+    }
+
+    fn picker_actions(&self, ui: &mut Ui<'_>) {
         ui.row()
             .w_fill()
             .min_h(36)
@@ -243,24 +276,6 @@ impl PathField {
                                 .filter(t!("common.executable_files"), &["exe"]),
                         );
                     }
-                    ui.spacer();
-                }
-                let preview = if self.show_matches {
-                    "common.hide_matches"
-                } else {
-                    "common.preview_matches"
-                };
-                if ui
-                    .button(t!(preview))
-                    .outline()
-                    .disabled(!can_preview && !self.show_matches)
-                    .clicked()
-                {
-                    self.show_matches = !self.show_matches;
-                    self.selected = None;
-                    if self.show_matches {
-                        self.preview.refresh();
-                    }
                 }
             });
     }
@@ -271,14 +286,27 @@ impl PathField {
             .and_then(|result| result.as_ref().ok())
             .is_some_and(|candidates| {
                 candidates.iter().any(|candidate| {
-                    !candidate.info.has_suspendable_instance
+                    (candidate.info.has_control_access || candidate.info.guard_override)
+                        && !candidate.info.has_suspendable_instance
                         && same_executable_path(&candidate.info.image_path, Path::new(path))
                 })
             })
     }
 
     fn load_candidates(&mut self, ui: &Ui<'_>, guard: Option<ProcessGuardSettings>) {
+        let refreshing = self.candidates.is_some();
+        let mut icons: HashMap<_, _> = self
+            .candidates
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .map(|candidate| (candidate.info.image_path.clone(), candidate.icon.clone()))
+            .collect();
         if let Err(error) = self.job.start(ui, move || {
+            if refreshing {
+                thread::sleep(Duration::from_secs(3));
+            }
             let mut candidates = list_process_candidates(|name| {
                 guard.as_ref().is_some_and(|guard| !guard.is_enabled(name))
             })?;
@@ -288,7 +316,9 @@ impl PathField {
             Ok(candidates
                 .into_iter()
                 .map(|info| Candidate {
-                    icon: executable_icon(&info.image_path),
+                    icon: icons
+                        .remove(&info.image_path)
+                        .unwrap_or_else(|| executable_icon(&info.image_path)),
                     info,
                 })
                 .collect())
@@ -301,18 +331,19 @@ impl PathField {
         &mut self,
         ui: &mut Ui<'_>,
         input: &Response,
+        matching: Option<&ExecutableSelector>,
         guard: Option<&ProcessGuardSettings>,
         valid: &impl Fn(&ExecutableSelector) -> bool,
-    ) -> Option<ExecutableSelector> {
+    ) -> (Option<ExecutableSelector>, bool) {
         let candidates = match &self.candidates {
             Some(Ok(candidates)) => candidates,
             Some(Err(error)) => {
                 ui.text(error).muted();
-                return None;
+                return (None, false);
             }
             None => {
                 ui.text(t!("common.loading")).muted();
-                return None;
+                return (None, false);
             }
         };
         let query = if self.by_name {
@@ -320,112 +351,157 @@ impl PathField {
         } else {
             normalize_path_slashes(exact_path_input(&self.text)).to_lowercase()
         };
-        let pattern = self
-            .by_name
-            .then(|| ExecutableSelector::from_name(&query))
-            .flatten()
-            .filter(|target| matches!(target, ExecutableSelector::NamePattern { .. }));
-        let choices: Vec<_> = candidates
-            .iter()
-            .filter_map(|candidate| {
+        let mut rows = Vec::new();
+        if let Some(selector) = matching {
+            for candidate in candidates {
+                let info = &candidate.info;
+                if info.running.is_empty() || !selector.matches_path(&info.image_path) {
+                    continue;
+                }
+                let members = info
+                    .running
+                    .iter()
+                    .filter(|member| selector.basename_may_match(&member.name));
+                let count = members.clone().count();
+                if count > 0 {
+                    rows.push(PickerRow::Matches(candidate, count));
+                    if self
+                        .expanded
+                        .contains::<OsStr>(executable_grouping_key(&info.image_path).as_ref())
+                    {
+                        rows.extend(members.map(|member| PickerRow::Pid(member.pid)));
+                    }
+                }
+            }
+        } else {
+            rows.extend(candidates.iter().filter_map(|candidate| {
                 let info = &candidate.info;
                 let path = info.image_path.to_str()?;
                 let guard_off = guard.is_some_and(|guard| !guard.is_enabled(path));
                 if guard.is_some_and(|guard| guard.excludes(path))
-                    || (!info.has_control_access && !guard_off)
+                    || !(info.has_control_access || guard_off && info.guard_override)
+                    || !(query.is_empty()
+                        || info.name.to_lowercase().contains(&query)
+                        || path.to_lowercase().contains(&query))
                 {
                     return None;
                 }
-                let filename = info.image_path.file_name()?.to_str()?;
-                let matches = if let Some(pattern) = &pattern {
-                    pattern.matches_name(filename)
-                } else {
-                    query.is_empty()
-                        || info.name.to_lowercase().contains(&query)
-                        || path.to_lowercase().contains(&query)
-                };
-                if !matches {
-                    return None;
-                }
                 let target = if self.by_name {
-                    ExecutableSelector::from_name(filename)?
+                    ExecutableSelector::from_name(info.image_path.file_name()?.to_str()?)?
                 } else {
                     ExecutableSelector::from(path)
                 };
                 let available =
                     (!self.suspendable_only || guard_off || info.has_suspendable_instance)
                         && valid(&target);
-                (available || self.suspendable_only).then_some((candidate, path, target, available))
-            })
-            .collect();
-        if choices.is_empty() {
-            let label = if query.is_empty() {
+                (available || self.suspendable_only)
+                    .then_some(PickerRow::Suggestion(candidate, target, available))
+            }));
+        }
+        if rows.is_empty() {
+            let label = if matching.is_some() || query.is_empty() {
                 "common.no_process_matches"
             } else {
                 "process_list.no_filter_matches"
             };
             ui.text(t!(label)).muted();
-            return None;
+            return (None, false);
         }
 
-        let mut moved = false;
-        let mut picked = None;
+        let mut moved = None;
+        let mut activated = None;
         if ui.input().preedit.is_empty() && !ui.input().command && !ui.input().shift {
+            let selected = rows.iter().position(|row| {
+                row.selectable_path()
+                    .is_some_and(|path| self.selected.as_deref() == Some(path))
+            });
             let down = ui.key_pressed_on(input, Key::Down);
             let up = ui.key_pressed_on(input, Key::Up);
             if down || up {
-                let available: Vec<_> = choices
+                let selectable: Vec<_> = rows
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, (_, _, _, available))| available.then_some(index))
+                    .filter_map(|(index, row)| row.selectable_path().map(|path| (index, path)))
                     .collect();
-                if !available.is_empty() {
-                    let current = self
-                        .selected
-                        .and_then(|index| available.iter().position(|&choice| choice == index));
-                    let count = available.len();
+                if !selectable.is_empty() {
+                    let current = selected
+                        .and_then(|index| selectable.iter().position(|&(row, _)| row == index));
+                    let count = selectable.len();
                     let next = if down {
                         current.map_or(0, |index| (index + 1) % count)
                     } else {
                         current.map_or(count - 1, |index| (index + count - 1) % count)
                     };
-                    self.selected = Some(available[next]);
-                    moved = true;
+                    let (index, path) = selectable[next];
+                    self.selected = Some(path.to_owned());
+                    moved = Some(index);
                 }
             }
             if ui.key_pressed_on(input, Key::Enter) {
-                picked = self
-                    .selected
-                    .and_then(|index| choices.get(index))
-                    .filter(|(_, _, _, available)| *available)
-                    .map(|(_, _, target, _)| target.clone());
+                activated = selected;
             }
         }
         let list = ui
-            .list(choices.len())
+            .list(rows.len())
             .row_height(OPTION_HEIGHT)
             .h(Sizing::FILL)
             .bordered()
             .rounded_md()
             .show(|ui, index| {
-                let (candidate, path, target, available) = &choices[index];
+                let (candidate, available, group) = match &rows[index] {
+                    PickerRow::Suggestion(candidate, _, available) => {
+                        (*candidate, *available, None)
+                    }
+                    PickerRow::Matches(candidate, count) => (
+                        *candidate,
+                        true,
+                        Some((
+                            *count,
+                            self.expanded.contains::<OsStr>(
+                                executable_grouping_key(&candidate.info.image_path).as_ref(),
+                            ),
+                        )),
+                    ),
+                    PickerRow::Pid(pid) => {
+                        ui.row().h_fill().items_center().pl(36).children(|ui| {
+                            ui.text(t!("common.match_preview_pid", pid = pid))
+                                .text_sm()
+                                .muted();
+                        });
+                        return;
+                    }
+                };
+                let path = &candidate.info.image_path;
                 if ui.key(path, |ui| {
                     option(
                         ui,
                         candidate,
-                        path,
-                        *available,
-                        self.selected == Some(index),
+                        available,
+                        self.selected.as_ref() == Some(path),
+                        group,
                     )
                 }) {
-                    picked = Some(target.clone());
-                    ui.focus(input);
+                    activated = Some(index);
                 }
             });
-        if input.changed() || moved {
-            ui.scroll_to_row(&list, self.selected.unwrap_or(0));
+        if let Some(index) = moved.or_else(|| input.changed().then_some(0)) {
+            ui.scroll_to_row(&list, index);
         }
-        picked
+        match activated.map(|index| &rows[index]) {
+            Some(PickerRow::Suggestion(_, target, true)) => {
+                ui.focus(input);
+                (Some(target.clone()), true)
+            }
+            Some(PickerRow::Matches(candidate, _)) => {
+                let key = executable_grouping_key(&candidate.info.image_path);
+                if !self.expanded.remove::<OsStr>(key.as_ref()) {
+                    self.expanded.insert(key.into_owned());
+                }
+                ui.request_repaint();
+                (None, true)
+            }
+            _ => (None, false),
+        }
     }
 }
 
@@ -445,10 +521,6 @@ pub(in crate::cpui_preview) struct MatchPreview {
 }
 
 impl MatchPreview {
-    fn refresh(&mut self) {
-        self.result = None;
-    }
-
     pub(in crate::cpui_preview) fn view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -565,12 +637,27 @@ fn load_matches(
 fn option(
     ui: &mut Ui<'_>,
     candidate: &Candidate,
-    path: &str,
     available: bool,
     selected: bool,
+    group: Option<(usize, bool)>,
 ) -> bool {
     let highlight = ui.theme().muted;
-    let unavailable = t!("app_suspension.indicator.unavailable");
+    let path = candidate.info.image_path.to_string_lossy();
+    let name = group.map_or_else(
+        || Cow::Borrowed(candidate.info.name.as_str()),
+        |(count, _)| Cow::Owned(format!("{} ({count})", candidate.info.name)),
+    );
+    let label = match group {
+        Some((_, true)) => t!("process_list.collapse_group"),
+        Some((_, false)) => t!("process_list.expand_group"),
+        None => Cow::Borrowed(candidate.info.name.as_str()),
+    };
+    let detail = if available {
+        path.clone()
+    } else {
+        let unavailable = t!("app_suspension.indicator.unavailable");
+        Cow::Owned(format!("{unavailable} · {path}"))
+    };
     ui.stack()
         .w_fill()
         .h(OPTION_HEIGHT)
@@ -585,34 +672,31 @@ fn option(
                 .gap(8)
                 .px(8)
                 .children(|ui| {
+                    if let Some((_, expanded)) = group {
+                        ui.icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(12);
+                    }
                     if let Some(icon) = &candidate.icon {
                         ui.image(icon).size(20, 20);
                     } else {
                         ui.icon(IconName::FloatingWindow).size(20);
                     }
                     ui.column().gap(0).w_fill().children(|ui| {
-                        ui.text(&candidate.info.name)
+                        ui.text(&name)
                             .text_sm()
                             .when(!available, |text| text.muted())
                             .truncate();
-                        if available {
-                            ui.text(path).text_sm().muted().truncate();
-                        } else {
-                            ui.text(format!("{unavailable} · {path}"))
-                                .text_sm()
-                                .muted()
-                                .truncate();
-                        }
+                        ui.text(&detail).text_sm().muted().truncate();
                     });
                 });
             ui.button("")
-                .aria_label(&candidate.info.name)
-                .aria_value(if available {
-                    path.to_owned()
-                } else {
-                    format!("{unavailable} · {path}")
-                })
-                .tooltip(path)
+                .aria_label(&label)
+                .aria_value(group.map_or(detail, |_| Cow::Owned(format!("{name} · {path}"))))
+                .tooltip(&path)
                 .link()
                 .w_fill()
                 .large()
@@ -623,7 +707,10 @@ fn option(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+    use crate::foreground::ProcessCandidateInstance;
     use cpui::{
         accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId},
         App, Context, Key, Offscreen, Theme,
@@ -640,12 +727,84 @@ mod tests {
 
     fn activate(context: &mut Context, role: Role, label: &str) {
         let (id, _) = picker_node(context, role, label);
+        activate_node(context, id);
+    }
+
+    fn activate_node(context: &mut Context, id: NodeId) {
         assert!(context.accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: id,
             data: None,
         }));
+    }
+
+    fn set_input(context: &mut Context, label: &str, value: &str) -> NodeId {
+        let (field, _) = picker_node(context, Role::TextInput, label);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: field,
+            data: Some(ActionData::Value(value.into())),
+        }));
+        field
+    }
+
+    struct Picker {
+        field: PathField,
+        opened: bool,
+        added: Option<ExecutableSelector>,
+    }
+
+    impl App for Picker {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if !self.opened {
+                ui.open_dialog(ADD_RULE_DIALOG);
+                self.opened = true;
+            }
+            if let Some(target) =
+                self.field
+                    .add_rule_dialog(ui, false, "common.add_rule", None, |target| {
+                        target
+                            .exact_path()
+                            .is_none_or(|path| Path::new(path).is_absolute())
+                    })
+            {
+                self.added = Some(target);
+            }
+        }
+    }
+
+    fn candidate(name: &str, path: &str, suspendable: bool, pids: &[u32]) -> Candidate {
+        Candidate {
+            info: ProcessCandidateInfo {
+                name: name.into(),
+                image_path: path.into(),
+                has_control_access: true,
+                has_suspendable_instance: suspendable,
+                guard_override: false,
+                running: pids
+                    .iter()
+                    .map(|&pid| ProcessCandidateInstance {
+                        pid,
+                        name: name.to_owned(),
+                    })
+                    .collect(),
+            },
+            icon: None,
+        }
+    }
+
+    fn seeded_field(
+        candidates: Vec<Candidate>,
+    ) -> (PathField, mpsc::Sender<Result<Vec<Candidate>, String>>) {
+        let (sender, receiver) = mpsc::channel();
+        let field = PathField {
+            candidates: Some(Ok(candidates)),
+            job: Job(Some(receiver)),
+            ..PathField::default()
+        };
+        (field, sender)
     }
 
     #[test]
@@ -672,13 +831,8 @@ mod tests {
             let mut theme = Theme::dark();
             theme.motion = 0.0;
             let mut context = Context::new(theme);
-            let mut editor = Editor(
-                PathField {
-                    candidates: Some(Ok(Vec::new())),
-                    ..PathField::default()
-                },
-                None,
-            );
+            let (field, _update) = seeded_field(Vec::new());
+            let mut editor = Editor(field, None);
             let bounds = |context: &Context, role, label: &str| {
                 picker_node(context, role, label)
                     .1
@@ -715,52 +869,15 @@ mod tests {
     #[test]
     fn running_apps_are_ready_to_select_in_both_match_modes() {
         const AVAILABLE: &str = r"C:\Programs\writable.exe";
-        let entry = |name: &str, path: &str, suspendable| Candidate {
-            info: ProcessCandidateInfo {
-                name: name.into(),
-                image_path: path.into(),
-                has_control_access: true,
-                has_suspendable_instance: suspendable,
-            },
-            icon: None,
-        };
-
-        struct Editor {
-            field: PathField,
-            opened: bool,
-            added: Option<ExecutableSelector>,
-        }
-
-        impl App for Editor {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                if !self.opened {
-                    ui.open_dialog(ADD_RULE_DIALOG);
-                    self.opened = true;
-                }
-                if let Some(path) =
-                    self.field
-                        .add_rule_dialog(ui, false, "common.add_rule", None, |target| {
-                            target
-                                .exact_path()
-                                .is_none_or(|path| Path::new(path).is_absolute())
-                        })
-                {
-                    self.added = Some(path);
-                }
-            }
-        }
-
         for by_name in [false, true] {
-            let mut editor = Editor {
-                field: PathField {
-                    suspendable_only: true,
-                    candidates: Some(Ok(vec![
-                        entry("service.exe", r"C:\Programs\service.exe", false),
-                        entry("writable.exe", AVAILABLE, true),
-                        entry("another.exe", r"C:\Other\another.exe", true),
-                    ])),
-                    ..PathField::default()
-                },
+            let (mut field, _update) = seeded_field(vec![
+                candidate("service.exe", r"C:\Programs\service.exe", false, &[11]),
+                candidate("writable.exe", AVAILABLE, true, &[12]),
+                candidate("another.exe", r"C:\Other\another.exe", true, &[13]),
+            ]);
+            field.suspendable_only = true;
+            let mut editor = Picker {
+                field,
                 opened: false,
                 added: None,
             };
@@ -821,14 +938,8 @@ mod tests {
                 picker_node(&context, Role::Button, &add).1.bounds(),
                 Some(footer)
             );
-            let (field, _) = picker_node(&context, Role::TextInput, &query_label);
             let query = if by_name { "WRIT" } else { "pRoGraMS" };
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::SetValue,
-                target_tree: TreeId::ROOT,
-                target_node: field,
-                data: Some(ActionData::Value(query.into())),
-            }));
+            let field = set_input(&mut context, &query_label, query);
             context.frame(&mut surface, &mut editor);
             assert!(!context
                 .accessibility()
@@ -866,12 +977,6 @@ mod tests {
             assert_eq!(input.value(), Some(expected.value()));
             assert!(editor.added.is_none());
             assert!(!picker_node(&context, Role::Button, &add).1.is_disabled());
-            assert!(
-                !picker_node(&context, Role::Button, &t!("common.preview_matches"))
-                    .1
-                    .is_disabled()
-            );
-
             activate(&mut context, Role::Button, &add);
             context.frame(&mut surface, &mut editor);
             assert_eq!(editor.added, Some(expected));
@@ -881,5 +986,128 @@ mod tests {
                 .iter()
                 .any(|(_, node)| node.role() == Role::Dialog));
         }
+    }
+
+    #[test]
+    fn typed_targets_show_only_current_matches_without_replacing_the_rule() {
+        const FIRST: &str = r"C:\Apps\WorkerA.exe";
+        const SECOND: &str = r"C:\Portable\WorkerA.exe";
+        const EXTENSIONLESS: &str = r"C:\Apps\daemon";
+        const ABSENT: &str = r"C:\Apps\missing.exe";
+        let (field, _update) = seeded_field(vec![
+            candidate("WorkerA.exe", FIRST, true, &[701, 702]),
+            candidate("WorkerA.exe", SECOND, true, &[703]),
+            candidate(
+                "other-WorkerA.exe",
+                r"C:\Apps\other-WorkerA.exe",
+                true,
+                &[704],
+            ),
+            candidate("WorkerAB.exe", r"C:\Apps\WorkerAB.exe", true, &[705]),
+            candidate("daemon", EXTENSIONLESS, true, &[706]),
+            candidate(
+                "daemon-helper.exe",
+                r"C:\Apps\daemon-helper.exe",
+                true,
+                &[707],
+            ),
+        ]);
+        let mut editor = Picker {
+            field,
+            opened: false,
+            added: None,
+        };
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(780.0, 620.0, 1.0).expect("picker surface");
+        let name = t!("common.executable_name");
+        let path = t!("common.search_running_apps");
+        let groups = |context: &Context, opened| {
+            let label = t!(if opened {
+                "process_list.collapse_group"
+            } else {
+                "process_list.expand_group"
+            });
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .filter(|(_, node)| node.role() == Role::Button && node.label() == Some(&*label))
+                .collect::<Vec<_>>()
+        };
+        let assert_groups = |context: &Context, expected: &[&str]| {
+            let visible = groups(context, false);
+            assert_eq!(visible.len(), expected.len(), "{visible:?}");
+            for path in expected {
+                assert!(
+                    visible
+                        .iter()
+                        .any(|(_, node)| node.value().is_some_and(|value| value.contains(path))),
+                    "missing group {path}"
+                );
+            }
+            visible
+        };
+        let has_text = |context: &Context, text: &str| {
+            context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Label
+                    && (node.value() == Some(text) || node.label() == Some(text))
+            })
+        };
+        let for_pid = |context: &Context, pid: u32| {
+            has_text(context, &t!("common.match_preview_pid", pid = pid))
+        };
+
+        context.frame(&mut surface, &mut editor);
+        activate(&mut context, Role::Tab, &name);
+        context.frame(&mut surface, &mut editor);
+        set_input(&mut context, &name, "worker?.exe");
+        context.frame(&mut surface, &mut editor);
+        let visible = assert_groups(&context, &[FIRST, SECOND]);
+        assert!(has_text(&context, "WorkerA.exe (2)"));
+        assert!(!for_pid(&context, 701));
+        let first = visible
+            .iter()
+            .find(|(_, node)| node.value().is_some_and(|value| value.contains(FIRST)))
+            .expect("first executable group")
+            .0;
+        activate_node(&mut context, first);
+        context.frame(&mut surface, &mut editor);
+        context.frame(&mut surface, &mut editor);
+        assert!(for_pid(&context, 701));
+        assert!(for_pid(&context, 702));
+        assert!(!for_pid(&context, 703));
+        assert_eq!(
+            picker_node(&context, Role::TextInput, &name).1.value(),
+            Some("worker?.exe")
+        );
+        assert!(editor.added.is_none());
+        let expanded = groups(&context, true)[0].0;
+        activate_node(&mut context, expanded);
+        context.frame(&mut surface, &mut editor);
+        context.frame(&mut surface, &mut editor);
+        assert!(!for_pid(&context, 701));
+
+        set_input(&mut context, &name, "workera.exe");
+        context.frame(&mut surface, &mut editor);
+        assert_groups(&context, &[FIRST, SECOND]);
+        set_input(&mut context, &name, "daemon");
+        context.frame(&mut surface, &mut editor);
+        assert_groups(&context, &[EXTENSIONLESS]);
+
+        activate(&mut context, Role::Tab, &t!("common.executable_path"));
+        context.frame(&mut surface, &mut editor);
+        set_input(&mut context, &path, "c:/portable/workera.exe");
+        context.frame(&mut surface, &mut editor);
+        assert_groups(&context, &[SECOND]);
+        set_input(&mut context, &path, ABSENT);
+        context.frame(&mut surface, &mut editor);
+        assert!(has_text(&context, &t!("common.no_process_matches")));
+        let add = t!("common.add_rule");
+        assert!(!picker_node(&context, Role::Button, &add).1.is_disabled());
+        activate(&mut context, Role::Button, &add);
+        context.frame(&mut surface, &mut editor);
+        assert_eq!(editor.added, Some(ABSENT.into()));
     }
 }

@@ -134,8 +134,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Settings rows and collapsed group headers use a 40px minimum content height.
   With 16px insets, standard one-row cards and destination cards are 72px tall.
   Rows grow when localized text wraps or controls need to stack.
-- Put the rule picker, validation feedback, and Preview matches in the shared
-  Add rule dialog. Keep rule lists in their own table surface.
+- Put app suggestions, rule matches, and validation feedback in the shared
+  Add rule dialog. Keep saved rules in their own table surface.
 - Action and toggle cards use their full surface, including padding and blank space, as the hit target. Expandable cards toggle only from the full header, including its padding; expanded content never toggles the group. Keep one 16px inset for headers and bodies. Nested controls retain their own actions, cursor, and input handling, and disabled controls stay inactive.
 - Collapse expandable cards by default. Keep configuration editable when its main switch is off; read-only presets and invalid operations remain disabled.
 - Sliders always reflect their input values, including when disabled. Put units in labels and use plus/minus icons.
@@ -485,10 +485,11 @@ hover/press; background shading supplies feedback.
   controls Windows alert delivery. Resource Thresholds and Instance Limits
   also retain their feature-wide notification switches. For Keep Running,
   Notify opts the rule into a single alert when retries run out and Resume is needed.
-- Put the Keep Running enable switch and Custom Rules on one page. Show the
-  shared app target form above the table. The rule editor shows the target and
-  optional arguments. For a name rule, show Launch path and require an exact
-  executable matching the target. A path rule uses its selected path for launch.
+- Put the Keep Running enable switch and Custom Rules on one page. Open the
+  shared app target form from Add rule above the table. The rule editor shows
+  the target and optional arguments. For a name rule, show Launch path and
+  require an exact executable matching the target. A path rule uses its
+  selected path for launch.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
@@ -504,9 +505,10 @@ hover/press; background shading supplies feedback.
 - Keep Resource Thresholds global across power sources, with the shared app
   picker and rule table. CPU and Memory columns show warning and critical
   thresholds in their configured units. The main page owns Sustained time and Windows
-  notification. The rule dialog shows the app identity and CPU, Memory, and
-  Preview matches tabs. OK stages the draft. Cancel, Close, and Escape discard it, including
-  when a numeric field has focus. If a picker is open, Escape closes it first.
+  notification. The rule details dialog shows the app identity and CPU, Memory,
+  and Preview matches tabs. OK stages the draft. Cancel, Close, and Escape
+  discard it, including when a numeric field has focus. If a picker is open,
+  Escape closes it first.
 - Combine usage by executable path for every selector. Name rules have the same
   response choices as path rules. Offer Trim memory only for Working Set
   warning and critical actions.
@@ -588,21 +590,23 @@ hover/press; background shading supplies feedback.
   Show Executable path and Executable name as tabs and default to Executable
   path. Use the same input and footer layout on both tabs. Keep By Time and By
   CPU Load on their schedule and load inputs.
-- Load the scrollable app list when the dialog opens. Show each app's icon,
-  name, and path. Typing filters the list. Selecting a row fills its exact
-  path or filename according to the tab. With the input focused, Up and Down
-  move through eligible rows, and Enter picks the highlighted app. The path
-  tab also accepts full drive and network paths and offers Browse local
-  executable. Each feature owns eligibility and duplicate checks. Unavailable
-  App Suspension targets stay visible and disabled.
+- Load one scrollable app list when the dialog opens. Show each app's icon,
+  name, and path. Label the list Suggested apps while filtering partial input.
+  Picking a suggestion fills its exact path or filename according to the tab.
+  With the input focused, Up and Down move through eligible suggestions, and
+  Enter picks the highlighted app. The path tab also accepts full drive and
+  network paths and offers Browse local executable.
 - Executable name accepts an exact filename or a pattern such as `worker*.exe`.
   Match the whole filename case-insensitively. `*` matches zero or more characters
   and `?` matches one. Explain that a name rule can match current and future
   instances across executable paths.
-- Put Preview matches below the target input. Show the icon, PID, name, and
-  verified image path for current matches in the same scrolling area and
-  refresh while the preview is open. Keep Cancel and Add rule below that area.
-  A matching process still needs to pass the feature's eligibility checks.
+- Label the same list Matching apps for a wildcard, a filename or path with an
+  extension, or an exact known executable. Group running matches by verified
+  executable path and let users expand each group to see its PIDs. Keep the
+  entered selector when expanding a group.
+  Keep Cancel and Add rule below the scrolling area. A valid rule can be added
+  with no running matches. Each feature owns its eligibility and duplicate
+  checks. Unavailable App Suspension targets stay visible and disabled.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.

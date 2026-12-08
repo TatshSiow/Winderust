@@ -20,6 +20,6 @@ pub use process_list::{
 };
 
 #[cfg(test)]
-pub use process_list::capture_process_action_target;
+pub use process_list::{capture_process_action_target, ProcessCandidateInstance};
 
 pub(crate) use process_list::is_process_guard_override_path;
