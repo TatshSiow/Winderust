@@ -305,21 +305,18 @@ impl Editor {
         }
         remove_rule(&mut draft.suspendable_apps, remove);
 
-        let added =
-            self.path
-                .add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
-                    process_rules::can_add_process_target(
-                        selector,
-                        draft.suspendable_apps.iter().map(|rule| &rule.selector),
-                        |target| guard.excludes(target),
-                    ) && selector.exact_path().is_none_or(|path| {
-                        !guard.is_enabled(path)
-                            || !app_suspension::contains_process(
-                                &status.auto_excluded_processes,
-                                path,
-                            )
-                    })
-                });
+        let added = self
+            .path
+            .add_rule_dialog(ui, add, None, Some(guard), |selector| {
+                process_rules::can_add_process_target(
+                    selector,
+                    draft.suspendable_apps.iter().map(|rule| &rule.selector),
+                    |target| guard.excludes(target),
+                ) && selector.exact_path().is_none_or(|path| {
+                    !guard.is_enabled(path)
+                        || !app_suspension::contains_process(&status.auto_excluded_processes, path)
+                })
+            });
         if let Some(selector) = added {
             draft
                 .suspendable_apps

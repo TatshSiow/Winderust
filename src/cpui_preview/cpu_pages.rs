@@ -41,7 +41,7 @@ use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
     table::{rule_target, rule_toolbar, RuleRows},
-    watchdog::{remove_rule, rule_actions, rule_enabled, PathField},
+    watchdog::{remove_rule, rule_actions, rule_editor_buttons, rule_enabled, PathField},
 };
 
 const INSTANCE_EDIT: &str = "cpui-instance-balancing-rule";
@@ -386,11 +386,11 @@ impl Editor {
         }
         remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
-        if let Some(target) =
-            self.path
-                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |target| {
-                    can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
-                })
+        if let Some(target) = self
+            .path
+            .add_rule_dialog(ui, add_rule, None, Some(guard), |target| {
+                can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
+            })
         {
             rules.push(new_cpu_limiter_rule(target));
         }
@@ -512,7 +512,7 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) =
             self.path
-                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |target| {
+                .add_rule_dialog(ui, add_rule, None, Some(guard), |target| {
                     topology.is_some()
                         && can_add_process_target(
                             target,
@@ -537,9 +537,9 @@ impl Editor {
             }
         }
         if let Some((source, draft)) = &mut self.allocation_edit {
-            if *source != power_source
-                || allocation_rule_dialog(ui, draft, &mut rules, topology, hard, presets)
-            {
+            if *source == power_source {
+                allocation_rule_dialog(ui, draft, &mut rules, topology, hard, presets);
+            } else {
                 ui.close_dialog(ALLOCATION_EDIT);
             }
         }
@@ -616,11 +616,11 @@ impl Editor {
             rules.remove(index);
             self.instance_edit = None;
         }
-        if let Some(selector) =
-            self.path
-                .add_rule_dialog(ui, add_rule, "common.add_rule", None, |target| {
-                    valid_balancing_target(&rules, target, None)
-                })
+        if let Some(selector) = self
+            .path
+            .add_rule_dialog(ui, add_rule, None, None, |target| {
+                valid_balancing_target(&rules, target, None)
+            })
         {
             rules.push(InstanceBalancingRule {
                 enabled: true,
@@ -934,7 +934,7 @@ fn allocation_rule_dialog(
     topology: Option<&CpuTopology>,
     hard: bool,
     presets: &[CpuAllocationPreset],
-) -> bool {
+) {
     ui.dialog(ALLOCATION_EDIT)
         .title(t!("common.edit_rule"))
         .children(|ui| {
@@ -951,23 +951,17 @@ fn allocation_rule_dialog(
                     });
                 }
             });
-            ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                let ok = ui.button(t!("common.ok")).primary().clicked();
-                if ok {
-                    if let Some(rule) = rules
-                        .iter_mut()
-                        .find(|rule| rule.selector.same_target(&draft.selector))
-                    {
-                        rule.focus_selection = draft.focus_selection.clone();
-                        rule.visible_window_selection = draft.visible_window_selection.clone();
-                        rule.background_selection = draft.background_selection.clone();
-                    }
+            if rule_editor_buttons(ui, ALLOCATION_EDIT, true, true) {
+                if let Some(rule) = rules
+                    .iter_mut()
+                    .find(|rule| rule.selector.same_target(&draft.selector))
+                {
+                    rule.focus_selection = draft.focus_selection.clone();
+                    rule.visible_window_selection = draft.visible_window_selection.clone();
+                    rule.background_selection = draft.background_selection.clone();
                 }
-                cancel || ok
-            })
-        })
-        .unwrap_or(false)
+            }
+        });
 }
 
 fn allocation_settings(settings: &Settings, hard: bool) -> &CpuAllocationSettings {
@@ -1619,7 +1613,7 @@ mod tests {
                 click(
                     &mut context,
                     &t!(if confirm {
-                        "common.ok"
+                        "common.save"
                     } else {
                         "common.cancel"
                     }),

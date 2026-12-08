@@ -74,7 +74,7 @@ impl PathField {
         &mut self,
         ui: &mut Ui<'_>,
         open: bool,
-        title: &'static str,
+        details_title: Option<&'static str>,
         guard: Option<&ProcessGuardSettings>,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
@@ -85,9 +85,13 @@ impl PathField {
             };
             ui.open_dialog(ADD_RULE_DIALOG);
         }
+        let (title, confirm) = match details_title {
+            Some(title) => (title, "common.continue"),
+            None => ("common.add_rule", "common.add_rule"),
+        };
         ui.dialog(ADD_RULE_DIALOG)
             .title(t!(title))
-            .children(|ui| self.target_editor(ui, ADD_RULE_DIALOG, "common.add_rule", guard, valid))
+            .children(|ui| self.target_editor(ui, ADD_RULE_DIALOG, confirm, guard, valid))
             .flatten()
     }
 
@@ -762,14 +766,11 @@ mod tests {
                 ui.open_dialog(ADD_RULE_DIALOG);
                 self.opened = true;
             }
-            if let Some(target) =
-                self.field
-                    .add_rule_dialog(ui, false, "common.add_rule", None, |target| {
-                        target
-                            .exact_path()
-                            .is_none_or(|path| Path::new(path).is_absolute())
-                    })
-            {
+            if let Some(target) = self.field.add_rule_dialog(ui, false, None, None, |target| {
+                target
+                    .exact_path()
+                    .is_none_or(|path| Path::new(path).is_absolute())
+            }) {
                 self.added = Some(target);
             }
         }

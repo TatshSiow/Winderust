@@ -160,6 +160,7 @@ common:
   preserve_visible_window_priority: "Ignore visible window apps if same or higher"
   loading: "Loading…"
   add_rule: "Add rule"
+  continue: "Continue"
   cancel: "Cancel"
   ok: "OK"
   discard: "Discard"

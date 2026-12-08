@@ -46,7 +46,7 @@ use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
     table::rule_toolbar,
-    watchdog::{rule_actions, rule_enabled, Job, PathField},
+    watchdog::{rule_actions, rule_editor_buttons, rule_enabled, Job, PathField},
 };
 
 const PREVIEW: &str = "cpui-preview-power-rules";
@@ -562,15 +562,15 @@ impl Editor {
             add_rule
         };
         let guard = (!focus).then(|| &settings.global().advanced.process_guard);
-        let selector =
-            self.executable
-                .add_rule_dialog(ui, add_rule, "common.add_rule", guard, |selector| {
-                    if focus {
-                        process_rules::can_add_by_focus_target(settings, selector)
-                    } else {
-                        process_rules::can_add_by_running_app_target(settings, selector)
-                    }
-                });
+        let selector = self
+            .executable
+            .add_rule_dialog(ui, add_rule, None, guard, |selector| {
+                if focus {
+                    process_rules::can_add_by_focus_target(settings, selector)
+                } else {
+                    process_rules::can_add_by_running_app_target(settings, selector)
+                }
+            });
         if let Some(selector) = selector {
             if focus {
                 settings
@@ -975,18 +975,8 @@ fn rule_editor<T: Clone>(
                 validation
             });
             let name = rule_name(&mut draft.rule);
-            ui.row().gap(8).justify_end().children(|ui| {
-                let cancel = ui.button(t!("common.cancel")).clicked();
-                let save = ui
-                    .button(t!("common.save"))
-                    .primary()
-                    .disabled(validation.is_err() || name.trim().is_empty())
-                    .clicked();
-                if cancel || save {
-                    ui.close_dialog(RULE_EDITOR);
-                }
-                save
-            })
+            let valid = validation.is_ok() && !name.trim().is_empty();
+            rule_editor_buttons(ui, RULE_EDITOR, valid, draft.index.is_some())
         });
         if save == Some(true) {
             if let Some(index) = draft.index {
@@ -2154,7 +2144,7 @@ mod tests {
             let tree = context.accessibility();
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
-                    && node.label() == Some(&t!("common.save"))
+                    && node.label() == Some(&t!("common.add_rule"))
                     && node.is_disabled()
             }));
             let enter_text = |context: &mut Context, label: &str, text: &str| {
@@ -2182,12 +2172,12 @@ mod tests {
             context.frame(&mut surface, &mut app);
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Button
-                    && node.label() == Some(&t!("common.save"))
+                    && node.label() == Some(&t!("common.add_rule"))
                     && node.is_disabled()
             }));
             enter_text(&mut context, &label, valid);
             context.frame(&mut surface, &mut app);
-            click(&mut context, &t!("common.save"));
+            click(&mut context, &t!("common.add_rule"));
             context.frame(&mut surface, &mut app);
             assert_eq!(rule_count(&app), 1);
 

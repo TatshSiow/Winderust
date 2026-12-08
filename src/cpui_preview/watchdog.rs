@@ -286,14 +286,13 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.exclusions, remove);
-            let selector =
-                field.add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
-                    process_rules::can_add_process_target(
-                        selector,
-                        draft.exclusions.iter().map(|rule| &rule.selector),
-                        |target| guard.excludes(target),
-                    )
-                });
+            let selector = field.add_rule_dialog(ui, add, None, Some(guard), |selector| {
+                process_rules::can_add_process_target(
+                    selector,
+                    draft.exclusions.iter().map(|rule| &rule.selector),
+                    |target| guard.excludes(target),
+                )
+            });
             if let Some(selector) = selector {
                 draft.exclusions.push(ProcessExclusionRule {
                     selector,
@@ -437,17 +436,16 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.rules, remove);
-            let selector =
-                field.add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
-                    selector
-                        .exact_path()
-                        .is_none_or(|path| validate_path(path).is_ok())
-                        && process_rules::can_add_process_target(
-                            selector,
-                            draft.rules.iter().map(|rule| &rule.selector),
-                            |target| guard.excludes(target),
-                        )
-                });
+            let selector = field.add_rule_dialog(ui, add, None, Some(guard), |selector| {
+                selector
+                    .exact_path()
+                    .is_none_or(|path| validate_path(path).is_ok())
+                    && process_rules::can_add_process_target(
+                        selector,
+                        draft.rules.iter().map(|rule| &rule.selector),
+                        |target| guard.excludes(target),
+                    )
+            });
             if let Some(selector) = selector {
                 draft.rules.push(SleepPreventionRule {
                     selector,
@@ -579,16 +577,17 @@ impl Editor {
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
-        let selector = field.add_rule_dialog(ui, add, "keep_running.add_rule", None, |selector| {
-            process_rules::can_add_process_target(
-                selector,
-                draft.rules.iter().map(|rule| &rule.selector),
-                |name| name.eq_ignore_ascii_case("winderust.exe"),
-            ) && (selector.exact_path().is_none()
-                || KeepRunningRule::with_selector(selector.clone())
-                    .validate()
-                    .is_ok())
-        });
+        let selector =
+            field.add_rule_dialog(ui, add, Some("keep_running.add_rule"), None, |selector| {
+                process_rules::can_add_process_target(
+                    selector,
+                    draft.rules.iter().map(|rule| &rule.selector),
+                    |name| name.eq_ignore_ascii_case("winderust.exe"),
+                ) && (selector.exact_path().is_none()
+                    || KeepRunningRule::with_selector(selector.clone())
+                        .validate()
+                        .is_ok())
+            });
         if let Some(selector) = selector {
             self.keep_rule = Some((None, KeepRunningRule::with_selector(selector)));
             ui.open_dialog(dialog);
@@ -629,7 +628,7 @@ impl Editor {
                 if !valid {
                     ui.alert(t!("keep_running.invalid")).danger();
                 }
-                save = rule_editor_buttons(ui, dialog, valid);
+                save = rule_editor_buttons(ui, dialog, valid, index.is_some());
             });
             if save {
                 commit_rule(&mut draft.rules, *index, rule.clone());
@@ -696,7 +695,7 @@ impl Editor {
             let selector = field.add_rule_dialog(
                 ui,
                 add,
-                "instance_limits.add_rule",
+                Some("instance_limits.add_rule"),
                 Some(guard),
                 |selector| {
                     selector
@@ -741,7 +740,7 @@ impl Editor {
                     if !valid {
                         ui.alert(t!("instance_limits.invalid")).danger();
                     }
-                    save = rule_editor_buttons(ui, dialog, valid);
+                    save = rule_editor_buttons(ui, dialog, valid, index.is_some());
                 });
             if save {
                 commit_rule(&mut draft.rules, *index, rule.clone());
@@ -999,11 +998,15 @@ fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {
     }
 }
 
-fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool) -> bool {
+pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
     ui.row().gap(8).justify_end().children(|ui| {
         let cancel = ui.button(t!("common.cancel")).clicked();
         let save = ui
-            .button(t!("common.save"))
+            .button(t!(if editing {
+                "common.save"
+            } else {
+                "common.add_rule"
+            }))
             .primary()
             .disabled(!valid)
             .clicked();

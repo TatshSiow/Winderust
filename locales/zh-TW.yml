@@ -160,6 +160,7 @@ common:
   preserve_visible_window_priority: "相同或更高時忽略可見視窗應用程式"
   loading: "載入中…"
   add_rule: "新增規則"
+  continue: "繼續"
   cancel: "取消"
   ok: "確定"
   discard: "放棄"

@@ -508,10 +508,10 @@ hover/press; background shading supplies feedback.
 - Keep Resource Thresholds global across power sources, with the shared app
   picker and rule table. CPU and Memory columns show warning and critical
   thresholds in their configured units. The main page owns Sustained time.
-  The rule details dialog shows the app identity and CPU, Memory,
-  and Preview matches tabs. OK stages the draft. Cancel, Close, and Escape
-  discard it, including when a numeric field has focus. If a picker is open,
-  Escape closes it first.
+  The rule details dialog shows the app identity and CPU and Memory tabs.
+  Editing an existing rule also shows Preview matches. Add rule and Save stage
+  the draft. Cancel, Close, and Escape discard it, including when a numeric
+  field has focus. If a picker is open, Escape closes it first.
 - Combine usage by executable path for every selector. Name rules have the same
   response choices as path rules. Offer Trim memory only for Working Set
   warning and critical actions.
@@ -607,9 +607,12 @@ hover/press; background shading supplies feedback.
   extension, or an exact known executable. Group running matches by verified
   executable path and let users expand each group to see its PIDs. Keep the
   entered selector when expanding a group.
-  Keep Cancel and Add rule below the scrolling area. A valid rule can be added
-  with no running matches. Each feature owns its eligibility and duplicate
-  checks. Unavailable App Suspension targets stay visible and disabled.
+  Keep Cancel and the primary action below the scrolling area. Use Add rule
+  when app selection completes the rule. Use Continue when a details dialog
+  follows, then Add rule to stage the new rule. Use Save when editing an
+  existing rule. A valid rule can be added with no running matches. Each feature
+  owns its eligibility and duplicate checks. Unavailable App Suspension targets
+  stay visible and disabled.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.

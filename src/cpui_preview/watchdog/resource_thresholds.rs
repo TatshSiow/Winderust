@@ -154,20 +154,26 @@ impl Editor {
 
         let new_rule = self
             .path
-            .add_rule_dialog(ui, add, "resource_thresholds.add_rule", None, |selector| {
-                !match selector {
-                    Selector::ExactName { executable_name } => {
-                        executable_name.eq_ignore_ascii_case("winderust.exe")
-                    }
-                    Selector::ExactPath { executable_path } => {
-                        super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
-                    }
-                    Selector::NamePattern { .. } => false,
-                } && !draft
-                    .rules
-                    .iter()
-                    .any(|rule| rule.selector.same_target(selector))
-            })
+            .add_rule_dialog(
+                ui,
+                add,
+                Some("resource_thresholds.add_rule"),
+                None,
+                |selector| {
+                    !match selector {
+                        Selector::ExactName { executable_name } => {
+                            executable_name.eq_ignore_ascii_case("winderust.exe")
+                        }
+                        Selector::ExactPath { executable_path } => {
+                            super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
+                        }
+                        Selector::NamePattern { .. } => false,
+                    } && !draft
+                        .rules
+                        .iter()
+                        .any(|rule| rule.selector.same_target(selector))
+                },
+            )
             .map(ResourceThresholdsRule::with_selector);
         if let Some(rule) = new_rule {
             self.draft = Some(RuleDraft::new(None, rule));
@@ -235,7 +241,8 @@ impl RuleDraft {
     }
 
     fn view(&mut self, ui: &mut Ui<'_>) -> Option<ResourceThresholdsRule> {
-        let title = t!(if self.index.is_some() {
+        let editing = self.index.is_some();
+        let title = t!(if editing {
             "resource_thresholds.edit_rule"
         } else {
             "resource_thresholds.add_rule"
@@ -251,10 +258,11 @@ impl RuleDraft {
             ),
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
+        let tabs = if editing { &tabs[..] } else { &tabs[..2] };
         let mut saved = None;
         ui.dialog(DIALOG).title(title).children(|ui| {
             rule_target(ui, &self.rule.selector);
-            ui.tabs(&mut self.tab, &tabs);
+            ui.tabs(&mut self.tab, tabs);
             match self.tab {
                 RuleTab::Monitor(resource) => {
                     self.preview = MatchPreview::default();
@@ -266,7 +274,7 @@ impl RuleDraft {
             if validated.is_none() {
                 ui.alert(t!("resource_thresholds.invalid")).danger();
             }
-            if rule_editor_buttons(ui, DIALOG, validated.is_some()) {
+            if rule_editor_buttons(ui, DIALOG, validated.is_some(), editing) {
                 saved = validated;
             }
         });
@@ -447,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_rule_stages_it_only_after_the_monitor_editor_is_saved() {
+    fn adding_a_rule_stages_it_only_after_confirming_monitor_details() {
         #[derive(Default)]
         struct RulesPage {
             editor: Editor,
@@ -478,10 +486,18 @@ mod tests {
                     && node.is_disabled() == empty
             }));
         };
+        let has_tab = |context: &Context, title: &str| {
+            context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Tab && node.label() == Some(title))
+        };
+        let preview = t!("common.preview_matches");
         context.frame(&mut surface, &mut app);
         assert_rules_view(&context, true);
 
-        for action in ["common.cancel", "common.save"] {
+        for (action, staged) in [("common.cancel", false), ("common.add_rule", true)] {
             invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
             context.frame(&mut surface, &mut app);
             invoke(
@@ -491,10 +507,13 @@ mod tests {
                 Some(path),
             );
             context.frame(&mut surface, &mut app);
-            invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
+            invoke(&mut context, Role::Button, &t!("common.continue"), None);
             context.frame(&mut surface, &mut app);
 
             assert!(app.settings.rules.is_empty());
+            assert!(has_tab(&context, &t!("resource_thresholds.cpu_tab")));
+            assert!(has_tab(&context, &t!("resource_thresholds.memory_tab")));
+            assert!(!has_tab(&context, &preview));
             assert_eq!(
                 app.editor
                     .draft
@@ -507,12 +526,17 @@ mod tests {
             context.frame(&mut surface, &mut app);
             context.frame(&mut surface, &mut app);
             assert!(app.editor.draft.is_none());
-            assert_eq!(
-                app.settings.rules.len(),
-                usize::from(action == "common.save")
-            );
+            assert_eq!(app.settings.rules.len(), usize::from(staged));
             assert_rules_view(&context, app.settings.rules.is_empty());
         }
+
+        invoke(&mut context, Role::Button, &t!("common.edit"), None);
+        context.frame(&mut surface, &mut app);
+        assert!(has_tab(&context, &preview));
+        invoke(&mut context, Role::Button, &t!("common.save"), None);
+        context.frame(&mut surface, &mut app);
+        assert!(app.editor.draft.is_none());
+        assert_eq!(app.settings.rules.len(), 1);
     }
 
     #[test]

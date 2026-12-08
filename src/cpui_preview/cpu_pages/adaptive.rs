@@ -178,7 +178,7 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) =
             self.path
-                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |selector| {
+                .add_rule_dialog(ui, add_rule, None, Some(guard), |selector| {
                     if rules.iter().any(|rule| rule.selector.same_target(selector)) {
                         return false;
                     }
