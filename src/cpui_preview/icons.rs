@@ -2,49 +2,37 @@ use std::sync::LazyLock;
 
 use cpui::{accesskit::Role, Bitmap, Color, IconName, Ui};
 
-use crate::{
-    application::navigation::Page,
-    icon_assets::{DISCORD_SVG, GITHUB_SVG},
-};
+use crate::application::navigation::Page;
 
 pub(super) static APP_LOGO: LazyLock<Option<Bitmap>> = LazyLock::new(|| {
-    let image = image::load_from_memory(include_bytes!("../../image/icon-design.png"))
+    let image = image::load_from_memory(include_bytes!("../../image/winderust-logo.png"))
         .ok()?
         .into_rgba8();
     Bitmap::from_rgba(image.width(), image.height(), image.into_raw())
 });
 
-const ICON_RASTER_SIZE: u32 = 64;
-
-fn render_icon(svg: &str) -> Vec<u8> {
-    use resvg::{
-        tiny_skia::{Pixmap, Transform},
-        usvg,
-    };
-
-    let tree =
-        usvg::Tree::from_str(svg, &usvg::Options::default()).expect("valid bundled icon SVG");
-    let mut pixmap =
-        Pixmap::new(ICON_RASTER_SIZE, ICON_RASTER_SIZE).expect("fixed icon dimensions");
-    let side = ICON_RASTER_SIZE as f32;
-    let (width, height) = (tree.size().width(), tree.size().height());
-    let scale = side / width.max(height);
-    let transform = Transform::from_scale(scale, scale)
-        .post_translate((side - width * scale) / 2.0, (side - height * scale) / 2.0);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    pixmap.take()
-}
-
 pub(super) fn about_brand_icons(foreground: Color) -> [Bitmap; 2] {
-    static MASKS: LazyLock<[Vec<u8>; 2]> =
-        LazyLock::new(|| [GITHUB_SVG, DISCORD_SVG].map(render_icon));
-    let rgb = [foreground.r, foreground.g, foreground.b].map(|value| (value * 255.0).round() as u8);
-    std::array::from_fn(|index| {
-        let mut rgba = MASKS[index].clone();
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel[..3].copy_from_slice(&rgb);
-        }
-        Bitmap::from_rgba(ICON_RASTER_SIZE, ICON_RASTER_SIZE, rgba).expect("fixed icon bitmap")
+    // Each bundled PNG stores the alpha channel of the corresponding 64 px SVG raster.
+    static MASKS: LazyLock<[image::GrayImage; 2]> = LazyLock::new(|| {
+        [
+            include_bytes!("../../image/github-mask.png").as_slice(),
+            include_bytes!("../../image/discord-mask.png").as_slice(),
+        ]
+        .map(|bytes| {
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .expect("valid bundled brand mask")
+                .into_luma8()
+        })
+    });
+    let [red, green, blue] =
+        [foreground.r, foreground.g, foreground.b].map(|value| (value * 255.0).round() as u8);
+    MASKS.each_ref().map(|mask| {
+        let rgba: Vec<_> = mask
+            .as_raw()
+            .iter()
+            .flat_map(|&alpha| [red, green, blue, alpha])
+            .collect();
+        Bitmap::from_rgba(mask.width(), mask.height(), rgba).expect("bundled brand mask dimensions")
     })
 }
 
@@ -115,8 +103,10 @@ pub(super) fn page_icon(page: Page) -> IconName {
 
 #[test]
 fn app_logo_decodes() {
-    let (width, height) = APP_LOGO.as_ref().expect("bundled app logo").size();
-    assert!(width > 0 && height > 0);
+    assert_eq!(
+        APP_LOGO.as_ref().expect("bundled app logo").size(),
+        (192, 192)
+    );
 }
 
 #[test]

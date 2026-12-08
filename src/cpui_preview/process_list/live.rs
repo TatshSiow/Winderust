@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
@@ -763,7 +764,19 @@ impl List {
                     .cmp(&processes[right.members()[0]].id)
             })
         };
-        rows.sort_by(compare);
+        if column == Column::User {
+            let user_key = |row: &Row| (row.user(snapshot), processes[row.members()[0]].id);
+            if direction == SortDirection::Descending {
+                rows.sort_by_cached_key(|row| {
+                    let (user, pid) = user_key(row);
+                    (Reverse(user), pid)
+                });
+            } else {
+                rows.sort_by_cached_key(user_key);
+            }
+        } else {
+            rows.sort_by(compare);
+        }
         if self.expanded.is_empty() {
             return rows;
         }
@@ -954,7 +967,7 @@ impl Row {
             Column::Pid => processes[self.members()[0]]
                 .id
                 .cmp(&processes[other.members()[0]].id),
-            Column::User => self.user(snapshot).cmp(&other.user(snapshot)),
+            Column::User => unreachable!("User sorting uses cached keys"),
             Column::Status => self
                 .status(snapshot, status)
                 .cmp(other.status(snapshot, status)),
@@ -1238,6 +1251,38 @@ mod interaction_tests {
             group.user(&snapshot),
             t!("process_list.mixed_accounts_or_sessions")
         );
+    }
+
+    #[test]
+    fn user_sort_keeps_pid_ties_ascending_in_both_directions() {
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let processes = &mut snapshot.population.processes;
+        processes[0].id = 20;
+        processes[0].user_name = Some("alice".into());
+        processes[1].id = 10;
+        processes[1].user_name = Some("alice".into());
+        processes.push(ProcessInfo {
+            id: 30,
+            user_name: Some("bob".into()),
+            ..processes[0].clone()
+        });
+        let status = RuntimeFeatureStatus::default();
+        for (direction, expected) in [
+            (SortDirection::Ascending, [10, 20, 30]),
+            (SortDirection::Descending, [30, 10, 20]),
+        ] {
+            let list = List {
+                grouped: false,
+                sort: Some((Column::User, direction)),
+                ..List::default()
+            };
+            let ids: Vec<_> = list
+                .rows(&snapshot, &status)
+                .iter()
+                .map(|row| snapshot.population.processes[row.members()[0]].id)
+                .collect();
+            assert_eq!(ids, expected);
+        }
     }
 
     struct Fixture {

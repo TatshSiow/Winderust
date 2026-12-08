@@ -16,7 +16,6 @@ mod cpu_topology;
 mod cpui_preview;
 mod features;
 mod foreground;
-mod icon_assets;
 mod platform;
 mod power;
 mod rules;
