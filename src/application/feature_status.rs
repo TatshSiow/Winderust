@@ -874,6 +874,10 @@ fn sidebar_state(
             features.io_priority.enabled,
             features.io_priority.observation_paused,
         )),
+        Page::GpuPriority => Some((
+            features.gpu_priority.enabled,
+            features.gpu_priority.observation_paused,
+        )),
         Page::MemoryPriority => Some((
             features.memory_priority.enabled,
             features.memory_priority.observation_paused,
@@ -885,14 +889,6 @@ fn sidebar_state(
             return FeatureRunState::Paused;
         }
         if !enabled {
-            return FeatureRunState::Unknown;
-        }
-    }
-    if page == Page::GpuPriority {
-        if features.gpu_priority.observation_paused {
-            return FeatureRunState::Paused;
-        }
-        if !features.gpu_priority.enabled {
             return FeatureRunState::Unknown;
         }
     }

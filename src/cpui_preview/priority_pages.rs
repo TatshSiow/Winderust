@@ -4,7 +4,6 @@ use super::watchdog::{rule_enabled, rule_identity, rule_remove, PathField};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
 use crate::application::priority_control::{self, Kind, Message, Tier, Value};
-use crate::application::process_rules::picked_path_input;
 use crate::application::SettingsEditor;
 use crate::config::{
     ProcessGpuPrioritySetting, ProcessIoPrioritySetting, ProcessPrioritySetting, ProcessRuleMode,
@@ -24,8 +23,6 @@ enum Tab {
 #[derive(Default)]
 pub(super) struct Editor {
     tabs: HashMap<Page, Tab>,
-    priority: priority_control::Editor,
-    efficiency: efficiency_mode::Editor,
     path: PathField,
     page: Option<Page>,
 }
@@ -63,7 +60,7 @@ impl Editor {
             _ => return,
         };
         match tab {
-            Tab::Setup => self.priority_setup(ui, kind, settings),
+            Tab::Setup => Self::priority_setup(ui, kind, settings),
             Tab::Rules => self.priority_rules(ui, kind, settings),
         }
     }
@@ -72,7 +69,7 @@ impl Editor {
         self.path = PathField::default();
     }
 
-    fn priority_setup(&mut self, ui: &mut Ui<'_>, kind: Kind, settings: &mut SettingsEditor) {
+    fn priority_setup(ui: &mut Ui<'_>, kind: Kind, settings: &mut SettingsEditor) {
         let mut enabled = kind.enabled(settings);
         toggle_card(
             ui,
@@ -81,8 +78,7 @@ impl Editor {
             None,
         );
         if enabled != kind.enabled(settings) {
-            self.priority
-                .update(settings, kind, Message::Enabled(enabled));
+            priority_control::update(settings, kind, Message::Enabled(enabled));
         }
         let choices: Vec<_> = kind
             .choices(settings.advanced.expose_all_priority_values)
@@ -95,15 +91,17 @@ impl Editor {
                 if let Some(detection_key) = tier.detection_key() {
                     let mut detected = kind.detection(settings, tier);
                     if priority_switch(ui, detection_key, &mut detected) {
-                        self.priority
-                            .update(settings, kind, Message::Detection(tier, detected));
+                        priority_control::update(
+                            settings,
+                            kind,
+                            Message::Detection(tier, detected),
+                        );
                     }
                     ui.separator();
                 }
                 let mut value = kind.value(settings, tier);
                 if setting_select(ui, &tier_setting(tier, &setting), &mut value, &choices) {
-                    self.priority
-                        .update(settings, kind, Message::Default(tier, value));
+                    priority_control::update(settings, kind, Message::Default(tier, value));
                 }
                 if let Some(mut preserve) = kind.preserve(settings, tier) {
                     ui.separator();
@@ -113,8 +111,7 @@ impl Editor {
                         Tier::Background => "common.preserve_background_priority",
                     };
                     if priority_switch(ui, key, &mut preserve) {
-                        self.priority
-                            .update(settings, kind, Message::Preserve(tier, preserve));
+                        priority_control::update(settings, kind, Message::Preserve(tier, preserve));
                     }
                 }
                 if let Some(protection) = tier.child_protection() {
@@ -122,7 +119,7 @@ impl Editor {
                     let mut current = protection.enabled(kind.child_protection(settings));
                     if priority_switch(ui, "priority_control.protect_child_processes", &mut current)
                     {
-                        self.priority.update(
+                        priority_control::update(
                             settings,
                             kind,
                             Message::ProtectChildren(protection, current),
@@ -142,8 +139,7 @@ impl Editor {
                 &settings.advanced.process_guard,
                 |path| kind.can_add(settings, path),
             ) {
-                self.priority.path = picked_path_input(path);
-                self.priority.update(settings, kind, Message::Add);
+                priority_control::update(settings, kind, Message::Add(path));
                 self.path.text.clear();
             }
         });
@@ -158,16 +154,18 @@ impl Editor {
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
             if enabled != rule.enabled {
-                self.priority
-                    .update(settings, kind, Message::RuleEnabled(index, enabled));
+                priority_control::update(settings, kind, Message::RuleEnabled(index, enabled));
             }
             row.cell(|ui| rule_identity(ui, &rule.executable_path));
             for tier in Tier::ALL {
                 let mut value = kind.rule_value(&rule, tier);
                 if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, &rule.executable_path))
                 {
-                    self.priority
-                        .update(settings, kind, Message::RuleValue(index, tier, value));
+                    priority_control::update(
+                        settings,
+                        kind,
+                        Message::RuleValue(index, tier, value),
+                    );
                 }
             }
             if row.cell(rule_remove) {
@@ -175,7 +173,7 @@ impl Editor {
             }
         });
         if let Some(path) = remove {
-            self.priority.update(settings, kind, Message::Remove(path));
+            priority_control::update(settings, kind, Message::Remove(path));
         }
     }
 
@@ -188,7 +186,7 @@ impl Editor {
         let mut enabled = settings.efficiency_mode.enabled;
         toggle_card(ui, &mut enabled, &t!("efficiency_mode.enable"), None);
         if enabled != settings.efficiency_mode.enabled {
-            self.efficiency.update(settings, Message::Enabled(enabled));
+            efficiency_mode::update(settings, Message::Enabled(enabled));
         }
         let choices = [(false, t!("common.disabled")), (true, t!("common.enabled"))];
         for tier in [Tier::Background, Tier::Focus, Tier::VisibleWindow] {
@@ -207,8 +205,7 @@ impl Editor {
                 };
                 if let Some(key) = tier.detection_key() {
                     if priority_switch(ui, key, &mut detection) {
-                        self.efficiency
-                            .update(settings, Message::Detection(tier, detection));
+                        efficiency_mode::update(settings, Message::Detection(tier, detection));
                     }
                     ui.separator();
                 }
@@ -218,8 +215,7 @@ impl Editor {
                     &mut value,
                     &choices,
                 ) {
-                    self.efficiency
-                        .update(settings, Message::Default(tier, value));
+                    efficiency_mode::update(settings, Message::Default(tier, value));
                 }
                 if let Some(protection) = tier.child_protection() {
                     ui.separator();
@@ -230,8 +226,10 @@ impl Editor {
                         "priority_control.protect_child_processes",
                         &mut protected,
                     ) {
-                        self.efficiency
-                            .update(settings, Message::ProtectChildren(protection, protected));
+                        efficiency_mode::update(
+                            settings,
+                            Message::ProtectChildren(protection, protected),
+                        );
                     }
                 }
             });
@@ -248,8 +246,7 @@ impl Editor {
                 &settings.advanced.process_guard,
                 |path| efficiency_mode::can_add(settings, path),
             ) {
-                self.efficiency.path = picked_path_input(path);
-                self.efficiency.update(settings, Message::Add);
+                efficiency_mode::update(settings, Message::Add(path));
                 self.path.text.clear();
             }
         });
@@ -270,8 +267,7 @@ impl Editor {
                 let mut enabled = rule.enabled;
                 row.cell(|ui| rule_enabled(ui, &mut enabled));
                 if enabled != rule.enabled {
-                    self.efficiency
-                        .update(settings, Message::RuleEnabled(index, enabled));
+                    efficiency_mode::update(settings, Message::RuleEnabled(index, enabled));
                 }
                 row.cell(|ui| rule_identity(ui, &rule.executable_path));
                 for tier in Tier::ALL {
@@ -279,8 +275,7 @@ impl Editor {
                     if row.cell(|ui| {
                         rule_select(ui, tier, &mut value, &choices, &rule.executable_path)
                     }) {
-                        self.efficiency
-                            .update(settings, Message::RuleMode(index, tier, value));
+                        efficiency_mode::update(settings, Message::RuleMode(index, tier, value));
                     }
                 }
                 if row.cell(rule_remove) {
@@ -289,7 +284,7 @@ impl Editor {
             },
         );
         if let Some(path) = remove {
-            self.efficiency.update(settings, Message::Remove(path));
+            efficiency_mode::update(settings, Message::Remove(path));
         }
     }
 }

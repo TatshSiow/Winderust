@@ -798,7 +798,6 @@ impl Workspace {
                             ui,
                             self.page,
                             &mut self.settings,
-                            Some(&self.runtime),
                             &self.status.feature_status,
                         )
                     }

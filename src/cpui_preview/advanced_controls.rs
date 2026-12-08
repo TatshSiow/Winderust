@@ -11,7 +11,7 @@ use crate::{
         win32_priority_separation::{format_value, normalize, Win32PriorityField},
         SettingsEditor, Win32PrioritySeparationError, Win32PrioritySeparationService,
     },
-    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    backend::automation::RuntimeFeatureStatus,
     config::PowerSourceProfile,
     timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
 };
@@ -54,12 +54,11 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
         status: &RuntimeFeatureStatus,
     ) {
         match page {
             Page::TimerResolution => self.timer_resolution(ui, settings, &status.timer_resolution),
-            Page::Win32PrioritySeparation => self.priority.view(ui, runtime.is_some()),
+            Page::Win32PrioritySeparation => self.priority.view(ui),
             _ => unreachable!("only Advanced Controls feature pages reach the editor"),
         }
     }
@@ -226,7 +225,7 @@ impl PrioritySeparation {
         Err(errors.join("\n"))
     }
 
-    fn view(&mut self, ui: &mut Ui<'_>, available: bool) {
+    fn view(&mut self, ui: &mut Ui<'_>) {
         if !self.loaded {
             self.refresh();
         }
@@ -291,14 +290,14 @@ impl PrioritySeparation {
             }
             if ui
                 .button(t!("settings.save_backup"))
-                .disabled(!available || self.current.is_none())
+                .disabled(self.current.is_none())
                 .clicked()
             {
                 self.save_backup();
             }
             if ui
                 .button(t!("settings.restore_backup"))
-                .disabled(!available || self.backup.is_none())
+                .disabled(self.backup.is_none())
                 .clicked()
             {
                 self.restore_backup();
@@ -306,7 +305,7 @@ impl PrioritySeparation {
             if ui
                 .button(t!("settings.apply"))
                 .primary()
-                .disabled(!available || self.current.is_none())
+                .disabled(self.current.is_none())
                 .clicked()
             {
                 self.apply();

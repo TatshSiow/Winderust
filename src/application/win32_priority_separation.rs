@@ -241,11 +241,6 @@ impl Win32PriorityField {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Choice(pub(crate) u32, pub(crate) &'static str);
-impl std::fmt::Display for Choice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&t!(self.1))
-    }
-}
 pub(crate) fn normalize(v: u32) -> u32 {
     (match v & 0x30 {
         0x10 | 0x20 => v & 0x30,
