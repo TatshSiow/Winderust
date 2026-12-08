@@ -1579,7 +1579,7 @@ fn app_rules<T: Clone + PartialEq>(
             ui.text(selector.value()).muted();
             let label = t!("common.rule_name");
             ui.field(&label).children(|ui| {
-                ui.text_input(name).aria_label(&label).placeholder(&label);
+                ui.text_input(name).aria_label(&label);
             });
             Ok(())
         },
@@ -1594,7 +1594,7 @@ fn rule_title(ui: &mut Ui<'_>, enabled: &mut bool, name: &mut String) {
             ui.separator();
             let label = t!("common.rule_name");
             ui.field(&label).children(|ui| {
-                ui.text_input(name).aria_label(&label).placeholder(&label);
+                ui.text_input(name).aria_label(&label);
             });
         });
     });

@@ -210,7 +210,7 @@ impl Editor {
             enable_card(
                 ui,
                 "memory_trim.enable",
-                "memory_trim.enable_help",
+                Some("memory_trim.enable_help"),
                 &mut draft.enabled,
             );
             settings_section(ui, &t!("nav.settings"), |ui| {
@@ -225,7 +225,7 @@ impl Editor {
                             "memory_trim.exclude_visible_windows",
                         ),
                     ] {
-                        settings_card(ui).children(|ui| toggle(ui, value, label));
+                        settings_card(ui).children(|ui| toggle(ui, value, label, None));
                     }
                     let mut load = u64::from(draft.system_memory_load_threshold_percent);
                     settings_card(ui).children(|ui| {
@@ -244,10 +244,7 @@ impl Editor {
                     settings_card(ui).children(|ui| {
                         self.numbers.uint(
                             ui,
-                            (
-                                "memory_trim.working_set_threshold",
-                                Some("memory_trim.working_set_threshold_help"),
-                            ),
+                            ("memory_trim.working_set_threshold", None),
                             &mut draft.process_working_set_threshold_mb,
                             1..=1_000_000,
                             "MB",
@@ -319,12 +316,7 @@ impl Editor {
     ) {
         let mut draft = settings.global().sleep_prevention.clone();
         if tab == Tab::Setup {
-            enable_card(
-                ui,
-                "sleep_prevention.enable",
-                "sleep_prevention.enable_help",
-                &mut draft.enabled,
-            );
+            enable_card(ui, "sleep_prevention.enable", None, &mut draft.enabled);
             settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
                 settings_card(ui).children(|ui| {
                     for (index, (kind, title)) in [
@@ -417,7 +409,6 @@ impl Editor {
         } else {
             let field = &mut self.paths[1];
             let guard = &settings.global().advanced.process_guard;
-            ui.text(t!("sleep_prevention.rules_help")).muted();
             let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
                 query.matches(rule.selector.value())
             });
@@ -479,12 +470,7 @@ impl Editor {
     ) {
         let dialog = KEEP_RUNNING_DIALOG;
         let mut draft = settings.global().keep_running.clone();
-        enable_card(
-            ui,
-            "keep_running.enable",
-            "keep_running.enable_help",
-            &mut draft.enabled,
-        );
+        enable_card(ui, "keep_running.enable", None, &mut draft.enabled);
         if draft.enabled && !status.keep_running.observation_known {
             ui.text(t!("keep_running.observation_unavailable")).muted();
         }
@@ -664,18 +650,17 @@ impl Editor {
             enable_card(
                 ui,
                 "instance_limits.enable",
-                "instance_limits.enable_help",
+                Some("instance_limits.enable_help"),
                 &mut draft.enabled,
             );
             settings_section(ui, &t!("nav.settings"), |ui| {
                 settings_card(ui).children(|ui| {
-                    toggle(ui, &mut draft.notify, "instance_limits.notify");
+                    toggle(ui, &mut draft.notify, "instance_limits.notify", None);
                 });
             });
         } else {
             let field = &mut self.paths[3];
             let guard = &settings.global().advanced.process_guard;
-            ui.text(t!("instance_limits.rules_help")).muted();
             let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
                 query.matches(rule.selector.value())
             });
@@ -956,8 +941,9 @@ pub(super) fn stepper(
     })
 }
 
-pub(super) fn enable_card(ui: &mut Ui<'_>, title: &str, help: &str, enabled: &mut bool) {
-    toggle_card(ui, enabled, &t!(title), Some(&t!(help)));
+pub(super) fn enable_card(ui: &mut Ui<'_>, title: &str, help: Option<&str>, enabled: &mut bool) {
+    let help = help.map(|key| t!(key));
+    toggle_card(ui, enabled, &t!(title), help.as_deref());
 }
 
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {

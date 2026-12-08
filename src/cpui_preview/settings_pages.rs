@@ -211,11 +211,17 @@ impl Editor {
                 ui,
                 &mut general.startup_with_windows,
                 "settings.startup_windows",
+                None,
             );
             ui.separator();
-            toggle(ui, &mut general.start_minimized, "settings.start_minimized");
+            toggle(
+                ui,
+                &mut general.start_minimized,
+                "settings.start_minimized",
+                None,
+            );
             ui.separator();
-            toggle(ui, &mut general.hide_to_tray, "settings.hide_to_tray");
+            toggle(ui, &mut general.hide_to_tray, "settings.hide_to_tray", None);
         });
 
         settings_heading(ui, &t!("settings.advanced"));
@@ -224,6 +230,7 @@ impl Editor {
                 ui,
                 &mut general.allow_cross_session_process_control,
                 "settings.allow_cross_session_process_control",
+                Some("settings.allow_cross_session_process_control_help"),
             );
             ui.separator();
             let mut draft = self.failure_threshold.clone().unwrap_or_else(|| {
@@ -470,12 +477,14 @@ impl Editor {
                     ui,
                     &mut general.show_enabled_feature_counts,
                     "settings.show_enabled_feature_counts",
+                    None,
                 );
                 ui.separator();
                 toggle(
                     ui,
                     &mut general.show_feature_status_on_cards,
                     "settings.show_feature_status_on_cards",
+                    None,
                 );
             });
         });
@@ -897,9 +906,14 @@ fn experimental(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
     let mut visibility = settings.global().advanced.show_advanced_controls;
     settings_section(ui, &t!("settings.control_visibility"), |ui| {
         settings_card(ui).children(|ui| {
-            toggle(ui, &mut values, "settings.expose_all_priority_values");
+            toggle(
+                ui,
+                &mut values,
+                "settings.expose_all_priority_values",
+                Some("settings.expose_all_priority_values_help"),
+            );
             ui.separator();
-            toggle(ui, &mut visibility, "settings.show_advanced_controls");
+            toggle(ui, &mut visibility, "settings.show_advanced_controls", None);
         });
     });
     if values != settings.global().advanced.expose_all_priority_values
@@ -1043,10 +1057,10 @@ pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: 
     }
 }
 
-pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str) {
-    let help = format!("{label}_help");
+pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
+    let help = help.map(|key| t!(key));
     let title = t!(label);
-    setting_row(ui, &title, Some(&t!(help.as_str())), |ui| {
+    setting_row(ui, &title, help.as_deref(), |ui| {
         ui.switch(value, "").aria_label(&title);
     });
 }

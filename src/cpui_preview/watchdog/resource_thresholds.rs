@@ -80,7 +80,7 @@ impl Editor {
         enable_card(
             ui,
             "resource_thresholds.enable",
-            "resource_thresholds.enable_help",
+            Some("resource_thresholds.enable_help"),
             &mut draft.enabled,
         );
         settings_section(ui, &t!("nav.settings"), |ui| {
@@ -96,7 +96,7 @@ impl Editor {
                     "s",
                 );
                 ui.separator();
-                super::toggle(ui, &mut draft.notify, "resource_thresholds.notify");
+                super::toggle(ui, &mut draft.notify, "resource_thresholds.notify", None);
             });
         });
     }

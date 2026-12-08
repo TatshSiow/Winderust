@@ -69,20 +69,12 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui<'_>, draft: &mut AppSuspensionSettings) {
-        enable_card(
-            ui,
-            "app_suspension.enable",
-            "app_suspension.enable_help",
-            &mut draft.enabled,
-        );
+        enable_card(ui, "app_suspension.enable", None, &mut draft.enabled);
         settings_section(ui, &t!("nav.settings"), |ui| {
             settings_card(ui).children(|ui| {
                 self.delays.uint(
                     ui,
-                    (
-                        "app_suspension.background_delay",
-                        Some("app_suspension.background_delay_help"),
-                    ),
+                    ("app_suspension.background_delay", None),
                     &mut draft.background_delay_seconds,
                     1..=AppSuspensionSettings::MAX_DELAY_SECONDS,
                     "s",
@@ -92,6 +84,7 @@ impl Editor {
                     ui,
                     &mut draft.auto_resume_when_focused,
                     "app_suspension.auto_resume_when_focused",
+                    None,
                 );
             });
         });
@@ -101,6 +94,7 @@ impl Editor {
                     ui,
                     &mut draft.network_wake_enabled,
                     "app_suspension.network_detection",
+                    None,
                 );
                 ui.separator();
                 self.delays.uint(
@@ -121,14 +115,12 @@ impl Editor {
                     ui,
                     &mut draft.audio_wake_enabled,
                     "app_suspension.audio_detection",
+                    None,
                 );
                 ui.separator();
                 self.delays.uint(
                     ui,
-                    (
-                        "app_suspension.suspend_after_audio",
-                        Some("app_suspension.suspend_after_audio_help"),
-                    ),
+                    ("app_suspension.suspend_after_audio", None),
                     &mut draft.audio_wake_duration_seconds,
                     1..=AppSuspensionSettings::MAX_WAKE_DURATION_SECONDS,
                     "s",
@@ -141,6 +133,7 @@ impl Editor {
                     ui,
                     &mut draft.temporary_thaw_enabled,
                     "app_suspension.temporary_resume",
+                    None,
                 );
                 ui.separator();
                 self.delays.uint(

@@ -57,15 +57,11 @@ impl Editor {
                 let numbers = &mut self.adaptive_numbers[source];
                 settings_card(ui).children(|ui| {
                     let mut enabled = settings.adaptive_engine.enabled;
-                    let help = if !enabled && has_default_tuning(&settings.adaptive_engine_process)
-                    {
-                        t!("adaptive_engine.enable_balanced_help")
-                    } else {
-                        t!("adaptive_engine.enable_help")
-                    };
+                    let help = (!enabled && has_default_tuning(&settings.adaptive_engine_process))
+                        .then(|| t!("adaptive_engine.enable_balanced_help"));
                     let label = t!("adaptive_engine.enable");
                     let (_, row) = ui.column().w_fill().children_with_response(|ui| {
-                        setting_row(ui, &label, Some(&help), |ui| {
+                        setting_row(ui, &label, help.as_deref(), |ui| {
                             ui.switch(&mut enabled, "").aria_label(&label);
                         });
                     });
@@ -97,12 +93,12 @@ impl Editor {
                         .enumerate()
                         .map(|(index, (_, name))| (index, name))
                         .collect();
-                    let help_key = selected
+                    let help = selected
                         .checked_sub(1)
                         .and_then(|index| BuiltInAdaptiveEnginePreset::ALL.get(index))
-                        .map_or("adaptive_engine.preset_help", |preset| preset.help_key());
+                        .map(|preset| t!(preset.help_key()));
                     let label = t!("adaptive_engine.preset");
-                    if setting_row(ui, &label, Some(&t!(help_key)), |ui| {
+                    if setting_row(ui, &label, help.as_deref(), |ui| {
                         ui.select(&mut selected, &labels)
                             .w(204)
                             .aria_label(&label)
@@ -451,6 +447,7 @@ fn adaptive_presets(
                             ui,
                             &mut values.exclude_service_hosts,
                             "adaptive_engine_process.exclude_service_hosts",
+                            Some("adaptive_engine_process.exclude_service_hosts_help"),
                         );
                         adaptive_tuning(
                             ui,
@@ -909,6 +906,7 @@ fn tuning_section(
     let label = t!(key);
     let help_key = format!("{key}_help");
     let help = t!(help_key.as_str());
+    let help = (help != help_key).then_some(help.as_ref());
     let collapsible = expanded.is_some();
     let initially_open = expanded.as_deref().copied().unwrap_or(true);
     let theme = ui.theme();
@@ -923,7 +921,7 @@ fn tuning_section(
                     .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
             })
             .children_with_response(|ui| {
-                setting_row(ui, &label, Some(&help), |ui| {
+                setting_row(ui, &label, help, |ui| {
                     ui.row().gap(8).items_center().children(|ui| {
                         let toggled = match control {
                             SectionControl::Toggle(value) => {

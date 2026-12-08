@@ -537,7 +537,6 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
                 &mut base.boost_policy,
                 &mut base.boost_mode,
                 "adaptive_processor_power.base_boost_policy_help",
-                "adaptive_processor_power.base_boost_mode_help",
             );
         },
     );
@@ -559,18 +558,11 @@ fn boost_profile(
             policy,
             mode,
             "adaptive_processor_power.profile_boost_policy_help",
-            "adaptive_processor_power.profile_boost_mode_help",
         );
     });
 }
 
-fn boost_card(
-    ui: &mut Ui<'_>,
-    policy: &mut u32,
-    mode: &mut ProcessorBoostMode,
-    policy_help: &str,
-    mode_help: &str,
-) {
+fn boost_card(ui: &mut Ui<'_>, policy: &mut u32, mode: &mut ProcessorBoostMode, policy_help: &str) {
     settings_card(ui).children(|ui| {
         percent(
             ui,
@@ -581,7 +573,7 @@ fn boost_card(
         );
         ui.separator();
         let label = t!("processor_power.boost_mode");
-        setting_row(ui, &label, Some(&t!(mode_help)), |ui| {
+        setting_row(ui, &label, None, |ui| {
             ui.select(
                 mode,
                 &ProcessorBoostMode::ALL.map(|mode| (mode, boost_label(mode))),

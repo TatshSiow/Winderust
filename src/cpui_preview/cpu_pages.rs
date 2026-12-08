@@ -1199,9 +1199,7 @@ fn allocation_preset_editor(
             .any(|(i, preset)| Some(i) != index && preset.name.trim().eq_ignore_ascii_case(name));
         ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
             let label = t!("cpu_allocation.preset_name");
-            let mut field = ui
-                .field(&label)
-                .description(t!("cpu_allocation.preset_name_help"));
+            let mut field = ui.field(&label);
             if duplicate {
                 field = field.error(t!("cpu_allocation.duplicate_preset_name"));
             }

@@ -488,18 +488,12 @@ impl Editor {
             if editable {
                 let presets = &settings.global().advanced_power_plan_tuning_presets;
                 let mut name = preset.name.clone();
-                let mut field = ui
-                    .field(t!("processor_power.preset_name"))
-                    .description(t!("processor_power.preset_name_help"));
+                let mut field = ui.field(t!("processor_power.preset_name"));
                 if !name.trim().is_empty() && !valid_name(presets, index, &name) {
                     field = field.error(t!("processor_power.duplicate_preset_name"));
                 }
                 field.children(|ui| {
-                    if ui
-                        .text_input(&mut name)
-                        .placeholder(t!("processor_power.preset_name_placeholder"))
-                        .changed()
-                    {
+                    if ui.text_input(&mut name).changed() {
                         message = Some(Message::PresetName(name));
                     }
                 });
