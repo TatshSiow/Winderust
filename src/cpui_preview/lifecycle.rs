@@ -51,6 +51,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Events {
     pub(super) exit: bool,
+    pub(super) awaiting_tray_start: bool,
     pub(super) menu_actions: Vec<tray::MenuAction>,
     pub(super) error: Option<String>,
     pub(super) history: Option<bool>,
@@ -127,6 +128,7 @@ impl Lifecycle {
                     }
                 } else {
                     // CPUI can evaluate App::ui multiple times before showing its initial frame.
+                    events.awaiting_tray_start = true;
                     ui.waker().wake();
                 }
             }

@@ -59,8 +59,9 @@ Windows events / UI intent / persisted settings
 
 Closing CPUI to the tray keeps its window alive as a transparent, nonactivating
 tool window. Restoring returns that window to its original style. Navigation,
-settings drafts, and background owners remain alive. The tray owns a separate
-hidden top-level window and message thread for notifications, menu actions,
+settings drafts, and background owners remain alive. The Dashboard reader and
+Process List snapshot are released while hidden and recreated on restore. The
+tray owns a separate hidden top-level window and message thread for notifications, menu actions,
 Explorer restart recovery, and duplicate-launch restore requests. Explicit
 application exit shuts down automation and performs managed-state restoration.
 

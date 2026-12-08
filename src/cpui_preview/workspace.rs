@@ -59,6 +59,12 @@ enum PanelTab {
     Presets,
 }
 
+enum WorkspaceReader {
+    Parked,
+    Active(Reader),
+    Unavailable,
+}
+
 pub(crate) fn run_workspace(
     settings: SettingsEditor,
     mut startup_warnings: Vec<String>,
@@ -96,18 +102,9 @@ impl Workspace {
         title: String,
         settings: SettingsEditor,
         runtime: Arc<RuntimeHandle>,
-        mut warnings: Vec<String>,
+        warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
-        let reader = Reader::start(Some(Arc::downgrade(&runtime)))
-            .inspect_err(|error| {
-                crate::backend::diagnostics::error(
-                    "ui.readings.start_failed",
-                    format_args!("Could not start Windows readings. {error}"),
-                );
-                warnings.push(t!("cpui_preview.readings_unavailable").into_owned());
-            })
-            .ok();
         Self {
             title,
             settings,
@@ -116,7 +113,7 @@ impl Workspace {
             recovery_client,
             shutdown: None,
             lifecycle: lifecycle::Lifecycle::default(),
-            reader,
+            reader: WorkspaceReader::Parked,
             dashboard: dashboard::Dashboard::default(),
             processes: process_list::ProcessList::default(),
             settings_pages: settings_pages::Editor::default(),
@@ -155,7 +152,7 @@ struct Workspace {
     recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     shutdown: Option<mpsc::Receiver<()>>,
     lifecycle: lifecycle::Lifecycle,
-    reader: Option<Reader>,
+    reader: WorkspaceReader,
     dashboard: dashboard::Dashboard,
     processes: process_list::ProcessList,
     settings_pages: settings_pages::Editor,
@@ -201,9 +198,9 @@ impl App for Workspace {
             }
             return;
         }
-        self.refresh(ui);
+        let present = self.refresh(ui);
         self.settings_pages.startup_update_check(ui, &self.settings);
-        if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
+        if !present {
             self.lifecycle
                 .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
             return;
@@ -232,7 +229,7 @@ impl App for Workspace {
             || self.power_pages.switch_pending()
             || self.lifecycle.tray_registration_pending()
         {
-            if let Some(reader) = &self.reader {
+            if let WorkspaceReader::Active(reader) = &self.reader {
                 reader.expedite_status();
             }
         }
@@ -243,6 +240,7 @@ impl App for Workspace {
             return false;
         }
         if self.settings.global().general.hide_to_tray && self.lifecycle.hide() {
+            self.park_readings();
             return false;
         }
         self.request_exit = true;
@@ -464,7 +462,7 @@ impl Workspace {
         }
     }
 
-    fn refresh(&mut self, ui: &mut Ui<'_>) {
+    fn refresh(&mut self, ui: &mut Ui<'_>) -> bool {
         if !self.auto_exclusion_waker_installed {
             let waker = ui.waker();
             self.runtime
@@ -472,6 +470,7 @@ impl Workspace {
             self.auto_exclusion_waker_installed = true;
         }
         let events = self.lifecycle.frame(ui, &self.title, &self.settings);
+        let hidden = crate::backend::tray::is_hidden_to_tray();
         self.request_exit |= events.exit;
         if let Some(error) = events.error {
             self.add_warning(error);
@@ -479,7 +478,7 @@ impl Workspace {
         for action in events.menu_actions {
             self.tray_action(action);
         }
-        if self.navigation_available(ui) && !crate::backend::tray::is_hidden_to_tray() {
+        if !hidden && !events.awaiting_tray_start && self.navigation_available(ui) {
             if let Some(forward) = events.history {
                 self.navigate_history(forward);
             }
@@ -500,8 +499,9 @@ impl Workspace {
                 }
             }
         }
-        if crate::backend::tray::is_hidden_to_tray() && !self.request_exit {
-            return;
+        if !self.request_exit && (hidden || events.awaiting_tray_start) {
+            self.park_readings();
+            return false;
         }
         if crate::backend::diagnostics::take_write_warning() {
             self.add_warning(t!("cpui_preview.diagnostic_log_unavailable").into_owned());
@@ -519,7 +519,20 @@ impl Workspace {
                 generation: self.status.generation,
             }
         };
-        if let Some(reader) = &mut self.reader {
+        if matches!(self.reader, WorkspaceReader::Parked) {
+            match Reader::start(Some(Arc::downgrade(&self.runtime))) {
+                Ok(reader) => self.reader = WorkspaceReader::Active(reader),
+                Err(error) => {
+                    crate::backend::diagnostics::error(
+                        "ui.readings.start_failed",
+                        format_args!("Could not start Windows readings. {error}"),
+                    );
+                    self.reader = WorkspaceReader::Unavailable;
+                    self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
+                }
+            }
+        }
+        if let WorkspaceReader::Active(reader) = &mut self.reader {
             match reader.refresh(request, ui.waker()) {
                 Ok(Some(Reading::Dashboard { metrics, processes })) => {
                     self.dashboard.record(metrics);
@@ -527,11 +540,19 @@ impl Workspace {
                 }
                 Ok(_) => {}
                 Err(_) => {
-                    self.reader = None;
+                    self.reader = WorkspaceReader::Unavailable;
                     self.add_warning(t!("cpui_preview.readings_unavailable").into_owned());
                 }
             }
         }
+        true
+    }
+
+    fn park_readings(&mut self) {
+        if matches!(self.reader, WorkspaceReader::Active(_)) {
+            self.reader = WorkspaceReader::Parked;
+        }
+        self.processes.clear_live();
     }
 
     fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
@@ -1729,7 +1750,7 @@ mod tests {
             Vec::new(),
             None,
         ));
-        app.0.reader = None;
+        app.0.reader = WorkspaceReader::Unavailable;
         let target = Page::ResourceThresholds;
         let label = format!("{}, {}", target.label(), t!("common.enabled"));
         let mut theme = cpui::Theme::dark();
@@ -1813,7 +1834,7 @@ mod tests {
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
         let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
-        workspace.reader = None;
+        workspace.reader = WorkspaceReader::Unavailable;
         workspace.advanced_power_plan = tuning;
         let mut app = ReviewFlow(workspace);
         let mut theme = cpui::Theme::dark();
@@ -1894,7 +1915,7 @@ mod tests {
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
         let mut workspace = Workspace::new("Test".into(), editor, runtime, Vec::new(), None);
-        workspace.reader = None;
+        workspace.reader = WorkspaceReader::Unavailable;
         workspace.navigate(Page::AppSuspension);
         let mut app = Content(workspace);
 
@@ -2014,7 +2035,7 @@ mod tests {
             Vec::new(),
             None,
         );
-        workspace.reader = None;
+        workspace.reader = WorkspaceReader::Unavailable;
         let latest_entry = ActionLogEntry {
             sequence: 2,
             batch_id: 1,

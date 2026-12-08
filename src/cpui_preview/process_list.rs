@@ -80,6 +80,10 @@ impl ProcessList {
         self.live.record(snapshot);
     }
 
+    pub(super) fn clear_live(&mut self) {
+        self.live.clear_snapshot();
+    }
+
     pub(super) fn gpu_usage_visible(&self) -> bool {
         self.live.gpu_usage_visible()
     }

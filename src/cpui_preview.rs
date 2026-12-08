@@ -89,7 +89,7 @@ impl Reader {
         let (request, requests) = mpsc::channel::<(ReadRequest, Waker)>();
         let (readings, response) = mpsc::channel();
         let status_urgent = Arc::new(AtomicBool::new(false));
-        let worker_status_urgent = Arc::clone(&status_urgent);
+        let worker_status_urgent = Arc::downgrade(&status_urgent);
         thread::Builder::new()
             .name("winderust-cpui-readings".into())
             .spawn(move || {
@@ -106,6 +106,9 @@ impl Reader {
                         &mut next_sample
                     };
                     thread::sleep(next.saturating_duration_since(Instant::now()));
+                    if worker_status_urgent.strong_count() == 0 {
+                        break;
+                    }
                     let started = Instant::now();
                     *next = started + READ_INTERVAL;
                     let mut wake = true;
@@ -124,9 +127,12 @@ impl Reader {
                         ReadRequest::Status { generation } => {
                             let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
                             wake = wait_for_status(fallback, || {
+                                let Some(urgent) = worker_status_urgent.upgrade() else {
+                                    return StatusPoll::Hidden;
+                                };
                                 if crate::backend::tray::is_hidden_to_tray() {
                                     StatusPoll::Hidden
-                                } else if worker_status_urgent.load(Ordering::Relaxed)
+                                } else if urgent.load(Ordering::Relaxed)
                                     || runtime.as_ref().and_then(Weak::upgrade).is_none_or(
                                         |runtime| runtime.status_generation() != generation,
                                     )

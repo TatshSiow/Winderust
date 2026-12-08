@@ -299,6 +299,10 @@ impl List {
         self.snapshot = Some(snapshot);
     }
 
+    pub(super) fn clear_snapshot(&mut self) {
+        self.snapshot = None;
+    }
+
     pub(super) fn gpu_usage_visible(&self) -> bool {
         self.columns[Column::Gpu as usize]
     }
