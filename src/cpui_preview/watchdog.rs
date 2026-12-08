@@ -20,8 +20,8 @@ use super::{
     notifications::{self, Observed},
     rule_table,
     settings_pages::{
-        setting_row, settings_card, settings_heading, settings_section, step_button, toggle,
-        toggle_card,
+        bounded_number_input, setting_row, settings_card, settings_heading, settings_section,
+        step_button, toggle, toggle_card,
     },
     table::{rule_target, rule_toolbar},
 };
@@ -72,6 +72,7 @@ pub(super) struct Editor {
     numbers: NumberFields,
     keep_rule: Option<(Option<usize>, KeepRunningRule)>,
     limits_rule: Option<(Option<usize>, InstanceLimitsRule)>,
+    limits_input_generation: u64,
     suspension: suspension::Editor,
     thresholds: resource_thresholds::Editor,
     sleep_minutes: [Option<String>; 2],
@@ -86,6 +87,7 @@ impl Editor {
         self.numbers.0.clear();
         self.keep_rule = None;
         self.limits_rule = None;
+        self.limits_input_generation = self.limits_input_generation.wrapping_add(1);
         self.suspension.reset_drafts();
         self.thresholds.reset_drafts();
         for field in &mut self.paths {
@@ -719,7 +721,7 @@ impl Editor {
             TableColumn::new(&enable).w(68).align(Align::Center),
             TableColumn::new(&notify).w(68).align(Align::Center),
             TableColumn::new(&app),
-            TableColumn::new(&maximum).w(134).align(Align::Center),
+            TableColumn::new(&maximum).w(184).align(Align::Center),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
         let mut edit_rule = None;
@@ -728,7 +730,19 @@ impl Editor {
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
             row.cell(|ui| rule_target(ui, &rule.selector));
-            row.text(rule.max_instances);
+            row.cell(|ui| {
+                ui.key((self.limits_input_generation, &rule.selector), |ui| {
+                    let label = format!("{maximum} · {}", rule.selector.value());
+                    bounded_number_input(
+                        ui,
+                        &mut rule.max_instances,
+                        &(1..=u32::MAX),
+                        &label,
+                        100,
+                        true,
+                    );
+                });
+            });
             let (edit, deleted) = row.cell(rule_actions);
             if edit {
                 edit_rule = Some(index);
@@ -1296,6 +1310,73 @@ mod tests {
                 assert_eq!(button.is_disabled(), disabled);
             }
         }
+    }
+
+    #[test]
+    fn instance_limits_maximum_edits_inline_and_stages_only_bounded_values() {
+        use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+        struct Rules(Editor, SettingsEditor);
+
+        impl cpui::App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().h_fill().children(|ui| {
+                    self.0.instance_limits(ui, &mut self.1);
+                });
+            }
+        }
+
+        let path = r"C:\Apps\worker.exe";
+        let mut settings = Settings::default();
+        settings.instance_limits.rules = vec![
+            InstanceLimitsRule::new(r"C:\Apps\other.exe".into()),
+            InstanceLimitsRule::new(path.into()),
+        ];
+        let mut rules = Rules(Editor::default(), SettingsEditor::with_settings(settings));
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(840.0, 440.0, 1.0).expect("rule table surface");
+        context.frame(&mut surface, &mut rules);
+        let label = format!("{} · {path}", t!("instance_limits.maximum"));
+        let (id, _) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::SpinButton && node.label() == Some(&label))
+            .expect("inline maximum");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut rules);
+        for (raw, maximum) in [("7", 7), ("7x", 7), ("0", 1), ("4294967296", u32::MAX)] {
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::Value(raw.into())),
+            }));
+            context.frame(&mut surface, &mut rules);
+            let staged = &rules.1.global().instance_limits.rules;
+            assert_eq!(staged[0].max_instances, 1);
+            assert_eq!(staged[1].max_instances, maximum);
+            assert_eq!(
+                rules.1.persisted().instance_limits.rules[1].max_instances,
+                1
+            );
+        }
+        assert!(rules.1.has_unsaved_changes());
+
+        rules.1.cancel();
+        rules.0.reset_drafts();
+        context.frame(&mut surface, &mut rules);
+        assert!(context.accessibility().nodes.into_iter().any(|(_, node)| {
+            node.role() == Role::SpinButton
+                && node.label() == Some(&label)
+                && node.value() == Some("1")
+        }));
+        assert!(!rules.1.has_unsaved_changes());
     }
 
     #[test]

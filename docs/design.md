@@ -387,7 +387,6 @@ hover/press; background shading supplies feedback.
 - CPU Sets (Soft) and Processor Affinity (Hard) label their built-in section Core Presets. A preview
   shows the saved selection and its topology validation. Keep topology status, selection errors,
   and the review action above the processor grid. Keep duplicate-name feedback beside the name.
-  Select a preset for a specific rule policy column to stage it.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.
@@ -400,7 +399,8 @@ hover/press; background shading supplies feedback.
   current topology. A topology change while editing blocks Save until explicit
   review or replacement; discovery failure disables confirmation.
 - Rule tables show activation, app target, Focus, Visible Window, Background, and Actions.
-  Each policy column selects a Core or custom preset inline.
+  Each policy cell has an Edit button that opens a processor picker for that tier,
+  with Core and custom presets.
 
 ### Efficiency Mode
 
@@ -420,12 +420,13 @@ hover/press; background shading supplies feedback.
   CPU time rules use Profile Limit, Custom, and No Time Cap in the Focus,
   Visible Window, and Background columns. Profile Limit uses Winderust's configured
   limit for the selected power profile and app state. No Time Cap turns off the cap for
-  that state. Setup shows the Enable CPU Limiter card followed by the selected
-  profile's three default limit cards under CPU time. Custom tiers show a 1% to 100%
-  Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap. Inactive rules
-  retain their selections.
+  that state. Select a Custom percentage to edit that tier's cap with the 1% to
+  100% Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap.
+  Setup shows the Enable CPU Limiter card followed by the selected profile's
+  three default limit cards under CPU time. Inactive rules retain their selections.
   Explain both methods beside the selector. The Load-triggered affinity form
   shows the CPU trigger, sustained duration, and selected processor count.
+  Open those settings from the Load-triggered affinity cell in the Method column.
   Choose processors opens the verified picker in the same dialog. Its processor
   buttons match the CPU Sets (Soft) preset editor and show group and core labels
   inside the picker alongside cache presets. A live preview describes
@@ -510,8 +511,8 @@ hover/press; background shading supplies feedback.
   and Stop when active.
 - Put Custom Rules directly below the Instance Limits enable switch on one
   page. Keep the table focused on the configured maximum and rule controls, and
-  leave rules editable while the feature is off. Report detected incidents and
-  notification outcomes in the Action Log.
+  edit Maximum processes directly in the row even while the feature is off.
+  Report detected incidents and notification outcomes in the Action Log.
 - Use shared inline help for the rule picker when its tab already names the task.
 - Keep Instance Balancing under CPU Control. Advanced Controls contains Timer
   Resolution and Win32 Priority Separation.
@@ -520,11 +521,13 @@ hover/press; background shading supplies feedback.
 
 - Keep Resource Thresholds global across power sources, with the shared app
   picker and rule table. CPU and Memory columns show warning and critical
-  thresholds in their configured units. The main page owns Sustained time.
-  The rule details dialog shows the app identity and CPU and Memory tabs.
-  Editing an existing rule also shows Preview matches. Add rule and Save stage
-  the draft. Cancel, Close, and Escape discard it, including when a numeric
-  field has focus. If a picker is open, Escape closes it first.
+  thresholds in their configured units. Open an editor from either cell to
+  adjust both thresholds together. Off opens the corresponding monitor tab
+  in the rule details. The main page owns Sustained time. Rule details show
+  the app identity, monitor settings, response actions, and Preview matches
+  for existing rules. Confirming an editor stages its changes for the page's
+  Save action. Cancel and Escape discard the editor draft, including when a
+  numeric field has focus. If a picker is open, Escape closes it first.
 - Combine usage by executable path for every selector. Name rules have the same
   response choices as path rules. Offer Trim memory only for Working Set
   warning and critical actions.
@@ -649,7 +652,10 @@ hover/press; background shading supplies feedback.
   Keep Enable first and Notify beside it when offered. Show Status next when it
   reports runtime state or an availability problem. Use the remaining columns
   for the target and settings specific to the rule. Keep square icon-only action
-  buttons in fixed slots at the end. Single-value edits use inline controls.
+  buttons in fixed slots at the end. Use inline controls for toggles, simple
+  choices, and short numbers. Open a focused editor from the summary cell
+  when several settings belong together or the control needs more space.
+  Keep rule rows the same height and stage all edits for the page's Save action.
   Rule dialogs share a header and right-aligned footer, with target or name first
   and related controls grouped.
   Cancel discards the dialog input. Add rule or OK stages a draft for the

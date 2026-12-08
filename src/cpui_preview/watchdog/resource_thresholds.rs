@@ -41,13 +41,20 @@ struct RuleDraft {
     preview: MatchPreview,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ThresholdFields {
     warning: String,
     critical: String,
 }
 
 impl ThresholdFields {
+    fn new((warning, critical): (u64, u64)) -> Self {
+        Self {
+            warning: warning.to_string(),
+            critical: critical.to_string(),
+        }
+    }
+
     fn pair(&self, metric: ResourceThresholdsMetric) -> Option<(u64, u64)> {
         let warning = self.warning.parse().ok()?;
         let critical = self.critical.parse().ok()?;
@@ -62,6 +69,7 @@ pub(super) struct Editor {
     path: PathField,
     numbers: NumberFields,
     draft: Option<RuleDraft>,
+    threshold_generation: u64,
 }
 
 impl Editor {
@@ -69,6 +77,7 @@ impl Editor {
         self.path = PathField::default();
         self.numbers.0.clear();
         self.draft = None;
+        self.threshold_generation = self.threshold_generation.wrapping_add(1);
     }
 
     pub(super) fn has_invalid_inputs(&self) -> bool {
@@ -124,10 +133,11 @@ impl Editor {
             TableColumn::new(&enable).w(64).align(Align::Center),
             TableColumn::new(&notify).w(64).align(Align::Center),
             TableColumn::new(&app),
-            TableColumn::new(&cpu).w(90),
-            TableColumn::new(&memory).w(120),
+            TableColumn::new(&cpu).w(100),
+            TableColumn::new(&memory).w(148),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
+        let editing_details = add || modal_open(ui) || PathField::add_rule_dialog_open(ui);
         let mut edit_rule = None;
         rule_table(ui, &columns, rows, 680, 50, |row, index| {
             let rule = &mut draft.rules[index];
@@ -136,28 +146,64 @@ impl Editor {
             row.cell(|ui| rule_target(ui, &rule.selector));
             for resource in Resource::ALL {
                 let monitor = rule.monitor(resource);
-                if monitor.enabled {
-                    let unit = rule.metric(resource).unit();
-                    let gap = if unit == "%" { "" } else { " " };
-                    let reading = format!(
-                        "{}{gap}{unit} / {}{gap}{unit}",
-                        monitor.warning.threshold, monitor.critical.threshold,
-                    );
-                    row.text(&reading).truncate().tooltip(&reading);
+                let pair = (monitor.warning.threshold, monitor.critical.threshold);
+                let metric = rule.metric(resource);
+                let reading = if monitor.enabled {
+                    threshold_summary(metric, pair)
                 } else {
-                    row.text(t!("common.off")).muted();
+                    t!("common.off").into_owned()
+                };
+                let resource_name = match resource {
+                    Resource::Cpu => &cpu,
+                    Resource::Memory => &memory,
+                };
+                let label = format!("{resource_name} · {} · {reading}", rule.selector.value());
+                let edited = row.cell(|ui| {
+                    ui.key(
+                        (&rule.selector, resource as usize, self.threshold_generation),
+                        |ui| {
+                            let trigger = ui
+                                .button(&reading)
+                                .small()
+                                .ghost()
+                                .w_fill()
+                                .aria_label(&label)
+                                .tooltip(&reading)
+                                .response();
+                            if editing_details {
+                                return None;
+                            }
+                            if monitor.enabled {
+                                threshold_popover(ui, &trigger, resource, metric, pair)
+                            } else {
+                                if trigger.clicked() {
+                                    edit_rule = Some((index, Some(resource)));
+                                }
+                                None
+                            }
+                        },
+                    )
+                });
+                if let Some((warning, critical)) = edited {
+                    let monitor = rule.monitor_mut(resource);
+                    monitor.warning.threshold = warning;
+                    monitor.critical.threshold = critical;
                 }
             }
             let (edit, deleted) = row.cell(rule_actions);
             if edit {
-                edit_rule = Some(index);
+                edit_rule = Some((index, None));
             }
             if deleted {
                 remove = Some(index);
             }
         });
-        if let Some(index) = edit_rule {
-            self.draft = Some(RuleDraft::new(Some(index), draft.rules[index].clone()));
+        if let Some((index, resource)) = edit_rule {
+            let mut rule = RuleDraft::new(Some(index), draft.rules[index].clone());
+            if let Some(resource) = resource {
+                rule.tab = RuleTab::Monitor(resource);
+            }
+            self.draft = Some(rule);
             ui.open_dialog(DIALOG);
         }
         remove_rule(&mut draft.rules, remove);
@@ -212,10 +258,7 @@ impl RuleDraft {
             }),
             fields: Resource::ALL.map(|resource| {
                 let monitor = rule.monitor(resource);
-                ThresholdFields {
-                    warning: monitor.warning.threshold.to_string(),
-                    critical: monitor.critical.threshold.to_string(),
-                }
+                ThresholdFields::new((monitor.warning.threshold, monitor.critical.threshold))
             }),
             expanded: [rule.cpu.enabled, rule.memory.enabled],
             memory_unit: rule.memory_unit,
@@ -327,18 +370,11 @@ impl RuleDraft {
     }
 
     fn monitor(&mut self, ui: &mut Ui<'_>, resource: Resource) {
-        let (enabled, warning, critical) = match resource {
-            Resource::Cpu => (
-                "resource_thresholds.monitor_cpu",
-                "resource_thresholds.cpu_warning",
-                "resource_thresholds.cpu_critical",
-            ),
-            Resource::Memory => (
-                "resource_thresholds.monitor_memory",
-                "resource_thresholds.memory_warning",
-                "resource_thresholds.memory_critical",
-            ),
+        let enabled = match resource {
+            Resource::Cpu => "resource_thresholds.monitor_cpu",
+            Resource::Memory => "resource_thresholds.monitor_memory",
         };
+        let (warning, critical) = threshold_labels(resource);
         let options: Vec<_> = [
             Action::None,
             Action::Alert,
@@ -448,30 +484,13 @@ impl RuleDraft {
                     if !requires_values {
                         return;
                     }
-                    let value = text.parse().ok().filter(|n| range.contains(n));
-                    let problem = match (warning_value, value) {
-                        (_, None) => Some(t!(
-                            "resource_thresholds.threshold_range",
-                            field = field,
-                            maximum = range.end(),
-                        )),
-                        (Some(warning_value), Some(critical_value))
-                            if !metric.thresholds_valid(warning_value, critical_value) =>
-                        {
-                            Some(t!(
-                                "resource_thresholds.critical_above_warning",
-                                critical = field,
-                                warning = t!(warning),
-                            ))
-                        }
-                        _ => None,
-                    };
-                    if threshold == warning {
-                        warning_value = value;
-                    }
-                    if let Some(problem) = problem {
-                        ui.alert(problem).danger();
-                    }
+                    warning_value = threshold_notice(
+                        ui,
+                        metric,
+                        &field,
+                        text,
+                        warning_value.map(|n| (warning, n)),
+                    );
                 });
                 ui.separator();
                 let label = t!(action);
@@ -483,6 +502,118 @@ impl RuleDraft {
             }
         });
     }
+}
+
+fn threshold_labels(resource: Resource) -> (&'static str, &'static str) {
+    match resource {
+        Resource::Cpu => (
+            "resource_thresholds.cpu_warning",
+            "resource_thresholds.cpu_critical",
+        ),
+        Resource::Memory => (
+            "resource_thresholds.memory_warning",
+            "resource_thresholds.memory_critical",
+        ),
+    }
+}
+
+fn threshold_notice(
+    ui: &mut Ui<'_>,
+    metric: ResourceThresholdsMetric,
+    field: &str,
+    text: &str,
+    warning: Option<(&str, u64)>,
+) -> Option<u64> {
+    let maximum = metric.maximum();
+    let value = text.parse().ok().filter(|n| (1..=maximum).contains(n));
+    let problem = match (warning, value) {
+        (_, None) => Some(t!(
+            "resource_thresholds.threshold_range",
+            field = field,
+            maximum = maximum,
+        )),
+        (Some((label, warning)), Some(critical)) if !metric.thresholds_valid(warning, critical) => {
+            Some(t!(
+                "resource_thresholds.critical_above_warning",
+                critical = field,
+                warning = t!(label),
+            ))
+        }
+        _ => None,
+    };
+    if let Some(problem) = problem {
+        ui.alert(problem).danger();
+    }
+    value
+}
+
+fn threshold_summary(metric: ResourceThresholdsMetric, (warning, critical): (u64, u64)) -> String {
+    let unit = metric.unit();
+    if metric == ResourceThresholdsMetric::MemoryMb {
+        format!("{warning} / {critical} {unit}")
+    } else {
+        format!("{warning}{unit} / {critical}{unit}")
+    }
+}
+
+fn threshold_popover(
+    ui: &mut Ui<'_>,
+    trigger: &cpui::Response,
+    resource: Resource,
+    metric: ResourceThresholdsMetric,
+    pair: (u64, u64),
+) -> Option<(u64, u64)> {
+    ui.popover(trigger)
+        .align(Align::End)
+        .w(300)
+        .children(|ui| {
+            let mut fields = ui.local("thresholds", || ThresholdFields::new(pair));
+            let (warning, critical) = threshold_labels(resource);
+            let range = 1..=metric.maximum();
+            let unit = metric.unit();
+            let mut warning_value = None;
+            for (key, text) in [
+                (warning, &mut fields.warning),
+                (critical, &mut fields.critical),
+            ] {
+                let field = t!(key);
+                let label = format!("{field} ({unit})");
+                setting_row(ui, &label, None, |ui| {
+                    restrict_unsigned(ui, text, &range, |ui, text| {
+                        ui.text_input(text).w(90).aria_label(&label).response()
+                    });
+                });
+                warning_value = threshold_notice(
+                    ui,
+                    metric,
+                    &field,
+                    text,
+                    warning_value.map(|n| (warning, n)),
+                );
+            }
+            let valid = fields.pair(metric);
+            ui.local_mut("thresholds", ThresholdFields::default, |stored| {
+                *stored = fields
+            });
+            let (cancel, done) = ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                let cancel = ui.button(t!("common.cancel")).clicked();
+                let done = ui
+                    .button(t!("common.done"))
+                    .primary()
+                    .disabled(valid.is_none())
+                    .clicked();
+                (cancel, done)
+            });
+            if cancel || done {
+                ui.close_popover();
+            }
+            if done {
+                valid
+            } else {
+                None
+            }
+        })
+        .flatten()
 }
 
 fn action_label(action: Action) -> &'static str {
@@ -499,7 +630,7 @@ fn action_label(action: Action) -> &'static str {
 mod tests {
     use cpui::{
         accesskit::{Action as AccessibleAction, ActionData, ActionRequest, Role, TreeId},
-        App, Context, Offscreen, Theme,
+        App, Context, Key, Offscreen, Theme,
     };
 
     use super::*;
@@ -530,6 +661,162 @@ mod tests {
             target_node: *id,
             data: value.map(|raw| ActionData::Value(raw.into())),
         }));
+    }
+
+    #[test]
+    fn threshold_cells_stage_valid_pairs_and_discard_unconfirmed_edits() {
+        struct RulesPage(Editor, SettingsEditor);
+
+        impl App for RulesPage {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.view(ui, Tab::Rules, &mut self.1);
+            }
+        }
+
+        let other_path = r"C:\Apps\other.exe";
+        let selected_path = r"C:\Apps\selected.exe";
+        let mut selected = ResourceThresholdsRule::new(selected_path.into());
+        selected.memory.enabled = true;
+        selected.memory_unit = ResourceThresholdsMemoryUnit::Megabytes;
+        selected.memory.warning.threshold = 1_000;
+        selected.memory.critical.threshold = 2_000;
+        selected.memory.warning.action = Action::TrimMemory;
+        let mut settings = crate::config::Settings::default();
+        settings.resource_thresholds.rules = vec![
+            ResourceThresholdsRule::new(other_path.into()),
+            selected.clone(),
+        ];
+        let mut page = RulesPage(Editor::default(), SettingsEditor::with_settings(settings));
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(800.0, 700.0, 1.0).expect("rules page surface");
+        let done = t!("common.done");
+        let cancel = t!("common.cancel");
+        let search = t!("common.search_rules");
+        let cpu = t!("resource_thresholds.cpu_tab");
+        let memory = t!("resource_thresholds.memory_tab");
+        let warning = t!("resource_thresholds.cpu_warning");
+        let critical = t!("resource_thresholds.cpu_critical");
+        let warning_cpu = format!("{warning} (%)");
+        let critical_cpu = format!("{critical} (%)");
+        let warning_memory = format!("{} (MB)", t!("resource_thresholds.memory_warning"));
+        let critical_memory = format!("{} (MB)", t!("resource_thresholds.memory_critical"));
+        let cpu_cell = format!("{cpu} · {selected_path} · 70% / 90%");
+        let memory_cell = format!("{memory} · {selected_path} · 1000 / 2000 MB");
+        let memory_off = format!("{memory} · {other_path} · {}", t!("common.off"));
+        let has_node = |context: &Context, role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == role && node.label() == Some(label))
+        };
+        let check_value = |context: &Context, label: &str, value: &str| {
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some(label)
+                    && node.value() == Some(value)
+            }));
+        };
+        context.frame(&mut surface, &mut page);
+        invoke(&mut context, Role::TextInput, &search, Some("selected"));
+        context.frame(&mut surface, &mut page);
+        invoke(&mut context, Role::Button, &cpu_cell, None);
+        context.frame(&mut surface, &mut page);
+        check_value(&context, &warning_cpu, "70");
+        check_value(&context, &critical_cpu, "90");
+        invoke(&mut context, Role::TextInput, &warning_cpu, Some("95"));
+        context.frame(&mut surface, &mut page);
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some(&done) && node.is_disabled()
+        }));
+        assert!(!page.1.has_unsaved_changes());
+
+        invoke(&mut context, Role::TextInput, &warning_cpu, Some("60"));
+        context.frame(&mut surface, &mut page);
+        invoke(&mut context, Role::Button, &done, None);
+        context.frame(&mut surface, &mut page);
+        assert!(page.1.has_unsaved_changes());
+        assert_eq!(
+            page.1.global().resource_thresholds.rules[0]
+                .cpu
+                .warning
+                .threshold,
+            70
+        );
+        assert_eq!(
+            page.1.global().resource_thresholds.rules[1]
+                .cpu
+                .warning
+                .threshold,
+            60
+        );
+        assert_eq!(page.1.persisted().resource_thresholds.rules[1], selected);
+        assert!(!has_node(&context, Role::TextInput, &warning_cpu));
+
+        invoke(&mut context, Role::Button, &memory_cell, None);
+        context.frame(&mut surface, &mut page);
+        check_value(&context, &warning_memory, "1000");
+        check_value(&context, &critical_memory, "2000");
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &critical_memory,
+            Some("3000"),
+        );
+        context.frame(&mut surface, &mut page);
+        check_value(&context, &critical_memory, "3000");
+        context.input.push_key(Key::Escape);
+        context.frame(&mut surface, &mut page);
+        assert!(!has_node(&context, Role::TextInput, &critical_memory));
+        assert_eq!(
+            page.1.global().resource_thresholds.rules[1].memory,
+            selected.memory
+        );
+
+        invoke(&mut context, Role::Button, &memory_cell, None);
+        context.frame(&mut surface, &mut page);
+        check_value(&context, &critical_memory, "2000");
+        invoke(&mut context, Role::Button, &cancel, None);
+        context.frame(&mut surface, &mut page);
+        assert!(!has_node(&context, Role::TextInput, &critical_memory));
+
+        invoke(&mut context, Role::Button, &memory_cell, None);
+        context.frame(&mut surface, &mut page);
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &critical_memory,
+            Some("2500"),
+        );
+        context.frame(&mut surface, &mut page);
+        page.1.cancel();
+        page.0.reset_drafts();
+        context.frame(&mut surface, &mut page);
+        assert!(!has_node(&context, Role::TextInput, &critical_memory));
+        assert!(!page.1.has_unsaved_changes());
+
+        invoke(&mut context, Role::Button, &memory_cell, None);
+        context.frame(&mut surface, &mut page);
+        check_value(&context, &critical_memory, "2000");
+        invoke(&mut context, Role::Button, &t!("common.edit"), None);
+        context.frame(&mut surface, &mut page);
+        context.frame(&mut surface, &mut page);
+        assert!(page.0.draft.is_some());
+        assert!(!has_node(&context, Role::TextInput, &critical_memory));
+        invoke(&mut context, Role::Button, &cancel, None);
+        context.frame(&mut surface, &mut page);
+        context.frame(&mut surface, &mut page);
+        assert!(!has_node(&context, Role::TextInput, &critical_memory));
+
+        invoke(&mut context, Role::TextInput, &search, Some(""));
+        context.frame(&mut surface, &mut page);
+        invoke(&mut context, Role::Button, &memory_off, None);
+        context.frame(&mut surface, &mut page);
+        let rule = page.0.draft.as_ref().expect("full rule editor opens");
+        assert!(rule.tab == RuleTab::Monitor(Resource::Memory));
+        assert!(!rule.rule.memory.enabled);
     }
 
     #[test]

@@ -51,7 +51,7 @@ use super::{
 
 const INSTANCE_EDIT: &str = "cpui-instance-balancing-rule";
 const LIMITER_EDIT: &str = "cpui-cpu-limiter-rule";
-const LIMITER_RULES_WIDTH: i32 = 1162;
+const LIMITER_RULES_WIDTH: i32 = 1198;
 const ALLOCATION_PRESET: &str = "cpui-cpu-allocation-preset";
 const ALLOCATION_EDIT: &str = "cpui-cpu-allocation-rule";
 const ALLOCATION_RULES_WIDTH: i32 = 900;
@@ -91,6 +91,25 @@ struct InvalidNumber {
 struct LimiterEdit {
     rule: CpuLimiterRule,
     numbers: LimitDrafts,
+    scope: LimiterEditScope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LimiterEditScope {
+    Rule,
+    Affinity,
+    CpuTime(usize),
+}
+
+struct AllocationEdit {
+    source: PowerSourceProfile,
+    rule: CpuAllocationRule,
+    tier: Option<&'static str>,
+}
+
+struct AllocationRowEdit {
+    index: usize,
+    tier: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -100,7 +119,7 @@ pub(super) struct Editor {
     path: PathField,
     topology: Option<Result<CpuTopology, String>>,
     allocation_preset: Option<AllocationPresetDialog>,
-    allocation_edit: Option<(PowerSourceProfile, CpuAllocationRule)>,
+    allocation_edit: Option<AllocationEdit>,
     adaptive_expanded: [[bool; 4]; 2],
     adaptive_numbers: [LimitDrafts; 2],
     adaptive_preset_numbers: LimitDrafts,
@@ -366,9 +385,9 @@ impl Editor {
             TableColumn::new(&status).w(192),
             TableColumn::new(&app),
             TableColumn::new(&method).w(160),
-            TableColumn::new(&focus).w(148),
-            TableColumn::new(&window).w(148),
-            TableColumn::new(&background).w(148),
+            TableColumn::new(&focus).w(160),
+            TableColumn::new(&window).w(160),
+            TableColumn::new(&background).w(160),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
         let modes = limiter_modes();
@@ -387,43 +406,73 @@ impl Editor {
                 row.cell(|ui| status_badge(ui, key, ""));
                 row.cell(|ui| rule_target(ui, &rule.selector));
                 let uses_affinity = rule.affinity_limit.is_some();
-                row.cell(|ui| {
-                    ui.text(t!(if uses_affinity {
-                        "cpu_limiter.load_triggered_affinity"
-                    } else {
-                        "cpu_limiter.cpu_time"
-                    }))
-                    .truncate();
-                });
-                for (label, mode) in [&focus, &window, &background].into_iter().zip([
-                    &mut rule.focus_mode,
-                    &mut rule.visible_window_mode,
-                    &mut rule.background_mode,
-                ]) {
-                    row.cell(|ui| {
+                let mut scope = row
+                    .cell(|ui| {
+                        if uses_affinity {
+                            let label = t!("cpu_limiter.load_triggered_affinity");
+                            ui.button(&label)
+                                .ghost()
+                                .small()
+                                .w_fill()
+                                .aria_label(format_args!("{label} · {}", rule.selector.value()))
+                                .tooltip(&label)
+                                .clicked()
+                        } else {
+                            ui.text(t!("cpu_limiter.cpu_time")).truncate();
+                            false
+                        }
+                    })
+                    .then_some(LimiterEditScope::Affinity);
+                let (selector, tiers) = limiter_time_tiers(rule);
+                let selector = selector.value();
+                for (tier, (label, (mode, limit))) in [&focus, &window, &background]
+                    .into_iter()
+                    .zip(tiers)
+                    .enumerate()
+                {
+                    if row.cell(|ui| {
                         if uses_affinity {
                             ui.text("—").muted();
-                        } else {
-                            ui.select(mode, &modes)
-                                .aria_label(format_args!("{label} · {}", rule.selector.value()))
-                                .w_fill();
+                            return false;
                         }
-                    });
+                        ui.row().w_fill().gap(4).items_center().children(|ui| {
+                            ui.select(mode, &modes)
+                                .aria_label(format_args!("{label} · {selector}"))
+                                .w_fill();
+                            *mode == ProcessRuleMode::Enabled
+                                && ui
+                                    .button(format_args!("{limit}%"))
+                                    .ghost()
+                                    .small()
+                                    .w(46)
+                                    .aria_label(format_args!(
+                                        "{} · {selector} · {limit}%",
+                                        t!(LIMIT_LABELS[tier])
+                                    ))
+                                    .tooltip(t!(LIMIT_LABELS[tier]))
+                                    .clicked()
+                        })
+                    }) {
+                        scope = Some(LimiterEditScope::CpuTime(tier));
+                    }
                 }
                 let (edit, delete) = row.cell(rule_actions);
-                if edit {
-                    edit_rule = Some(rule.clone());
+                if let Some(scope) = edit.then_some(LimiterEditScope::Rule).or(scope) {
+                    edit_rule = Some((rule.clone(), scope));
                 }
                 if delete {
                     remove = Some(index);
                 }
             },
         );
-        if let Some(rule) = edit_rule {
-            self.load_topology(ui);
+        if let Some((rule, scope)) = edit_rule {
+            if !matches!(scope, LimiterEditScope::CpuTime(_)) {
+                self.load_topology(ui);
+            }
             self.limiter_edit = Some(LimiterEdit {
                 rule,
                 numbers: LimitDrafts::new(),
+                scope,
             });
             ui.open_dialog(LIMITER_EDIT);
         }
@@ -440,6 +489,7 @@ impl Editor {
         if let Some(LimiterEdit {
             rule: draft,
             numbers,
+            scope,
         }) = &mut self.limiter_edit
         {
             let topology = self
@@ -449,20 +499,57 @@ impl Editor {
             let presets = &settings.global().cpu_allocation_presets;
             let mut close = false;
             ui.dialog(LIMITER_EDIT)
-                .title(t!("common.edit_rule"))
+                .title(t!(match *scope {
+                    LimiterEditScope::Rule => "common.edit_rule",
+                    LimiterEditScope::Affinity => "cpu_limiter.load_triggered_affinity",
+                    LimiterEditScope::CpuTime(tier) => LIMIT_LABELS[tier],
+                }))
                 .children(|ui| {
                     let height = cpu_dialog_body_height(ui);
                     ui.scroll().w_fill().h(height).gap(8).children(|ui| {
-                        limiter_status(
-                            ui,
-                            &saved_profile.cpu_limiter,
-                            saved_rule(draft),
-                            enabled,
-                            current_status,
-                        );
-                        settings_card(ui).children(|ui| {
-                            limiter_rule_fields(ui, draft, topology, presets, Some(numbers));
-                        });
+                        match *scope {
+                            LimiterEditScope::Rule => {
+                                limiter_status(
+                                    ui,
+                                    &saved_profile.cpu_limiter,
+                                    saved_rule(draft),
+                                    enabled,
+                                    current_status,
+                                );
+                                settings_card(ui).children(|ui| {
+                                    limiter_rule_fields(
+                                        ui,
+                                        draft,
+                                        topology,
+                                        presets,
+                                        Some(numbers),
+                                    );
+                                });
+                            }
+                            LimiterEditScope::Affinity => {
+                                rule_target(ui, &draft.selector);
+                                if let Some(limit) = &mut draft.affinity_limit {
+                                    settings_card(ui).children(|ui| {
+                                        limiter_affinity_fields(
+                                            ui,
+                                            limit,
+                                            topology,
+                                            presets,
+                                            Some(numbers),
+                                            true,
+                                        );
+                                    });
+                                }
+                            }
+                            LimiterEditScope::CpuTime(tier) => {
+                                let (selector, mut tiers) = limiter_time_tiers(draft);
+                                let (_, limit) = &mut tiers[tier];
+                                rule_target(ui, selector);
+                                settings_card(ui).children(|ui| {
+                                    cpu_time_limit(ui, LIMIT_LABELS[tier], limit, Some(numbers));
+                                });
+                            }
+                        }
                         if !numbers.is_empty() {
                             let key = if draft.affinity_limit.is_some() {
                                 "cpu_limiter.invalid_affinity_trigger"
@@ -473,15 +560,26 @@ impl Editor {
                         }
                     });
                     let valid = numbers.is_empty()
-                        && draft.affinity_limit.as_ref().map_or_else(
-                            || draft.has_valid_allowed_cpu_time(),
-                            |limit| {
-                                limit.is_valid()
-                                    && topology.is_some_and(|topology| {
-                                        valid_selection(&limit.selection, topology, true)
-                                    })
-                            },
-                        );
+                        && match *scope {
+                            LimiterEditScope::CpuTime(tier) => {
+                                let (mode, limit) = &limiter_time_tiers(draft).1[tier];
+                                **mode == ProcessRuleMode::Enabled && (1..=100).contains(&**limit)
+                            }
+                            LimiterEditScope::Rule | LimiterEditScope::Affinity => {
+                                draft.affinity_limit.as_ref().map_or_else(
+                                    || {
+                                        *scope == LimiterEditScope::Rule
+                                            && draft.has_valid_allowed_cpu_time()
+                                    },
+                                    |limit| {
+                                        limit.is_valid()
+                                            && topology.is_some_and(|topology| {
+                                                valid_selection(&limit.selection, topology, true)
+                                            })
+                                    },
+                                )
+                            }
+                        };
                     ui.row().w_fill().gap(8).justify_end().children(|ui| {
                         close = ui.button(t!("common.cancel")).outline().clicked();
                         if ui
@@ -494,7 +592,16 @@ impl Editor {
                                 .iter_mut()
                                 .find(|rule| rule.selector.same_target(&draft.selector))
                             {
-                                *rule = draft.clone();
+                                match *scope {
+                                    LimiterEditScope::Rule => rule.clone_from(draft),
+                                    LimiterEditScope::Affinity => {
+                                        rule.affinity_limit.clone_from(&draft.affinity_limit);
+                                    }
+                                    LimiterEditScope::CpuTime(tier) => {
+                                        let (_, limit) = &mut limiter_time_tiers(rule).1[tier];
+                                        **limit = *limiter_time_tiers(draft).1[tier].1;
+                                    }
+                                }
                             }
                             close = true;
                         }
@@ -548,8 +655,12 @@ impl Editor {
             presets,
         );
         let power_source = settings.selected_power_source();
-        if let Some(index) = edit {
-            self.allocation_edit = Some((power_source, rules[index].clone()));
+        if let Some(AllocationRowEdit { index, tier }) = edit {
+            self.allocation_edit = Some(AllocationEdit {
+                source: power_source,
+                rule: rules[index].clone(),
+                tier,
+            });
             ui.open_dialog(ALLOCATION_EDIT);
         }
         remove_rule(&mut rules, remove);
@@ -580,9 +691,9 @@ impl Editor {
                 });
             }
         }
-        if let Some((source, draft)) = &mut self.allocation_edit {
-            if *source == power_source {
-                allocation_rule_dialog(ui, draft, &mut rules, topology, hard, presets);
+        if let Some(edit) = &mut self.allocation_edit {
+            if edit.source == power_source {
+                allocation_rule_dialog(ui, edit, &mut rules, topology, hard, presets);
             } else {
                 ui.close_dialog(ALLOCATION_EDIT);
             }
@@ -700,6 +811,28 @@ const LIMIT_LABELS: [&str; 3] = [
     "cpu_limiter.background_allowed_cpu_time",
 ];
 
+type LimiterTimeTiers<'a> = [(&'a mut ProcessRuleMode, &'a mut u8); 3];
+
+fn limiter_time_tiers(rule: &mut CpuLimiterRule) -> (&ExecutableSelector, LimiterTimeTiers<'_>) {
+    (
+        &rule.selector,
+        [
+            (
+                &mut rule.focus_mode,
+                &mut rule.focus_allowed_cpu_time_percent,
+            ),
+            (
+                &mut rule.visible_window_mode,
+                &mut rule.visible_window_allowed_cpu_time_percent,
+            ),
+            (
+                &mut rule.background_mode,
+                &mut rule.background_allowed_cpu_time_percent,
+            ),
+        ],
+    )
+}
+
 fn status_badge(ui: &mut Ui<'_>, key: &str, detail: &str) {
     ui.badge(t!(key))
         .tone(match key {
@@ -799,78 +932,83 @@ fn limiter_rule_fields(
         .muted()
         .w_fill();
     if let Some(limit) = &mut rule.affinity_limit {
-        changed |= percentage_setting(
-            ui,
-            "cpu_limiter.affinity_trigger",
-            &t!("cpu_limiter.affinity_trigger"),
-            &mut limit.trigger_percent,
-            CpuLimiterAffinityLimit::TRIGGER_RANGE,
-            numbers.as_deref_mut(),
-        );
-        ui.text(t!("cpu_limiter.affinity_trigger_help")).muted();
-        changed |= numeric_setting(
-            ui,
-            "cpu_limiter.affinity_sustain",
-            &mut limit.sustain_seconds,
-            CpuLimiterAffinityLimit::SUSTAIN_RANGE,
-            numbers,
-        );
-        ui.text(t!("cpu_limiter.affinity_sustain_help")).muted();
-        ui.text(t!("cpu_limiter.affinity_processors_help")).muted();
-        changed |= processor_picker(ui, &mut limit.selection, topology, true, presets);
-        if let Some(topology) =
-            topology.filter(|topology| valid_selection(&limit.selection, topology, true))
-        {
-            let count = limit.selection.processors().len();
-            let total = topology
-                .processors()
-                .iter()
-                .filter(|processor| processor.id.group == 0)
-                .count();
-            ui.text(t!(
-                "cpu_limiter.affinity_selected_count",
-                count = count,
-                total = total
-            ))
-            .muted();
-            if count == total {
-                ui.alert(t!("cpu_limiter.affinity_all_selected"))
-                    .tone(Tone::Warning);
-            } else {
-                ui.text(t!(
-                    "cpu_limiter.affinity_preview",
-                    trigger = limit.trigger_percent,
-                    duration = limit.sustain_seconds,
-                    count = count,
-                    total = total
-                ))
-                .muted()
-                .w_fill();
-            }
-        }
-        return changed;
+        return limiter_affinity_fields(ui, limit, topology, presets, numbers, false) || changed;
     }
     ui.text(t!("cpu_limiter.cpu_time_scope_help")).muted();
     let choices = limiter_modes();
-    for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip([
-        (
-            &mut rule.focus_mode,
-            &mut rule.focus_allowed_cpu_time_percent,
-        ),
-        (
-            &mut rule.visible_window_mode,
-            &mut rule.visible_window_allowed_cpu_time_percent,
-        ),
-        (
-            &mut rule.background_mode,
-            &mut rule.background_allowed_cpu_time_percent,
-        ),
-    ]) {
+    for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(limiter_time_tiers(rule).1) {
         changed |= select(ui, key, mode, &choices);
         if *mode == ProcessRuleMode::Enabled {
             changed |= cpu_time_limit(ui, key, limit, numbers.as_deref_mut());
         } else if let Some(numbers) = numbers.as_mut() {
             numbers.remove(key);
+        }
+    }
+    changed
+}
+
+fn limiter_affinity_fields(
+    ui: &mut Ui<'_>,
+    limit: &mut CpuLimiterAffinityLimit,
+    topology: Option<&CpuTopology>,
+    presets: &[CpuAllocationPreset],
+    mut numbers: Option<&mut LimitDrafts>,
+    initially_open: bool,
+) -> bool {
+    let mut changed = percentage_setting(
+        ui,
+        "cpu_limiter.affinity_trigger",
+        &t!("cpu_limiter.affinity_trigger"),
+        &mut limit.trigger_percent,
+        CpuLimiterAffinityLimit::TRIGGER_RANGE,
+        numbers.as_deref_mut(),
+    );
+    ui.text(t!("cpu_limiter.affinity_trigger_help")).muted();
+    changed |= numeric_setting(
+        ui,
+        "cpu_limiter.affinity_sustain",
+        &mut limit.sustain_seconds,
+        CpuLimiterAffinityLimit::SUSTAIN_RANGE,
+        numbers,
+    );
+    ui.text(t!("cpu_limiter.affinity_sustain_help")).muted();
+    ui.text(t!("cpu_limiter.affinity_processors_help")).muted();
+    changed |= processor_picker_with_open(
+        ui,
+        &mut limit.selection,
+        topology,
+        true,
+        presets,
+        initially_open,
+    );
+    if let Some(topology) =
+        topology.filter(|topology| valid_selection(&limit.selection, topology, true))
+    {
+        let count = limit.selection.processors().len();
+        let total = topology
+            .processors()
+            .iter()
+            .filter(|processor| processor.id.group == 0)
+            .count();
+        ui.text(t!(
+            "cpu_limiter.affinity_selected_count",
+            count = count,
+            total = total
+        ))
+        .muted();
+        if count == total {
+            ui.alert(t!("cpu_limiter.affinity_all_selected"))
+                .tone(Tone::Warning);
+        } else {
+            ui.text(t!(
+                "cpu_limiter.affinity_preview",
+                trigger = limit.trigger_percent,
+                duration = limit.sustain_seconds,
+                count = count,
+                total = total
+            ))
+            .muted()
+            .w_fill();
         }
     }
     changed
@@ -884,7 +1022,7 @@ fn allocation_rule_table(
     topology: Option<&CpuTopology>,
     hard: bool,
     presets: &[CpuAllocationPreset],
-) -> (Option<usize>, Option<usize>) {
+) -> (Option<AllocationRowEdit>, Option<usize>) {
     let [enable, state, app, actions] = [
         "common.enable",
         "common.status",
@@ -933,12 +1071,12 @@ fn allocation_rule_table(
                 }
             });
             row.cell(|ui| rule_target(ui, &rule.selector));
-            for selection in [
+            for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
                 &rule.focus_selection,
                 &rule.visible_window_selection,
                 &rule.background_selection,
-            ] {
-                row.cell(|ui| {
+            ]) {
+                if row.cell(|ui| {
                     let label = if topology
                         .is_some_and(|topology| valid_selection(selection, topology, hard))
                     {
@@ -956,12 +1094,32 @@ fn allocation_rule_table(
                         t!("cpu_allocation.unavailable_selection")
                     };
                     let detail = format!("{label} · {}", selection_text(selection));
-                    ui.text(label).truncate().tooltip(detail);
-                });
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        ui.text(label).truncate().tooltip(&detail);
+                        ui.button(t!("common.edit"))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Edit)
+                            .icon_only()
+                            .disabled(topology.is_none())
+                            .aria_label(format_args!(
+                                "{} · {} · {detail}",
+                                t!(key),
+                                rule.selector.value()
+                            ))
+                            .tooltip(&detail)
+                            .clicked()
+                    })
+                }) {
+                    edit = Some(AllocationRowEdit {
+                        index,
+                        tier: Some(key),
+                    });
+                }
             }
             let (edit_clicked, remove_clicked) = row.cell(rule_actions);
             if edit_clicked {
-                edit = Some(index);
+                edit = Some(AllocationRowEdit { index, tier: None });
             }
             if remove_clicked {
                 remove = Some(index);
@@ -978,30 +1136,50 @@ fn cpu_dialog_body_height(ui: &Ui<'_>) -> f32 {
 
 fn allocation_rule_dialog(
     ui: &mut Ui<'_>,
-    draft: &mut CpuAllocationRule,
+    edit: &mut AllocationEdit,
     rules: &mut [CpuAllocationRule],
     topology: Option<&CpuTopology>,
     hard: bool,
     presets: &[CpuAllocationPreset],
 ) {
+    let draft = &mut edit.rule;
     ui.dialog(ALLOCATION_EDIT)
-        .title(t!("common.edit_rule"))
+        .title(t!(edit.tier.unwrap_or("common.edit_rule")))
         .children(|ui| {
             rule_target(ui, &draft.selector);
             let height = cpu_dialog_body_height(ui);
-            ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+            let valid = ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+                let mut valid = true;
                 for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
                     &mut draft.focus_selection,
                     &mut draft.visible_window_selection,
                     &mut draft.background_selection,
                 ]) {
-                    settings_card(ui).children(|ui| {
-                        settings_heading(ui, &t!(key));
-                        processor_picker(ui, selection, topology, hard, presets);
-                    });
+                    if edit.tier.is_none_or(|tier| tier == key) {
+                        settings_card(ui).children(|ui| {
+                            if edit.tier.is_none() {
+                                settings_heading(ui, &t!(key));
+                            }
+                            ui.key((key, edit.tier), |ui| {
+                                processor_picker_with_open(
+                                    ui,
+                                    selection,
+                                    topology,
+                                    hard,
+                                    presets,
+                                    edit.tier.is_some(),
+                                );
+                            });
+                        });
+                        if edit.tier.is_some() {
+                            valid = topology
+                                .is_some_and(|topology| valid_selection(selection, topology, hard));
+                        }
+                    }
                 }
+                valid
             });
-            if rule_editor_buttons(ui, ALLOCATION_EDIT, true, true) {
+            if rule_editor_buttons(ui, ALLOCATION_EDIT, valid, true) {
                 if let Some(rule) = rules
                     .iter_mut()
                     .find(|rule| rule.selector.same_target(&draft.selector))
@@ -1340,6 +1518,17 @@ pub(super) fn processor_picker(
     hard: bool,
     presets: &[CpuAllocationPreset],
 ) -> bool {
+    processor_picker_with_open(ui, selection, topology, hard, presets, false)
+}
+
+fn processor_picker_with_open(
+    ui: &mut Ui<'_>,
+    selection: &mut CpuSelection,
+    topology: Option<&CpuTopology>,
+    hard: bool,
+    presets: &[CpuAllocationPreset],
+    initially_open: bool,
+) -> bool {
     let Some(topology) = topology else {
         ui.text(t!(
             "cpu_allocation.topology_unavailable",
@@ -1367,6 +1556,7 @@ pub(super) fn processor_picker(
         }
     }
     ui.collapsible(t!("cpu_limiter.choose_processors"))
+        .default_open(initially_open)
         .children(|ui| {
             let visible = cpu_allocation::logical_processors_for_topology(topology)
                 .into_iter()
@@ -1653,10 +1843,22 @@ mod tests {
                 context.frame(&mut surface, &mut fixture);
             }
             for confirm in [false, true] {
-                invoke(&mut context, Role::Button, &t!("common.edit"));
+                let command = if confirm {
+                    format!(
+                        "{} · {path} · {} · {}",
+                        t!(ALLOCATION_TIERS[0]),
+                        t!("cpu_allocation.unavailable_selection"),
+                        selection_text(&unbound),
+                    )
+                } else {
+                    t!("common.edit").into_owned()
+                };
+                invoke(&mut context, Role::Button, &command);
                 context.frame(&mut surface, &mut fixture);
                 assert!(fixture.0.editor_open());
                 let geometry = compact_dialog_geometry(&context);
+                let draft = fixture.0.allocation_edit.as_ref().expect("rule draft");
+                assert_eq!(draft.tier, confirm.then_some(ALLOCATION_TIERS[0]));
                 let choose = t!("cpu_limiter.choose_processors");
                 invoke(&mut context, Role::Button, &choose);
                 context.frame(&mut surface, &mut fixture);
@@ -1671,8 +1873,8 @@ mod tests {
                 );
                 context.frame(&mut surface, &mut fixture);
                 assert_eq!(compact_dialog_geometry(&context), geometry);
-                let (_, draft) = fixture.0.allocation_edit.as_ref().expect("rule draft");
-                assert_eq!(draft.focus_selection, repaired);
+                let draft = fixture.0.allocation_edit.as_ref().expect("rule draft");
+                assert_eq!(draft.rule.focus_selection, repaired);
                 assert_eq!(
                     allocation_settings(&fixture.1, hard).rules[0].focus_selection,
                     unbound
@@ -1692,6 +1894,8 @@ mod tests {
             }
             let staged = &allocation_settings(&fixture.1, hard).rules[0];
             assert_eq!(staged.focus_selection, repaired);
+            assert_eq!(staged.visible_window_selection, repaired);
+            assert_eq!(staged.background_selection, repaired);
             assert!(staged.enabled);
             assert_eq!(
                 allocation_settings(fixture.1.persisted(), hard).rules[0].focus_selection,
@@ -1888,9 +2092,126 @@ mod tests {
                     if save { 57 } else { 90 }
                 );
             }
+            let label = format!("{} · {path} · 57%", t!(LIMIT_LABELS[0]));
+            invoke(&mut context, Role::Button, &label);
+            context.frame(&mut surface, &mut fixture);
+            assert!(matches!(
+                fixture.0.limiter_edit.as_ref().unwrap().scope,
+                LimiterEditScope::CpuTime(0)
+            ));
+            let label = format!("{} (%)", t!(LIMIT_LABELS[0]));
+            let tree = context.accessibility();
+            let (field, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(label.as_str())
+                })
+                .expect("focused Custom CPU time input");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: *field,
+                data: Some(ActionData::Value("61".into())),
+            }));
+            context.frame(&mut surface, &mut fixture);
+            let mut updated = fixture.1.cpu_limiter.rules[1].clone();
+            assert_eq!(updated.focus_allowed_cpu_time_percent, 57);
+            updated.focus_allowed_cpu_time_percent = 61;
+            invoke(&mut context, Role::Button, &t!("common.save"));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.1.cpu_limiter.rules[1], updated);
+            assert_eq!(
+                fixture.1.persisted().cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
+                90
+            );
             invoke(&mut context, Role::Button, &t!("common.remove"));
             context.frame(&mut surface, &mut fixture);
             assert_eq!(fixture.1.cpu_limiter.rules, [other]);
+        }
+    }
+
+    #[test]
+    fn limiter_method_cell_edits_only_the_affinity_limit() {
+        struct Fixture(Editor, SettingsEditor);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0
+                    .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
+            }
+        }
+
+        let topology = crate::cpu_topology::test_topology();
+        let path = r"C:\Apps\restrict.exe";
+        let mut rule = new_cpu_limiter_rule(path.into());
+        rule.affinity_limit = Some(CpuLimiterAffinityLimit {
+            selection: CpuSelection::from_group_zero_mask(&topology, 3).unwrap(),
+            ..CpuLimiterAffinityLimit::default()
+        });
+        let mut updated = rule.clone();
+        updated.affinity_limit.as_mut().unwrap().trigger_percent = 81;
+        for width in [560.0, 1400.0] {
+            let mut settings = Settings::default();
+            settings.cpu_limiter.rules.push(rule.clone());
+            let mut editor = Editor::default();
+            editor.tabs.insert(Page::CpuLimiter, Tab::Rules);
+            editor.topology = Some(Ok(topology.clone()));
+            let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
+            let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            context.frame(&mut surface, &mut fixture);
+            if width < LIMITER_RULES_WIDTH as f32 {
+                let table = context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Table)
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("CPU Limiter rules table");
+                context.input.pointer = Some((width / 2.0, ((table.y0 + table.y1) / 2.0) as f32));
+                context.input.scroll_x = (LIMITER_RULES_WIDTH as f32 - width) / 2.0;
+                context.frame(&mut surface, &mut fixture);
+            }
+
+            let label = format!("{} · {path}", t!("cpu_limiter.load_triggered_affinity"));
+            invoke(&mut context, Role::Button, &label);
+            context.frame(&mut surface, &mut fixture);
+            assert!(matches!(
+                fixture.0.limiter_edit.as_ref().unwrap().scope,
+                LimiterEditScope::Affinity
+            ));
+            let geometry = compact_dialog_geometry(&context);
+            let label = format!("{} (%)", t!("cpu_limiter.affinity_trigger"));
+            let tree = context.accessibility();
+            let (trigger, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(label.as_str())
+                })
+                .expect("affinity trigger input");
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::ComboBox
+                    && node.label() == Some(&*t!("cpu_limiter.limit_method"))
+            }));
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: *trigger,
+                data: Some(ActionData::Value("81".into())),
+            }));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(compact_dialog_geometry(&context), geometry);
+            assert_eq!(fixture.1.cpu_limiter.rules[0], rule);
+
+            invoke(&mut context, Role::Button, &t!("common.save"));
+            context.frame(&mut surface, &mut fixture);
+            assert!(!fixture.0.editor_open());
+            assert!(fixture.1.has_unsaved_changes());
+            assert_eq!(fixture.1.persisted().cpu_limiter.rules[0], rule);
+            assert_eq!(fixture.1.cpu_limiter.rules[0], updated);
         }
     }
 
