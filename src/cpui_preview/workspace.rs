@@ -1544,22 +1544,39 @@ fn power_profile_control(
     invalid: [bool; 2],
 ) {
     let plugged_in = crate::backend::power_source::is_plugged_in();
-    let profiles = power_profile_options(plugged_in, invalid);
     if compact {
-        let shows_marker = plugged_in == Some(*profile == PowerSourceProfile::PluggedIn);
+        let profiles = power_profile_options(plugged_in, invalid);
         ui.select(profile, &profiles)
             .w(124)
-            .aria_label(t!("power_source.editing_profile"))
-            .when(shows_marker, |select| {
-                select.tooltip(t!("power_source.live_marker"))
-            });
+            .aria_label(t!("power_source.editing_profile"));
     } else {
-        ui.tabs(profile, &profiles)
-            .aria_label(t!("power_source.editing_profile"))
-            .when(plugged_in.is_some(), |tabs| {
-                tabs.tooltip(t!("power_source.live_marker"))
-            });
+        power_profile_tabs(ui, profile, plugged_in, invalid);
     }
+}
+
+fn power_profile_tabs(
+    ui: &mut Ui<'_>,
+    profile: &mut PowerSourceProfile,
+    plugged_in: Option<bool>,
+    invalid: [bool; 2],
+) {
+    let marker = |ui: &mut Ui<'_>, source, label| {
+        ui.row().w(8).justify_center().children(|ui| {
+            if plugged_in == Some(source) {
+                ui.text("•")
+                    .muted()
+                    .aria_role(Role::Status)
+                    .aria_label(t!("power_source.live_status", source = t!(label)));
+            }
+        });
+    };
+    let profiles = power_profile_options(None, invalid);
+    ui.row().gap(2).items_center().children(|ui| {
+        marker(ui, true, "power_source.plugged_in");
+        ui.tabs(profile, &profiles)
+            .aria_label(t!("power_source.editing_profile"));
+        marker(ui, false, "power_source.on_battery");
+    });
 }
 
 fn power_profile_options(
@@ -1923,6 +1940,73 @@ mod tests {
             invalid[1].1,
             super::super::widgets::tab_label(&labels[1].1, true)
         );
+    }
+
+    #[test]
+    fn power_source_tabs_keep_bounds_while_the_live_source_changes() {
+        use PowerSourceProfile::{OnBattery, PluggedIn};
+
+        struct ProfileTabs {
+            selected: PowerSourceProfile,
+            source: Option<bool>,
+        }
+
+        impl App for ProfileTabs {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                power_profile_tabs(ui, &mut self.selected, self.source, [false; 2]);
+            }
+        }
+
+        let choices = [
+            (PluggedIn, t!("power_source.plugged_in")),
+            (OnBattery, t!("power_source.on_battery")),
+        ];
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 120.0, 1.0).expect("profile tabs surface");
+        let mut baseline = None;
+        for (source, selected) in [
+            (Some(true), PluggedIn),
+            (Some(true), OnBattery),
+            (Some(false), OnBattery),
+            (Some(false), PluggedIn),
+            (None, PluggedIn),
+        ] {
+            let mut app = ProfileTabs { selected, source };
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            let tree = context.accessibility();
+            let bounds = choices.each_ref().map(|(profile, label)| {
+                let tab = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| node.role() == Role::Tab && node.label() == Some(label.as_ref()))
+                    .expect("profile tab with its plain label");
+                assert_eq!(tab.is_selected(), Some(*profile == selected));
+                tab.bounds().expect("visible profile tab")
+            });
+            assert_eq!(bounds, *baseline.get_or_insert(bounds));
+
+            let mut markers = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Status);
+            if let Some(plugged_in) = source {
+                let (_, marker) = markers.next().expect("live power source marker");
+                let label = &choices[usize::from(!plugged_in)].1;
+                let expected = t!("power_source.live_status", source = label);
+                assert_eq!(marker.label(), Some(expected.as_ref()));
+                let marker = marker.bounds().expect("visible power source marker");
+                assert!(if plugged_in {
+                    marker.x1 <= bounds[0].x0
+                } else {
+                    marker.x0 >= bounds[1].x1
+                });
+            }
+            assert!(markers.next().is_none());
+        }
     }
 
     #[test]
