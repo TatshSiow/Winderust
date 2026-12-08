@@ -65,12 +65,18 @@ fn tab_index(page: Page) -> Option<usize> {
     }
 }
 
+struct KeepRunningEdit {
+    index: Option<usize>,
+    rule: KeepRunningRule,
+    arguments_only: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     tabs: [Tab; 4],
     paths: [PathField; 4],
     numbers: NumberFields,
-    keep_rule: Option<(Option<usize>, KeepRunningRule)>,
+    keep_rule: Option<KeepRunningEdit>,
     limits_rule: Option<(Option<usize>, InstanceLimitsRule)>,
     limits_input_generation: u64,
     suspension: suspension::Editor,
@@ -523,11 +529,12 @@ impl Editor {
         });
         let mut remove = None;
         let mut edit_rule = None;
-        let [enable, notify, state, app, actions] = [
+        let [enable, notify, state, app, arguments, actions] = [
             "common.enable",
             "common.notify",
             "common.status",
             "process_list.app_name",
+            "keep_running.arguments",
             "common.actions",
         ]
         .map(|label| t!(label));
@@ -536,6 +543,7 @@ impl Editor {
             TableColumn::new(&notify).w(56).align(Align::Center),
             TableColumn::new(&state).w(136),
             TableColumn::new(&app),
+            TableColumn::new(&arguments).w(184),
             TableColumn::new(&actions).w(110).align(Align::End),
         ];
         let runtime_status = &status.keep_running;
@@ -545,7 +553,7 @@ impl Editor {
         } else {
             84
         };
-        rule_table(ui, &columns, rows, 600, row_height, |row, index| {
+        rule_table(ui, &columns, rows, 800, row_height, |row, index| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
@@ -574,6 +582,29 @@ impl Editor {
                 });
             });
             row.cell(|ui| rule_target(ui, &rule.selector));
+            if row.cell(|ui| {
+                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                    if rule.arguments.is_empty() {
+                        ui.text(t!("common.none")).muted().w_fill();
+                    } else {
+                        ui.text(&rule.arguments)
+                            .truncate()
+                            .w_fill()
+                            .tooltip(&rule.arguments);
+                    }
+                    let edit = t!("keep_running.edit_arguments");
+                    ui.button("")
+                        .icon(IconName::Edit)
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .aria_label(format_args!("{edit} · {}", rule.selector.value()))
+                        .tooltip(&edit)
+                        .clicked()
+                })
+            }) {
+                edit_rule = Some((index, true));
+            }
             row.cell(|ui| {
                 ui.row().w_fill().gap(4).justify_end().children(|ui| {
                     if matches!(state, Some(KeepRunningState::Paused(_))) {
@@ -605,7 +636,7 @@ impl Editor {
                     }
                     let (edit, deleted) = rule_actions(ui);
                     if edit {
-                        edit_rule = Some(index);
+                        edit_rule = Some((index, false));
                     }
                     if deleted {
                         remove = Some(index);
@@ -613,8 +644,12 @@ impl Editor {
                 });
             });
         });
-        if let Some(index) = edit_rule {
-            self.keep_rule = Some((Some(index), draft.rules[index].clone()));
+        if let Some((index, arguments_only)) = edit_rule {
+            self.keep_rule = Some(KeepRunningEdit {
+                index: Some(index),
+                rule: draft.rules[index].clone(),
+                arguments_only,
+            });
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
@@ -630,11 +665,22 @@ impl Editor {
                         .is_ok())
             });
         if let Some(selector) = selector {
-            self.keep_rule = Some((None, KeepRunningRule::with_selector(selector)));
+            self.keep_rule = Some(KeepRunningEdit {
+                index: None,
+                rule: KeepRunningRule::with_selector(selector),
+                arguments_only: false,
+            });
             ui.open_dialog(dialog);
         }
-        if let Some((index, rule)) = &mut self.keep_rule {
-            let title = t!(if index.is_some() {
+        if let Some(KeepRunningEdit {
+            index,
+            rule,
+            arguments_only,
+        }) = &mut self.keep_rule
+        {
+            let title = t!(if *arguments_only {
+                "keep_running.edit_arguments"
+            } else if index.is_some() {
                 "keep_running.edit_rule"
             } else {
                 "keep_running.add_rule"
@@ -642,7 +688,7 @@ impl Editor {
             let mut save = false;
             ui.dialog(dialog).title(title).children(|ui| {
                 rule_target(ui, &rule.selector);
-                let needs_launch_path = rule.selector.exact_path().is_none();
+                let needs_launch_path = !*arguments_only && rule.selector.exact_path().is_none();
                 let height = if needs_launch_path { 264 } else { 168 };
                 let valid = ui.scroll().w_fill().h(height).gap(8).children(|ui| {
                     if needs_launch_path {
@@ -665,7 +711,11 @@ impl Editor {
                     }
                     let label = t!("keep_running.arguments");
                     ui.text(&label);
-                    ui.text_input(&mut rule.arguments).aria_label(&label);
+                    ui.text_input(&mut rule.arguments)
+                        .aria_label(&label)
+                        .clearable()
+                        .w_fill()
+                        .when(*arguments_only, |input| input.autofocus());
                     ui.text(t!("keep_running.launch_help")).muted();
                     let path = rule.launch_executable();
                     let valid = rule.validate().is_ok()
@@ -1230,7 +1280,11 @@ mod tests {
                 Page::KeepRunning,
                 KEEP_RUNNING_DIALOG,
                 Editor {
-                    keep_rule: Some((None, keep)),
+                    keep_rule: Some(KeepRunningEdit {
+                        index: None,
+                        rule: keep,
+                        arguments_only: false,
+                    }),
                     ..Editor::default()
                 },
                 "keep_running.launch_path",
@@ -1380,6 +1434,77 @@ mod tests {
     }
 
     #[test]
+    fn keep_running_arguments_column_stages_only_confirmed_edits_on_the_filtered_rule() {
+        use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+        struct Rules(Editor, SettingsEditor);
+
+        impl cpui::App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0
+                    .keep_running(ui, &mut self.1, None, &RuntimeFeatureStatus::default());
+            }
+        }
+
+        let selector = crate::config::ExecutableSelector::from_name("worker*.exe").unwrap();
+        let mut worker = KeepRunningRule::with_selector(selector);
+        worker.launch_path = Some(r"C:\Apps\worker-tool.exe".into());
+        let other = KeepRunningRule::new(r"C:\Apps\other.exe".into());
+        let mut settings = Settings::default();
+        settings.keep_running.rules = vec![other.clone(), worker.clone()];
+        let mut app = Rules(Editor::default(), SettingsEditor::with_settings(settings));
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(960.0, 470.0, 1.0).expect("rules table surface");
+        let arguments = t!("keep_running.arguments");
+        let edit = format!("{} · worker*.exe", t!("keep_running.edit_arguments"));
+        let input = |context: &cpui::Context, role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+        };
+        let invoke = |context: &mut cpui::Context, role, label: &str, value: Option<&str>| {
+            let (target_node, _) = input(context, role, label).expect("rule control");
+            assert!(context.accessibility_action(ActionRequest {
+                action: if value.is_some() {
+                    Action::SetValue
+                } else {
+                    Action::Click
+                },
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: value.map(|value| ActionData::Value(value.into())),
+            }));
+        };
+
+        context.frame(&mut surface, &mut app);
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &t!("common.search_rules"),
+            Some("worker"),
+        );
+        context.frame(&mut surface, &mut app);
+        let quoted = r#"--profile "Work Profile" --label "測試""#;
+        for (action, staged) in [("common.cancel", false), ("common.save", true)] {
+            invoke(&mut context, Role::Button, &edit, None);
+            context.frame(&mut surface, &mut app);
+            assert!(input(&context, Role::TextInput, &t!("keep_running.launch_path")).is_none());
+            invoke(&mut context, Role::TextInput, &arguments, Some(quoted));
+            context.frame(&mut surface, &mut app);
+            assert!(!app.1.has_unsaved_changes());
+            invoke(&mut context, Role::Button, &t!(action), None);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.1.has_unsaved_changes(), staged);
+        }
+
+        assert_eq!(app.1.persisted().keep_running.rules[1], worker);
+        worker.arguments = quoted.into();
+        assert_eq!(app.1.global().keep_running.rules, [other, worker]);
+    }
+
+    #[test]
     fn populated_rule_tables_render_in_the_compact_watchdog_editor() {
         use cpui::accesskit::Role;
 
@@ -1403,7 +1528,9 @@ mod tests {
 
         let path = "C:/Apps/sample.exe";
         let mut settings = Settings::default();
-        let keep_rule = KeepRunningRule::new(path.into());
+        let mut keep_rule = KeepRunningRule::new(path.into());
+        keep_rule.arguments =
+            r#"--profile "a long profile name with spaces for truncation""#.into();
         settings.keep_running.enabled = true;
         settings.keep_running.rules.push(keep_rule.clone());
         let mut status = RuntimeFeatureStatus::default();
@@ -1495,6 +1622,22 @@ mod tests {
                     }
                 }
                 if page == Page::KeepRunning {
+                    if width == 960.0 {
+                        let arguments = header_x(&t!("keep_running.arguments"));
+                        let actions = header_x(&t!("common.actions"));
+                        assert!(app < arguments && arguments < actions);
+                        let edit = format!("{} · {path}", t!("keep_running.edit_arguments"));
+                        let bounds = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, node)| {
+                                node.role() == Role::Button && node.label() == Some(&edit)
+                            })
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("Arguments column edit button");
+                        assert!(arguments <= bounds.x0 && bounds.x1 <= actions);
+                        assert!((bounds.width() - bounds.height()).abs() < 0.5);
+                    }
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.value() == Some(&*t!("keep_running.attempts", count = 3))
                     }));

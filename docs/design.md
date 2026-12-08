@@ -502,10 +502,11 @@ hover/press; background shading supplies feedback.
   while Windows notifications are off. The shared Save flow applies the switches
   to both power sources.
 - Put the Keep Running enable switch and Custom Rules on one page. Open the
-  shared app target form from Add rule above the table. The rule editor shows
-  the target and optional arguments. For a name rule, show Launch path and
-  require an exact executable matching the target. A path rule uses its
-  selected path for launch.
+  shared app target form from Add rule above the table. The Arguments column
+  shows the configured arguments and opens an editor for that field. The full
+  rule editor shows the target and optional arguments. For a name rule, show
+  Launch path and require an exact executable matching the target. A path rule
+  uses its selected path for launch.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
