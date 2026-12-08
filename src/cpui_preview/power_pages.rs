@@ -2047,10 +2047,8 @@ mod tests {
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Dialog && node.label() == Some(&t!("common.add_rule"))
             }));
-            click(&mut context, Role::ComboBox, &t!("common.match_by"));
-            context.frame(&mut surface, &mut app);
             let name_label = t!("common.executable_name");
-            click(&mut context, Role::ListBoxOption, &name_label);
+            click(&mut context, Role::Tab, &name_label);
             context.frame(&mut surface, &mut app);
             let (name, _) = context
                 .accessibility()

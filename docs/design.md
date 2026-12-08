@@ -585,20 +585,23 @@ hover/press; background shading supplies feedback.
 ## Panels, rules, and dialogs
 
 - Use the shared app target form in `src/cpui_preview/watchdog/path_field.rs`.
-  Put Match by above the target input and default to Executable path. Give
-  Executable path and Executable name the same width, clear control, and Add rule
-  placement. Keep By Time and By CPU Load on their schedule and load inputs.
-- The path input accepts full drive and network paths. Anchor running-app
-  results to the field and show each result's name, path, and icon. Put Browse local
-  executable in the menu. Keep keyboard selection and outside-click dismissal
-  within the viewport. Each feature owns eligibility and duplicate checks.
-  Unavailable App Suspension targets stay visible and disabled.
+  Show Executable path and Executable name as tabs and default to Executable
+  path. Use the same input and footer layout on both tabs. Keep By Time and By
+  CPU Load on their schedule and load inputs.
+- Load the scrollable app list when the dialog opens. Show each app's icon,
+  name, and path. Typing filters the list. Selecting a row fills its exact
+  path or filename according to the tab. With the input focused, Up and Down
+  move through eligible rows, and Enter picks the highlighted app. The path
+  tab also accepts full drive and network paths and offers Browse local
+  executable. Each feature owns eligibility and duplicate checks. Unavailable
+  App Suspension targets stay visible and disabled.
 - Executable name accepts an exact filename or a pattern such as `worker*.exe`.
   Match the whole filename case-insensitively. `*` matches zero or more characters
   and `?` matches one. Explain that a name rule can match current and future
   instances across executable paths.
 - Put Preview matches below the target input. Show the icon, PID, name, and
-  verified image path for current matches. Refresh while the preview is open.
+  verified image path for current matches in the same scrolling area and
+  refresh while the preview is open. Keep Cancel and Add rule below that area.
   A matching process still needs to pass the feature's eligibility checks.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before

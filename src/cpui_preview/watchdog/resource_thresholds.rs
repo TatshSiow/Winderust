@@ -262,7 +262,7 @@ impl RuleDraft {
                     self.preview = MatchPreview::default();
                     ui.key(resource as usize, |ui| self.monitor(ui, resource));
                 }
-                RuleTab::Preview => self.preview.view(ui, &self.rule.selector),
+                RuleTab::Preview => self.preview.view(ui, &self.rule.selector, 200.0),
             }
             let validated = self.validated();
             if validated.is_none() {

@@ -211,7 +211,6 @@ common:
   browse_local_executable: "Browse local executable..."
   select_executable: "Select executable"
   executable_files: "Executable files"
-  match_by: "Match by"
   executable_path: "Executable path"
   executable_path_format_hint: "Enter a full drive or network path without dot segments, trailing dots, or spaces at the end of a name."
   executable_name: "Executable name"

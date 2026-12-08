@@ -211,7 +211,6 @@ common:
   browse_local_executable: "瀏覽本機執行檔..."
   select_executable: "選擇執行檔"
   executable_files: "執行檔"
-  match_by: "比對方式"
   executable_path: "執行檔路徑"
   executable_path_format_hint: "請輸入完整的磁碟機或網路路徑。請勿使用 . 或 .. 路徑區段，名稱結尾也不可有句點或空格。"
   executable_name: "執行檔名稱"
