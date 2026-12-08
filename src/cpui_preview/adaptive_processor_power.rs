@@ -12,7 +12,7 @@ use super::{
     inputs::percentage_number_input,
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
-        settings_section, toggle_card,
+        settings_section, stateful_dialog, toggle_card,
     },
 };
 
@@ -40,6 +40,7 @@ struct PresetEdit {
     index: Option<usize>,
     name: String,
     use_current: bool,
+    duplicate: bool,
 }
 
 #[derive(Default)]
@@ -183,6 +184,7 @@ impl Editor {
                         self.editing = Some(PresetEdit {
                             index: Some(index),
                             name: preset.name.clone(),
+                            duplicate: false,
                             use_current: false,
                         });
                         ui.open_dialog(EDIT);
@@ -213,6 +215,7 @@ impl Editor {
             self.editing = Some(PresetEdit {
                 index: None,
                 name: String::new(),
+                duplicate: false,
                 use_current: true,
             });
             ui.open_dialog(EDIT);
@@ -227,11 +230,12 @@ impl Editor {
     pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let source = settings.selected_power_source();
         if let Some(preset) = &self.preview {
-            let mut apply = false;
             let preview_height = (ui.window_size().1 - 152.0).max(100.0);
-            ui.dialog(PREVIEW)
-                .title(t!("adaptive_processor_power.preset_preview"))
-                .children(|ui| {
+            let (apply, finished) = stateful_dialog(
+                ui,
+                PREVIEW,
+                t!("adaptive_processor_power.preset_preview"),
+                |ui, open| {
                     let mut values = settings.adaptive_engine.clone();
                     preset.apply(&mut values, source);
                     ui.scroll()
@@ -243,70 +247,70 @@ impl Editor {
                             preset_preview(ui, &values, source);
                         });
                     dialog_footer(ui, |ui| {
-                        if ui.button(t!("common.cancel")).outline().clicked() {
+                        let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                        let apply = ui.button(t!("common.use_preset")).primary().clicked();
+                        if open && (cancel || apply) {
                             ui.close_dialog(PREVIEW);
                         }
-                        if ui.button(t!("common.use_preset")).primary().clicked() {
-                            apply = true;
-                            ui.close_dialog(PREVIEW);
-                        }
-                    });
-                });
-            if apply {
+                        apply
+                    })
+                },
+            );
+            if apply == Some(true) {
                 preset.apply(&mut settings.adaptive_engine, source);
+            }
+            if finished {
+                self.preview = None;
             }
         }
         if let Some(draft) = &mut self.editing {
-            let mut save = false;
-            ui.dialog(EDIT)
-                .title(if draft.index.is_some() {
-                    t!("common.edit_preset")
-                } else {
-                    t!("common.add_preset")
-                })
-                .children(|ui| {
-                    let duplicate = ui.scroll().w_fill().h(160).gap(8).children(|ui| {
-                        ui.field(t!("adaptive_processor_power.preset_name"))
-                            .children(|ui| {
-                                ui.text_input(&mut draft.name);
-                            });
-                        if draft.index.is_some() {
-                            ui.switch(
-                                &mut draft.use_current,
-                                t!("adaptive_processor_power.use_current_settings"),
-                            );
-                        } else {
-                            ui.text(t!("adaptive_processor_power.preset_creator_help"))
-                                .muted();
-                        }
+            let title = t!(if draft.index.is_some() {
+                "common.edit_preset"
+            } else {
+                "common.add_preset"
+            });
+            let (save, finished) = stateful_dialog(ui, EDIT, title, |ui, open| {
+                ui.scroll().w_fill().h(160).gap(8).children(|ui| {
+                    ui.field(t!("adaptive_processor_power.preset_name"))
+                        .children(|ui| {
+                            ui.text_input(&mut draft.name);
+                        });
+                    if draft.index.is_some() {
+                        ui.switch(
+                            &mut draft.use_current,
+                            t!("adaptive_processor_power.use_current_settings"),
+                        );
+                    } else {
+                        ui.text(t!("adaptive_processor_power.preset_creator_help"))
+                            .muted();
+                    }
+                    if open {
                         let name = draft.name.trim();
                         let presets = &settings.global().adaptive_processor_power_presets;
-                        let duplicate = presets.iter().enumerate().any(|(index, preset)| {
+                        draft.duplicate = presets.iter().enumerate().any(|(index, preset)| {
                             draft.index != Some(index)
                                 && preset.name.trim().to_lowercase() == name.to_lowercase()
                         });
-                        if duplicate {
-                            ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
-                                .warning();
-                        }
-                        duplicate
-                    });
-                    dialog_footer(ui, |ui| {
-                        if ui.button(t!("common.cancel")).outline().clicked() {
-                            ui.close_dialog(EDIT);
-                        }
-                        if ui
-                            .button(t!("common.save"))
-                            .primary()
-                            .disabled(draft.name.trim().is_empty() || duplicate)
-                            .clicked()
-                        {
-                            save = true;
-                            ui.close_dialog(EDIT);
-                        }
-                    });
+                    }
+                    if draft.duplicate {
+                        ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
+                            .warning();
+                    }
                 });
-            if save {
+                dialog_footer(ui, |ui| {
+                    let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                    let save = ui
+                        .button(t!("common.save"))
+                        .primary()
+                        .disabled(draft.name.trim().is_empty() || draft.duplicate)
+                        .clicked();
+                    if open && (cancel || save) {
+                        ui.close_dialog(EDIT);
+                    }
+                    save
+                })
+            });
+            if save == Some(true) {
                 let name = draft.name.trim().to_owned();
                 let captured = draft.use_current.then(|| {
                     AdaptiveProcessorPowerPreset::capture(
@@ -332,6 +336,9 @@ impl Editor {
                         (None, None) => {}
                     }
                 });
+            }
+            if finished {
+                self.editing = None;
             }
         }
     }

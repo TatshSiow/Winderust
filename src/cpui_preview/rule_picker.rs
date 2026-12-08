@@ -27,7 +27,10 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
-use super::{job::Job, widgets::dialog_footer};
+use super::{
+    job::Job,
+    widgets::{dialog_footer, stateful_dialog},
+};
 
 const BROWSE: &str = "cpui-rule-executable";
 const ADD_RULE_DIALOG: &str = "rule-add-target";
@@ -45,6 +48,7 @@ pub(super) struct PathField {
     candidates: Option<Result<Vec<Candidate>, String>>,
     job: Job<Vec<Candidate>>,
     invalid_unicode: bool,
+    target_valid: bool,
 }
 
 struct Candidate {
@@ -93,10 +97,13 @@ impl PathField {
             Some(title) => (title, "common.continue"),
             None => ("common.add_rule", "common.add_rule"),
         };
-        ui.dialog(ADD_RULE_DIALOG)
-            .title(t!(title))
-            .children(|ui| self.target_editor(ui, ADD_RULE_DIALOG, confirm, guard, valid))
-            .flatten()
+        let (target, finished) = stateful_dialog(ui, ADD_RULE_DIALOG, t!(title), |ui, open| {
+            self.target_editor(ui, ADD_RULE_DIALOG, open, confirm, guard, valid)
+        });
+        if finished {
+            self.job = Job::default();
+        }
+        target.flatten()
     }
 
     pub(super) fn set_target(&mut self, target: &ExecutableSelector) {
@@ -112,22 +119,26 @@ impl PathField {
         &mut self,
         ui: &mut Ui<'_>,
         dialog: &str,
+        open: bool,
         label: &'static str,
         guard: Option<&ProcessGuardSettings>,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
-        let (target, submitted) = self.target_input(ui, guard, &valid);
+        let (target, submitted) = self.target_input(ui, open, guard, &valid);
+        if open {
+            self.target_valid = target.is_some();
+        }
         let (cancel, confirm) = dialog_footer(ui, |ui| {
             let cancel = ui.button(t!("common.cancel")).outline().clicked();
             let confirm = ui
                 .button(t!(label))
                 .primary()
-                .disabled(target.is_none())
+                .disabled(!self.target_valid)
                 .clicked();
             (cancel, confirm)
         });
         let result = target.filter(|_| !cancel && (confirm || submitted));
-        if cancel || result.is_some() {
+        if open && (cancel || result.is_some()) {
             ui.close_dialog(dialog);
         }
         result
@@ -136,18 +147,21 @@ impl PathField {
     fn target_input(
         &mut self,
         ui: &mut Ui<'_>,
+        open: bool,
         guard: Option<&ProcessGuardSettings>,
         valid: &impl Fn(&ExecutableSelector) -> bool,
     ) -> (Option<ExecutableSelector>, bool) {
-        if let Some(result) = self.job.take() {
-            self.record_candidates(ui, result);
-        }
-        if let Some([path]) = ui.file_dialog_result(BROWSE) {
-            if let Some(path) = path.to_str() {
-                self.text = picked_path_input(path.to_owned());
-                self.invalid_unicode = false;
-            } else {
-                self.invalid_unicode = true;
+        if open {
+            if let Some(result) = self.job.take() {
+                self.record_candidates(ui, result);
+            }
+            if let Some([path]) = ui.file_dialog_result(BROWSE) {
+                if let Some(path) = path.to_str() {
+                    self.text = picked_path_input(path.to_owned());
+                    self.invalid_unicode = false;
+                } else {
+                    self.invalid_unicode = true;
+                }
             }
         }
 
@@ -196,10 +210,10 @@ impl PathField {
         }
         let target = self.selector();
         let matching = target.as_ref().filter(|target| self.is_complete(target));
-        if !self.job.pending() && (self.candidates.is_none() || matching.is_some()) {
+        if open && !self.job.pending() && (self.candidates.is_none() || matching.is_some()) {
             self.load_candidates(ui, guard.cloned());
         }
-        self.picker_actions(ui);
+        self.picker_actions(ui, open);
 
         let height = (ui.window_size().1 - 312.0).clamp(80.0, 240.0);
         let (picked, list_activated) = ui.column().w_fill().h(height).gap(4).children(|ui| {
@@ -267,7 +281,7 @@ impl PathField {
                 })
     }
 
-    fn picker_actions(&self, ui: &mut Ui<'_>) {
+    fn picker_actions(&self, ui: &mut Ui<'_>, open: bool) {
         ui.row()
             .w_fill()
             .min_h(36)
@@ -284,6 +298,7 @@ impl PathField {
                         .button(t!("common.browse_local_executable"))
                         .icon(IconName::FolderOpen)
                         .clicked()
+                        && open
                     {
                         ui.show_file_dialog(
                             BROWSE,
@@ -546,8 +561,14 @@ pub(super) struct MatchPreview {
 }
 
 impl MatchPreview {
-    pub(super) fn view(&mut self, ui: &mut Ui<'_>, selector: &ExecutableSelector, max_height: f32) {
-        if let Some(result) = self.job.take() {
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        open: bool,
+        selector: &ExecutableSelector,
+        max_height: f32,
+    ) {
+        if let Some(result) = open.then(|| self.job.take()).flatten() {
             let (target, result) = match result {
                 Ok(result) => result,
                 Err(error) => (selector.clone(), Err(error)),
@@ -561,7 +582,7 @@ impl MatchPreview {
             .as_ref()
             .filter(|(target, _)| target == selector)
             .map(|(_, result)| result);
-        if !self.job.pending() {
+        if open && !self.job.pending() {
             let requested = selector.clone();
             let refreshing = result.is_some();
             let icons =
@@ -842,16 +863,62 @@ mod tests {
     }
 
     #[test]
+    fn closing_match_preview_draws_cached_results_without_polling() {
+        struct ClosingPreview(MatchPreview, ExecutableSelector);
+
+        impl App for ClosingPreview {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.view(ui, false, &self.1, 200.0);
+            }
+        }
+
+        let path = PathBuf::from(r"C:\Apps\worker.exe");
+        let target = ExecutableSelector::from(path.to_string_lossy().into_owned());
+        let cached = Match {
+            pid: 42,
+            name: "worker.exe".into(),
+            path,
+            icon: None,
+        };
+        let mut preview = ClosingPreview(
+            MatchPreview {
+                result: Some((target.clone(), Ok(vec![cached]))),
+                ..MatchPreview::default()
+            },
+            target.clone(),
+        );
+        let mut context = Context::new(Theme::dark());
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preview surface");
+        context.frame(&mut surface, &mut preview);
+        assert!(!preview.0.job.pending());
+
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok((target, Ok(Vec::new())))).unwrap();
+        preview.0.job = Job::from_receiver(receiver);
+        surface.invalidate();
+        context.frame(&mut surface, &mut preview);
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("worker.exe")));
+    }
+
+    #[test]
     fn target_modes_keep_input_and_action_alignment() {
         struct Editor(PathField, Option<ExecutableSelector>);
 
         impl App for Editor {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 crate::cpui_preview::widgets::settings_card(ui).children(|ui| {
-                    if let Some(target) =
-                        self.0
-                            .target_editor(ui, "test-target", "common.add_rule", None, |_| true)
-                    {
+                    if let Some(target) = self.0.target_editor(
+                        ui,
+                        "test-target",
+                        true,
+                        "common.add_rule",
+                        None,
+                        |_| true,
+                    ) {
                         self.1 = Some(target);
                     }
                 });

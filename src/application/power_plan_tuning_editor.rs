@@ -79,7 +79,7 @@ pub(crate) enum Field {
     EnergyPreference,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct InvalidPercentages([Option<String>; 5]);
 
 impl InvalidPercentages {
@@ -112,6 +112,7 @@ pub(crate) enum PresetTarget {
     CustomPreview(usize),
     Custom(Option<usize>),
 }
+#[derive(Clone)]
 pub(crate) struct PresetEditor {
     pub(crate) target: PresetTarget,
     pub(crate) name: String,
@@ -181,6 +182,7 @@ impl RestorePoint {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ApplyReview {
     pub(crate) guid: String,
     pub(crate) name: String,

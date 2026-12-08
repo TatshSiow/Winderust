@@ -17,7 +17,7 @@ use crate::config::ActionLogMode;
 
 use super::{
     table::scroll_table,
-    widgets::{dialog_footer, setting_row, settings_card},
+    widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
 
 const SETTINGS_DIALOG: &str = "action-log-settings";
@@ -275,22 +275,26 @@ impl Editor {
     }
 
     fn affected_dialog(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog(AFFECTED_PROCESSES)
-            .title(t!(
-                "action_log.affected_processes",
-                count = self.affected.len()
-            ))
-            .children(|ui| {
+        if self.affected.is_empty() {
+            return;
+        }
+        let (_, finished) = stateful_dialog(
+            ui,
+            AFFECTED_PROCESSES,
+            t!("action_log.affected_processes", count = self.affected.len()),
+            |ui, open| {
                 ui.scroll().w_fill().max_h(240).gap(4).children(|ui| {
                     for process in &self.affected {
                         process_label(ui, process);
                     }
                 });
-                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) && open
+                {
                     ui.close_dialog(AFFECTED_PROCESSES);
                 }
-            });
-        if !ui.is_dialog_open(AFFECTED_PROCESSES) {
+            },
+        );
+        if finished {
             self.affected.clear();
         }
     }

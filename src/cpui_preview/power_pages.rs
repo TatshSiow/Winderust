@@ -49,7 +49,7 @@ use super::{
     table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar},
     widgets::{
         dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
-        settings_section, toggle_card,
+        settings_section, stateful_dialog, toggle_card,
     },
 };
 
@@ -644,10 +644,11 @@ impl Editor {
 
     fn preview(&mut self, ui: &mut Ui<'_>, focus: bool, settings: &SettingsEditor) {
         let body_height = (ui.window_size().1 - 216.0).clamp(100.0, 280.0);
-        if ui
-            .dialog(PREVIEW)
-            .title(t!("power_plan_control.preview_rules"))
-            .children(|ui| {
+        let (done, finished) = stateful_dialog(
+            ui,
+            PREVIEW,
+            t!("power_plan_control.preview_rules"),
+            |ui, open| {
                 if focus {
                     let label = t!("common.executable_path");
                     ui.text_input(&mut self.focus_preview.input)
@@ -656,9 +657,10 @@ impl Editor {
                 }
                 ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                     if focus {
-                        self.focus_preview.view(ui, &settings.by_focus, &self.plans);
+                        self.focus_preview
+                            .view(ui, &settings.by_focus, &self.plans, open);
                     } else {
-                        if self.running_preview.is_none() && !self.preview_start_failed {
+                        if open && self.running_preview.is_none() && !self.preview_start_failed {
                             match RunningPreview::start(
                                 settings.by_running_app.clone(),
                                 settings.global().advanced.process_guard.clone(),
@@ -675,19 +677,19 @@ impl Editor {
                             }
                         }
                         if let Some(preview) = &mut self.running_preview {
-                            preview.view(ui, &self.plans);
+                            preview.view(ui, &self.plans, open);
                         } else {
                             ui.text(t!("common.unavailable")).muted();
                         }
                     }
                 });
                 dialog_footer(ui, |ui| ui.button(t!("common.done")).primary().clicked())
-            })
-            == Some(true)
-        {
+            },
+        );
+        if done == Some(true) {
             ui.close_dialog(PREVIEW);
         }
-        if !ui.is_dialog_open(PREVIEW) {
+        if finished {
             self.reset_preview();
         }
     }
@@ -1018,46 +1020,45 @@ fn rule_editor<T: Clone>(
     if draft.as_ref().is_some_and(|draft| draft.source != source) {
         *draft = None;
     }
-    if draft.is_none() {
+    let Some(active_draft) = draft.as_mut() else {
         ui.close_dialog(RULE_EDITOR);
-    }
-    if let Some(draft) = draft.as_mut() {
-        let title = match (draft.index, schedule_add_title) {
-            (None, Some(title)) => Cow::Borrowed(title),
-            _ => t!("common.edit_rule"),
-        };
-        let maximum = (ui.window_size().1 - 152.0).max(100.0);
-        let save = ui.dialog(RULE_EDITOR).title(title).children(|ui| {
-            let validation = ui
-                .scroll()
-                .w_fill()
-                .max_h(maximum)
-                .when(schedule_add_title.is_some(), |body| {
-                    body.h(maximum.min(460.0))
-                })
-                .gap(8)
-                .children(|ui| {
-                    let validation = fields(ui, &mut draft.rule, &mut draft.inputs);
-                    if let Err(error) = &validation {
-                        ui.alert(error).danger();
-                    }
-                    validation
-                });
-            let name = rule_name(&mut draft.rule);
-            let valid = validation.is_ok() && !name.trim().is_empty();
-            rule_editor_buttons(ui, RULE_EDITOR, valid, draft.index.is_some())
-        });
-        if save == Some(true) {
-            if let Some(index) = draft.index {
-                if let Some(rule) = rules.get_mut(index) {
-                    *rule = draft.rule.clone();
+        return;
+    };
+    let title = match (active_draft.index, schedule_add_title) {
+        (None, Some(title)) => Cow::Borrowed(title),
+        _ => t!("common.edit_rule"),
+    };
+    let maximum = (ui.window_size().1 - 152.0).max(100.0);
+    let (save, finished) = stateful_dialog(ui, RULE_EDITOR, title, |ui, _| {
+        let validation = ui
+            .scroll()
+            .w_fill()
+            .max_h(maximum)
+            .when(schedule_add_title.is_some(), |body| {
+                body.h(maximum.min(460.0))
+            })
+            .gap(8)
+            .children(|ui| {
+                let validation = fields(ui, &mut active_draft.rule, &mut active_draft.inputs);
+                if let Err(error) = &validation {
+                    ui.alert(error).danger();
                 }
-            } else {
-                rules.push(draft.rule.clone());
+                validation
+            });
+        let name = rule_name(&mut active_draft.rule);
+        let valid = validation.is_ok() && !name.trim().is_empty();
+        rule_editor_buttons(ui, RULE_EDITOR, valid, active_draft.index.is_some())
+    });
+    if save == Some(true) {
+        if let Some(index) = active_draft.index {
+            if let Some(rule) = rules.get_mut(index) {
+                *rule = active_draft.rule.clone();
             }
+        } else {
+            rules.push(active_draft.rule.clone());
         }
     }
-    if !ui.is_dialog_open(RULE_EDITOR) {
+    if finished {
         *draft = None;
     }
 }
@@ -1079,9 +1080,15 @@ struct FocusMatch {
 }
 
 impl FocusPreview {
-    fn view(&mut self, ui: &mut Ui<'_>, settings: &ByFocusSettings, plans: &[PowerPlan]) {
+    fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &ByFocusSettings,
+        plans: &[PowerPlan],
+        open: bool,
+    ) {
         let path = process_rules::power_rule_path(&self.input).map(Path::new);
-        if let Some(result) = self.reading.as_ref().and_then(receive) {
+        if let Some(result) = self.reading.as_ref().filter(|_| open).and_then(receive) {
             self.reading = None;
             if let Some(error) = result
                 .as_ref()
@@ -1098,7 +1105,7 @@ impl FocusPreview {
             }
             return;
         };
-        if self.checked_path.as_deref() != Some(path) && self.reading.is_none() {
+        if open && self.checked_path.as_deref() != Some(path) && self.reading.is_none() {
             let (send, read) = mpsc::channel();
             let checked = path.to_path_buf();
             let candidate = checked.clone();
@@ -1207,12 +1214,12 @@ impl RunningPreview {
         self.last = Some(result);
     }
 
-    fn view(&mut self, ui: &mut Ui<'_>, plans: &[PowerPlan]) {
-        if let Some(result) = receive(&self.responses) {
+    fn view(&mut self, ui: &mut Ui<'_>, plans: &[PowerPlan], open: bool) {
+        if let Some(result) = open.then(|| receive(&self.responses)).flatten() {
             self.record(ui, result);
             self.waiting = false;
         }
-        if !self.waiting {
+        if open && !self.waiting {
             if self.request.send(ui.waker()).is_err() {
                 self.record(ui, Err(t!("common.unavailable").into_owned()));
             }

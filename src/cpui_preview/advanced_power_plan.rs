@@ -24,7 +24,7 @@ use super::{
     notifications,
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
-        settings_section,
+        settings_section, stateful_dialog,
     },
 };
 
@@ -39,6 +39,17 @@ pub(super) fn review_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(REVIEW)
 }
 
+struct ClosingReview {
+    review: tuning::ApplyReview,
+    activation_retry: bool,
+}
+
+struct ClosingPreset {
+    preset: tuning::PresetEditor,
+    duplicate_name: bool,
+    can_save: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) profile: PowerSourceProfile,
@@ -46,6 +57,8 @@ pub(super) struct Editor {
     plans: Vec<PowerPlan>,
     loaded: bool,
     mode: Option<EffectivePowerModeMonitor>,
+    closing_review: Option<ClosingReview>,
+    closing_preset: Option<ClosingPreset>,
 }
 
 impl Editor {
@@ -114,6 +127,7 @@ impl Editor {
         if let Some(message) = self.presets(ui, settings) {
             self.model.update(settings, &self.plans, message);
             if self.model.preset.is_some() {
+                self.closing_preset = None;
                 ui.open_dialog(PRESET);
             }
         }
@@ -130,6 +144,7 @@ impl Editor {
     pub(super) fn review_save(&mut self, ui: &mut Ui<'_>) -> Result<bool, String> {
         self.model.review_apply(&self.plans, ApplyOrigin::Save)?;
         if self.model.review_origin() == Some(ApplyOrigin::Save) {
+            self.closing_review = None;
             ui.open_dialog(REVIEW);
             Ok(true)
         } else {
@@ -153,9 +168,21 @@ impl Editor {
 
     pub(super) fn cancel_review(&mut self, ui: &mut Ui<'_>) {
         if review_open(ui) {
+            self.retain_review(ui);
             ui.close_dialog(REVIEW);
         }
         self.model.cancel_apply_review();
+    }
+
+    fn retain_review(&mut self, ui: &Ui<'_>) {
+        if ui.theme().motion > 0.0 {
+            if let Some(review) = &self.model.review {
+                self.closing_review = Some(ClosingReview {
+                    review: review.clone(),
+                    activation_retry: self.model.is_activation_retry(review),
+                });
+            }
+        }
     }
 
     pub(super) fn discard(&mut self, ui: &mut Ui<'_>) {
@@ -232,6 +259,7 @@ impl Editor {
                         self.model
                             .update(settings, &self.plans, Message::ReviewRestore);
                         if self.model.review.is_some() {
+                            self.closing_review = None;
                             ui.open_dialog(REVIEW);
                         } else {
                             self.report_model_error(ui);
@@ -405,8 +433,10 @@ impl Editor {
         ui: &mut Ui<'_>,
         status: &RuntimeStatusSnapshot,
     ) -> bool {
-        let Some(review) = &self.model.review else {
-            return false;
+        let (review, activation_retry) = match (&self.model.review, &self.closing_review) {
+            (Some(review), _) => (review, self.model.is_activation_retry(review)),
+            (None, Some(closing)) => (&closing.review, closing.activation_retry),
+            (None, None) => return false,
         };
         let restoring = review.origin == ApplyOrigin::Restore;
         let title = if restoring {
@@ -418,7 +448,7 @@ impl Editor {
         let target_available =
             target.is_some_and(|plan| plan.guid.eq_ignore_ascii_case(&review.guid));
         let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 300.0);
-        let confirm = ui.dialog(REVIEW).title(t!(title)).children(|ui| {
+        let (confirm, finished) = stateful_dialog(ui, REVIEW, t!(title), |ui, open| {
             ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                 ui.field(t!("processor_power.target_plan")).children(|ui| {
                     ui.text(&review.name);
@@ -452,7 +482,7 @@ impl Editor {
                     }
                 }
                 if !has_changes {
-                    let label = if self.model.is_activation_retry(review) {
+                    let label = if activation_retry {
                         "processor_power.retry_activation_help"
                     } else {
                         "processor_power.no_changes"
@@ -461,7 +491,7 @@ impl Editor {
                 }
             });
             dialog_footer(ui, |ui| {
-                if ui.button(t!("common.cancel")).outline().clicked() {
+                if ui.button(t!("common.cancel")).outline().clicked() && open {
                     ui.close_dialog(REVIEW);
                 }
                 ui.button(t!(if restoring {
@@ -473,8 +503,9 @@ impl Editor {
                 .disabled(!target_available)
                 .clicked()
             })
-        }) == Some(true);
-        if confirm {
+        });
+        if confirm == Some(true) {
+            self.retain_review(ui);
             ui.close_dialog(REVIEW);
             if !restoring {
                 return true;
@@ -483,14 +514,22 @@ impl Editor {
                 self.report_model_error(ui);
             }
         } else if !review_open(ui) {
+            if !finished && self.closing_review.is_none() {
+                self.retain_review(ui);
+            }
             self.model.cancel_apply_review();
+        }
+        if finished {
+            self.closing_review = None;
         }
         false
     }
 
     pub(super) fn preset_dialog(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        let Some(preset) = &self.model.preset else {
-            return;
+        let (preset, closing) = match (&self.model.preset, &self.closing_preset) {
+            (Some(preset), _) => (preset, None),
+            (None, Some(closing)) => (&closing.preset, Some(closing)),
+            (None, None) => return,
         };
         let index = match preset.target {
             PresetTarget::Custom(index) => index,
@@ -506,9 +545,21 @@ impl Editor {
         } else {
             t!("common.preset_details")
         };
+        let (duplicate_name, can_save) = closing.map_or_else(
+            || {
+                let presets = &settings.global().advanced_power_plan_tuning_presets;
+                (
+                    editable
+                        && !preset.name.trim().is_empty()
+                        && !valid_name(presets, index, &preset.name),
+                    editable && preset.can_save(presets, index),
+                )
+            },
+            |closing| (closing.duplicate_name, closing.can_save),
+        );
         let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 320.0);
-        let mut message = None;
-        ui.dialog(PRESET).title(title).children(|ui| {
+        let (message, finished) = stateful_dialog(ui, PRESET, title, |ui, _| {
+            let mut message = None;
             if !editable {
                 settings_heading(ui, &preset.name);
             }
@@ -519,10 +570,9 @@ impl Editor {
                 .gap(8)
                 .children(|ui| {
                     if editable {
-                        let presets = &settings.global().advanced_power_plan_tuning_presets;
                         let mut name = preset.name.clone();
                         let mut field = ui.field(t!("processor_power.preset_name"));
-                        if !name.trim().is_empty() && !valid_name(presets, index, &name) {
+                        if duplicate_name {
                             field = field.error(t!("processor_power.duplicate_preset_name"));
                         }
                         field.children(|ui| {
@@ -602,7 +652,7 @@ impl Editor {
                     .outline()
                     .clicked()
                 {
-                    ui.close_dialog(PRESET);
+                    message = Some(Message::ClosePreset);
                 }
                 if editable {
                     if let Some(index) = index {
@@ -610,27 +660,43 @@ impl Editor {
                             message = Some(Message::Remove(index));
                         }
                     }
-                    let valid = preset
-                        .can_save(&settings.global().advanced_power_plan_tuning_presets, index);
                     if ui
                         .button(t!("common.save"))
                         .primary()
-                        .disabled(!valid)
+                        .disabled(!can_save)
                         .clicked()
                     {
                         message = Some(Message::SavePreset);
                     }
                 }
             });
+            message
+        });
+        let message = message.flatten().or_else(|| {
+            (!ui.is_dialog_open(PRESET) && self.model.preset_open()).then_some(Message::ClosePreset)
         });
         if let Some(message) = message {
+            let closing = (!finished
+                && ui.theme().motion > 0.0
+                && matches!(
+                    message,
+                    Message::ClosePreset | Message::SavePreset | Message::Remove(_)
+                ))
+            .then(|| ClosingPreset {
+                preset: preset.clone(),
+                duplicate_name,
+                can_save,
+            });
             self.model.update(settings, &self.plans, message);
             if !self.model.preset_open() {
-                ui.close_dialog(PRESET);
+                self.closing_preset = closing;
+                if ui.is_dialog_open(PRESET) {
+                    ui.close_dialog(PRESET);
+                }
             }
-        } else if !ui.is_dialog_open(PRESET) {
-            self.model
-                .update(settings, &self.plans, Message::ClosePreset);
+        }
+        if finished {
+            self.closing_preset = None;
         }
     }
 }
@@ -734,6 +800,75 @@ fn percentages<B>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_tuning_dialogs_clears_pending_edits_before_the_fade_finishes() {
+        use std::time::{Duration, Instant};
+
+        struct Fixture {
+            editor: Editor,
+            settings: SettingsEditor,
+            review: bool,
+            first: bool,
+        }
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if std::mem::take(&mut self.first) {
+                    if self.review {
+                        assert!(self.editor.review_save(ui).expect("tuning review"));
+                    } else {
+                        self.editor.model.update(
+                            &mut self.settings,
+                            &self.editor.plans,
+                            Message::OpenPreset(PresetTarget::Custom(None)),
+                        );
+                        ui.open_dialog(PRESET);
+                    }
+                }
+                assert!(!self
+                    .editor
+                    .review_dialog(ui, &RuntimeStatusSnapshot::default()));
+                self.editor.preset_dialog(ui, &mut self.settings);
+            }
+        }
+
+        for review in [false, true] {
+            let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
+            let editor = Editor::with_pending_fixture(&mut settings);
+            let mut fixture = Fixture {
+                editor,
+                settings,
+                review,
+                first: true,
+            };
+            let mut theme = cpui::Theme::dark();
+            theme.motion = 0.1;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(640.0, 600.0, 1.0).expect("tuning surface");
+            let start = Instant::now();
+            for ms in (0..=432).step_by(16) {
+                if ms == 224 {
+                    context.input.push_key(cpui::Key::Escape);
+                }
+                context.input.time = Some(start + Duration::from_millis(ms));
+                surface.invalidate();
+                context.frame(&mut surface, &mut fixture);
+                let editor = &fixture.editor;
+                assert_eq!(editor.model.has_pending_editor(), ms < 224);
+                let fading = if review {
+                    editor.closing_review.is_some()
+                } else {
+                    editor.closing_preset.is_some()
+                };
+                if ms == 224 || ms == 240 {
+                    assert!(fading, "dialog should continue its close fade at {ms} ms");
+                } else if ms == 432 {
+                    assert!(!fading, "closed dialog snapshot should be released");
+                }
+            }
+        }
+    }
 
     #[test]
     fn review_keeps_apply_in_place_when_target_becomes_unavailable() {

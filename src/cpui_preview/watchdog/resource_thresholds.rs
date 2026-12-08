@@ -17,7 +17,7 @@ use crate::{
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
-            settings_section,
+            settings_section, stateful_dialog,
         },
     },
 };
@@ -243,12 +243,13 @@ impl Editor {
         }
 
         if let Some(editor) = &mut self.draft {
-            if let Some(rule) = editor.view(ui) {
+            let (rule, finished) = editor.view(ui);
+            if let Some(rule) = rule {
                 commit_rule(&mut draft.rules, editor.index, rule);
             }
-        }
-        if !ui.is_dialog_open(DIALOG) {
-            self.draft = None;
+            if finished {
+                self.draft = None;
+            }
         }
     }
 }
@@ -310,7 +311,7 @@ impl RuleDraft {
                 .is_none()
     }
 
-    fn view(&mut self, ui: &mut Ui<'_>) -> Option<ResourceThresholdsRule> {
+    fn view(&mut self, ui: &mut Ui<'_>) -> (Option<ResourceThresholdsRule>, bool) {
         let editing = self.index.is_some();
         let title = t!(if editing {
             "resource_thresholds.edit_rule"
@@ -331,8 +332,7 @@ impl RuleDraft {
         let tabs = if editing { &tabs[..] } else { &tabs[..2] };
         // Leave room for the title, target, tabs, and footer at the minimum window height.
         let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 400.0);
-        let mut saved = None;
-        ui.dialog(DIALOG).title(title).children(|ui| {
+        let (saved, finished) = stateful_dialog(ui, DIALOG, title, |ui, open| {
             rule_target(ui, &self.rule.selector);
             let invalid = Resource::ALL.map(|resource| self.monitor_invalid(resource));
             editor_tabs_with_errors(
@@ -353,10 +353,14 @@ impl RuleDraft {
                         .h(Sizing::FILL)
                         .children(|ui| match self.tab {
                             RuleTab::Monitor(resource) => {
-                                self.preview = MatchPreview::default();
+                                if open {
+                                    self.preview = MatchPreview::default();
+                                }
                                 self.monitor(ui, resource);
                             }
-                            RuleTab::Preview => self.preview.view(ui, &self.rule.selector, 200.0),
+                            RuleTab::Preview => {
+                                self.preview.view(ui, open, &self.rule.selector, 200.0);
+                            }
                         });
                 });
                 if !self.rule.cpu.enabled && !self.rule.memory.enabled {
@@ -364,15 +368,17 @@ impl RuleDraft {
                         .danger();
                 }
             });
-            if Resource::ALL.map(|resource| self.monitor_invalid(resource)) != invalid {
+            if open && Resource::ALL.map(|resource| self.monitor_invalid(resource)) != invalid {
                 ui.request_repaint();
             }
             let validated = self.validated();
             if rule_editor_buttons(ui, DIALOG, validated.is_some(), editing) {
-                saved = validated;
+                validated
+            } else {
+                None
             }
         });
-        saved
+        (saved.flatten(), finished)
     }
 
     fn monitor(&mut self, ui: &mut Ui<'_>, resource: Resource) {

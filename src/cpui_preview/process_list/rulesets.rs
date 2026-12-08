@@ -32,16 +32,25 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
-        self.power(ui, settings, path);
-        let topology = self.topology.get_or_insert_with(|| {
+    pub(super) fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        path: &str,
+        open: bool,
+    ) {
+        self.power(ui, settings, path, open);
+        if open && self.topology.is_none() {
             let topology = cpu_allocation::processor_topology();
             if let Err(error) = &topology {
                 notifications::error(ui, t!("cpu_allocation.topology_unavailable", error = error));
             }
-            topology
-        });
-        let topology = topology.as_ref().ok();
+            self.topology = Some(topology);
+        }
+        let topology = self
+            .topology
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
         settings_heading(ui, &t!("nav.cpu_control"));
         for hard in [false, true] {
             ui.key(hard, |ui| {
@@ -51,8 +60,8 @@ impl Controls {
         cpu_time_rule(ui, settings, path, topology);
     }
 
-    fn power(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
-        if let Some(result) = self.plan_request.take() {
+    fn power(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str, open: bool) {
+        if let Some(result) = open.then(|| self.plan_request.take()).flatten() {
             if let Err(error) = &result {
                 notifications::error(ui, error);
             }
@@ -63,7 +72,7 @@ impl Controls {
             .button(t!("settings.refresh"))
             .disabled(self.plan_request.pending())
             .clicked();
-        if refresh || (self.plans.is_none() && !self.plan_request.pending()) {
+        if open && (refresh || (self.plans.is_none() && !self.plan_request.pending())) {
             if let Err(error) = self.plan_request.start(ui, list_plans) {
                 notifications::error(ui, &error);
                 self.plans = Some(Err(error));

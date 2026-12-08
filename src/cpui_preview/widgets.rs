@@ -1,5 +1,23 @@
+use std::fmt::Display;
+
 use cpui::{accesskit::Role, Color, Container, CursorIcon, Ui};
 use rust_i18n::t;
+
+/// Returns the dialog action and whether the closed dialog has finished painting.
+pub(super) fn stateful_dialog<'a, R>(
+    ui: &mut Ui<'a>,
+    key: &str,
+    title: impl Display,
+    content: impl FnOnce(&mut Ui<'a>, bool) -> R,
+) -> (Option<R>, bool) {
+    let mut painted = false;
+    let action = ui.dialog(key).title(title).children(|ui| {
+        painted = true;
+        let open = ui.is_dialog_open(key);
+        content(ui, open)
+    });
+    (action, !painted && !ui.is_dialog_open(key))
+}
 
 pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui<'a>) -> R) -> R {
     ui.row().w_fill().gap(8).justify_end().children(content)
@@ -183,8 +201,69 @@ pub(super) fn editor_tabs_with_errors<T: Clone + PartialEq>(
 #[cfg(test)]
 mod tests {
     use cpui::Theme;
+    use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn dialog_exit_keeps_painting_without_returning_actions() {
+        #[derive(Default)]
+        struct Fixture {
+            open: Option<bool>,
+            finished: bool,
+            action: Option<bool>,
+            painted: bool,
+        }
+
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                const KEY: &str = "dialog-motion-test";
+                match self.open.take() {
+                    Some(true) => ui.open_dialog(KEY),
+                    Some(false) => ui.close_dialog(KEY),
+                    None => {}
+                }
+                self.painted = false;
+                (self.action, self.finished) = stateful_dialog(ui, KEY, "Edit", |ui, open| {
+                    self.painted = true;
+                    ui.text("Existing draft");
+                    open
+                });
+            }
+        }
+
+        for motion in [0.0, 0.1] {
+            let mut theme = Theme::dark();
+            theme.motion = motion;
+            let mut fixture = Fixture {
+                open: Some(true),
+                ..Fixture::default()
+            };
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(420.0, 320.0, 1.0).expect("dialog surface");
+            let start = Instant::now();
+            let mut frame = |fixture: &mut Fixture, tick: u64| {
+                context.input.time = Some(start + Duration::from_millis(16 * tick));
+                surface.invalidate();
+                context.frame(&mut surface, fixture);
+            };
+            for tick in 0..12 {
+                frame(&mut fixture, tick);
+            }
+            assert_eq!(fixture.action, Some(true));
+            assert!(fixture.painted && !fixture.finished);
+
+            fixture.open = Some(false);
+            frame(&mut fixture, 12);
+            assert_eq!(fixture.action, None);
+            assert_eq!(fixture.painted, motion > 0.0);
+            assert_eq!(fixture.finished, motion == 0.0);
+            for tick in 13..25 {
+                frame(&mut fixture, tick);
+            }
+            assert!(fixture.finished && !fixture.painted);
+        }
+    }
 
     #[test]
     fn dialog_footer_places_actions_in_order_at_the_right_edge() {

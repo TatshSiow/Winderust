@@ -24,7 +24,7 @@ use super::{
     },
     widgets::{
         editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card, settings_heading,
-        settings_section, toggle, toggle_card,
+        settings_section, stateful_dialog, toggle, toggle_card,
     },
 };
 use crate::{
@@ -69,6 +69,13 @@ struct KeepRunningEdit {
     index: Option<usize>,
     rule: KeepRunningRule,
     arguments_only: bool,
+    valid: bool,
+}
+
+struct InstanceLimitsEdit {
+    index: Option<usize>,
+    rule: InstanceLimitsRule,
+    numbers: NumberFields,
 }
 
 #[derive(Default)]
@@ -77,7 +84,7 @@ pub(super) struct Editor {
     paths: [PathField; 4],
     numbers: NumberFields,
     keep_rule: Option<KeepRunningEdit>,
-    limits_rule: Option<(Option<usize>, InstanceLimitsRule)>,
+    limits_rule: Option<InstanceLimitsEdit>,
     limits_input_generation: u64,
     suspension: suspension::Editor,
     thresholds: resource_thresholds::Editor,
@@ -663,6 +670,7 @@ impl Editor {
                 index: Some(index),
                 rule: draft.rules[index].clone(),
                 arguments_only,
+                valid: false,
             });
             ui.open_dialog(dialog);
         }
@@ -683,6 +691,7 @@ impl Editor {
                 index: None,
                 rule: KeepRunningRule::with_selector(selector),
                 arguments_only: false,
+                valid: false,
             });
             ui.open_dialog(dialog);
         }
@@ -690,6 +699,7 @@ impl Editor {
             index,
             rule,
             arguments_only,
+            valid,
         }) = &mut self.keep_rule
         {
             let title = t!(if *arguments_only {
@@ -699,12 +709,11 @@ impl Editor {
             } else {
                 "keep_running.add_rule"
             });
-            let mut save = false;
-            ui.dialog(dialog).title(title).children(|ui| {
+            let (save, finished) = stateful_dialog(ui, dialog, title, |ui, open| {
                 rule_target(ui, &rule.selector);
                 let needs_launch_path = !*arguments_only && rule.selector.exact_path().is_none();
                 let height = if needs_launch_path { 264 } else { 168 };
-                let valid = ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+                ui.scroll().w_fill().h(height).gap(8).children(|ui| {
                     if needs_launch_path {
                         let label = t!("keep_running.launch_path");
                         ui.text(&label);
@@ -731,29 +740,30 @@ impl Editor {
                         .w_fill()
                         .when(*arguments_only, |input| input.autofocus());
                     ui.text(t!("keep_running.launch_help")).muted();
-                    let path = rule.launch_executable();
-                    let valid = rule.validate().is_ok()
-                        && !file_name(path).eq_ignore_ascii_case("winderust.exe")
-                        && !draft.rules.iter().enumerate().any(|(other, candidate)| {
-                            Some(other) != *index
-                                && same_executable_path(
-                                    Path::new(candidate.launch_executable()),
-                                    Path::new(path),
-                                )
-                        });
-                    if !valid {
+                    if open {
+                        let path = rule.launch_executable();
+                        *valid = rule.validate().is_ok()
+                            && !file_name(path).eq_ignore_ascii_case("winderust.exe")
+                            && !draft.rules.iter().enumerate().any(|(other, candidate)| {
+                                Some(other) != *index
+                                    && same_executable_path(
+                                        Path::new(candidate.launch_executable()),
+                                        Path::new(path),
+                                    )
+                            });
+                    }
+                    if !*valid {
                         ui.alert(t!("keep_running.invalid")).danger();
                     }
-                    valid
                 });
-                save = rule_editor_buttons(ui, dialog, valid, index.is_some());
+                rule_editor_buttons(ui, dialog, *valid, index.is_some())
             });
-            if save {
+            if save == Some(true) {
                 commit_rule(&mut draft.rules, *index, rule.clone());
             }
-        }
-        if !ui.is_dialog_open(dialog) {
-            self.keep_rule = None;
+            if finished {
+                self.keep_rule = None;
+            }
         }
         if draft != settings.global().keep_running {
             settings.edit_global(|settings| settings.keep_running = draft);
@@ -816,8 +826,11 @@ impl Editor {
             }
         });
         if let Some(index) = edit_rule {
-            self.limits_rule = Some((Some(index), draft.rules[index].clone()));
-            self.numbers.0.remove("instance_limits.maximum");
+            self.limits_rule = Some(InstanceLimitsEdit {
+                index: Some(index),
+                rule: draft.rules[index].clone(),
+                numbers: NumberFields::default(),
+            });
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
@@ -840,46 +853,51 @@ impl Editor {
             },
         );
         if let Some(selector) = selector {
-            self.limits_rule = Some((None, InstanceLimitsRule::with_selector(selector)));
-            self.numbers.0.remove("instance_limits.maximum");
+            self.limits_rule = Some(InstanceLimitsEdit {
+                index: None,
+                rule: InstanceLimitsRule::with_selector(selector),
+                numbers: NumberFields::default(),
+            });
             ui.open_dialog(dialog);
         }
-        if let Some((index, rule)) = &mut self.limits_rule {
-            let mut save = false;
-            ui.dialog(dialog)
-                .title(t!(if index.is_some() {
-                    "instance_limits.edit_rule"
-                } else {
-                    "instance_limits.add_rule"
-                }))
-                .children(|ui| {
-                    rule_target(ui, &rule.selector);
-                    let valid = ui.scroll().w_fill().h(144).gap(8).children(|ui| {
-                        let mut maximum = u64::from(rule.max_instances);
-                        self.numbers.uint(
-                            ui,
-                            ("instance_limits.maximum", None),
-                            &mut maximum,
-                            1..=u64::from(u32::MAX),
-                            "",
-                        );
-                        rule.max_instances = maximum as u32;
-                        let valid = !self.numbers.0.contains_key("instance_limits.maximum")
-                            && rule.validate().is_ok();
-                        if !valid {
-                            ui.alert(t!("instance_limits.invalid")).danger();
-                        }
-                        valid
-                    });
-                    save = rule_editor_buttons(ui, dialog, valid, index.is_some());
+        if let Some(InstanceLimitsEdit {
+            index,
+            rule,
+            numbers,
+        }) = &mut self.limits_rule
+        {
+            let title = t!(if index.is_some() {
+                "instance_limits.edit_rule"
+            } else {
+                "instance_limits.add_rule"
+            });
+            let (save, finished) = stateful_dialog(ui, dialog, title, |ui, _| {
+                rule_target(ui, &rule.selector);
+                let valid = ui.scroll().w_fill().h(144).gap(8).children(|ui| {
+                    let mut maximum = u64::from(rule.max_instances);
+                    numbers.uint(
+                        ui,
+                        ("instance_limits.maximum", None),
+                        &mut maximum,
+                        1..=u64::from(u32::MAX),
+                        "",
+                    );
+                    rule.max_instances = maximum as u32;
+                    let valid = !numbers.0.contains_key("instance_limits.maximum")
+                        && rule.validate().is_ok();
+                    if !valid {
+                        ui.alert(t!("instance_limits.invalid")).danger();
+                    }
+                    valid
                 });
-            if save {
+                rule_editor_buttons(ui, dialog, valid, index.is_some())
+            });
+            if save == Some(true) {
                 commit_rule(&mut draft.rules, *index, rule.clone());
             }
-        }
-        if !ui.is_dialog_open(dialog) {
-            self.limits_rule = None;
-            self.numbers.0.remove("instance_limits.maximum");
+            if finished {
+                self.limits_rule = None;
+            }
         }
         if draft != settings.global().instance_limits {
             settings.edit_global(|settings| settings.instance_limits = draft);
@@ -1205,6 +1223,7 @@ mod tests {
                         index: None,
                         rule: keep,
                         arguments_only: false,
+                        valid: false,
                     }),
                     ..Editor::default()
                 },
@@ -1217,7 +1236,11 @@ mod tests {
                 Page::InstanceLimits,
                 INSTANCE_LIMITS_DIALOG,
                 Editor {
-                    limits_rule: Some((None, InstanceLimitsRule::new(path.into()))),
+                    limits_rule: Some(InstanceLimitsEdit {
+                        index: None,
+                        rule: InstanceLimitsRule::new(path.into()),
+                        numbers: NumberFields::default(),
+                    }),
                     ..Editor::default()
                 },
                 "instance_limits.maximum",

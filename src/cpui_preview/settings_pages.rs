@@ -732,13 +732,17 @@ impl Editor {
             light = light.with_accent(accent);
             dark = dark.with_accent(accent);
         }
-        if !general
+        let motion = if general
             .animation_mode
             .enabled(system.is_some_and(|settings| settings.animations))
         {
-            light.motion = 0.0;
-            dark.motion = 0.0;
-        }
+            // CPUI scales dialog reveals by 5/3, yielding the Windows fast timing of 167 ms.
+            0.1
+        } else {
+            0.0
+        };
+        light.motion = motion;
+        dark.motion = motion;
         if general.theme_mode == AppThemeMode::Amoled {
             dark.background = Color::hex(0x000000);
         }

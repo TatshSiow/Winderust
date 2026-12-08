@@ -454,15 +454,10 @@ impl Workspace {
                 .title(t!("nav.side_panel"))
                 .children(|ui| self.side_panel(ui));
         }
-        match self.page {
-            Page::AdaptiveProcessorPower => self
-                .adaptive_processor_power
-                .dialogs(ui, &mut self.settings),
-            Page::AdvancedPowerPlanTuning => self
-                .advanced_power_plan
-                .preset_dialog(ui, &mut self.settings),
-            _ => {}
-        }
+        self.adaptive_processor_power
+            .dialogs(ui, &mut self.settings);
+        self.advanced_power_plan
+            .preset_dialog(ui, &mut self.settings);
     }
 
     fn refresh(&mut self, ui: &mut Ui<'_>) -> bool {

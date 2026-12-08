@@ -200,6 +200,10 @@ hover/press; background shading supplies feedback.
 
 - On / Off / Follow system is owned by Language and Appearance. Use shared
   transitions for small controls, chevrons, hover, and selection.
+- Use CPUI's centered dialog fade and short rise at approximately 167 ms,
+  matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
+  Keep a closing dialog visible through its fade and return focus immediately.
+  With motion off, show and hide the dialog immediately.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
 - Use the shared table scrolling helpers. Keep Process List and Log virtualized
   and independent of animation subscriptions.

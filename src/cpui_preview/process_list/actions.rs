@@ -26,7 +26,7 @@ use super::{
     super::{
         job::Job,
         notifications,
-        widgets::{dialog_footer, settings_heading},
+        widgets::{dialog_footer, settings_heading, stateful_dialog},
     },
     menu::{MenuItem, Submenu},
     rulesets::Controls,
@@ -165,6 +165,7 @@ impl Readback {
 pub(super) struct Panel {
     selection: Option<Selection>,
     stopping: Option<(Selection, bool)>,
+    stop_label: Option<(String, bool)>,
     tab: Tab,
     job: Job<String>,
     readback: Readback,
@@ -206,6 +207,7 @@ impl Panel {
 
     fn confirm_stop(&mut self, ui: &mut Ui<'_>, selection: Selection, tree: bool) {
         if selection.can_stop() && !self.job.pending() {
+            self.stop_label = Some((selection.name.clone(), tree));
             self.stopping = Some((selection, tree));
             ui.close_dialog(DETAILS);
             ui.open_dialog(STOP);
@@ -316,16 +318,15 @@ impl Panel {
         if let Some(selection) = &self.selection {
             let current = selection.current(processes);
             let eligible = current && selection.processes.iter().any(live_action_available);
-            if eligible && self.tab == Tab::Actions {
+            if eligible && self.tab == Tab::Actions && ui.is_dialog_open(DETAILS) {
                 self.readback.update(ui, selection, settings);
             }
-            let mut action = None;
             let tabs = [
                 (Tab::Actions, t!("process_list.immediate_actions")),
                 (Tab::Rulesets, t!("process_list.rulesets")),
             ];
             let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 360.0);
-            ui.dialog(DETAILS).title(&selection.name).children(|ui| {
+            let (action, finished) = stateful_dialog(ui, DETAILS, &selection.name, |ui, open| {
                 if let Some(path) = selection.path() {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         let text = path.to_string_lossy();
@@ -340,6 +341,7 @@ impl Panel {
                                 .aria_label(&label)
                                 .tooltip(&label)
                                 .clicked()
+                                && open
                             {
                                 ui.copy_text(path);
                             }
@@ -347,47 +349,50 @@ impl Panel {
                     });
                 }
                 ui.tabs(&mut self.tab, &tabs);
-                ui.key(self.tab == Tab::Actions, |ui| {
-                    action =
-                        ui.scroll()
-                            .w_fill()
-                            .h(body_height)
-                            .gap(8)
-                            .children(|ui| match self.tab {
-                                Tab::Actions => immediate(
-                                    ui,
-                                    selection,
-                                    status,
-                                    settings,
-                                    processes,
-                                    eligible && !self.job.pending(),
-                                    &self.readback.current,
-                                ),
-                                Tab::Rulesets => {
-                                    let path = selection.path().and_then(Path::to_str);
-                                    if let Some(path) = path
-                                        .filter(|path| eligible && Path::new(path).is_absolute())
-                                    {
+                let action = ui.key(self.tab == Tab::Actions, |ui| {
+                    ui.scroll()
+                        .w_fill()
+                        .h(body_height)
+                        .gap(8)
+                        .children(|ui| match self.tab {
+                            Tab::Actions => immediate(
+                                ui,
+                                selection,
+                                status,
+                                settings,
+                                processes,
+                                eligible && !self.job.pending(),
+                                &self.readback.current,
+                            ),
+                            Tab::Rulesets => {
+                                let path = selection.path().and_then(Path::to_str);
+                                if let Some(path) =
+                                    path.filter(|path| eligible && Path::new(path).is_absolute())
+                                {
+                                    ui.column().w_fill().disabled(!open).children(|ui| {
                                         super::rulesets::select_profile(ui, settings);
                                         rulesets(ui, settings, path);
-                                        self.rules.view(ui, settings, path);
+                                        self.rules.view(ui, settings, path, open);
+                                    });
+                                } else {
+                                    ui.text(t!(if path.is_none() {
+                                        "process_list.rulesets_unsupported_path"
                                     } else {
-                                        ui.text(t!(if path.is_none() {
-                                            "process_list.rulesets_unsupported_path"
-                                        } else {
-                                            "process_list.status_access_denied"
-                                        }))
-                                        .muted();
-                                    }
-                                    None
+                                        "process_list.status_access_denied"
+                                    }))
+                                    .muted();
                                 }
-                            });
+                                None
+                            }
+                        })
                 });
-                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) && open
+                {
                     ui.close_dialog(DETAILS);
                 }
+                action
             });
-            if let Some(action) = action {
+            if let Some(action) = action.flatten() {
                 match action {
                     Action::Stop(tree) => {
                         if let Some(selection) = self.selection.take() {
@@ -403,11 +408,11 @@ impl Panel {
                     _ => {}
                 }
             }
+            if finished {
+                self.selection = None;
+            }
         }
-        if !ui.is_dialog_open(DETAILS) {
-            self.selection = None;
-        }
-        if let Some((selection, tree)) = &self.stopping {
+        if let Some((name, tree)) = &self.stop_label {
             let (title, description, confirm) = if *tree {
                 (
                     "process_list.stop_tree_confirm_title",
@@ -422,8 +427,8 @@ impl Panel {
                 )
             };
             if ui
-                .alert_dialog(STOP, t!(title, name = &selection.name))
-                .description(t!(description, name = &selection.name))
+                .alert_dialog(STOP, t!(title, name = name))
+                .description(t!(description, name = name))
                 .confirm(t!(confirm))
                 .danger()
                 .confirmed()
