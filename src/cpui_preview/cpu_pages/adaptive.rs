@@ -211,24 +211,22 @@ impl Editor {
 
 fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>, rows: RuleRows) {
     let mut remove = None;
-    if !rules.is_empty() {
-        let [enable, app, actions] =
-            ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
-        let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&app),
-            TableColumn::new(&actions).w(86).align(Align::Center),
-        ];
-        rule_table(ui, &columns, rows, 600, 50, |row, index| {
-            let rule = &mut rules[index];
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| rule_target(ui, &rule.selector));
-            if row.cell(rule_remove) {
-                remove = Some(index);
-            }
-        });
-    }
-    remove_rule(rules, remove, ui);
+    let [enable, app, actions] =
+        ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
+    let columns = [
+        TableColumn::new(&enable).w(64).align(Align::Center),
+        TableColumn::new(&app),
+        TableColumn::new(&actions).w(86).align(Align::Center),
+    ];
+    rule_table(ui, &columns, rows, 600, 50, |row, index| {
+        let rule = &mut rules[index];
+        row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+        row.cell(|ui| rule_target(ui, &rule.selector));
+        if row.cell(rule_remove) {
+            remove = Some(index);
+        }
+    });
+    remove_rule(rules, remove);
 }
 
 fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {

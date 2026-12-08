@@ -223,7 +223,7 @@ common:
   any_path: "不限路徑"
   executable_name_pattern_invalid: "請輸入含有 * 或 ? 的執行檔名稱，最多 255 個字元，且不含資料夾路徑。"
   search_running_apps: "搜尋執行中的應用程式..."
-  no_custom_rules: "尚未設定自訂規則。"
+  no_custom_rules: "尚無規則。"
   preserve_foreground_priority: "相同或較高時忽略前景處理程序"
   preserve_background_priority: "相同或較低時忽略背景處理程序"
   rule: "規則 %{number}"

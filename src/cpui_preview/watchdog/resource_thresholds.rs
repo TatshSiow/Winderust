@@ -106,55 +106,53 @@ impl Editor {
             query.matches(rule.selector.value())
         });
         let mut remove = None;
-        if !draft.rules.is_empty() {
-            let app = t!("process_list.app_name");
-            let enable = t!("common.enable");
-            let notify = t!("common.notify");
-            let cpu = t!("resource_thresholds.cpu_tab");
-            let memory = t!("resource_thresholds.memory_tab");
-            let actions = t!("common.actions");
-            let columns = [
-                TableColumn::new(&app),
-                TableColumn::new(&enable).w(64).align(Align::Center),
-                TableColumn::new(&notify).w(64).align(Align::Center),
-                TableColumn::new(&cpu).w(90),
-                TableColumn::new(&memory).w(120),
-                TableColumn::new(&actions).w(88).align(Align::Center),
-            ];
-            let mut edit_rule = None;
-            rule_table(ui, &columns, rows, 680, 50, |row, index| {
-                let rule = &mut draft.rules[index];
-                row.cell(|ui| rule_target(ui, &rule.selector));
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| rule_notify(ui, &mut rule.notify));
-                for resource in Resource::ALL {
-                    let monitor = rule.monitor(resource);
-                    if monitor.enabled {
-                        let unit = rule.metric(resource).unit();
-                        let gap = if unit == "%" { "" } else { " " };
-                        let reading = format!(
-                            "{}{gap}{unit} / {}{gap}{unit}",
-                            monitor.warning.threshold, monitor.critical.threshold,
-                        );
-                        row.text(&reading).truncate().tooltip(&reading);
-                    } else {
-                        row.text(t!("common.off")).muted();
-                    }
+        let app = t!("process_list.app_name");
+        let enable = t!("common.enable");
+        let notify = t!("common.notify");
+        let cpu = t!("resource_thresholds.cpu_tab");
+        let memory = t!("resource_thresholds.memory_tab");
+        let actions = t!("common.actions");
+        let columns = [
+            TableColumn::new(&app),
+            TableColumn::new(&enable).w(64).align(Align::Center),
+            TableColumn::new(&notify).w(64).align(Align::Center),
+            TableColumn::new(&cpu).w(90),
+            TableColumn::new(&memory).w(120),
+            TableColumn::new(&actions).w(88).align(Align::Center),
+        ];
+        let mut edit_rule = None;
+        rule_table(ui, &columns, rows, 680, 50, |row, index| {
+            let rule = &mut draft.rules[index];
+            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            for resource in Resource::ALL {
+                let monitor = rule.monitor(resource);
+                if monitor.enabled {
+                    let unit = rule.metric(resource).unit();
+                    let gap = if unit == "%" { "" } else { " " };
+                    let reading = format!(
+                        "{}{gap}{unit} / {}{gap}{unit}",
+                        monitor.warning.threshold, monitor.critical.threshold,
+                    );
+                    row.text(&reading).truncate().tooltip(&reading);
+                } else {
+                    row.text(t!("common.off")).muted();
                 }
-                let (edit, deleted) = row.cell(rule_actions);
-                if edit {
-                    edit_rule = Some(index);
-                }
-                if deleted {
-                    remove = Some(index);
-                }
-            });
-            if let Some(index) = edit_rule {
-                self.draft = Some(RuleDraft::new(Some(index), draft.rules[index].clone()));
-                ui.open_dialog(DIALOG);
             }
+            let (edit, deleted) = row.cell(rule_actions);
+            if edit {
+                edit_rule = Some(index);
+            }
+            if deleted {
+                remove = Some(index);
+            }
+        });
+        if let Some(index) = edit_rule {
+            self.draft = Some(RuleDraft::new(Some(index), draft.rules[index].clone()));
+            ui.open_dialog(DIALOG);
         }
-        remove_rule(&mut draft.rules, remove, ui);
+        remove_rule(&mut draft.rules, remove);
 
         let new_rule = self
             .path
@@ -470,7 +468,20 @@ mod tests {
         let mut context = Context::new(theme);
         let mut surface = Offscreen::new(800.0, 700.0, 1.0).expect("rules page surface");
         let path = r"C:\Apps\sample.exe";
+        let assert_rules_view = |context: &Context, empty: bool| {
+            let tree = context.accessibility();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::Label
+                    && node.value() == Some(&*t!("resource_thresholds.cpu_tab"))
+            }));
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some(&*t!("common.search_rules"))
+                    && node.is_disabled() == empty
+            }));
+        };
         context.frame(&mut surface, &mut app);
+        assert_rules_view(&context, true);
 
         for action in ["common.cancel", "common.save"] {
             invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
@@ -502,6 +513,7 @@ mod tests {
                 app.settings.rules.len(),
                 usize::from(action == "common.save")
             );
+            assert_rules_view(&context, app.settings.rules.is_empty());
         }
     }
 

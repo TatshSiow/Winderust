@@ -89,7 +89,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   a fixed header. At short window heights, the page can scroll to a table that
   shows at least one full rule row.
 - Place Search rules on the left and Add rule on the right in one toolbar above
-  each rule table. Keep Add rule in the same position when the table is empty.
+  each rule table. Keep the toolbar and table headers visible when empty.
+  Disable and clear search when no rules exist, and keep Add rule enabled.
+  Show No rules yet or No matching rules in the table body as appropriate.
   Match rule names and executable targets case-insensitively and keep the
   configured order while filtering.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share

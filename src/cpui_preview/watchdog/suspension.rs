@@ -179,140 +179,138 @@ impl Editor {
         });
 
         let mut remove = None;
-        if !draft.suspendable_apps.is_empty() {
-            let saved = settings.persisted();
-            let [enable, state, app, audio, tcp, download, upload, actions] = [
-                "common.enable",
-                "common.status",
-                "process_list.app_name",
-                "app_suspension.audio",
-                "app_suspension.network",
-                "app_suspension.download",
-                "app_suspension.upload",
-                "common.actions",
+        let saved = settings.persisted();
+        let [enable, state, app, audio, tcp, download, upload, actions] = [
+            "common.enable",
+            "common.status",
+            "process_list.app_name",
+            "app_suspension.audio",
+            "app_suspension.network",
+            "app_suspension.download",
+            "app_suspension.upload",
+            "common.actions",
+        ]
+        .map(|label| t!(label));
+        let columns = [
+            TableColumn::new(&enable).w(62).align(Align::Center),
+            TableColumn::new(&state).w(146),
+            TableColumn::new(&app),
+            TableColumn::new(&audio).w(60).align(Align::Center),
+            TableColumn::new(&tcp).w(60).align(Align::Center),
+            TableColumn::new(&download).w(168),
+            TableColumn::new(&upload).w(168),
+            TableColumn::new(&actions).w(88).align(Align::Center),
+        ];
+        rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index| {
+            let rule = &mut draft.suspendable_apps[index];
+            let selector = &rule.selector;
+            let target = selector.value();
+            let exact_path = selector.exact_path();
+            let frozen = selector_matches_paths(selector, &status.suspended_apps);
+            let guarded = exact_path.is_some_and(is_builtin_process_excluded);
+            let blocked = exact_path.is_some_and(|path| {
+                app_suspension::contains_process(&status.auto_excluded_processes, path)
+                    || self.path.unavailable(path)
+            });
+            let saved_enabled = status.enabled
+                && saved.general.enabled
+                && saved.app_suspension.enabled
+                && saved
+                    .app_suspension
+                    .suspendable_apps
+                    .iter()
+                    .any(|rule| rule.enabled && rule.selector.same_target(selector));
+            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
+            let can_suspend = rule.enabled
+                && !status.unsupported
+                && !guarded
+                && !blocked
+                && exact_path.is_some_and(|path| Path::new(path).is_absolute())
+                && saved_enabled;
+            let state = t!(if guarded {
+                "app_suspension.indicator.protected"
+            } else {
+                rule_state(
+                    status,
+                    selector,
+                    rule.enabled,
+                    frozen,
+                    blocked,
+                    saved_enabled,
+                )
+            });
+            row.text(&state).truncate().tooltip(&state);
+            row.cell(|ui| rule_target(ui, selector));
+            row.cell(|ui| {
+                ui.checkbox(&mut rule.audio_wake_enabled, "")
+                    .aria_label(&audio)
+                    .tooltip(&audio);
+            });
+            row.cell(|ui| {
+                ui.checkbox(&mut rule.network_wake_enabled, "")
+                    .aria_label(&tcp)
+                    .tooltip(&tcp);
+            });
+            let fields = self.traffic.entry(target.to_owned()).or_default();
+            for (index, (label, bytes, unit)) in [
+                (
+                    &download,
+                    &mut rule.network_download_threshold_bytes,
+                    &mut rule.network_download_threshold_unit,
+                ),
+                (
+                    &upload,
+                    &mut rule.network_upload_threshold_bytes,
+                    &mut rule.network_upload_threshold_unit,
+                ),
             ]
-            .map(|label| t!(label));
-            let columns = [
-                TableColumn::new(&enable).w(62).align(Align::Center),
-                TableColumn::new(&state).w(146),
-                TableColumn::new(&app),
-                TableColumn::new(&audio).w(60).align(Align::Center),
-                TableColumn::new(&tcp).w(60).align(Align::Center),
-                TableColumn::new(&download).w(168),
-                TableColumn::new(&upload).w(168),
-                TableColumn::new(&actions).w(88).align(Align::Center),
-            ];
-            rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index| {
-                let rule = &mut draft.suspendable_apps[index];
-                let selector = &rule.selector;
-                let target = selector.value();
-                let exact_path = selector.exact_path();
-                let frozen = selector_matches_paths(selector, &status.suspended_apps);
-                let guarded = exact_path.is_some_and(is_builtin_process_excluded);
-                let blocked = exact_path.is_some_and(|path| {
-                    app_suspension::contains_process(&status.auto_excluded_processes, path)
-                        || self.path.unavailable(path)
-                });
-                let saved_enabled = status.enabled
-                    && saved.general.enabled
-                    && saved.app_suspension.enabled
-                    && saved
-                        .app_suspension
-                        .suspendable_apps
-                        .iter()
-                        .any(|rule| rule.enabled && rule.selector.same_target(selector));
-                row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
-                let can_suspend = rule.enabled
-                    && !status.unsupported
-                    && !guarded
-                    && !blocked
-                    && exact_path.is_some_and(|path| Path::new(path).is_absolute())
-                    && saved_enabled;
-                let state = t!(if guarded {
-                    "app_suspension.indicator.protected"
+            .into_iter()
+            .enumerate()
+            {
+                row.cell(|ui| traffic_field(ui, label, &mut fields[index], bytes, unit));
+            }
+            row.cell(|ui| {
+                let (label, icon) = if frozen {
+                    ("app_suspension.resume_temporarily", IconName::Play)
                 } else {
-                    rule_state(
-                        status,
-                        selector,
-                        rule.enabled,
-                        frozen,
-                        blocked,
-                        saved_enabled,
-                    )
-                });
-                row.text(&state).truncate().tooltip(&state);
-                row.cell(|ui| rule_target(ui, selector));
-                row.cell(|ui| {
-                    ui.checkbox(&mut rule.audio_wake_enabled, "")
-                        .aria_label(&audio)
-                        .tooltip(&audio);
-                });
-                row.cell(|ui| {
-                    ui.checkbox(&mut rule.network_wake_enabled, "")
-                        .aria_label(&tcp)
-                        .tooltip(&tcp);
-                });
-                let fields = self.traffic.entry(target.to_owned()).or_default();
-                for (index, (label, bytes, unit)) in [
-                    (
-                        &download,
-                        &mut rule.network_download_threshold_bytes,
-                        &mut rule.network_download_threshold_unit,
-                    ),
-                    (
-                        &upload,
-                        &mut rule.network_upload_threshold_bytes,
-                        &mut rule.network_upload_threshold_unit,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    row.cell(|ui| traffic_field(ui, label, &mut fields[index], bytes, unit));
-                }
-                row.cell(|ui| {
-                    let (label, icon) = if frozen {
-                        ("app_suspension.resume_temporarily", IconName::Play)
-                    } else {
-                        ("app_suspension.suspend", IconName::Pause)
-                    };
-                    let label = t!(label);
-                    ui.row().gap(4).items_center().children(|ui| {
-                        if ui
-                            .button("")
-                            .icon(icon)
-                            .ghost()
-                            .small()
-                            .aria_label(&label)
-                            .tooltip(&label)
-                            .disabled(
-                                runtime.is_none()
-                                    || self.action.pending()
-                                    || exact_path.is_none()
-                                    || !(frozen || can_suspend),
-                            )
-                            .clicked()
-                        {
-                            if let (Some(runtime), Some(path)) = (runtime, exact_path) {
-                                self.last_error = runtime
-                                    .request_app_suspension_path_action(path, !frozen)
-                                    .map_err(|error| error.to_string())
-                                    .and_then(|receiver| self.action.wait(ui, receiver))
-                                    .err();
-                            }
+                    ("app_suspension.suspend", IconName::Pause)
+                };
+                let label = t!(label);
+                ui.row().gap(4).items_center().children(|ui| {
+                    if ui
+                        .button("")
+                        .icon(icon)
+                        .ghost()
+                        .small()
+                        .aria_label(&label)
+                        .tooltip(&label)
+                        .disabled(
+                            runtime.is_none()
+                                || self.action.pending()
+                                || exact_path.is_none()
+                                || !(frozen || can_suspend),
+                        )
+                        .clicked()
+                    {
+                        if let (Some(runtime), Some(path)) = (runtime, exact_path) {
+                            self.last_error = runtime
+                                .request_app_suspension_path_action(path, !frozen)
+                                .map_err(|error| error.to_string())
+                                .and_then(|receiver| self.action.wait(ui, receiver))
+                                .err();
                         }
-                        if rule_remove(ui) {
-                            remove = Some(index);
-                        }
-                    });
+                    }
+                    if rule_remove(ui) {
+                        remove = Some(index);
+                    }
                 });
             });
-        }
+        });
         if let Some(index) = remove {
             self.traffic
                 .remove(draft.suspendable_apps[index].selector.value());
         }
-        remove_rule(&mut draft.suspendable_apps, remove, ui);
+        remove_rule(&mut draft.suspendable_apps, remove);
 
         let added =
             self.path

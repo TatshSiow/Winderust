@@ -223,7 +223,7 @@ common:
   any_path: "Any path"
   executable_name_pattern_invalid: "Enter an executable name with * or ?, up to 255 characters. Leave out the folder path."
   search_running_apps: "Search running apps..."
-  no_custom_rules: "No custom rules are configured."
+  no_custom_rules: "No rules yet."
   preserve_foreground_priority: "Ignore foreground if same or higher"
   preserve_background_priority: "Ignore background if same or lower"
   rule: "Rule %{number}"

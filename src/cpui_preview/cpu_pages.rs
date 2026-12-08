@@ -307,77 +307,75 @@ impl Editor {
         };
         let mut remove = None;
         let mut edit_rule = None;
-        if !rules.is_empty() {
-            let [enable, status, app, method, focus, window, background, actions] = [
-                "common.enable",
-                "common.status",
-                "process_list.app_name",
-                "cpu_limiter.limit_method",
-                "cpu_allocation.focus",
-                "common.visible_window",
-                "common.background_process",
-                "common.actions",
-            ]
-            .map(|key| t!(key));
-            let columns = [
-                TableColumn::new(&enable).w(64).align(Align::Center),
-                TableColumn::new(&status).w(192),
-                TableColumn::new(&app),
-                TableColumn::new(&method).w(160),
-                TableColumn::new(&focus).w(148),
-                TableColumn::new(&window).w(148),
-                TableColumn::new(&background).w(148),
-                TableColumn::new(&actions).w(86).align(Align::Center),
-            ];
-            let modes = limiter_modes();
-            rule_table(
-                ui,
-                &columns,
-                matching_rows,
-                LIMITER_RULES_WIDTH,
-                50,
-                |row, index| {
-                    let rule = &mut rules[index];
-                    let key = saved_rule(rule).map_or("common.unknown", |rule| {
-                        rule_status(&saved_profile.cpu_limiter, rule, enabled, current_status)
-                    });
-                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                    row.cell(|ui| status_badge(ui, key, ""));
-                    row.cell(|ui| rule_target(ui, &rule.selector));
-                    let uses_affinity = rule.affinity_limit.is_some();
+        let [enable, status, app, method, focus, window, background, actions] = [
+            "common.enable",
+            "common.status",
+            "process_list.app_name",
+            "cpu_limiter.limit_method",
+            "cpu_allocation.focus",
+            "common.visible_window",
+            "common.background_process",
+            "common.actions",
+        ]
+        .map(|key| t!(key));
+        let columns = [
+            TableColumn::new(&enable).w(64).align(Align::Center),
+            TableColumn::new(&status).w(192),
+            TableColumn::new(&app),
+            TableColumn::new(&method).w(160),
+            TableColumn::new(&focus).w(148),
+            TableColumn::new(&window).w(148),
+            TableColumn::new(&background).w(148),
+            TableColumn::new(&actions).w(86).align(Align::Center),
+        ];
+        let modes = limiter_modes();
+        rule_table(
+            ui,
+            &columns,
+            matching_rows,
+            LIMITER_RULES_WIDTH,
+            50,
+            |row, index| {
+                let rule = &mut rules[index];
+                let key = saved_rule(rule).map_or("common.unknown", |rule| {
+                    rule_status(&saved_profile.cpu_limiter, rule, enabled, current_status)
+                });
+                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| status_badge(ui, key, ""));
+                row.cell(|ui| rule_target(ui, &rule.selector));
+                let uses_affinity = rule.affinity_limit.is_some();
+                row.cell(|ui| {
+                    ui.text(t!(if uses_affinity {
+                        "cpu_limiter.load_triggered_affinity"
+                    } else {
+                        "cpu_limiter.cpu_time"
+                    }))
+                    .truncate();
+                });
+                for (label, mode) in [&focus, &window, &background].into_iter().zip([
+                    &mut rule.focus_mode,
+                    &mut rule.visible_window_mode,
+                    &mut rule.background_mode,
+                ]) {
                     row.cell(|ui| {
-                        ui.text(t!(if uses_affinity {
-                            "cpu_limiter.load_triggered_affinity"
+                        if uses_affinity {
+                            ui.text("—").muted();
                         } else {
-                            "cpu_limiter.cpu_time"
-                        }))
-                        .truncate();
+                            ui.select(mode, &modes)
+                                .aria_label(format_args!("{label} · {}", rule.selector.value()))
+                                .w_fill();
+                        }
                     });
-                    for (label, mode) in [&focus, &window, &background].into_iter().zip([
-                        &mut rule.focus_mode,
-                        &mut rule.visible_window_mode,
-                        &mut rule.background_mode,
-                    ]) {
-                        row.cell(|ui| {
-                            if uses_affinity {
-                                ui.text("—").muted();
-                            } else {
-                                ui.select(mode, &modes)
-                                    .aria_label(format_args!("{label} · {}", rule.selector.value()))
-                                    .w_fill();
-                            }
-                        });
-                    }
-                    let (edit, delete) = row.cell(rule_actions);
-                    if edit {
-                        edit_rule = Some(rule.clone());
-                    }
-                    if delete {
-                        remove = Some(index);
-                    }
-                },
-            );
-        }
+                }
+                let (edit, delete) = row.cell(rule_actions);
+                if edit {
+                    edit_rule = Some(rule.clone());
+                }
+                if delete {
+                    remove = Some(index);
+                }
+            },
+        );
         if let Some(rule) = edit_rule {
             let _ = self.topology();
             self.limiter_edit = Some(LimiterEdit {
@@ -386,7 +384,7 @@ impl Editor {
             });
             ui.open_dialog(LIMITER_EDIT);
         }
-        remove_rule(&mut rules, remove, ui);
+        remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
         if let Some(target) =
             self.path
@@ -510,7 +508,7 @@ impl Editor {
             self.allocation_edit = Some((power_source, rules[index].clone()));
             ui.open_dialog(ALLOCATION_EDIT);
         }
-        remove_rule(&mut rules, remove, ui);
+        remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) =
             self.path
@@ -576,42 +574,40 @@ impl Editor {
         });
         let mut remove = None;
         let mut edit_rule = None;
-        if !rules.is_empty() {
-            let [enable, state, app, actions] = [
-                "common.enable",
-                "common.status",
-                "process_list.app_name",
-                "common.actions",
-            ]
-            .map(|key| t!(key));
-            let columns = [
-                TableColumn::new(&enable).w(64).align(Align::Center),
-                TableColumn::new(&state).w(104),
-                TableColumn::new(&app),
-                TableColumn::new(&actions).w(86).align(Align::Center),
-            ];
-            rule_table(ui, &columns, rows, 430, 50, |row, index| {
-                let rule = &mut rules[index];
-                let result = status.rule_result(rule);
-                let enabled = master_enabled && rule.enabled;
-                let key = instance_balancing_status(enabled, result);
-                let detail = result
-                    .filter(|_| enabled)
-                    .map_or_else(String::new, |(_, detail)| detail.message(&[]));
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| status_badge(ui, key, &detail));
-                row.cell(|ui| rule_target(ui, &rule.selector));
-                let (edit, delete) = row.cell(rule_actions);
-                if edit {
-                    let mut field = PathField::default();
-                    field.set_target(&rule.selector);
-                    edit_rule = Some((index, field));
-                }
-                if delete {
-                    remove = Some(index);
-                }
-            });
-        }
+        let [enable, state, app, actions] = [
+            "common.enable",
+            "common.status",
+            "process_list.app_name",
+            "common.actions",
+        ]
+        .map(|key| t!(key));
+        let columns = [
+            TableColumn::new(&enable).w(64).align(Align::Center),
+            TableColumn::new(&state).w(104),
+            TableColumn::new(&app),
+            TableColumn::new(&actions).w(86).align(Align::Center),
+        ];
+        rule_table(ui, &columns, rows, 430, 50, |row, index| {
+            let rule = &mut rules[index];
+            let result = status.rule_result(rule);
+            let enabled = master_enabled && rule.enabled;
+            let key = instance_balancing_status(enabled, result);
+            let detail = result
+                .filter(|_| enabled)
+                .map_or_else(String::new, |(_, detail)| detail.message(&[]));
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| status_badge(ui, key, &detail));
+            row.cell(|ui| rule_target(ui, &rule.selector));
+            let (edit, delete) = row.cell(rule_actions);
+            if edit {
+                let mut field = PathField::default();
+                field.set_target(&rule.selector);
+                edit_rule = Some((index, field));
+            }
+            if delete {
+                remove = Some(index);
+            }
+        });
         if let Some(rule) = edit_rule {
             self.instance_edit = Some(rule);
             ui.open_dialog(INSTANCE_EDIT);
@@ -619,9 +615,6 @@ impl Editor {
         if let Some(index) = remove {
             rules.remove(index);
             self.instance_edit = None;
-        }
-        if rules.is_empty() {
-            ui.text(t!("common.no_custom_rules")).muted();
         }
         if let Some(selector) =
             self.path
@@ -848,9 +841,6 @@ fn allocation_rule_table(
     hard: bool,
     presets: &[CpuAllocationPreset],
 ) -> (Option<usize>, Option<usize>) {
-    if rules.is_empty() {
-        return (None, None);
-    }
     let [enable, state, app, actions] = [
         "common.enable",
         "common.status",
@@ -869,6 +859,7 @@ fn allocation_rule_table(
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
     let built_in = topology
+        .filter(|_| !rules.is_empty())
         .and_then(|topology| {
             let processors = cpu_allocation::logical_processors_for_topology(topology)
                 .into_iter()

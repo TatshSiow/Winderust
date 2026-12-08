@@ -73,10 +73,12 @@ fn rule_search<T>(
     rules: &[T],
     mut matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
 ) -> RuleRows {
-    if rules.is_empty() {
-        return RuleRows::All(0);
-    }
     let mut search = ui.local("rule-search", String::new);
+    let empty = rules.is_empty();
+    let reset = empty && !search.is_empty();
+    if reset {
+        search.clear();
+    }
     let label = t!("common.search_rules");
     let changed = ui.column().w_fill().max_w(280).children(|ui| {
         ui.text_input(&mut search)
@@ -84,9 +86,10 @@ fn rule_search<T>(
             .placeholder(&label)
             .w_fill()
             .clearable()
+            .disabled(empty)
             .changed()
     });
-    if changed {
+    if changed || reset {
         ui.local_mut("rule-search", String::new, |text| text.clone_from(&search));
     }
 
@@ -187,15 +190,7 @@ pub(super) fn rule_table<'a>(
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
     let (search, indices, count) = match &rows {
-        RuleRows::All(0) => {
-            ui.text(t!("common.no_custom_rules")).muted();
-            return;
-        }
         RuleRows::All(count) => (None, None, *count),
-        RuleRows::Filtered { indices, .. } if indices.is_empty() => {
-            ui.text(t!("common.no_matching_rules")).muted();
-            return;
-        }
         RuleRows::Filtered { text, indices } => {
             (Some(text.as_str()), Some(indices.as_slice()), indices.len())
         }
@@ -208,21 +203,41 @@ pub(super) fn rule_table<'a>(
             .h_fill()
             .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
             .children(|ui| {
-                let table = selected_table(
-                    ui,
-                    columns,
-                    count,
-                    min_width,
-                    row_height,
-                    Sizing::FILL,
-                    |row, visible_index| {
-                        let source_index =
-                            indices.map_or(visible_index, |indices| indices[visible_index]);
-                        render(row, source_index);
-                    },
-                )
-                .response();
-                if ui.key_pressed_on(&table, Key::End) {
+                let table = ui.stack().w_fill().h_fill().children(|ui| {
+                    let table = selected_table(
+                        ui,
+                        columns,
+                        count,
+                        min_width,
+                        row_height,
+                        Sizing::FILL,
+                        |row, visible_index| {
+                            let source_index =
+                                indices.map_or(visible_index, |indices| indices[visible_index]);
+                            render(row, source_index);
+                        },
+                    )
+                    .response();
+                    if count == 0 {
+                        let message = if search.is_some() {
+                            t!("common.no_matching_rules")
+                        } else {
+                            t!("common.no_custom_rules")
+                        };
+                        // Keep the message below the header in viewport coordinates.
+                        ui.row()
+                            .w_fill()
+                            .pt(row_height + 2)
+                            .h(2 * row_height + 2)
+                            .items_center()
+                            .justify_center()
+                            .children(|ui| {
+                                ui.text(message).muted();
+                            });
+                    }
+                    table
+                });
+                if count > 0 && ui.key_pressed_on(&table, Key::End) {
                     // Reveal the last row above the floating notice, even with keyboard-only input.
                     let (_, end) = ui
                         .row()
@@ -269,14 +284,15 @@ mod tests {
     };
 
     #[test]
-    fn rule_search_keeps_order_and_recovers_from_no_matches() {
+    fn rule_table_preserves_layout_and_search_across_empty_states() {
         const APPS: [&str; 3] = ["HÉLPER.exe", "tool.exe", "héLPer-test.exe"];
 
-        struct Rules;
+        struct Rules(usize);
         impl App for Rules {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().gap(8).children(|ui| {
-                    let (rows, _) = rule_toolbar(ui, &APPS, |query, app| query.matches(app));
+                    let (rows, _) =
+                        rule_toolbar(ui, &APPS[..self.0], |query, app| query.matches(app));
                     rule_table(
                         ui,
                         &[TableColumn::new("App")],
@@ -291,10 +307,52 @@ mod tests {
             }
         }
 
-        let mut app = Rules;
+        let mut app = Rules(0);
         let mut context = Context::new(Theme::light());
         let mut surface = Offscreen::new(480.0, 300.0, 1.0).expect("compact rules surface");
         context.frame(&mut surface, &mut app);
+        let layout = |context: &Context, search_disabled: bool| {
+            let tree = context.accessibility();
+            let control = |role, label: Option<&str>| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == role && node.label() == label)
+                    .map(|(_, node)| node)
+                    .unwrap_or_else(|| panic!("missing {role:?} {label:?}"))
+            };
+            let search = control(Role::TextInput, Some(&t!("common.search_rules")));
+            let add = control(Role::Button, Some(&t!("common.add_rule")));
+            let header = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Label && node.value() == Some("App"))
+                .map(|(_, node)| node)
+                .expect("visible App header");
+            let table = control(Role::Table, None);
+            assert_eq!(search.is_disabled(), search_disabled);
+            assert!(!add.is_disabled());
+            [
+                search.bounds(),
+                add.bounds(),
+                header.bounds(),
+                table.bounds(),
+            ]
+        };
+        let message = |context: &Context, key| {
+            let text = t!(key);
+            let tree = context.accessibility();
+            let bounds = |role, value: Option<&str>| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == role && node.value() == value)
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("visible empty state and table")
+            };
+            let label = bounds(Role::Label, Some(&text));
+            let table = bounds(Role::Table, None);
+            assert!(label.y0 >= table.y0 + 48.0);
+            assert!(label.y1 <= table.y1);
+        };
         let names = |context: &Context| {
             context
                 .accessibility()
@@ -319,6 +377,12 @@ mod tests {
             }));
         };
 
+        let empty_layout = layout(&context, true);
+        message(&context, "common.no_custom_rules");
+        app.0 = APPS.len();
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert_eq!(layout(&context, false), empty_layout);
         assert_eq!(names(&context), APPS);
         search(&mut context, "  Hélper  ");
         context.frame(&mut surface, &mut app);
@@ -326,16 +390,25 @@ mod tests {
 
         search(&mut context, "missing.exe");
         context.frame(&mut surface, &mut app);
-        let empty = t!("common.no_matching_rules");
-        assert!(context
-            .accessibility()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value() == Some(&empty)));
+        let filtered_layout = layout(&context, false);
+        // The clear button takes space inside the search field while text is present.
+        assert_eq!(filtered_layout[1..], empty_layout[1..]);
+        message(&context, "common.no_matching_rules");
 
         search(&mut context, "");
         context.frame(&mut surface, &mut app);
         assert_eq!(names(&context), APPS);
+
+        search(&mut context, "tool");
+        context.frame(&mut surface, &mut app);
+        app.0 = 0;
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        message(&context, "common.no_custom_rules");
+        app.0 = 1;
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert_eq!(names(&context), [APPS[0]]);
     }
 
     #[test]

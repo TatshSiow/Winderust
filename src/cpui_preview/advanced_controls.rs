@@ -83,76 +83,73 @@ impl Editor {
             query.matches(rule.selector.value())
         });
         let mut remove = None;
-        if !draft.rules.is_empty() {
-            let enable = t!("common.enable");
-            let app = t!("process_list.app_name");
-            let requested = format!("{} (ms)", t!("timer_resolution.requested"));
-            let actions = t!("common.actions");
-            let columns = [
-                TableColumn::new(&enable).w(64).align(Align::Center),
-                TableColumn::new(&app),
-                TableColumn::new(&requested).w(168),
-                TableColumn::new(&actions).w(80).align(Align::Center),
-            ];
-            let invalid_request = t!("timer_resolution.invalid_request");
-            rule_table(ui, &columns, rows, 520, 50, |row, index| {
-                let rule = &mut draft.rules[index];
-                let target = &rule.selector;
-                row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
-                row.cell(|ui| rule_target(ui, target));
-                row.cell(|ui| {
-                    ui.key(target, |ui| {
-                        let mut raw = inputs.get(target).map_or_else(
-                            || {
-                                format_resolution_ms(rule.desired_100ns)
-                                    .trim_end_matches(" ms")
-                                    .to_owned()
-                            },
-                            |input| input.text.clone(),
-                        );
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            let label = format!("{requested} · {}", target.value());
-                            let input =
-                                ui.text_input(&mut raw).aria_label(&label).w(112).response();
-                            if input.changed() || input.submitted() {
-                                let parsed = parse_resolution(
-                                    &raw,
-                                    status.minimum_100ns.unwrap_or(1_000),
-                                    status.maximum_100ns.unwrap_or(10_000_000),
+        let enable = t!("common.enable");
+        let app = t!("process_list.app_name");
+        let requested = format!("{} (ms)", t!("timer_resolution.requested"));
+        let actions = t!("common.actions");
+        let columns = [
+            TableColumn::new(&enable).w(64).align(Align::Center),
+            TableColumn::new(&app),
+            TableColumn::new(&requested).w(168),
+            TableColumn::new(&actions).w(80).align(Align::Center),
+        ];
+        let invalid_request = t!("timer_resolution.invalid_request");
+        rule_table(ui, &columns, rows, 520, 50, |row, index| {
+            let rule = &mut draft.rules[index];
+            let target = &rule.selector;
+            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
+            row.cell(|ui| rule_target(ui, target));
+            row.cell(|ui| {
+                ui.key(target, |ui| {
+                    let mut raw = inputs.get(target).map_or_else(
+                        || {
+                            format_resolution_ms(rule.desired_100ns)
+                                .trim_end_matches(" ms")
+                                .to_owned()
+                        },
+                        |input| input.text.clone(),
+                    );
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        let label = format!("{requested} · {}", target.value());
+                        let input = ui.text_input(&mut raw).aria_label(&label).w(112).response();
+                        if input.changed() || input.submitted() {
+                            let parsed = parse_resolution(
+                                &raw,
+                                status.minimum_100ns.unwrap_or(1_000),
+                                status.maximum_100ns.unwrap_or(10_000_000),
+                            );
+                            if let Some(value) = parsed {
+                                rule.desired_100ns = value;
+                            }
+                            if parsed.is_some() && input.submitted() {
+                                inputs.remove(target);
+                            } else {
+                                inputs.insert(
+                                    target.clone(),
+                                    TimerInput {
+                                        text: raw,
+                                        valid: parsed.is_some(),
+                                    },
                                 );
-                                if let Some(value) = parsed {
-                                    rule.desired_100ns = value;
-                                }
-                                if parsed.is_some() && input.submitted() {
-                                    inputs.remove(target);
-                                } else {
-                                    inputs.insert(
-                                        target.clone(),
-                                        TimerInput {
-                                            text: raw,
-                                            valid: parsed.is_some(),
-                                        },
-                                    );
-                                }
                             }
-                            if inputs.get(target).is_some_and(|input| !input.valid) {
-                                let danger = ui.theme().danger;
-                                ui.icon(IconName::Warning)
-                                    .size(16)
-                                    .text_color(danger)
-                                    .aria_label(&invalid_request)
-                                    .tooltip(&invalid_request);
-                            }
-                        });
+                        }
+                        if inputs.get(target).is_some_and(|input| !input.valid) {
+                            let danger = ui.theme().danger;
+                            ui.icon(IconName::Warning)
+                                .size(16)
+                                .text_color(danger)
+                                .aria_label(&invalid_request)
+                                .tooltip(&invalid_request);
+                        }
                     });
                 });
-                if row.cell(|ui| ui.key(target, rule_remove)) {
-                    remove = Some(index);
-                    inputs.remove(target);
-                }
             });
-        }
-        remove_rule(&mut draft.rules, remove, ui);
+            if row.cell(|ui| ui.key(target, rule_remove)) {
+                remove = Some(index);
+                inputs.remove(target);
+            }
+        });
+        remove_rule(&mut draft.rules, remove);
         if let Some(target) =
             self.path
                 .add_rule_dialog(ui, add, "common.add_rule", None, |target| {

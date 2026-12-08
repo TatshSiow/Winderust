@@ -272,25 +272,23 @@ impl Editor {
                 query.matches(rule.selector.value())
             });
             let mut remove = None;
-            if !draft.exclusions.is_empty() {
-                let app = t!("process_list.app_name");
-                let enable = t!("common.enable");
-                let actions = t!("common.actions");
-                let columns = [
-                    TableColumn::new(&app),
-                    TableColumn::new(&enable).w(86).align(Align::Center),
-                    TableColumn::new(&actions).w(82).align(Align::Center),
-                ];
-                rule_table(ui, &columns, rows, 400, 50, |row, index| {
-                    let rule = &mut draft.exclusions[index];
-                    row.cell(|ui| rule_target(ui, &rule.selector));
-                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                    if row.cell(rule_remove) {
-                        remove = Some(index);
-                    }
-                });
-            }
-            remove_rule(&mut draft.exclusions, remove, ui);
+            let app = t!("process_list.app_name");
+            let enable = t!("common.enable");
+            let actions = t!("common.actions");
+            let columns = [
+                TableColumn::new(&app),
+                TableColumn::new(&enable).w(86).align(Align::Center),
+                TableColumn::new(&actions).w(82).align(Align::Center),
+            ];
+            rule_table(ui, &columns, rows, 400, 50, |row, index| {
+                let rule = &mut draft.exclusions[index];
+                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                if row.cell(rule_remove) {
+                    remove = Some(index);
+                }
+            });
+            remove_rule(&mut draft.exclusions, remove);
             let selector =
                 field.add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
                     process_rules::can_add_process_target(
@@ -424,32 +422,30 @@ impl Editor {
                 query.matches(rule.selector.value())
             });
             let mut remove = None;
-            if !draft.rules.is_empty() {
-                let app = t!("process_list.app_name");
-                let enable = t!("common.enable");
-                let display = t!("sleep_prevention.keep_display_on");
-                let actions = t!("common.actions");
-                let columns = [
-                    TableColumn::new(&app),
-                    TableColumn::new(&enable).w(86).align(Align::Center),
-                    TableColumn::new(&display).w(140).align(Align::Center),
-                    TableColumn::new(&actions).w(82).align(Align::Center),
-                ];
-                rule_table(ui, &columns, rows, 520, 50, |row, index| {
-                    let rule = &mut draft.rules[index];
-                    row.cell(|ui| rule_target(ui, &rule.selector));
-                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                    row.cell(|ui| {
-                        ui.checkbox(&mut rule.keep_display_on, "")
-                            .aria_label(&display)
-                            .tooltip(&display);
-                    });
-                    if row.cell(rule_remove) {
-                        remove = Some(index);
-                    }
+            let app = t!("process_list.app_name");
+            let enable = t!("common.enable");
+            let display = t!("sleep_prevention.keep_display_on");
+            let actions = t!("common.actions");
+            let columns = [
+                TableColumn::new(&app),
+                TableColumn::new(&enable).w(86).align(Align::Center),
+                TableColumn::new(&display).w(140).align(Align::Center),
+                TableColumn::new(&actions).w(82).align(Align::Center),
+            ];
+            rule_table(ui, &columns, rows, 520, 50, |row, index| {
+                let rule = &mut draft.rules[index];
+                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| {
+                    ui.checkbox(&mut rule.keep_display_on, "")
+                        .aria_label(&display)
+                        .tooltip(&display);
                 });
-            }
-            remove_rule(&mut draft.rules, remove, ui);
+                if row.cell(rule_remove) {
+                    remove = Some(index);
+                }
+            });
+            remove_rule(&mut draft.rules, remove);
             let selector =
                 field.add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
                     selector
@@ -502,103 +498,101 @@ impl Editor {
         });
         let mut remove = None;
         let mut edit_rule = None;
-        if !draft.rules.is_empty() {
-            let [enable, notify, state, app, actions] = [
-                "common.enable",
-                "common.notify",
-                "common.status",
-                "process_list.app_name",
-                "common.actions",
-            ]
-            .map(|label| t!(label));
-            let columns = [
-                TableColumn::new(&enable).w(56).align(Align::Center),
-                TableColumn::new(&notify).w(56).align(Align::Center),
-                TableColumn::new(&state).w(136),
-                TableColumn::new(&app),
-                TableColumn::new(&actions).w(110).align(Align::End),
-            ];
-            let runtime_status = &status.keep_running;
-            let pending = settings.has_unsaved_changes();
-            let row_height = if runtime_status.rules.is_empty() {
-                50
+        let [enable, notify, state, app, actions] = [
+            "common.enable",
+            "common.notify",
+            "common.status",
+            "process_list.app_name",
+            "common.actions",
+        ]
+        .map(|label| t!(label));
+        let columns = [
+            TableColumn::new(&enable).w(56).align(Align::Center),
+            TableColumn::new(&notify).w(56).align(Align::Center),
+            TableColumn::new(&state).w(136),
+            TableColumn::new(&app),
+            TableColumn::new(&actions).w(110).align(Align::End),
+        ];
+        let runtime_status = &status.keep_running;
+        let pending = settings.has_unsaved_changes();
+        let row_height = if runtime_status.rules.is_empty() {
+            50
+        } else {
+            84
+        };
+        rule_table(ui, &columns, rows, 600, row_height, |row, index| {
+            let rule = &mut draft.rules[index];
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            let rule_status = runtime_status.rule_status(rule);
+            let state = if !draft.enabled || !rule.enabled {
+                Some(KeepRunningState::Disabled)
             } else {
-                84
+                rule_status.map(|status| status.state)
             };
-            rule_table(ui, &columns, rows, 600, row_height, |row, index| {
-                let rule = &mut draft.rules[index];
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| rule_notify(ui, &mut rule.notify));
-                let rule_status = runtime_status.rule_status(rule);
-                let state = if !draft.enabled || !rule.enabled {
-                    Some(KeepRunningState::Disabled)
-                } else {
-                    rule_status.map(|status| status.state)
-                };
-                row.cell(|ui| {
-                    ui.column().w_fill().gap(2).children(|ui| {
-                        let label = t!(state.map_or("common.unknown", KeepRunningState::label_key));
-                        ui.text(&label).text_sm().truncate().tooltip(&label);
-                        if let Some(rule_status) = rule_status {
-                            ui.text(t!("keep_running.attempts", count = rule_status.attempts))
-                                .text_sm()
-                                .muted();
-                            if let Some(seconds) = rule_status.next_retry_seconds {
-                                let retry = t!("keep_running.next_retry", seconds = seconds);
-                                ui.text(&retry).text_sm().muted().truncate().tooltip(&retry);
-                            }
-                            if let Some(error) = &rule_status.last_error {
-                                ui.text(error).text_sm().muted().truncate().tooltip(error);
-                            }
+            row.cell(|ui| {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    let label = t!(state.map_or("common.unknown", KeepRunningState::label_key));
+                    ui.text(&label).text_sm().truncate().tooltip(&label);
+                    if let Some(rule_status) = rule_status {
+                        ui.text(t!("keep_running.attempts", count = rule_status.attempts))
+                            .text_sm()
+                            .muted();
+                        if let Some(seconds) = rule_status.next_retry_seconds {
+                            let retry = t!("keep_running.next_retry", seconds = seconds);
+                            ui.text(&retry).text_sm().muted().truncate().tooltip(&retry);
                         }
-                    });
-                });
-                row.cell(|ui| rule_target(ui, &rule.selector));
-                row.cell(|ui| {
-                    ui.row().w_fill().gap(4).justify_end().children(|ui| {
-                        if matches!(state, Some(KeepRunningState::Paused(_))) {
-                            let resume = t!("keep_running.resume");
-                            let help = if pending {
-                                t!("keep_running.save_before_resume")
-                            } else {
-                                resume.clone()
-                            };
-                            if ui
-                                .button("")
-                                .icon(IconName::Play)
-                                .ghost()
-                                .small()
-                                .aria_label(&resume)
-                                .tooltip(&help)
-                                .disabled(runtime.is_none() || pending)
-                                .clicked()
-                            {
-                                if let Some(runtime) = runtime {
-                                    self.command_error = runtime
-                                        .request_keep_running_resume(
-                                            rule.launch_executable().to_owned(),
-                                        )
-                                        .err()
-                                        .map(|error| error.to_string());
-                                }
-                            }
+                        if let Some(error) = &rule_status.last_error {
+                            ui.text(error).text_sm().muted().truncate().tooltip(error);
                         }
-                        let (edit, deleted) = rule_actions(ui);
-                        if edit {
-                            edit_rule = Some(index);
-                        }
-                        if deleted {
-                            remove = Some(index);
-                        }
-                    });
+                    }
                 });
             });
-            if let Some(index) = edit_rule {
-                self.keep_rule = Some((Some(index), draft.rules[index].clone()));
-                ui.open_dialog(dialog);
-            }
+            row.cell(|ui| rule_target(ui, &rule.selector));
+            row.cell(|ui| {
+                ui.row().w_fill().gap(4).justify_end().children(|ui| {
+                    if matches!(state, Some(KeepRunningState::Paused(_))) {
+                        let resume = t!("keep_running.resume");
+                        let help = if pending {
+                            t!("keep_running.save_before_resume")
+                        } else {
+                            resume.clone()
+                        };
+                        if ui
+                            .button("")
+                            .icon(IconName::Play)
+                            .ghost()
+                            .small()
+                            .aria_label(&resume)
+                            .tooltip(&help)
+                            .disabled(runtime.is_none() || pending)
+                            .clicked()
+                        {
+                            if let Some(runtime) = runtime {
+                                self.command_error = runtime
+                                    .request_keep_running_resume(
+                                        rule.launch_executable().to_owned(),
+                                    )
+                                    .err()
+                                    .map(|error| error.to_string());
+                            }
+                        }
+                    }
+                    let (edit, deleted) = rule_actions(ui);
+                    if edit {
+                        edit_rule = Some(index);
+                    }
+                    if deleted {
+                        remove = Some(index);
+                    }
+                });
+            });
+        });
+        if let Some(index) = edit_rule {
+            self.keep_rule = Some((Some(index), draft.rules[index].clone()));
+            ui.open_dialog(dialog);
         }
-        remove_rule(&mut draft.rules, remove, ui);
+        remove_rule(&mut draft.rules, remove);
         let selector = field.add_rule_dialog(ui, add, "keep_running.add_rule", None, |selector| {
             process_rules::can_add_process_target(
                 selector,
@@ -686,41 +680,39 @@ impl Editor {
                 query.matches(rule.selector.value())
             });
             let mut remove = None;
-            if !draft.rules.is_empty() {
-                let app = t!("process_list.app_name");
-                let enable = t!("common.enable");
-                let notify = t!("common.notify");
-                let maximum = t!("instance_limits.maximum");
-                let actions = t!("common.actions");
-                let columns = [
-                    TableColumn::new(&app),
-                    TableColumn::new(&enable).w(68).align(Align::Center),
-                    TableColumn::new(&notify).w(68).align(Align::Center),
-                    TableColumn::new(&maximum).w(134).align(Align::Center),
-                    TableColumn::new(&actions).w(88).align(Align::Center),
-                ];
-                let mut edit_rule = None;
-                rule_table(ui, &columns, rows, 600, 50, |row, index| {
-                    let rule = &mut draft.rules[index];
-                    row.cell(|ui| rule_target(ui, &rule.selector));
-                    row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                    row.cell(|ui| rule_notify(ui, &mut rule.notify));
-                    row.text(rule.max_instances);
-                    let (edit, deleted) = row.cell(rule_actions);
-                    if edit {
-                        edit_rule = Some(index);
-                    }
-                    if deleted {
-                        remove = Some(index);
-                    }
-                });
-                if let Some(index) = edit_rule {
-                    self.limits_rule = Some((Some(index), draft.rules[index].clone()));
-                    self.numbers.0.remove("instance_limits.maximum");
-                    ui.open_dialog(dialog);
+            let app = t!("process_list.app_name");
+            let enable = t!("common.enable");
+            let notify = t!("common.notify");
+            let maximum = t!("instance_limits.maximum");
+            let actions = t!("common.actions");
+            let columns = [
+                TableColumn::new(&app),
+                TableColumn::new(&enable).w(68).align(Align::Center),
+                TableColumn::new(&notify).w(68).align(Align::Center),
+                TableColumn::new(&maximum).w(134).align(Align::Center),
+                TableColumn::new(&actions).w(88).align(Align::Center),
+            ];
+            let mut edit_rule = None;
+            rule_table(ui, &columns, rows, 600, 50, |row, index| {
+                let rule = &mut draft.rules[index];
+                row.cell(|ui| rule_target(ui, &rule.selector));
+                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                row.cell(|ui| rule_notify(ui, &mut rule.notify));
+                row.text(rule.max_instances);
+                let (edit, deleted) = row.cell(rule_actions);
+                if edit {
+                    edit_rule = Some(index);
                 }
+                if deleted {
+                    remove = Some(index);
+                }
+            });
+            if let Some(index) = edit_rule {
+                self.limits_rule = Some((Some(index), draft.rules[index].clone()));
+                self.numbers.0.remove("instance_limits.maximum");
+                ui.open_dialog(dialog);
             }
-            remove_rule(&mut draft.rules, remove, ui);
+            remove_rule(&mut draft.rules, remove);
             let selector = field.add_rule_dialog(
                 ui,
                 add,
@@ -1012,12 +1004,9 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-pub(super) fn remove_rule<T>(rules: &mut Vec<T>, remove: Option<usize>, ui: &mut Ui<'_>) {
+pub(super) fn remove_rule<T>(rules: &mut Vec<T>, remove: Option<usize>) {
     if let Some(index) = remove {
         rules.remove(index);
-    }
-    if rules.is_empty() {
-        ui.text(t!("common.no_custom_rules")).muted();
     }
 }
 
