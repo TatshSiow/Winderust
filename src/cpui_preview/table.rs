@@ -55,7 +55,20 @@ pub(super) enum RuleRows {
     Filtered { text: String, indices: Vec<usize> },
 }
 
-pub(super) fn rule_search<T>(
+pub(super) fn rule_toolbar<T>(
+    ui: &mut Ui<'_>,
+    rules: &[T],
+    matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
+) -> (RuleRows, bool) {
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let rows = rule_search(ui, rules, matches);
+        ui.spacer();
+        let add = ui.button(t!("common.add_rule")).primary().clicked();
+        (rows, add)
+    })
+}
+
+fn rule_search<T>(
     ui: &mut Ui<'_>,
     rules: &[T],
     mut matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
@@ -263,7 +276,7 @@ mod tests {
         impl App for Rules {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().gap(8).children(|ui| {
-                    let rows = rule_search(ui, &APPS, |query, app| query.matches(app));
+                    let (rows, _) = rule_toolbar(ui, &APPS, |query, app| query.matches(app));
                     rule_table(
                         ui,
                         &[TableColumn::new("App")],

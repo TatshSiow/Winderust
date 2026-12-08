@@ -45,7 +45,7 @@ use super::{
     process_list::executable_icon,
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, settings_section, toggle_card},
-    table::rule_search,
+    table::rule_toolbar,
     watchdog::{rule_actions, rule_enabled, Job, PathField},
 };
 
@@ -498,41 +498,24 @@ impl Editor {
         } else {
             !settings.by_running_app.rules.is_empty()
         };
-        if setting_row(ui, &t!("common.rules"), None, |ui| {
-            ui.button(t!("power_plan_control.preview_rules"))
-                .outline()
-                .disabled(!has_rules)
-                .clicked()
-        }) {
+        let preview = ui
+            .row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                settings_heading(ui, &t!("common.rules"));
+                ui.button(t!("power_plan_control.preview_rules"))
+                    .outline()
+                    .disabled(!has_rules)
+                    .clicked()
+            });
+        if preview {
             self.reset_preview();
             ui.open_dialog(PREVIEW);
         }
-        let selector = settings_card(ui).children(|ui| {
-            let guard = (!focus).then(|| &settings.global().advanced.process_guard);
-            self.executable
-                .add_target(ui, "common.add_rule", guard, |selector| {
-                    if focus {
-                        process_rules::can_add_by_focus_target(settings, selector)
-                    } else {
-                        process_rules::can_add_by_running_app_target(settings, selector)
-                    }
-                })
-        });
-        if let Some(selector) = selector {
-            if focus {
-                settings
-                    .by_focus
-                    .rules
-                    .push(process_rules::new_by_focus_rule(selector, None));
-            } else {
-                settings
-                    .by_running_app
-                    .rules
-                    .push(process_rules::new_by_running_app_rule(selector, None));
-            }
-        }
-        if focus {
-            if let Some(rules) = app_rules(
+        let add_rule = if focus {
+            let (rules, add_rule) = app_rules(
                 ui,
                 &settings.by_focus.rules,
                 &mut self.focus_rule,
@@ -547,30 +530,59 @@ impl Editor {
                     selector: &rule.selector,
                     plan: &mut rule.power_plan_guid,
                 },
-            ) {
+            );
+            if let Some(rules) = rules {
                 settings.by_focus.rules = rules;
             }
-        } else if let Some(rules) = app_rules(
-            ui,
-            &settings.by_running_app.rules,
-            &mut self.running_rule,
-            RuleTableStatus::new(
-                settings,
-                status,
-                DecisionState::ByRunningApp,
-                enabled,
-                |s| &s.by_running_app.rules,
-            ),
-            &self.plans,
-            &mut self.rule_icons,
-            |rule| AppRuleFields {
-                name: &mut rule.name,
-                enabled: &mut rule.enabled,
-                selector: &rule.selector,
-                plan: &mut rule.power_plan_guid,
-            },
-        ) {
-            settings.by_running_app.rules = rules;
+            add_rule
+        } else {
+            let (rules, add_rule) = app_rules(
+                ui,
+                &settings.by_running_app.rules,
+                &mut self.running_rule,
+                RuleTableStatus::new(
+                    settings,
+                    status,
+                    DecisionState::ByRunningApp,
+                    enabled,
+                    |s| &s.by_running_app.rules,
+                ),
+                &self.plans,
+                &mut self.rule_icons,
+                |rule| AppRuleFields {
+                    name: &mut rule.name,
+                    enabled: &mut rule.enabled,
+                    selector: &rule.selector,
+                    plan: &mut rule.power_plan_guid,
+                },
+            );
+            if let Some(rules) = rules {
+                settings.by_running_app.rules = rules;
+            }
+            add_rule
+        };
+        let guard = (!focus).then(|| &settings.global().advanced.process_guard);
+        let selector =
+            self.executable
+                .add_rule_dialog(ui, add_rule, "common.add_rule", guard, |selector| {
+                    if focus {
+                        process_rules::can_add_by_focus_target(settings, selector)
+                    } else {
+                        process_rules::can_add_by_running_app_target(settings, selector)
+                    }
+                });
+        if let Some(selector) = selector {
+            if focus {
+                settings
+                    .by_focus
+                    .rules
+                    .push(process_rules::new_by_focus_rule(selector, None));
+            } else {
+                settings
+                    .by_running_app
+                    .rules
+                    .push(process_rules::new_by_running_app_rule(selector, None));
+            }
         }
         self.preview(ui, focus, settings);
     }
@@ -795,59 +807,48 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
     let source = status.source;
     let mut edited = rules.to_vec();
     let mut action = None;
-    settings_section(ui, &t!("common.rules"), |ui| {
-        if settings_card(ui).children(|ui| {
-            ui.button(t!("common.add_rule"))
-                .icon(IconName::Plus)
-                .outline()
-                .clicked()
-        }) {
-            *draft = Some(RuleDraft {
-                source,
-                index: None,
-                rule: T::default(),
-                inputs: RuleInputs::default(),
-            });
-            ui.open_dialog(RULE_EDITOR);
-        }
-        if edited.is_empty() {
-            ui.text(t!("common.no_custom_rules")).muted();
-        }
+    settings_heading(ui, &t!("common.rules"));
+    let (rows, add_rule) = rule_toolbar(ui, rules, |query, _| {
+        let index = query.source_index;
+        query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
     });
-    if !edited.is_empty() {
-        let [enable, state, name, actions] = [
-            "common.enable",
-            "common.status",
-            "common.rule_name",
-            "common.actions",
-        ]
-        .map(|key| t!(key));
-        let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&state).w(88),
-            TableColumn::new(&name),
-            TableColumn::new(&actions).w(152).align(Align::End),
-        ];
-        let rows = rule_search(ui, rules, |query, _| {
-            let index = query.source_index;
-            query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
+    if add_rule {
+        *draft = Some(RuleDraft {
+            source,
+            index: None,
+            rule: T::default(),
+            inputs: RuleInputs::default(),
         });
-        rule_table(ui, &columns, rows, 500, 48, |row, index| {
-            let ScheduleRuleFields {
-                name,
-                enabled,
-                plans,
-            } = identity(&mut edited[index]);
-            row.cell(|ui| rule_enabled(ui, enabled));
-            row.cell(|ui| status.badge(ui, index, *enabled, true, plans));
-            row.cell(|ui| rule_name_label(ui, name, index));
-            row.cell(|ui| {
-                if let Some(value) = rule_table_actions(ui, index, rules.len()) {
-                    action = Some((index, value));
-                }
-            });
-        });
+        ui.open_dialog(RULE_EDITOR);
     }
+    let [enable, state, name, actions] = [
+        "common.enable",
+        "common.status",
+        "common.rule_name",
+        "common.actions",
+    ]
+    .map(|key| t!(key));
+    let columns = [
+        TableColumn::new(&enable).w(64).align(Align::Center),
+        TableColumn::new(&state).w(88),
+        TableColumn::new(&name),
+        TableColumn::new(&actions).w(152).align(Align::End),
+    ];
+    rule_table(ui, &columns, rows, 500, 48, |row, index| {
+        let ScheduleRuleFields {
+            name,
+            enabled,
+            plans,
+        } = identity(&mut edited[index]);
+        row.cell(|ui| rule_enabled(ui, enabled));
+        row.cell(|ui| status.badge(ui, index, *enabled, true, plans));
+        row.cell(|ui| rule_name_label(ui, name, index));
+        row.cell(|ui| {
+            if let Some(value) = rule_table_actions(ui, index, rules.len()) {
+                action = Some((index, value));
+            }
+        });
+    });
     apply_rule_action(ui, &mut edited, draft, source, action);
     rule_editor(
         ui,
@@ -1491,14 +1492,13 @@ fn app_rules<T: Clone + PartialEq>(
     plans: &[PowerPlan],
     icons: &mut RuleIcons,
     fields: impl Fn(&mut T) -> AppRuleFields<'_>,
-) -> Option<Vec<T>> {
-    if rules.is_empty() {
-        ui.text(t!("common.no_custom_rules")).muted();
-        *draft = None;
-        ui.close_dialog(RULE_EDITOR);
-        return None;
-    }
+) -> (Option<Vec<T>>, bool) {
     let mut edited = rules.to_vec();
+    let (rows, add_rule) = rule_toolbar(ui, rules, |query, _| {
+        let index = query.source_index;
+        let rule = fields(&mut edited[index]);
+        query.matches(&visible_rule_name(rule.name, index)) || query.matches(rule.selector.value())
+    });
     icons.refresh(
         ui,
         edited
@@ -1521,11 +1521,6 @@ fn app_rules<T: Clone + PartialEq>(
         TableColumn::new(&plan).w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
-    let rows = rule_search(ui, rules, |query, _| {
-        let index = query.source_index;
-        let rule = fields(&mut edited[index]);
-        query.matches(&visible_rule_name(rule.name, index)) || query.matches(rule.selector.value())
-    });
     rule_table(ui, &columns, rows, 660, 52, |row, index| {
         let AppRuleFields {
             name,
@@ -1567,6 +1562,9 @@ fn app_rules<T: Clone + PartialEq>(
             }
         });
     });
+    if rules.is_empty() {
+        *draft = None;
+    }
     let source = status.source;
     apply_rule_action(ui, &mut edited, draft, source, action);
     rule_editor(
@@ -1586,7 +1584,7 @@ fn app_rules<T: Clone + PartialEq>(
             Ok(())
         },
     );
-    (edited != rules).then_some(edited)
+    ((edited != rules).then_some(edited), add_rule)
 }
 
 fn rule_title(ui: &mut Ui<'_>, enabled: &mut bool, name: &mut String) {
@@ -2044,6 +2042,11 @@ mod tests {
                 [(second, paths[1], Some("allowed")), (first, paths[0], None)]
             );
 
+            click(&mut context, Role::Button, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut app);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Dialog && node.label() == Some(&t!("common.add_rule"))
+            }));
             click(&mut context, Role::ComboBox, &t!("common.match_by"));
             context.frame(&mut surface, &mut app);
             let name_label = t!("common.executable_name");
@@ -2064,6 +2067,8 @@ mod tests {
                 data: Some(ActionData::Value("worker?.exe".into())),
             }));
             context.frame(&mut surface, &mut app);
+            assert_eq!(app.1.by_focus.rules.len(), 2);
+            assert_eq!(app.1.by_running_app.rules.len(), 2);
             click(&mut context, Role::Button, &t!("common.add_rule"));
             context.frame(&mut surface, &mut app);
             let selector = if page == Page::ByFocus {

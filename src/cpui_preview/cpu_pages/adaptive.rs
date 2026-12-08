@@ -32,7 +32,7 @@ use super::{
 use crate::cpui_preview::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, CARD_RADIUS},
-    table::{rule_search, rule_target},
+    table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_enabled, rule_remove},
 };
 
@@ -171,33 +171,36 @@ impl Editor {
                     .adaptive_engine_process
                     .exclude_service_hosts = exclude;
             }
-            ui.separator();
-            ui.text(t!("adaptive_engine_process.custom_rules_help"))
-                .muted();
-            let guard = &settings.global().advanced.process_guard;
-            if let Some(selector) =
-                self.path
-                    .add_target(ui, "common.add_rule", Some(guard), |selector| {
-                        if rules.iter().any(|rule| rule.selector.same_target(selector)) {
-                            return false;
-                        }
-                        match selector.exact_path() {
-                            Some(path) => can_add_exact_process_candidate(
-                                path,
-                                |_| false,
-                                |name| guard.excludes(name),
-                            ),
-                            None => !is_builtin_process_excluded(selector.value()),
-                        }
-                    })
-            {
-                rules.push(AdaptiveEngineExclusionRule {
-                    enabled: true,
-                    selector,
-                });
-            }
         });
-        exclusion_table(ui, &mut rules);
+        ui.text(t!("adaptive_engine_process.custom_rules_help"))
+            .muted()
+            .w_fill();
+        let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+            query.matches(rule.selector.value())
+        });
+        exclusion_table(ui, &mut rules, rows);
+        let guard = &settings.global().advanced.process_guard;
+        if let Some(selector) =
+            self.path
+                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |selector| {
+                    if rules.iter().any(|rule| rule.selector.same_target(selector)) {
+                        return false;
+                    }
+                    match selector.exact_path() {
+                        Some(path) => can_add_exact_process_candidate(
+                            path,
+                            |_| false,
+                            |name| guard.excludes(name),
+                        ),
+                        None => !is_builtin_process_excluded(selector.value()),
+                    }
+                })
+        {
+            rules.push(AdaptiveEngineExclusionRule {
+                enabled: true,
+                selector,
+            });
+        }
         if rules != settings.adaptive_engine_process.custom_rules {
             adaptive_profile(settings)
                 .adaptive_engine_process
@@ -206,12 +209,9 @@ impl Editor {
     }
 }
 
-fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>) {
+fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>, rows: RuleRows) {
     let mut remove = None;
     if !rules.is_empty() {
-        let rows = rule_search(ui, rules, |query, rule| {
-            query.matches(rule.selector.value())
-        });
         let [enable, app, actions] =
             ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
         let columns = [

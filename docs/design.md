@@ -88,8 +88,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - CPUI rule tables fill the space below their controls. Long lists scroll under
   a fixed header. At short window heights, the page can scroll to a table that
   shows at least one full rule row.
-- Place Search rules above populated rule tables. Match rule names and executable
-  targets case-insensitively, and keep the configured order while filtering.
+- Place Search rules on the left and Add rule on the right in one toolbar above
+  each rule table. Keep Add rule in the same position when the table is empty.
+  Match rule names and executable targets case-insensitively and keep the
+  configured order while filtering.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus
@@ -130,8 +132,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Settings rows and collapsed group headers use a 40px minimum content height.
   With 16px insets, standard one-row cards and destination cards are 72px tall.
   Rows grow when localized text wraps or controls need to stack.
-- Place the rule picker and its validation feedback in a shared settings card
-  below the rules heading. Keep dense rule lists in their own table surface.
+- Put the rule picker, validation feedback, and Preview matches in the shared
+  Add rule dialog. Keep rule lists in their own table surface.
 - Action and toggle cards use their full surface, including padding and blank space, as the hit target. Expandable cards toggle only from the full header, including its padding; expanded content never toggles the group. Keep one 16px inset for headers and bodies. Nested controls retain their own actions, cursor, and input handling, and disabled controls stay inactive.
 - Collapse expandable cards by default. Keep configuration editable when its main switch is off; read-only presets and invalid operations remain disabled.
 - Sliders always reflect their input values, including when disabled. Put units in labels and use plus/minus icons.
@@ -610,14 +612,13 @@ hover/press; background shading supplies feedback.
   reference in the documentation. When both Status and Presets are available,
   show them in that order and open Status on navigation. Show a single panel
   directly.
-- Keep rule creation above the rule table under Custom Rules. By Time and By CPU
-  Load put Add rule on the main page. Other editors put it beside the target input.
 - Use the shared rule table surface, row spacing, empty state, and action column.
   Keep Enable first, Status next when available, and Edit and Remove in fixed
   slots at the end. Between them, use the target and columns that describe the
   rule. Single-value edits use inline controls. Rule dialogs share a header and
-  Cancel and OK footer, with target or name first and related controls grouped.
-  OK stages a draft for the page's Save action.
+  right-aligned footer, with target or name first and related controls grouped.
+  Cancel discards the dialog input. Add rule or OK stages a draft for the
+  page's Save action, after any required rule fields are complete.
 - Rule tables show the app target alongside feature-specific columns. Make the
   full path available when a row truncates it. Show the literal filename or
   wildcard pattern and Any path for name rules.

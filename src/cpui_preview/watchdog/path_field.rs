@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use cpui::{Bitmap, FileDialog, IconName, Key, Place, Rect, Response, Ui};
+use cpui::{Align, Bitmap, FileDialog, IconName, Key, Place, Rect, Response, Side, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -25,6 +25,7 @@ use crate::{
 use super::Job;
 
 const BROWSE: &str = "cpui-watchdog-executable";
+const ADD_RULE_DIALOG: &str = "rule-add-target";
 const FIELD_WIDTH: u32 = 460;
 const OPTION_HEIGHT: f32 = 40.0;
 const MENU_MAX_LIST_HEIGHT: f32 = 240.0;
@@ -57,6 +58,31 @@ enum Selection {
 }
 
 impl PathField {
+    pub(in crate::cpui_preview) fn add_rule_dialog_open(ui: &Ui<'_>) -> bool {
+        ui.is_dialog_open(ADD_RULE_DIALOG)
+    }
+
+    pub(in crate::cpui_preview) fn add_rule_dialog(
+        &mut self,
+        ui: &mut Ui<'_>,
+        open: bool,
+        title: &'static str,
+        guard: Option<&ProcessGuardSettings>,
+        valid: impl Fn(&ExecutableSelector) -> bool,
+    ) -> Option<ExecutableSelector> {
+        if open {
+            *self = Self {
+                suspendable_only: self.suspendable_only,
+                ..Self::default()
+            };
+            ui.open_dialog(ADD_RULE_DIALOG);
+        }
+        ui.dialog(ADD_RULE_DIALOG)
+            .title(t!(title))
+            .children(|ui| self.target_editor(ui, ADD_RULE_DIALOG, "common.add_rule", guard, valid))
+            .flatten()
+    }
+
     pub(in crate::cpui_preview) fn set_target(&mut self, target: &ExecutableSelector) {
         self.by_name = target.exact_path().is_none();
         if let Some(path) = target.exact_path() {
@@ -66,13 +92,37 @@ impl PathField {
         }
     }
 
-    pub(in crate::cpui_preview) fn add_target(
+    pub(in crate::cpui_preview) fn target_editor(
         &mut self,
         ui: &mut Ui<'_>,
+        dialog: &str,
         label: &'static str,
         guard: Option<&ProcessGuardSettings>,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
+        let (target, submitted) = self.target_input(ui, guard, &valid);
+        let (cancel, confirm) = ui.row().w_fill().justify_end().gap(8).children(|ui| {
+            let cancel = ui.button(t!("common.cancel")).clicked();
+            let confirm = ui
+                .button(t!(label))
+                .primary()
+                .disabled(target.is_none())
+                .clicked();
+            (cancel, confirm)
+        });
+        let result = target.filter(|_| !cancel && (confirm || submitted));
+        if cancel || result.is_some() {
+            ui.close_dialog(dialog);
+        }
+        result
+    }
+
+    fn target_input(
+        &mut self,
+        ui: &mut Ui<'_>,
+        guard: Option<&ProcessGuardSettings>,
+        valid: &impl Fn(&ExecutableSelector) -> bool,
+    ) -> (Option<ExecutableSelector>, bool) {
         let match_by = t!("common.match_by");
         setting_row(ui, &match_by, None, |ui| {
             ui.select(
@@ -86,46 +136,27 @@ impl PathField {
             .w(216);
         });
         ui.separator();
-        let added = if self.by_name {
+        let (target, submitted) = if self.by_name {
             self.open = false;
             self.focused = false;
             self.selected = None;
-            ui.row()
-                .w_fill()
-                .max_w(FIELD_WIDTH)
-                .gap(8)
-                .items_center()
-                .children(|ui| {
-                    let name_label = t!("common.executable_name");
-                    let input = ui.row().w_fill().children(|ui| {
-                        ui.text_input(&mut self.name)
-                            .aria_label(&name_label)
-                            .placeholder(&name_label)
-                            .icon(IconName::Search)
-                            .w_fill()
-                            .clearable()
-                            .response()
-                    });
-                    let selector = ExecutableSelector::from_name(self.name.trim()).filter(&valid);
-                    let clicked = ui
-                        .button(t!(label))
-                        .primary()
-                        .disabled(selector.is_none())
-                        .clicked();
-                    selector.filter(|_| clicked || input.submitted())
-                })
+            let name_label = t!("common.executable_name");
+            let input = ui.row().w_fill().max_w(FIELD_WIDTH).children(|ui| {
+                ui.text_input(&mut self.name)
+                    .aria_label(&name_label)
+                    .placeholder(&name_label)
+                    .icon(IconName::Search)
+                    .w_fill()
+                    .clearable()
+                    .response()
+            });
+            (
+                ExecutableSelector::from_name(self.name.trim()).filter(valid),
+                input.submitted(),
+            )
         } else {
-            self.add_path(ui, label, guard, |path| valid(&path.to_owned().into()))
-                .map(Into::into)
+            self.path_input(ui, guard, |path| valid(&path.into()))
         };
-        if added.is_some() {
-            if self.by_name {
-                self.name.clear();
-            } else {
-                self.text.clear();
-            }
-            self.show_matches = false;
-        }
         let selector = if self.by_name {
             ExecutableSelector::from_name(self.name.trim())
         } else {
@@ -166,16 +197,15 @@ impl PathField {
                 self.preview.view(ui, selector);
             }
         }
-        added
+        (target, submitted)
     }
 
-    fn add_path(
+    fn path_input(
         &mut self,
         ui: &mut Ui<'_>,
-        label: &'static str,
         guard: Option<&ProcessGuardSettings>,
         valid: impl Fn(&str) -> bool,
-    ) -> Option<String> {
+    ) -> (Option<ExecutableSelector>, bool) {
         if let Some(result) = self.job.take() {
             self.candidates = Some(result);
             self.selected = None;
@@ -188,39 +218,25 @@ impl PathField {
                 self.invalid_unicode = true;
             }
         }
-        let ((input, field), added) = ui
+        let (input, field) = ui
             .row()
             .w_fill()
             .max_w(FIELD_WIDTH)
-            .gap(8)
-            .items_center()
-            .children(|ui| {
-                let (input, field) = ui.row().w_fill().children_with_response(|ui| {
-                    let label = t!("common.search_running_apps");
-                    ui.text_input(&mut self.text)
-                        .aria_label(&label)
-                        .placeholder(&label)
-                        .icon(IconName::Search)
-                        .w_fill()
-                        .clearable()
-                        .response()
-                });
-                if input.changed() {
-                    self.invalid_unicode = false;
-                    self.selected = None;
-                }
-                let path = exact_path_input(&self.text);
-                let blocked = self.suspendable_only
-                    && guard.is_none_or(|guard| guard.is_enabled(path))
-                    && self.unavailable(path);
-                let allowed = !self.invalid_unicode && !blocked && valid(path);
-                let clicked = ui.button(t!(label)).primary().disabled(!allowed).clicked();
-                (
-                    (input, field),
-                    (allowed && (clicked || (input.submitted() && self.selected.is_none())))
-                        .then(|| normalize_path_slashes(path).into_owned()),
-                )
+            .children_with_response(|ui| {
+                let label = t!("common.search_running_apps");
+                ui.text_input(&mut self.text)
+                    .aria_label(&label)
+                    .placeholder(&label)
+                    .icon(IconName::Search)
+                    .w_fill()
+                    .clearable()
+                    .response()
             });
+        if input.changed() {
+            self.invalid_unicode = false;
+            self.selected = None;
+        }
+        let submitted = input.submitted() && self.selected.is_none();
         let anchor = field.rect();
         let field_pressed = field.pressed() && field.hovered() && ui.input().pressed;
         if !self.open
@@ -234,10 +250,7 @@ impl PathField {
             self.start_search(ui, guard.cloned());
         }
         self.focused = input.focused();
-        if added.is_some() {
-            self.open = false;
-            self.selected = None;
-        } else if self.open {
+        if self.open {
             self.search(ui, &input, anchor, guard, &valid);
         }
         if self.invalid_unicode {
@@ -247,7 +260,12 @@ impl PathField {
         if path.contains(['\\', '/', ':']) && validate_path(path).is_err() {
             ui.text(t!("common.executable_path_format_hint")).muted();
         }
-        added
+        let blocked = self.suspendable_only
+            && guard.is_none_or(|guard| guard.is_enabled(path))
+            && self.unavailable(path);
+        let target = (!self.invalid_unicode && !blocked && valid(path))
+            .then(|| normalize_path_slashes(path).into_owned().into());
+        (target, submitted)
     }
 
     pub(super) fn unavailable(&self, path: &str) -> bool {
@@ -376,11 +394,15 @@ impl PathField {
             }
         }
 
-        let list_height = ((height - anchor.bottom()).max(anchor.y) - 58.0)
+        let list_height = (anchor.y - 58.0)
             .clamp(40.0, MENU_MAX_LIST_HEIGHT)
             .min(choices.len() as f32 * OPTION_HEIGHT);
         let ((clicked, browse), panel) = ui
-            .overlay(Place::Below(anchor))
+            .overlay(Place::Anchored {
+                anchor,
+                side: Side::Top,
+                align: Align::Start,
+            })
             .w(anchor.w.min(width - 8.0))
             .p(4)
             .gap(4)
@@ -663,14 +685,17 @@ mod tests {
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
     #[test]
-    fn target_modes_use_the_same_input_and_action_bounds() {
+    fn target_modes_keep_input_and_action_alignment() {
         #[derive(Default)]
         struct Editor(PathField, Option<ExecutableSelector>);
 
         impl App for Editor {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
-                    if let Some(target) = self.0.add_target(ui, "common.add_rule", None, |_| true) {
+                    if let Some(target) =
+                        self.0
+                            .target_editor(ui, "test-target", "common.add_rule", None, |_| true)
+                    {
                         self.1 = Some(target);
                     }
                 });
@@ -706,7 +731,10 @@ mod tests {
                 bounds(&context, Role::TextInput, &t!("common.executable_name")),
                 path_bounds
             );
-            assert_eq!(bounds(&context, Role::Button, &add), add_bounds);
+            let name_add_bounds = bounds(&context, Role::Button, &add);
+            assert_eq!(name_add_bounds.x0, add_bounds.x0);
+            assert_eq!(name_add_bounds.x1, add_bounds.x1);
+            assert_eq!(name_add_bounds.height(), add_bounds.height());
             context.input.pointer = Some((add_bounds.x0 as f32 + 5.0, add_bounds.y0 as f32 + 5.0));
             (context.input.pressed, context.input.down) = (true, true);
             context.frame(&mut surface, &mut editor);
@@ -731,22 +759,26 @@ mod tests {
 
         struct Editor {
             field: PathField,
-            added: Option<String>,
+            opened: bool,
+            added: Option<ExecutableSelector>,
         }
 
         impl App for Editor {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                ui.column().w_fill().p(16).children(|ui| {
-                    crate::cpui_preview::settings_pages::settings_card(ui).children(|ui| {
-                        if let Some(path) =
-                            self.field.add_path(ui, "common.add_rule", None, |path| {
-                                Path::new(path).is_absolute()
-                            })
-                        {
-                            self.added = Some(path);
-                        }
-                    });
-                });
+                if !self.opened {
+                    ui.open_dialog(ADD_RULE_DIALOG);
+                    self.opened = true;
+                }
+                if let Some(path) =
+                    self.field
+                        .add_rule_dialog(ui, false, "common.add_rule", None, |target| {
+                            target
+                                .exact_path()
+                                .is_some_and(|path| Path::new(path).is_absolute())
+                        })
+                {
+                    self.added = Some(path);
+                }
             }
         }
 
@@ -762,6 +794,7 @@ mod tests {
                 job: Job(Some(pending)),
                 ..PathField::default()
             },
+            opened: false,
             added: None,
         };
         let mut theme = Theme::dark();
@@ -815,7 +848,7 @@ mod tests {
             browse.x0 < input.x0 && browse.x1 <= input.x1 + 32.0,
             "{browse:?}"
         );
-        assert!(browse.y0 > input.y1 && browse.y1 <= 454.0, "{browse:?}");
+        assert!(browse.y0 >= 0.0 && browse.y1 < input.y0, "{browse:?}");
         context.input.push_key(Key::Down);
         context.frame(&mut surface, &mut editor);
         context.input.push_key(Key::Enter);
@@ -837,6 +870,9 @@ mod tests {
         assert!(!editor.field.open);
         assert!(editor.added.is_none());
 
+        // A valid exact path can be confirmed even while its suggestions are open.
+        click(&mut context, &mut surface, &mut editor, input_point);
+        assert!(editor.field.open);
         surface.invalidate();
         context.frame(&mut surface, &mut editor);
         let add = bounds(&context, Role::Button, &t!("common.add_rule"));
@@ -846,17 +882,18 @@ mod tests {
             &mut editor,
             (add.x0 as f32 + 5.0, add.y0 as f32 + 5.0),
         );
-        assert_eq!(editor.added.as_deref(), Some(AVAILABLE));
+        assert_eq!(
+            editor
+                .added
+                .as_ref()
+                .and_then(ExecutableSelector::exact_path),
+            Some(AVAILABLE)
+        );
 
-        click(&mut context, &mut surface, &mut editor, input_point);
-        assert!(editor.field.open);
-        context.input.push_key(Key::Escape);
-        context.frame(&mut surface, &mut editor);
-        assert!(!editor.field.open);
-
-        click(&mut context, &mut surface, &mut editor, input_point);
-        assert!(editor.field.open);
-        click(&mut context, &mut surface, &mut editor, (400.0, 450.0));
-        assert!(!editor.field.open);
+        assert!(!context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Dialog));
     }
 }

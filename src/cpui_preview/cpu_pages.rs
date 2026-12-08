@@ -40,7 +40,7 @@ use crate::{
 use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
-    table::{rule_search, rule_target},
+    table::{rule_target, rule_toolbar, RuleRows},
     watchdog::{remove_rule, rule_actions, rule_enabled, PathField},
 };
 
@@ -283,21 +283,7 @@ impl Editor {
             }
             return;
         }
-        settings_card(ui).children(|ui| {
-            ui.text(t!("cpu_limiter.rules_help")).muted();
-            let guard = &settings.global().advanced.process_guard;
-            if let Some(target) =
-                self.path
-                    .add_target(ui, "common.add_rule", Some(guard), |target| {
-                        can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
-                    })
-            {
-                settings
-                    .cpu_limiter
-                    .rules
-                    .push(new_cpu_limiter_rule(target));
-            }
-        });
+        ui.text(t!("cpu_limiter.rules_help")).muted().w_fill();
         let saved = settings.persisted();
         let source = settings.selected_power_source();
         let saved_profile = if source == PowerSourceProfile::OnBattery {
@@ -309,6 +295,9 @@ impl Editor {
         let current_status =
             (status.source == Some(source) || status.waiting_for_power_source).then_some(status);
         let mut rules = settings.cpu_limiter.rules.clone();
+        let (matching_rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+            query.matches(rule.selector.value())
+        });
         let saved_rule = |rule: &CpuLimiterRule| {
             saved_profile
                 .cpu_limiter
@@ -319,9 +308,6 @@ impl Editor {
         let mut remove = None;
         let mut edit_rule = None;
         if !rules.is_empty() {
-            let matching_rows = rule_search(ui, &rules, |query, rule| {
-                query.matches(rule.selector.value())
-            });
             let [enable, status, app, method, focus, window, background, actions] = [
                 "common.enable",
                 "common.status",
@@ -401,6 +387,15 @@ impl Editor {
             ui.open_dialog(LIMITER_EDIT);
         }
         remove_rule(&mut rules, remove, ui);
+        let guard = &settings.global().advanced.process_guard;
+        if let Some(target) =
+            self.path
+                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |target| {
+                    can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
+                })
+        {
+            rules.push(new_cpu_limiter_rule(target));
+        }
         if let Some(LimiterEdit {
             rule: draft,
             numbers,
@@ -495,49 +490,54 @@ impl Editor {
         let _ = self.topology();
         let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
         settings_heading(ui, &t!("common.rules"));
-        settings_card(ui).children(|ui| {
-            ui.text(t!("cpu_allocation.rules_help")).muted();
-            let guard = &settings.global().advanced.process_guard;
-            if let Some(selector) =
-                self.path
-                    .add_target(ui, "common.add_rule", Some(guard), |target| {
-                        topology.is_some()
-                            && can_add_process_target(
-                                target,
-                                settings
-                                    .cpu_sets_soft
-                                    .rules
-                                    .iter()
-                                    .chain(&settings.processor_affinity_hard.rules)
-                                    .map(|rule| &rule.selector),
-                                |name| guard.excludes(name),
-                            )
-                    })
-            {
-                if let Some(selection) =
-                    topology.and_then(|topology| all_processors(topology, hard))
-                {
-                    allocation_settings_mut(settings, hard)
-                        .rules
-                        .push(CpuAllocationRule {
-                            enabled: true,
-                            selector,
-                            focus_selection: selection.clone(),
-                            visible_window_selection: selection.clone(),
-                            background_selection: selection,
-                        });
-                }
-            }
-        });
+        ui.text(t!("cpu_allocation.rules_help")).muted().w_fill();
         let presets = &settings.global().cpu_allocation_presets;
         let mut rules = allocation_settings(settings, hard).rules.clone();
-        let (edit, remove) = allocation_rule_table(ui, &mut rules, status, topology, hard, presets);
+        let (matching_rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+            query.matches(rule.selector.value())
+        });
+        let (edit, remove) = allocation_rule_table(
+            ui,
+            &mut rules,
+            matching_rows,
+            status,
+            topology,
+            hard,
+            presets,
+        );
         let power_source = settings.selected_power_source();
         if let Some(index) = edit {
             self.allocation_edit = Some((power_source, rules[index].clone()));
             ui.open_dialog(ALLOCATION_EDIT);
         }
         remove_rule(&mut rules, remove, ui);
+        let guard = &settings.global().advanced.process_guard;
+        if let Some(selector) =
+            self.path
+                .add_rule_dialog(ui, add_rule, "common.add_rule", Some(guard), |target| {
+                    topology.is_some()
+                        && can_add_process_target(
+                            target,
+                            settings
+                                .cpu_sets_soft
+                                .rules
+                                .iter()
+                                .chain(&settings.processor_affinity_hard.rules)
+                                .map(|rule| &rule.selector),
+                            |name| guard.excludes(name),
+                        )
+                })
+        {
+            if let Some(selection) = topology.and_then(|topology| all_processors(topology, hard)) {
+                rules.push(CpuAllocationRule {
+                    enabled: true,
+                    selector,
+                    focus_selection: selection.clone(),
+                    visible_window_selection: selection.clone(),
+                    background_selection: selection,
+                });
+            }
+        }
         if let Some((source, draft)) = &mut self.allocation_edit {
             if *source != power_source
                 || allocation_rule_dialog(ui, draft, &mut rules, topology, hard, presets)
@@ -568,25 +568,15 @@ impl Editor {
         }
         let mut rules = settings.global().instance_balancing.rules.clone();
         settings_heading(ui, &t!("common.rules"));
-        settings_card(ui).children(|ui| {
-            ui.text(t!("instance_balancing.rules_help"))
-                .w_fill()
-                .muted();
-            if let Some(selector) = self.path.add_target(ui, "common.add_rule", None, |target| {
-                valid_balancing_target(&rules, target, None)
-            }) {
-                rules.push(InstanceBalancingRule {
-                    enabled: true,
-                    selector,
-                });
-            }
+        ui.text(t!("instance_balancing.rules_help"))
+            .w_fill()
+            .muted();
+        let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+            query.matches(rule.selector.value())
         });
         let mut remove = None;
         let mut edit_rule = None;
         if !rules.is_empty() {
-            let rows = rule_search(ui, &rules, |query, rule| {
-                query.matches(rule.selector.value())
-            });
             let [enable, state, app, actions] = [
                 "common.enable",
                 "common.status",
@@ -633,23 +623,29 @@ impl Editor {
         if rules.is_empty() {
             ui.text(t!("common.no_custom_rules")).muted();
         }
+        if let Some(selector) =
+            self.path
+                .add_rule_dialog(ui, add_rule, "common.add_rule", None, |target| {
+                    valid_balancing_target(&rules, target, None)
+                })
+        {
+            rules.push(InstanceBalancingRule {
+                enabled: true,
+                selector,
+            });
+        }
         if let Some((index, input)) = &mut self.instance_edit {
-            let mut close = false;
-            ui.dialog(INSTANCE_EDIT)
+            let selector = ui
+                .dialog(INSTANCE_EDIT)
                 .title(t!("instance_balancing.edit_rule"))
                 .children(|ui| {
-                    if let Some(selector) = input.add_target(ui, "common.save", None, |target| {
+                    input.target_editor(ui, INSTANCE_EDIT, "common.save", None, |target| {
                         valid_balancing_target(&rules, target, Some(*index))
-                    }) {
-                        if let Some(rule) = rules.get_mut(*index) {
-                            rule.selector = selector;
-                        }
-                        close = true;
-                    }
-                    close |= ui.button(t!("common.cancel")).ghost().clicked();
-                });
-            if close {
-                ui.close_dialog(INSTANCE_EDIT);
+                    })
+                })
+                .flatten();
+            if let (Some(rule), Some(selector)) = (rules.get_mut(*index), selector) {
+                rule.selector = selector;
             }
         }
         if !ui.is_dialog_open(INSTANCE_EDIT) {
@@ -846,6 +842,7 @@ fn limiter_rule_fields(
 fn allocation_rule_table(
     ui: &mut Ui<'_>,
     rules: &mut [CpuAllocationRule],
+    rows: RuleRows,
     status: &CpuAllocationSnapshot,
     topology: Option<&CpuTopology>,
     hard: bool,
@@ -854,9 +851,6 @@ fn allocation_rule_table(
     if rules.is_empty() {
         return (None, None);
     }
-    let rows = rule_search(ui, rules, |query, rule| {
-        query.matches(rule.selector.value())
-    });
     let [enable, state, app, actions] = [
         "common.enable",
         "common.status",
@@ -1656,7 +1650,7 @@ mod tests {
     }
 
     #[test]
-    fn limiter_rule_table_reaches_actions_and_isolates_dialog_edits() {
+    fn limiter_rule_toolbar_and_table_keep_dialog_edits_isolated() {
         struct Fixture(Editor, SettingsEditor);
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -1692,11 +1686,43 @@ mod tests {
             editor.topology = Some(Ok(crate::cpu_topology::test_topology()));
             let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
-            let mut context = Context::new(Theme::dark());
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
             context.frame(&mut surface, &mut fixture);
             let search = t!("common.search_rules");
-            let (search_id, _) = context
-                .accessibility()
+            let add = t!("common.add_rule");
+            let tree = context.accessibility();
+            let bounds = |role, label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("visible {label}"))
+            };
+            let search_bounds = bounds(Role::TextInput, &search);
+            let add_bounds = bounds(Role::Button, &add);
+            assert!(search_bounds.x1 < add_bounds.x0);
+            assert!(search_bounds.y0 < add_bounds.y1 && add_bounds.y0 < search_bounds.y1);
+            let path_search = t!("common.search_running_apps");
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(path_search.as_ref())
+            }));
+
+            invoke(&mut context, Role::Button, &add);
+            context.frame(&mut surface, &mut fixture);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(path_search.as_ref())
+            }));
+            invoke(&mut context, Role::Button, &t!("common.cancel"));
+            context.frame(&mut surface, &mut fixture);
+            assert!(!fixture.1.has_unsaved_changes());
+
+            let tree = context.accessibility();
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(path_search.as_ref())
+            }));
+            let (search_id, _) = tree
                 .nodes
                 .into_iter()
                 .find(|(_, node)| {

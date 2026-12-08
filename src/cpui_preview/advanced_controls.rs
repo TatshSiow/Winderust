@@ -19,7 +19,7 @@ use crate::{
 use super::{
     rule_table,
     settings_pages::{setting_row, settings_card, settings_heading, toggle_card},
-    table::{rule_search, rule_target},
+    table::{rule_target, rule_toolbar},
     watchdog::{remove_rule, rule_enabled, rule_remove, PathField},
 };
 
@@ -78,15 +78,9 @@ impl Editor {
         let inputs = &mut self.timer_inputs[index];
         toggle_card(ui, &mut draft.enabled, &t!("timer_resolution.enable"), None);
         settings_heading(ui, &t!("common.rules"));
-        settings_card(ui).children(|ui| {
-            ui.text(t!("timer_resolution.rules_help")).muted();
-            if let Some(target) = self.path.add_target(ui, "common.add_rule", None, |target| {
-                can_add_timer_resolution_process(&draft, target)
-            }) {
-                draft
-                    .rules
-                    .push(new_timer_resolution_rule(target, draft.desired_100ns));
-            }
+        ui.text(t!("timer_resolution.rules_help")).muted();
+        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+            query.matches(rule.selector.value())
         });
         let mut remove = None;
         if !draft.rules.is_empty() {
@@ -101,9 +95,6 @@ impl Editor {
                 TableColumn::new(&actions).w(80).align(Align::Center),
             ];
             let invalid_request = t!("timer_resolution.invalid_request");
-            let rows = rule_search(ui, &draft.rules, |query, rule| {
-                query.matches(rule.selector.value())
-            });
             rule_table(ui, &columns, rows, 520, 50, |row, index| {
                 let rule = &mut draft.rules[index];
                 let target = &rule.selector;
@@ -162,6 +153,16 @@ impl Editor {
             });
         }
         remove_rule(&mut draft.rules, remove, ui);
+        if let Some(target) =
+            self.path
+                .add_rule_dialog(ui, add, "common.add_rule", None, |target| {
+                    can_add_timer_resolution_process(&draft, target)
+                })
+        {
+            draft
+                .rules
+                .push(new_timer_resolution_rule(target, draft.desired_100ns));
+        }
         if inputs.values().any(|input| !input.valid) {
             ui.alert(t!("timer_resolution.invalid_request")).danger();
         }

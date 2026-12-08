@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_search, rule_table,
+    enable_card, process_rules, remove_rule, rule_enabled, rule_remove, rule_table, rule_toolbar,
     settings_card, settings_section, toggle, Job, NumberFields, PathField, Tab,
 };
 
@@ -172,31 +172,11 @@ impl Editor {
     ) {
         self.path.suspendable_only = true;
         let guard = &settings.global().advanced.process_guard;
-        let added = settings_card(ui).children(|ui| {
-            ui.text(t!("app_suspension.suspendable_help")).muted();
-            let selector = self
-                .path
-                .add_target(ui, "common.add_rule", Some(guard), |selector| {
-                    process_rules::can_add_process_target(
-                        selector,
-                        draft.suspendable_apps.iter().map(|rule| &rule.selector),
-                        |target| guard.excludes(target),
-                    ) && selector.exact_path().is_none_or(|path| {
-                        !guard.is_enabled(path)
-                            || !app_suspension::contains_process(
-                                &status.auto_excluded_processes,
-                                path,
-                            )
-                    })
-                });
-            ui.text(t!("app_suspension.tcp_thresholds_help")).muted();
-            selector
+        ui.text(t!("app_suspension.suspendable_help")).muted();
+        ui.text(t!("app_suspension.tcp_thresholds_help")).muted();
+        let (rows, add) = rule_toolbar(ui, &draft.suspendable_apps, |query, rule| {
+            query.matches(rule.selector.value())
         });
-        if let Some(selector) = added {
-            draft
-                .suspendable_apps
-                .push(process_rules::new_app_suspension_rule(selector));
-        }
 
         let mut remove = None;
         if !draft.suspendable_apps.is_empty() {
@@ -222,9 +202,6 @@ impl Editor {
                 TableColumn::new(&upload).w(168),
                 TableColumn::new(&actions).w(88).align(Align::Center),
             ];
-            let rows = rule_search(ui, &draft.suspendable_apps, |query, rule| {
-                query.matches(rule.selector.value())
-            });
             rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index| {
                 let rule = &mut draft.suspendable_apps[index];
                 let selector = &rule.selector;
@@ -336,6 +313,27 @@ impl Editor {
                 .remove(draft.suspendable_apps[index].selector.value());
         }
         remove_rule(&mut draft.suspendable_apps, remove, ui);
+
+        let added =
+            self.path
+                .add_rule_dialog(ui, add, "common.add_rule", Some(guard), |selector| {
+                    process_rules::can_add_process_target(
+                        selector,
+                        draft.suspendable_apps.iter().map(|rule| &rule.selector),
+                        |target| guard.excludes(target),
+                    ) && selector.exact_path().is_none_or(|path| {
+                        !guard.is_enabled(path)
+                            || !app_suspension::contains_process(
+                                &status.auto_excluded_processes,
+                                path,
+                            )
+                    })
+                });
+        if let Some(selector) = added {
+            draft
+                .suspendable_apps
+                .push(process_rules::new_app_suspension_rule(selector));
+        }
         if self.traffic.values().flatten().any(|field| field.invalid) {
             ui.alert(t!("app_suspension.invalid_network_threshold"))
                 .danger();

@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     commit_rule, enable_card, path_field::MatchPreview, remove_rule, rule_actions,
-    rule_editor_buttons, rule_enabled, rule_notify, rule_search, rule_table, setting_row,
+    rule_editor_buttons, rule_enabled, rule_notify, rule_table, rule_toolbar, setting_row,
     settings_card, settings_section, slider_stepper, NumberFields, PathField, Tab,
 };
 
@@ -102,28 +102,8 @@ impl Editor {
     }
 
     fn rules(&mut self, ui: &mut Ui<'_>, draft: &mut ResourceThresholdsSettings) {
-        settings_card(ui).children(|ui| {
-            let new_rule = self
-                .path
-                .add_target(ui, "resource_thresholds.add_rule", None, |selector| {
-                    !match selector {
-                        Selector::ExactName { executable_name } => {
-                            executable_name.eq_ignore_ascii_case("winderust.exe")
-                        }
-                        Selector::ExactPath { executable_path } => {
-                            super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
-                        }
-                        Selector::NamePattern { .. } => false,
-                    } && !draft
-                        .rules
-                        .iter()
-                        .any(|rule| rule.selector.same_target(selector))
-                })
-                .map(ResourceThresholdsRule::with_selector);
-            if let Some(rule) = new_rule {
-                self.draft = Some(RuleDraft::new(None, rule));
-                ui.open_dialog(DIALOG);
-            }
+        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+            query.matches(rule.selector.value())
         });
         let mut remove = None;
         if !draft.rules.is_empty() {
@@ -142,9 +122,6 @@ impl Editor {
                 TableColumn::new(&actions).w(88).align(Align::Center),
             ];
             let mut edit_rule = None;
-            let rows = rule_search(ui, &draft.rules, |query, rule| {
-                query.matches(rule.selector.value())
-            });
             rule_table(ui, &columns, rows, 680, 50, |row, index| {
                 let rule = &mut draft.rules[index];
                 row.cell(|ui| rule_target(ui, &rule.selector));
@@ -179,10 +156,31 @@ impl Editor {
         }
         remove_rule(&mut draft.rules, remove, ui);
 
+        let new_rule = self
+            .path
+            .add_rule_dialog(ui, add, "resource_thresholds.add_rule", None, |selector| {
+                !match selector {
+                    Selector::ExactName { executable_name } => {
+                        executable_name.eq_ignore_ascii_case("winderust.exe")
+                    }
+                    Selector::ExactPath { executable_path } => {
+                        super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
+                    }
+                    Selector::NamePattern { .. } => false,
+                } && !draft
+                    .rules
+                    .iter()
+                    .any(|rule| rule.selector.same_target(selector))
+            })
+            .map(ResourceThresholdsRule::with_selector);
+        if let Some(rule) = new_rule {
+            self.draft = Some(RuleDraft::new(None, rule));
+            ui.open_dialog(DIALOG);
+        }
+
         if let Some(editor) = &mut self.draft {
             if let Some(rule) = editor.view(ui) {
                 commit_rule(&mut draft.rules, editor.index, rule);
-                self.path.text.clear();
             }
         }
         if !ui.is_dialog_open(DIALOG) {
@@ -450,6 +448,61 @@ mod tests {
             target_node: *id,
             data: value.map(|raw| ActionData::Value(raw.into())),
         }));
+    }
+
+    #[test]
+    fn adding_a_rule_stages_it_only_after_the_monitor_editor_is_saved() {
+        #[derive(Default)]
+        struct RulesPage {
+            editor: Editor,
+            settings: ResourceThresholdsSettings,
+        }
+
+        impl App for RulesPage {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.editor.rules(ui, &mut self.settings);
+            }
+        }
+
+        let mut app = RulesPage::default();
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(800.0, 700.0, 1.0).expect("rules page surface");
+        let path = r"C:\Apps\sample.exe";
+        context.frame(&mut surface, &mut app);
+
+        for action in ["common.cancel", "common.save"] {
+            invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
+            context.frame(&mut surface, &mut app);
+            invoke(
+                &mut context,
+                Role::TextInput,
+                &t!("common.search_running_apps"),
+                Some(path),
+            );
+            context.frame(&mut surface, &mut app);
+            invoke(&mut context, Role::Button, &t!("common.add_rule"), None);
+            context.frame(&mut surface, &mut app);
+
+            assert!(app.settings.rules.is_empty());
+            assert_eq!(
+                app.editor
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.rule.selector.exact_path()),
+                Some(path)
+            );
+
+            invoke(&mut context, Role::Button, &t!(action), None);
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            assert!(app.editor.draft.is_none());
+            assert_eq!(
+                app.settings.rules.len(),
+                usize::from(action == "common.save")
+            );
+        }
     }
 
     #[test]

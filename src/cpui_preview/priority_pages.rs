@@ -1,6 +1,6 @@
 use super::rule_table;
 use super::settings_pages::{setting_row, settings_card, settings_section, toggle_card};
-use super::table::{rule_search, rule_target, RuleRows};
+use super::table::{rule_target, rule_toolbar, RuleRows};
 use super::watchdog::{rule_enabled, rule_remove, PathField};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
@@ -132,24 +132,14 @@ impl Editor {
     }
 
     fn priority_rules(&mut self, ui: &mut Ui<'_>, kind: Kind, settings: &mut SettingsEditor) {
-        settings_card(ui).children(|ui| {
-            ui.text(t!("priority_control.custom_rules_help")).muted();
-            if let Some(target) = self.path.add_target(
-                ui,
-                "common.add_rule",
-                Some(&settings.advanced.process_guard),
-                |target| kind.can_add(settings, target),
-            ) {
-                priority_control::update(settings, kind, Message::Add(target));
-            }
-        });
+        ui.text(t!("priority_control.custom_rules_help")).muted();
         let choices: Vec<_> = kind
             .choices(settings.advanced.expose_all_priority_values)
             .into_iter()
             .map(|value| (value, priority_label(value)))
             .collect();
         let mut remove = None;
-        let rows = rule_search(ui, kind.rules(settings), |query, rule| {
+        let (rows, add) = rule_toolbar(ui, kind.rules(settings), |query, rule| {
             query.matches(rule.selector.value())
         });
         policy_table(ui, rows, |row, index| {
@@ -177,6 +167,15 @@ impl Editor {
         });
         if let Some(index) = remove {
             priority_control::update(settings, kind, Message::Remove(index));
+        }
+        if let Some(target) = self.path.add_rule_dialog(
+            ui,
+            add,
+            "common.add_rule",
+            Some(&settings.advanced.process_guard),
+            |target| kind.can_add(settings, target),
+        ) {
+            priority_control::update(settings, kind, Message::Add(target));
         }
     }
 
@@ -241,17 +240,7 @@ impl Editor {
 
     fn efficiency_rules(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         use efficiency_mode::Message;
-        settings_card(ui).children(|ui| {
-            ui.text(t!("efficiency_mode.custom_rules_help")).muted();
-            if let Some(target) = self.path.add_target(
-                ui,
-                "common.add_rule",
-                Some(&settings.advanced.process_guard),
-                |target| efficiency_mode::can_add(settings, target),
-            ) {
-                efficiency_mode::update(settings, Message::Add(target));
-            }
-        });
+        ui.text(t!("efficiency_mode.custom_rules_help")).muted();
         let choices = ProcessRuleMode::ALL.map(|mode| {
             let label = match mode {
                 ProcessRuleMode::Default => "common.default",
@@ -261,9 +250,10 @@ impl Editor {
             (mode, t!(label))
         });
         let mut remove = None;
-        let rows = rule_search(ui, &settings.efficiency_mode.custom_rules, |query, rule| {
-            query.matches(rule.selector.value())
-        });
+        let (rows, add) =
+            rule_toolbar(ui, &settings.efficiency_mode.custom_rules, |query, rule| {
+                query.matches(rule.selector.value())
+            });
         policy_table(ui, rows, |row, index| {
             let rule = settings.efficiency_mode.custom_rules[index].clone();
             let mut enabled = rule.enabled;
@@ -285,6 +275,15 @@ impl Editor {
         });
         if let Some(index) = remove {
             efficiency_mode::update(settings, Message::Remove(index));
+        }
+        if let Some(target) = self.path.add_rule_dialog(
+            ui,
+            add,
+            "common.add_rule",
+            Some(&settings.advanced.process_guard),
+            |target| efficiency_mode::can_add(settings, target),
+        ) {
+            efficiency_mode::update(settings, Message::Add(target));
         }
     }
 }

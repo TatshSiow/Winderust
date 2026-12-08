@@ -1078,6 +1078,7 @@ impl Workspace {
             && !self.cpu.editor_open()
             && !ui.is_dialog_open(EXIT_DIALOG)
             && !ui.is_dialog_open(SIDE_PANEL)
+            && !watchdog::PathField::add_rule_dialog_open(ui)
             && !settings_pages::modal_open(ui)
             && !advanced_power_plan::modal_open(ui)
             && !match self.page {
