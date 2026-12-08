@@ -3,10 +3,21 @@ use super::widgets::reveal_progress;
 use crate::application::navigation::{
     navigation_search_choices, search_selection, workspace_sections, Page, SearchScope,
 };
-use cpui::{IconName, Key, Place, Response, Side, Ui};
+use cpui::{IconName, Key, Place, Response, Side, Theme, Ui};
 use rust_i18n::t;
 
 const RESULT_HEIGHT: f32 = 36.0;
+
+fn field_theme(mut theme: Theme) -> Theme {
+    if theme.border != theme.foreground {
+        // Keep the field boundary and placeholder visible against the caption.
+        theme.border = theme.surface.mix(theme.foreground, 0.48);
+        theme.border_strong = theme.border.mix(theme.foreground, 0.2);
+        theme.surface = theme.surface.mix(theme.foreground, 0.07);
+        theme.muted_foreground = theme.foreground.mix(theme.surface, 0.2);
+    }
+    theme
+}
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -35,14 +46,16 @@ impl Editor {
     ) -> (Response, Response) {
         let (input, field) = ui.row().w(width).children_with_response(|ui| {
             let label = t!("dashboard.search_placeholder");
-            ui.text_input(&mut self.query)
-                .placeholder(&label)
-                .aria_label(&label)
-                .icon(IconName::Search)
-                .w_fill()
-                .clearable()
-                .disabled(!available)
-                .response()
+            ui.with_theme(field_theme(ui.theme()), |ui| {
+                ui.text_input(&mut self.query)
+                    .placeholder(&label)
+                    .aria_label(&label)
+                    .icon(IconName::Search)
+                    .w_fill()
+                    .clearable()
+                    .disabled(!available)
+                    .response()
+            })
         });
         if available
             && !self.open
@@ -193,7 +206,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpui::{App, Context, Offscreen, Theme};
+    use cpui::{App, Color, Context, Offscreen};
     use std::time::{Duration, Instant};
 
     #[derive(Default)]
@@ -201,6 +214,33 @@ mod tests {
         editor: Editor,
         open: bool,
         selected: Option<Page>,
+    }
+
+    #[test]
+    fn title_search_has_readable_placeholder_and_visible_boundary() {
+        let lightness = |color: Color| {
+            [color.r, color.g, color.b]
+                .into_iter()
+                .zip([0.2126, 0.7152, 0.0722])
+                .map(|(channel, weight)| {
+                    let linear = if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    };
+                    weight * linear
+                })
+                .sum::<f32>()
+        };
+        let contrast = |a, b| {
+            let (a, b) = (lightness(a) + 0.05, lightness(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for caption in [Theme::light(), Theme::dark()] {
+            let field = field_theme(caption);
+            assert!(contrast(field.muted_foreground, field.surface) >= 4.5);
+            assert!(contrast(field.border, caption.surface) >= 3.0);
+        }
     }
 
     #[test]

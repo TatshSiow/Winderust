@@ -313,7 +313,6 @@ impl Editor {
 
         settings_heading(ui, &t!("settings.keyboard_shortcuts"));
         settings_card(ui).children(|ui| {
-            ui.text(t!("settings.shortcut_help")).muted();
             for slot in [ShortcutSlot::Search, ShortcutSlot::AlternateSearch] {
                 self.shortcut_row(ui, &mut general, slot);
                 ui.separator();

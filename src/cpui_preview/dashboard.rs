@@ -628,6 +628,7 @@ impl Chart {
                     {
                         painter.line(from, to, 1.5, color);
                     }
+                    (_, Some((_, point))) => painter.circle(point, 1.0, 1.0, color),
                     _ => {}
                 }
                 previous = point;
@@ -727,7 +728,7 @@ impl<'a> Timeline<'a> {
                     center.midpoint(*next).min(center + radius)
                 })
                 .min(1.0);
-            if position < end {
+            if position < end || (position == 1.0 && end == 1.0) {
                 return (start..end, Some(sample));
             }
             left = end;
@@ -779,6 +780,11 @@ mod tests {
             sample.cpu.percent = percent;
             app.0.record(sample);
         }
+        let timeline = Timeline::new(&app.0.history, end, None);
+        assert_eq!(
+            timeline.hover(1.0).1.and_then(|sample| sample.cpu.percent),
+            Some(30.0)
+        );
         context.frame(&mut surface, &mut app);
 
         let cpu_label = t!("dashboard.by_cpu_load");

@@ -1,6 +1,7 @@
 use super::rule_picker::PathField;
 use super::table::{
-    app_rule_table, rule_enabled, rule_remove, rule_toolbar, ExecutableIcons, RuleRows,
+    app_rule_table, rule_enabled, rule_remove, rule_toolbar, ExecutableIcons, TableRows,
+    TableSortKey,
 };
 use super::widgets::{setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
@@ -133,15 +134,26 @@ impl Editor {
     }
 
     fn priority_rules(&mut self, ui: &mut Ui<'_>, kind: Kind, settings: &mut SettingsEditor) {
-        ui.text(t!("priority_control.custom_rules_help")).muted();
         let choices: Vec<_> = kind
             .choices(settings.advanced.expose_all_priority_values)
             .into_iter()
             .map(|value| (value, priority_label(value)))
             .collect();
         let mut remove = None;
+        let default_help = t!("priority_control.rule_default_help");
         let (rows, add) = rule_toolbar(ui, kind.rules(settings), |query, rule| {
             query.matches(rule.selector.value())
+        });
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &kind.rules(settings)[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::target(&rule.selector),
+                2..=4 => {
+                    TableSortKey::text(kind.rule_value(rule, Tier::ALL[column - 2]).to_string())
+                }
+                _ => TableSortKey::Empty,
+            }
         });
         policy_table(ui, rows, |row, index, icons| {
             let rule = kind.rules(settings)[index].clone();
@@ -153,8 +165,16 @@ impl Editor {
             row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
                 let mut value = kind.rule_value(&rule, tier);
-                if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, rule.selector.value()))
-                {
+                if row.cell(|ui| {
+                    rule_select(
+                        ui,
+                        tier,
+                        &mut value,
+                        &choices,
+                        rule.selector.value(),
+                        &default_help,
+                    )
+                }) {
                     priority_control::update(
                         settings,
                         kind,
@@ -241,7 +261,6 @@ impl Editor {
 
     fn efficiency_rules(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         use efficiency_mode::Message;
-        ui.text(t!("efficiency_mode.custom_rules_help")).muted();
         let choices = ProcessRuleMode::ALL.map(|mode| {
             let label = match mode {
                 ProcessRuleMode::Default => "common.default",
@@ -251,10 +270,22 @@ impl Editor {
             (mode, t!(label))
         });
         let mut remove = None;
+        let default_help = t!("efficiency_mode.rule_default_help");
         let (rows, add) =
             rule_toolbar(ui, &settings.efficiency_mode.custom_rules, |query, rule| {
                 query.matches(rule.selector.value())
             });
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &settings.efficiency_mode.custom_rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::target(&rule.selector),
+                2..=4 => TableSortKey::text(
+                    &choices[efficiency_mode::rule_mode(rule, Tier::ALL[column - 2]) as usize].1,
+                ),
+                _ => TableSortKey::Empty,
+            }
+        });
         policy_table(ui, rows, |row, index, icons| {
             let rule = settings.efficiency_mode.custom_rules[index].clone();
             let mut enabled = rule.enabled;
@@ -265,8 +296,16 @@ impl Editor {
             row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
                 let mut value = efficiency_mode::rule_mode(&rule, tier);
-                if row.cell(|ui| rule_select(ui, tier, &mut value, &choices, rule.selector.value()))
-                {
+                if row.cell(|ui| {
+                    rule_select(
+                        ui,
+                        tier,
+                        &mut value,
+                        &choices,
+                        rule.selector.value(),
+                        &default_help,
+                    )
+                }) {
                     efficiency_mode::update(settings, Message::RuleMode(index, tier, value));
                 }
             }
@@ -311,7 +350,7 @@ fn priority_section<'a>(ui: &mut Ui<'a>, tier: Tier, rows: impl FnOnce(&mut Ui<'
 
 fn policy_table<'a>(
     ui: &mut Ui<'a>,
-    rows: RuleRows,
+    rows: TableRows,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut ExecutableIcons),
 ) {
     let enabled = t!("common.enable");
@@ -319,11 +358,14 @@ fn policy_table<'a>(
     let [focus, window, background] = Tier::ALL.map(Tier::label);
     let actions = t!("common.actions");
     let columns = [
-        TableColumn::new(&enabled).w(64).align(Align::Center),
-        TableColumn::new(&app),
-        TableColumn::new(&focus).w(160),
-        TableColumn::new(&window).w(160),
-        TableColumn::new(&background).w(160),
+        TableColumn::new(&enabled)
+            .sortable()
+            .w(64)
+            .align(Align::Center),
+        TableColumn::new(&app).sortable(),
+        TableColumn::new(&focus).sortable().w(160),
+        TableColumn::new(&window).sortable().w(160),
+        TableColumn::new(&background).sortable().w(160),
         TableColumn::new(&actions).w(80).align(Align::Center),
     ];
     app_rule_table(ui, &columns, rows, 884, 50, render);
@@ -335,10 +377,12 @@ fn rule_select<V: Clone + PartialEq, L: std::fmt::Display>(
     value: &mut V,
     choices: &[(V, L)],
     path: &str,
+    default_help: &str,
 ) -> bool {
     ui.select(value, choices)
         .w_fill()
-        .aria_label(format!("{} · {path}", t!(tier.label_key())))
+        .tooltip(default_help)
+        .aria_label(format!("{} · {path}. {default_help}", t!(tier.label_key())))
         .changed()
 }
 

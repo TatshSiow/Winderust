@@ -549,31 +549,33 @@ fn page_search_text(page: Page) -> String {
             t!("processor_power.saver_help"),
         ),
         Page::CpuLimiter => format!(
-            "{label} {section} {} {} {} {} cpu limiter allowed time duty cycle freeze resume background process audio video network stutter child job group",
+            "{label} {section} {} {} {} {} {} {} cpu limiter allowed time duty cycle freeze resume background process audio video network stutter child job group",
             t!("cpu_limiter.limit_method_help"),
             t!("cpu_limiter.cpu_time_defaults_help"),
             t!("cpu_limiter.cpu_time_scope_help"),
-            t!("cpu_limiter.rules_help"),
+            t!("cpu_limiter.profile_limit"),
+            t!("cpu_limiter.no_time_cap"),
+            t!("cpu_limiter.load_triggered_affinity"),
         ),
         Page::ProcessPriority => format!(
             "{label} {section} {} {} process priority base priority normal below normal idle above normal high background foreground exclusion",
             t!("process_priority.enable_help"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::ThreadPriority => format!(
             "{label} {section} {} {} thread priority time critical highest above normal normal below normal lowest idle background foreground exclusion",
             t!("thread_priority.enable_help"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::DynamicPriorityBoost => format!(
             "{label} {section} {} {} dynamic priority boost process scheduler enabled disabled background foreground exclusion",
             t!("dynamic_priority_boost.enable_help"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::CpuSetsSoft => format!(
             "{label} {section} {} {} cpu sets soft preferred processors per app foreground",
             t!("cpu_sets_soft.enable_help"),
-            t!("cpu_allocation.rules_help"),
+            t!("cpu_allocation.rule_scope"),
         ),
         Page::AdaptiveEngine => format!(
             "{label} {section} {} adaptive engine cpu scheduling foreground background priority cpu spike stutter restraint processor placement",
@@ -584,7 +586,7 @@ fn page_search_text(page: Page) -> String {
             t!("efficiency_mode.enable_help"),
             t!("common.foreground_detection_help"),
             t!("common.visible_window_detection_help"),
-            t!("efficiency_mode.custom_rules_help"),
+            t!("efficiency_mode.rule_default_help"),
         ),
         Page::AppSuspension => format!(
             "{label} {section} {} {} {} {} {} {} {} {} {} suspend freeze thaw resume background app process job object delay network audio",
@@ -613,19 +615,19 @@ fn page_search_text(page: Page) -> String {
             "{label} {section} {} {} {} io i/o disk storage priority low very low background foreground detection default exclusion",
             t!("io_priority.enable_help"),
             t!("common.foreground_detection"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::GpuPriority => format!(
             "{label} {section} {} {} {} gpu graphics scheduling priority d3dkmt idle below normal above normal foreground detection background default exclusion",
             t!("gpu_priority.enable_help"),
             t!("common.foreground_detection"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::MemoryPriority => format!(
             "{label} {section} {} {} {} memory priority page priority ram paging working set very low low medium background foreground detection default exclusion",
             t!("memory_priority.enable_help"),
             t!("common.foreground_detection"),
-            t!("priority_control.custom_rules_help"),
+            t!("priority_control.rule_default_help"),
         ),
         Page::ResourceThresholds => format!(
             "{label} {section} {} monitor cpu memory ram threshold warning critical toast notification terminate kill process",
@@ -653,7 +655,7 @@ fn page_search_text(page: Page) -> String {
         Page::ProcessorAffinityHard => format!(
             "{label} {section} {} {} processor affinity hard allowed processors per app foreground",
             t!("processor_affinity_hard.enable_help"),
-            t!("cpu_allocation.rules_help"),
+            t!("cpu_allocation.rule_scope"),
         ),
         Page::WinderustBehaviour => format!(
             "{label} {section} {} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
@@ -676,7 +678,7 @@ fn page_search_text(page: Page) -> String {
         Page::TimerResolution => format!(
             "{label} {section} {} {} timer resolution ntsettimerresolution scheduler latency wakeups battery high resolution timer foreground process rule",
             t!("timer_resolution.enable_help"),
-            t!("timer_resolution.rules_help"),
+            t!("timer_resolution.requested_help"),
         ),
         Page::Win32PrioritySeparation => format!(
             "{label} {section} {} {} {} win32 priority separation windows scheduler quantum foreground boost games gaming registry",

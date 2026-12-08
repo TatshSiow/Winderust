@@ -100,6 +100,10 @@ pub(super) fn warning(ui: &mut Ui<'_>, message: impl Display) {
     report(ui, &message.to_string(), Tone::Warning);
 }
 
+pub(super) fn success(ui: &mut Ui<'_>, message: &str) {
+    report(ui, message, Tone::Success);
+}
+
 pub(super) fn report(ui: &mut Ui<'_>, message: &str, tone: Tone) {
     show(ui, message, tone, None);
 }

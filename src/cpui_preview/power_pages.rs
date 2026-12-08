@@ -46,7 +46,10 @@ use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
     rule_table,
-    table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar, rule_toolbar_with_action},
+    table::{
+        app_rule_table, clear_rule_sort, rule_actions, rule_enabled, rule_toolbar,
+        rule_toolbar_with_action, TableSortKey,
+    },
     widgets::{
         dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
         settings_section, stateful_dialog, toggle_card,
@@ -96,7 +99,10 @@ impl Editor {
         if let Some(result) = self.switching.as_ref().and_then(receive_switch) {
             self.switching = None;
             match result {
-                Ok(()) => self.load_plans(ui),
+                Ok(()) => {
+                    self.load_plans(ui);
+                    notifications::success(ui, &t!("power_plan_control.switched"));
+                }
                 Err(error) => notifications::error(ui, error),
             }
         }
@@ -333,11 +339,10 @@ impl Editor {
                     || self.loading_failed
                     || !has_other_plans;
                 let label = t!("common.current_power_plan");
-                let help = if self.switching.is_some() {
-                    Some(t!("power_plan_control.switching"))
-                } else {
-                    (!disabled).then(|| t!("power_plan_control.switch_plan_help"))
-                };
+                let help = self
+                    .switching
+                    .is_some()
+                    .then(|| t!("power_plan_control.switching"));
                 let mut choices = plan_choices(&self.plans, selected.as_ref(), true);
                 if disabled && selected.is_none() {
                     choices[0].1 = t!(if self.load.is_some() {
@@ -525,10 +530,10 @@ impl Editor {
         status: &RuntimeStatusSnapshot,
     ) {
         let focus = page == Page::ByFocus;
-        let enable_key = if focus {
-            "by_focus.enable"
+        let (enable_key, enable_help) = if focus {
+            ("by_focus.enable", "by_focus.enable_help")
         } else {
-            "by_running_app.enable"
+            ("by_running_app.enable", "by_running_app.enable_help")
         };
         let current = if focus {
             settings.by_focus.enabled
@@ -536,7 +541,7 @@ impl Editor {
             settings.by_running_app.enabled
         };
         let mut enabled = current;
-        toggle_card(ui, &mut enabled, &t!(enable_key), None);
+        toggle_card(ui, &mut enabled, &t!(enable_key), Some(&t!(enable_help)));
         if enabled != current {
             if focus {
                 settings.by_focus.enabled = enabled;
@@ -544,12 +549,7 @@ impl Editor {
                 settings.by_running_app.enabled = enabled;
             }
         }
-        ui.column().w_fill().gap(4).children(|ui| {
-            settings_heading(ui, &t!("common.rules"));
-            ui.text(t!("power_plan_control.rule_order_help"))
-                .text_sm()
-                .muted();
-        });
+        settings_heading(ui, &t!("common.rules"));
         let (preview, add_rule) = if focus {
             let (rules, preview, add_rule) = app_rules(
                 ui,
@@ -810,6 +810,23 @@ impl<'a> RuleTableStatus<'a> {
         }
     }
 
+    fn key(
+        &self,
+        index: usize,
+        enabled: bool,
+        configured: bool,
+        plans: [Option<&str>; 2],
+    ) -> &'static str {
+        power_rule_status(
+            self.enabled && enabled,
+            configured,
+            self.selected == Some(index),
+            self.state,
+            plans,
+            self.status,
+        )
+    }
+
     fn badge(
         &self,
         ui: &mut Ui<'_>,
@@ -818,14 +835,7 @@ impl<'a> RuleTableStatus<'a> {
         configured: bool,
         plans: [Option<&str>; 2],
     ) {
-        let key = power_rule_status(
-            self.enabled && enabled,
-            configured,
-            self.selected == Some(index),
-            self.state,
-            plans,
-            self.status,
-        );
+        let key = self.key(index, enabled, configured, plans);
         let tone = match key {
             "common.applied" => Tone::Success,
             "common.waiting" => Tone::Warning,
@@ -875,11 +885,23 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
     ]
     .map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable).w(64).align(Align::Center),
-        TableColumn::new(&state).w(88),
-        TableColumn::new(&name),
+        TableColumn::new(&enable)
+            .sortable()
+            .w(64)
+            .align(Align::Center),
+        TableColumn::new(&state).sortable().w(88),
+        TableColumn::new(&name).sortable(),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
+    let rows = rows.sorted(ui, |index, column| {
+        let rule = identity(&mut edited[index]);
+        match column {
+            0 => TableSortKey::number(*rule.enabled),
+            1 => TableSortKey::text(t!(status.key(index, *rule.enabled, true, rule.plans))),
+            2 => TableSortKey::text(visible_rule_name(rule.name, index)),
+            _ => TableSortKey::Empty,
+        }
+    });
     rule_table(ui, &columns, rows, 500, 48, |row, index| {
         let ScheduleRuleFields {
             name,
@@ -985,7 +1007,10 @@ fn apply_rule_action<T: Clone>(
         Some((index, RuleAction::Remove)) => {
             rules.remove(index);
         }
-        Some((index, RuleAction::Move(target))) => rules.swap(index, target),
+        Some((index, RuleAction::Move(target))) => {
+            rules.swap(index, target);
+            clear_rule_sort(ui);
+        }
         None => {}
     }
 }
@@ -1537,12 +1562,46 @@ fn app_rules<T: Clone + PartialEq>(
     ]
     .map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable).w(56).align(Align::Center),
-        TableColumn::new(&state).w(88),
-        TableColumn::new(&app),
-        TableColumn::new(&plan).w(168),
+        TableColumn::new(&enable)
+            .sortable()
+            .w(56)
+            .align(Align::Center),
+        TableColumn::new(&state).sortable().w(88),
+        TableColumn::new(&app).sortable(),
+        TableColumn::new(&plan).sortable().w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
+    let rows = rows.sorted(ui, |index, column| {
+        let rule = fields(&mut edited[index]);
+        match column {
+            0 => TableSortKey::number(*rule.enabled),
+            1 => TableSortKey::text(t!(status.key(
+                index,
+                *rule.enabled,
+                !rule.selector.value().trim().is_empty(),
+                [rule.plan.as_deref(), None],
+            ))),
+            2 => TableSortKey::text(visible_rule_name(rule.name, index)),
+            3 => {
+                let label = rule.plan.as_ref().map_or_else(
+                    || t!("common.none"),
+                    |guid| {
+                        plans
+                            .iter()
+                            .find(|plan| {
+                                !plan.managed_adaptive && guid.eq_ignore_ascii_case(&plan.guid)
+                            })
+                            .map_or_else(
+                                || t!("common.selected_plan_unavailable"),
+                                |plan| plan.name.as_str().into(),
+                            )
+                    },
+                );
+                TableSortKey::text(label)
+            }
+            _ => TableSortKey::Empty,
+        }
+    });
     app_rule_table(ui, &columns, rows, 660, 52, |row, index, icons| {
         let AppRuleFields {
             name,

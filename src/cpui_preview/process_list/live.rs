@@ -17,15 +17,15 @@ use crate::{
     application::{
         process_list_values::{
             compare_measurements, compare_process_names, format_cpu_time, format_megabytes,
-            format_memory_usage, inaccessible, live_action_available, load_population, protected,
-            Population,
+            format_memory_usage, live_action_available, load_population, protected, Population,
         },
         SettingsEditor,
     },
     backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    config::{ProcessListColumn as Column, ProcessListSettings, ProcessListStatus as Status},
     cpu::process_cpu_usage_batch,
     cpui_preview::{
-        notifications::Observed,
+        notifications::{self, Observed},
         table::{scroll_table, table_empty_state, ExecutableIcons},
         widgets::{dialog_footer, reveal_progress},
     },
@@ -95,19 +95,26 @@ impl LiveSampler {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Column {
-    Name,
-    Pid,
-    Status,
-    Cpu,
-    CpuTime,
-    Gpu,
-    WorkingSet,
-    PrivateCommit,
-    DedicatedGpuMemory,
-    SharedGpuMemory,
-    User,
+impl Status {
+    const ALL: [Self; 6] = [
+        Self::Active,
+        Self::EfficiencyMode,
+        Self::Suspended,
+        Self::SystemProtected,
+        Self::AccessDenied,
+        Self::Unavailable,
+    ];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::AccessDenied => "process_list.status_access_denied",
+            Self::Active => "process_list.status_active",
+            Self::EfficiencyMode => "process_list.status_efficiency_mode",
+            Self::Suspended => "process_list.status_suspended",
+            Self::SystemProtected => "process_list.status_system_protected",
+            Self::Unavailable => "process_list.status_unavailable",
+        }
+    }
 }
 
 impl Column {
@@ -224,7 +231,7 @@ struct RowProjection {
     sort: Option<(Column, SortDirection)>,
     search: String,
     grouped: bool,
-    hide_inaccessible: bool,
+    hidden_statuses: Vec<Status>,
     suspended: Vec<(u32, u64)>,
     user_locale: Option<String>,
 }
@@ -235,10 +242,7 @@ pub(super) struct List {
     sample_error: Observed,
     projection: RowProjection,
     search: String,
-    grouped: bool,
-    hide_inaccessible: bool,
-    memory_percentage: bool,
-    columns: [bool; 11],
+    preferences: ProcessListSettings,
     column_widths: [f32; 11],
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
@@ -258,12 +262,7 @@ impl Default for List {
             sample_error: Observed::default(),
             projection: RowProjection::default(),
             search: String::new(),
-            grouped: true,
-            hide_inaccessible: true,
-            memory_percentage: false,
-            columns: [
-                true, true, true, true, false, false, true, false, false, false, true,
-            ],
+            preferences: ProcessListSettings::default(),
             column_widths: [-1.0; 11],
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
@@ -302,15 +301,6 @@ impl List {
         self.actions.poll_action(ui);
     }
 
-    pub(super) fn gpu_usage_visible(&self) -> bool {
-        self.columns[Column::Gpu as usize]
-    }
-
-    pub(super) fn gpu_memory_visible(&self) -> bool {
-        self.columns[Column::DedicatedGpuMemory as usize]
-            || self.columns[Column::SharedGpuMemory as usize]
-    }
-
     pub(super) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
         self.context.is_some() || ui.is_dialog_open(SETTINGS_DIALOG) || actions::overlay_open(ui)
     }
@@ -328,7 +318,13 @@ impl List {
     ) {
         let context_requested = std::mem::take(&mut self.context_requested);
         self.icons.poll();
-        self.tools(ui);
+        let saved = &settings.global().process_list;
+        if &self.preferences != saved {
+            self.preferences.clone_from(saved);
+        }
+        if self.tools(ui, settings) {
+            runtime.replace_settings(&settings.runtime_settings_snapshot());
+        }
         self.refresh_rows(status);
         if let Some(snapshot) = &self.snapshot {
             self.sample_error.update(
@@ -362,7 +358,7 @@ impl List {
         };
         let columns: Vec<_> = Column::ALL
             .into_iter()
-            .filter(|&column| self.columns[column as usize])
+            .filter(|&column| self.preferences.shows_column(column))
             .collect();
         let labels: Vec<_> = columns.iter().map(|column| column.label()).collect();
         let headings: Vec<_> = columns
@@ -493,7 +489,11 @@ impl List {
                                 note_child_click(icon, index);
                             } else {
                                 ui_row
-                                    .text(row.text(column, snapshot, self.memory_percentage))
+                                    .text(row.text(
+                                        column,
+                                        snapshot,
+                                        self.preferences.memory_percentage,
+                                    ))
                                     .truncate();
                             }
                         }
@@ -643,7 +643,7 @@ impl List {
         self.actions.view(ui, runtime, status, settings, processes);
     }
 
-    fn tools(&mut self, ui: &mut Ui<'_>) {
+    fn tools(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> bool {
         let count = match &self.snapshot {
             Some(Ok(snapshot)) => Some(snapshot.population.processes.len()),
             _ => None,
@@ -661,61 +661,95 @@ impl List {
             }
         });
         self.settings_dialog(ui, &label);
+        if self.preferences == settings.global().process_list {
+            return false;
+        }
+        match settings.set_process_list_settings(self.preferences.clone()) {
+            Ok(changed) => changed,
+            Err(error) => {
+                notifications::error(ui, error);
+                self.preferences.clone_from(&settings.global().process_list);
+                false
+            }
+        }
     }
 
     fn settings_dialog(&mut self, ui: &mut Ui<'_>, title: &str) {
         ui.dialog(SETTINGS_DIALOG).title(title).children(|ui| {
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(t!("process_list.display_options")).font_semibold();
-                ui.grid(210).w_fill().gap(12).children(|ui| {
-                    ui.checkbox(
-                        &mut self.hide_inaccessible,
-                        t!("process_list.hide_inaccessible_processes"),
-                    );
-                    ui.checkbox(&mut self.grouped, t!("process_list.group_by_app"));
-                });
-            });
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(t!("process_list.columns")).font_semibold();
-                let groups = [
-                    (
-                        t!("process_list.columns_process_and_cpu"),
-                        [
-                            Column::Pid,
-                            Column::Status,
-                            Column::User,
-                            Column::Cpu,
-                            Column::CpuTime,
-                        ],
-                    ),
-                    (
-                        t!("process_list.columns_memory_and_gpu"),
-                        [
-                            Column::WorkingSet,
-                            Column::PrivateCommit,
-                            Column::Gpu,
-                            Column::DedicatedGpuMemory,
-                            Column::SharedGpuMemory,
-                        ],
-                    ),
-                ];
-                ui.grid(210).w_fill().gap(12).children(|ui| {
-                    for (heading, columns) in groups {
-                        ui.column().gap(4).children(|ui| {
-                            ui.text(heading).text_sm().muted();
-                            for column in columns {
-                                ui.checkbox(&mut self.columns[column as usize], column.label());
-                            }
+            let viewport = (ui.window_size().1 - 132.0).max(120.0);
+            ui.scroll().w_fill().max_h(viewport).gap(8).children(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(t!("process_list.display_options")).font_semibold();
+                    ui.grid(210).w_fill().gap(12).children(|ui| {
+                        ui.checkbox(
+                            &mut self.preferences.grouped,
+                            t!("process_list.group_by_app"),
+                        );
+                        let label = t!("process_list.working_set_units");
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(&label).w_fill();
+                            ui.select(
+                                &mut self.preferences.memory_percentage,
+                                &[(false, "MB"), (true, "%")],
+                            )
+                            .aria_label(&label)
+                            .w(72);
                         });
-                    }
+                    });
                 });
-            });
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                let label = t!("process_list.working_set_units");
-                ui.text(&label).w_fill();
-                ui.select(&mut self.memory_percentage, &[(false, "MB"), (true, "%")])
-                    .aria_label(&label)
-                    .w(96);
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(t!("process_list.columns")).font_semibold();
+                    let groups = [
+                        (
+                            t!("process_list.columns_process_and_cpu"),
+                            [
+                                Column::Pid,
+                                Column::Status,
+                                Column::User,
+                                Column::Cpu,
+                                Column::CpuTime,
+                            ],
+                        ),
+                        (
+                            t!("process_list.columns_memory_and_gpu"),
+                            [
+                                Column::WorkingSet,
+                                Column::PrivateCommit,
+                                Column::Gpu,
+                                Column::DedicatedGpuMemory,
+                                Column::SharedGpuMemory,
+                            ],
+                        ),
+                    ];
+                    ui.grid(210).w_fill().gap(12).children(|ui| {
+                        for (heading, columns) in groups {
+                            ui.column().gap(4).children(|ui| {
+                                ui.text(heading).text_sm().muted();
+                                for column in columns {
+                                    visibility_checkbox(
+                                        ui,
+                                        &mut self.preferences.hidden_columns,
+                                        column,
+                                        &column.label(),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                });
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(t!("process_list.visible_statuses")).font_semibold();
+                    ui.grid(210).w_fill().gap(8).children(|ui| {
+                        for status in Status::ALL {
+                            visibility_checkbox(
+                                ui,
+                                &mut self.preferences.hidden_statuses,
+                                status,
+                                &t!(status.label_key()),
+                            );
+                        }
+                    });
+                });
             });
             if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                 ui.close_dialog(SETTINGS_DIALOG);
@@ -728,12 +762,21 @@ impl List {
             .unwrap_or((Column::Name, SortDirection::Ascending))
     }
 
+    fn filter_activity(&self) -> bool {
+        self.preferences.hidden_statuses.iter().any(|status| {
+            matches!(
+                status,
+                Status::Active | Status::Suspended | Status::EfficiencyMode
+            )
+        })
+    }
+
     fn refresh_rows(&mut self, status: &RuntimeFeatureStatus) {
         let Some(Ok(snapshot)) = &self.snapshot else {
             return;
         };
         let sort = self.effective_sort();
-        let suspended = if sort.0 == Column::Status {
+        let suspended = if sort.0 == Column::Status || self.filter_activity() {
             status.app_suspension.suspended_process_instances.as_slice()
         } else {
             &[]
@@ -742,8 +785,8 @@ impl List {
         let locale = locale.as_deref();
         if self.projection.sort == Some(sort)
             && self.projection.search == self.search
-            && self.projection.grouped == self.grouped
-            && self.projection.hide_inaccessible == self.hide_inaccessible
+            && self.projection.grouped == self.preferences.grouped
+            && self.projection.hidden_statuses == self.preferences.hidden_statuses
             && self.projection.suspended == suspended
             && self.projection.user_locale.as_deref() == locale
         {
@@ -753,8 +796,8 @@ impl List {
             rows: self.rows(snapshot, status),
             sort: Some(sort),
             search: self.search.clone(),
-            grouped: self.grouped,
-            hide_inaccessible: self.hide_inaccessible,
+            grouped: self.preferences.grouped,
+            hidden_statuses: self.preferences.hidden_statuses.clone(),
             suspended: suspended.to_vec(),
             user_locale: locale.map(str::to_owned),
         };
@@ -763,13 +806,12 @@ impl List {
     fn rows(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Vec<Row> {
         let processes = &snapshot.population.processes;
         let query = self.search.trim().to_lowercase();
+        let hidden = &self.preferences.hidden_statuses;
+        let filter_activity = self.filter_activity();
         let mut search_text = String::new();
         let mut groups = BTreeMap::<Cow<'_, OsStr>, RowMembers>::new();
         let mut rows = Vec::new();
         for (index, process) in processes.iter().enumerate() {
-            if self.hide_inaccessible && inaccessible(process) && !protected(process) {
-                continue;
-            }
             if !query.is_empty() {
                 search_text.clear();
                 write!(
@@ -795,14 +837,27 @@ impl List {
                     continue;
                 }
             }
-            match process.image_path.as_deref().filter(|_| self.grouped) {
+            let row = Row::process(index, process);
+            if !hidden.is_empty()
+                && row
+                    .access_status(snapshot)
+                    .or_else(|| filter_activity.then(|| row.activity_status(snapshot, status)))
+                    .is_some_and(|status| hidden.contains(&status))
+            {
+                continue;
+            }
+            match process
+                .image_path
+                .as_deref()
+                .filter(|_| self.preferences.grouped)
+            {
                 Some(path) => {
                     groups
                         .entry(executable_grouping_key(path))
                         .and_modify(|members| members.push(index))
                         .or_insert(RowMembers::One([index]));
                 }
-                None => rows.push(Row::process(index, process)),
+                None => rows.push(row),
             }
         }
         rows.reserve(groups.len());
@@ -868,6 +923,22 @@ impl List {
     }
 }
 
+fn visibility_checkbox<T: Copy + PartialEq>(
+    ui: &mut Ui<'_>,
+    hidden: &mut Vec<T>,
+    value: T,
+    label: &str,
+) {
+    let mut shown = !hidden.contains(&value);
+    if ui.checkbox(&mut shown, label).changed() {
+        if shown {
+            hidden.retain(|&item| item != value);
+        } else {
+            hidden.push(value);
+        }
+    }
+}
+
 fn sort_rows_by_key<K: Ord>(
     rows: &mut [Row],
     descending: bool,
@@ -900,18 +971,29 @@ impl Row {
             .map(|&index| &snapshot.population.processes[index])
     }
 
-    fn status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> &'static str {
+    fn status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Status {
+        self.access_status(snapshot)
+            .unwrap_or_else(|| self.activity_status(snapshot, status))
+    }
+
+    fn access_status(&self, snapshot: &Snapshot) -> Option<Status> {
         if self.processes(snapshot).all(protected) {
-            "process_list.status_system_protected"
+            Some(Status::SystemProtected)
         } else if self.processes(snapshot).all(|p| !p.can_set_information) {
-            "process_list.status_access_denied"
+            Some(Status::AccessDenied)
         } else if self.processes(snapshot).all(|p| !live_action_available(p)) {
-            "process_list.status_unavailable"
-        } else if self
+            Some(Status::Unavailable)
+        } else {
+            None
+        }
+    }
+
+    fn activity_status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Status {
+        if self
             .processes(snapshot)
             .any(|p| actions::suspended(p, status))
         {
-            "process_list.status_suspended"
+            Status::Suspended
         } else if self.processes(snapshot).any(|p| {
             snapshot
                 .population
@@ -919,9 +1001,9 @@ impl Row {
                 .get(&p.id)
                 .is_some_and(|s| s.efficiency_mode == Some(true))
         }) {
-            "process_list.status_efficiency_mode"
+            Status::EfficiencyMode
         } else {
-            "process_list.status_active"
+            Status::Active
         }
     }
 
@@ -1066,36 +1148,34 @@ impl Row {
     }
 }
 
-fn status_cell(ui: &mut Ui<'_>, key: &'static str) -> Response {
+fn status_cell(ui: &mut Ui<'_>, status: Status) -> Response {
     let theme = ui.theme();
     let muted = theme.muted_foreground;
-    let (icon, color) = match key {
-        "process_list.status_suspended" => (IconName::Pause, theme.warning),
-        "process_list.status_efficiency_mode" => (IconName::Leaf, theme.success),
-        "process_list.status_active" => (IconName::Play, theme.accent),
-        "process_list.status_system_protected" => (IconName::Shield, muted),
-        "process_list.status_access_denied" => (IconName::Ban, muted),
-        _ => (IconName::Help, muted),
+    let (icon, color) = match status {
+        Status::Suspended => (IconName::Pause, theme.warning),
+        Status::EfficiencyMode => (IconName::Leaf, theme.success),
+        Status::Active => (IconName::Play, theme.accent),
+        Status::SystemProtected => (IconName::Shield, muted),
+        Status::AccessDenied => (IconName::Ban, muted),
+        Status::Unavailable => (IconName::Help, muted),
     };
-    let label = t!(key);
+    let label = t!(status.label_key());
     ui.row().items_center().gap(6).children(|ui| {
         let icon = ui
             .icon(icon)
             .size(14)
             .text_color(color)
-            .when_some(status_help(key), |icon, help| icon.tooltip(t!(help)))
+            .when_some(status_help(status), |icon, help| icon.tooltip(t!(help)))
             .response();
         ui.text(&label).text_color(color).truncate();
         icon
     })
 }
 
-fn status_help(key: &str) -> Option<&'static str> {
-    match key {
-        "process_list.status_system_protected" => {
-            Some("process_list.protected_system_process_help")
-        }
-        "process_list.status_access_denied" => Some("process_list.access_denied_help"),
+fn status_help(status: Status) -> Option<&'static str> {
+    match status {
+        Status::SystemProtected => Some("process_list.protected_system_process_help"),
+        Status::AccessDenied => Some("process_list.access_denied_help"),
         _ => None,
     }
 }
@@ -1139,31 +1219,31 @@ mod interaction_tests {
         use std::time::{Duration, Instant};
 
         struct Status {
-            key: &'static str,
+            value: super::Status,
             icon: cpui::Rect,
         }
 
         impl App for Status {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.icon = status_cell(ui, self.key).rect();
+                self.icon = status_cell(ui, self.value).rect();
             }
         }
 
-        for (key, expected) in [
-            ("process_list.status_active", None),
+        for (value, expected) in [
+            (super::Status::Active, None),
             (
-                "process_list.status_system_protected",
+                super::Status::SystemProtected,
                 Some("process_list.protected_system_process_help"),
             ),
             (
-                "process_list.status_access_denied",
+                super::Status::AccessDenied,
                 Some("process_list.access_denied_help"),
             ),
         ] {
             let mut context = cpui::Context::new(Theme::dark());
             let mut surface = Offscreen::new(540.0, 120.0, 1.0).expect("status tooltip surface");
             let mut app = Status {
-                key,
+                value,
                 icon: cpui::Rect::default(),
             };
             context.frame(&mut surface, &mut app);
@@ -1183,7 +1263,7 @@ mod interaction_tests {
                     .iter()
                     .any(|(_, node)| node.role() == Role::Tooltip),
                 expected.is_some(),
-                "{key}"
+                "{value:?}"
             );
             if let Some(help) = expected {
                 let label = t!(help);
@@ -1369,7 +1449,10 @@ mod interaction_tests {
             (SortDirection::Descending, [30, 10, 20]),
         ] {
             let list = List {
-                grouped: false,
+                preferences: ProcessListSettings {
+                    grouped: false,
+                    ..Default::default()
+                },
                 sort: Some((Column::User, direction)),
                 ..List::default()
             };
@@ -1385,7 +1468,10 @@ mod interaction_tests {
     #[test]
     fn status_order_tracks_suspension_and_process_lifetime() {
         let mut list = List {
-            grouped: false,
+            preferences: ProcessListSettings {
+                grouped: false,
+                ..Default::default()
+            },
             sort: Some((Column::Status, SortDirection::Ascending)),
             ..List::default()
         };
@@ -1428,6 +1514,28 @@ mod interaction_tests {
         assert!(order(&mut list, &status).is_empty());
     }
 
+    #[test]
+    fn status_filter_updates_group_members_as_suspension_changes() {
+        let mut list = List::default();
+        list.preferences.hidden_statuses.push(Status::Suspended);
+        let snapshot = grouped_fixture().expect("process fixture");
+        let process = &snapshot.population.processes[0];
+        let mut status = RuntimeFeatureStatus::default();
+        status.app_suspension.suspended_process_instances.push((
+            process.id,
+            process.creation_time.expect("fixture creation time"),
+        ));
+        list.record(Ok(snapshot));
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows.len(), 1);
+        assert_eq!(list.projection.rows[0].members(), [1]);
+
+        status.app_suspension.suspended_process_instances.clear();
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows.len(), 1);
+        assert_eq!(list.projection.rows[0].members(), [0, 1]);
+    }
+
     struct Fixture {
         list: List,
         runtime: Arc<RuntimeHandle>,
@@ -1464,7 +1572,7 @@ mod interaction_tests {
         fn new(width: f32, height: f32) -> Self {
             let mut settings = crate::config::Settings::default();
             settings.general.enabled = false;
-            let mut settings = SettingsEditor::with_settings(settings);
+            let mut settings = SettingsEditor::with_memory_storage(settings);
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
             let mut fixture = Fixture {
                 list: List::default(),
@@ -1580,18 +1688,39 @@ mod interaction_tests {
             }
             test.move_to(Role::CheckBox, &t!("process_list.group_by_app"));
             test.click();
-            assert!(!test.fixture.list.grouped);
+            assert!(!test.fixture.list.preferences.grouped);
 
+            assert!(test.fixture.list.preferences.gpu_usage_visible());
             test.move_to(Role::CheckBox, &Column::Gpu.label());
             test.click();
-            assert!(test.fixture.list.gpu_usage_visible());
+            assert!(!test.fixture.list.preferences.gpu_usage_visible());
 
             test.move_to(Role::ComboBox, &t!("process_list.working_set_units"));
             test.click();
             assert!(test.bounds(Role::ListBoxOption, "MB").is_some());
             test.move_to(Role::ListBoxOption, "%");
             test.click();
-            assert!(test.fixture.list.memory_percentage);
+            assert!(test.fixture.list.preferences.memory_percentage);
+
+            test.context.input.scroll = 220.0;
+            test.frame();
+            for status in Status::ALL {
+                let label = t!(status.label_key());
+                let bounds = test.bounds(Role::CheckBox, &label).expect("status filter");
+                assert!(bounds.y1 <= dialog.y1);
+            }
+            let active = t!(Status::Active.label_key());
+            test.move_to(Role::CheckBox, &active);
+            test.click();
+            assert!(test.fixture.list.projection.rows.is_empty());
+            assert!(test
+                .fixture
+                .settings
+                .persisted()
+                .process_list
+                .hidden_statuses
+                .contains(&Status::Active));
+            test.click();
 
             test.move_to(Role::Button, &t!("common.close"));
             test.click();

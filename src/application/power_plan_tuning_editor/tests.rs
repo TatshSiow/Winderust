@@ -403,7 +403,7 @@ fn reverted_tuning_inputs_clear_the_draft_without_review() {
 }
 
 #[test]
-fn stale_plan_readback_blocks_review_and_preserves_the_battery_draft() {
+fn stale_plan_readback_requires_a_new_review_and_preserves_the_battery_draft() {
     let mut baseline: AdvancedPowerPlanTuningReadback = AdvancedPowerPlanTuningSourceValues::same(
         AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Balanced),
     )
@@ -418,11 +418,11 @@ fn stale_plan_readback_blocks_review_and_preserves_the_battery_draft() {
         dirty: true,
         ..Default::default()
     };
-    let review = |current| ApplyReview {
+    let review = |current, values| ApplyReview {
         guid: "plan".into(),
         name: "Balanced".into(),
         current,
-        requested: ApplyReview::request(current, draft),
+        requested: ApplyReview::request(current, values),
         origin: ApplyOrigin::Save,
     };
     let mut changed_percentage = baseline;
@@ -432,17 +432,22 @@ fn stale_plan_readback_blocks_review_and_preserves_the_battery_draft() {
     assert_eq!(baseline.writable(), changed_unknown_policy.writable());
     for current in [changed_percentage, changed_unknown_policy] {
         assert_eq!(
-            editor.begin_apply_review(review(current)).unwrap_err(),
+            editor
+                .begin_apply_review(review(current, editor.values.unwrap()))
+                .unwrap_err(),
             t!("processor_power.review_refresh_required")
         );
         assert!(editor.review.is_none());
         assert!(editor.dirty);
-        assert_eq!(editor.readback, Some(baseline));
-        assert_eq!(editor.values, Some(draft));
+        assert_eq!(editor.readback, Some(current));
+        assert_eq!(editor.values.unwrap().ac, current.writable().ac);
+        assert_eq!(editor.values.unwrap().battery, draft.battery);
         assert_eq!(editor.target.as_deref(), Some("plan"));
     }
 
-    editor.begin_apply_review(review(baseline)).unwrap();
+    editor
+        .begin_apply_review(review(changed_unknown_policy, editor.values.unwrap()))
+        .unwrap();
     let review = editor.review.unwrap();
     assert_eq!(review.origin, ApplyOrigin::Save);
     assert!(review.changes(Source::Ac).next().is_none());
@@ -581,8 +586,10 @@ fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
         ..Default::default()
     };
     editor.ensure_plan(&plans);
+    assert!(editor.can_refresh_values());
     editor.values = Some(after.writable());
     editor.update_dirty();
+    assert!(!editor.can_refresh_values());
     store.set_apply_result(
         Some(ProcessorPowerApplyStage::QueryActivePlan),
         readback(after),
@@ -591,6 +598,7 @@ fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
     assert!(!editor.confirm_apply(&plans));
     assert!(editor.dirty);
     assert_eq!(editor.readback, initial_readback_available.then_some(after));
+    assert_eq!(editor.can_refresh_values(), !initial_readback_available);
     assert!(editor.restore_point_for(&plans).is_none());
     if !initial_readback_available {
         assert!(editor.review_apply(&plans, ApplyOrigin::Save).is_err());
@@ -735,15 +743,11 @@ fn activation_retry_stays_scoped_to_the_reviewed_plan_and_exact_raw_values() {
         editor.status(),
         t!("processor_power.review_refresh_required")
     );
-    assert!(editor.dirty);
-    assert_eq!(
-        editor.review_apply(&plans, ApplyOrigin::Save),
-        Err(t!("processor_power.review_refresh_required").into_owned())
-    );
-    assert_eq!(store.requests().len(), 1);
-    editor.refresh(&plans);
     assert_eq!(editor.readback, Some(external));
     assert!(!editor.dirty);
+    editor.review_apply(&plans, ApplyOrigin::Save).unwrap();
+    assert!(editor.review.is_none());
+    assert_eq!(store.requests().len(), 1);
     assert!(editor.pending_activation.is_none());
     assert!(editor.restore_points.is_empty());
 }
@@ -1090,7 +1094,7 @@ fn failed_refresh_keeps_same_plan_edits_until_discarded() {
         origin: ApplyOrigin::Save,
     });
 
-    editor.update(&mut settings, &plans, Message::Refresh);
+    editor.refresh(&plans);
 
     assert_eq!(editor.readback, Some(current));
     assert_eq!(editor.values, Some(draft));
@@ -1163,7 +1167,7 @@ fn refresh_preserves_pending_edits_when_the_target_plan_is_missing() {
             editor.status()
         );
 
-        editor.update(&mut settings, &plans, Message::Refresh);
+        editor.refresh(&plans);
 
         if dirty || invalid {
             assert_eq!(editor.target.as_deref(), Some("missing-plan"));

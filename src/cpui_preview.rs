@@ -52,19 +52,15 @@ const STATUS_REFRESH_FALLBACK: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy)]
 enum ReadRequest {
     Preview,
+    Metrics,
     Dashboard { gpu_usage: bool, gpu_memory: bool },
     Status { generation: u64 },
 }
 
 enum Reading {
-    Preview {
-        metrics: Sample,
-        processes: process_list::Snapshot,
-    },
-    Dashboard {
-        metrics: Sample,
-        processes: process_list::LiveSnapshot,
-    },
+    Preview(process_list::Snapshot),
+    Metrics(Sample),
+    Dashboard(process_list::LiveSnapshot),
     Status,
 }
 
@@ -104,17 +100,12 @@ impl Reader {
                     *next = started + READ_INTERVAL;
                     let mut wake = true;
                     let reading = match request {
-                        ReadRequest::Preview => Reading::Preview {
-                            metrics: metrics.sample(),
-                            processes: process_list::sample(),
-                        },
+                        ReadRequest::Preview => Reading::Preview(process_list::sample()),
+                        ReadRequest::Metrics => Reading::Metrics(metrics.sample()),
                         ReadRequest::Dashboard {
                             gpu_usage,
                             gpu_memory,
-                        } => Reading::Dashboard {
-                            metrics: metrics.sample(),
-                            processes: live_processes.sample(gpu_usage, gpu_memory),
-                        },
+                        } => Reading::Dashboard(live_processes.sample(gpu_usage, gpu_memory)),
                         ReadRequest::Status { generation } => {
                             let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
                             wake = wait_for_status(fallback, || {
@@ -187,6 +178,49 @@ impl Reader {
     }
 }
 
+enum ReaderState {
+    Parked,
+    Active(Reader),
+    Unavailable,
+}
+
+impl ReaderState {
+    fn refresh(
+        &mut self,
+        ui: &mut Ui<'_>,
+        request: ReadRequest,
+        runtime: Option<Weak<RuntimeHandle>>,
+    ) -> Option<Reading> {
+        if matches!(self, Self::Parked) {
+            match Reader::start(runtime) {
+                Ok(reader) => *self = Self::Active(reader),
+                Err(error) => {
+                    crate::backend::diagnostics::error("ui.readings.start_failed", &error);
+                    *self = Self::Unavailable;
+                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+                }
+            }
+        }
+        let Self::Active(reader) = self else {
+            return None;
+        };
+        match reader.refresh(request, ui.waker()) {
+            Ok(reading) => reading,
+            Err(_) => {
+                *self = Self::Unavailable;
+                notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+                None
+            }
+        }
+    }
+
+    fn park(&mut self) {
+        if matches!(self, Self::Active(_)) {
+            *self = Self::Parked;
+        }
+    }
+}
+
 enum StatusPoll {
     Unchanged,
     Ready,
@@ -211,26 +245,22 @@ fn wait_for_status(fallback: Instant, mut poll: impl FnMut() -> StatusPoll) -> b
 struct Preview {
     dashboard: dashboard::Dashboard,
     process_list: process_list::ProcessList,
-    reader: Option<Reader>,
+    process_reader: ReaderState,
+    metrics_reader: ReaderState,
     settings_unavailable: bool,
-    readings_unavailable: bool,
 }
 
 impl Preview {
     fn refresh(&mut self, ui: &mut Ui<'_>) {
-        let Some(reader) = &mut self.reader else {
-            return;
-        };
-        match reader.refresh(ReadRequest::Preview, ui.waker()) {
-            Ok(Some(Reading::Preview { metrics, processes })) => {
-                self.dashboard.record(metrics);
-                self.process_list.record(processes);
-            }
-            Ok(Some(Reading::Dashboard { .. } | Reading::Status) | None) => {}
-            Err(_) => {
-                self.reader = None;
-                notifications::error(ui, t!("cpui_preview.readings_unavailable"));
-            }
+        if let Some(Reading::Metrics(sample)) =
+            self.metrics_reader.refresh(ui, ReadRequest::Metrics, None)
+        {
+            self.dashboard.record(sample);
+        }
+        if let Some(Reading::Preview(processes)) =
+            self.process_reader.refresh(ui, ReadRequest::Preview, None)
+        {
+            self.process_list.record(processes);
         }
     }
 }
@@ -239,9 +269,6 @@ impl App for Preview {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if std::mem::take(&mut self.settings_unavailable) {
             notifications::warning(ui, t!("cpui_preview.settings_unavailable"));
-        }
-        if std::mem::take(&mut self.readings_unavailable) {
-            notifications::error(ui, t!("cpui_preview.readings_unavailable"));
         }
         self.refresh(ui);
         ui.column().w_fill().h_fill().p(20).gap(12).children(|ui| {
@@ -276,14 +303,13 @@ pub(super) fn run() -> Result<(), cpui::Error> {
     if let Some(logo) = icons::APP_LOGO.as_ref() {
         options = options.icon(logo.clone());
     }
-    let reader = Reader::start(None).ok();
     cpui::run(
         options,
         Preview {
             dashboard: dashboard::Dashboard::default(),
             process_list: process_list::ProcessList::default(),
-            readings_unavailable: reader.is_none(),
-            reader,
+            process_reader: ReaderState::Parked,
+            metrics_reader: ReaderState::Parked,
             settings_unavailable,
         },
     )

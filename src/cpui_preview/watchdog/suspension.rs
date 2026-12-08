@@ -19,7 +19,7 @@ use crate::{
 use super::super::{
     job::Job,
     rule_picker::PathField,
-    table::{rule_enabled, rule_remove, rule_toolbar},
+    table::{rule_enabled, rule_remove, rule_toolbar, TableSortKey},
     widgets::{settings_card, settings_section, toggle},
 };
 
@@ -33,6 +33,7 @@ pub(super) struct Editor {
     delays: NumberFields,
     traffic: BTreeMap<String, [TrafficInput; 2]>,
     action: Job<AppSuspensionSnapshot>,
+    action_suspends: bool,
 }
 
 impl Editor {
@@ -59,8 +60,17 @@ impl Editor {
                 Ok(snapshot) => snapshot.last_error,
                 Err(error) => Some(error),
             };
-            if let Some(error) = error {
-                notifications::error(ui, error);
+            match error {
+                Some(error) => notifications::error(ui, error),
+                None => notifications::report(
+                    ui,
+                    &t!(if self.action_suspends {
+                        "app_suspension.suspend_completed"
+                    } else {
+                        "app_suspension.resume_completed"
+                    }),
+                    Tone::Success,
+                ),
             }
         }
     }
@@ -117,7 +127,7 @@ impl Editor {
                     ui,
                     &mut draft.network_wake_enabled,
                     "app_suspension.network_detection",
-                    None,
+                    Some("app_suspension.tcp_thresholds_help"),
                 );
                 ui.separator();
                 self.delays.uint(
@@ -188,8 +198,6 @@ impl Editor {
     ) {
         self.path.suspendable_only = true;
         let guard = &settings.global().advanced.process_guard;
-        ui.text(t!("app_suspension.suspendable_help")).muted();
-        ui.text(t!("app_suspension.tcp_thresholds_help")).muted();
         let (rows, add) = rule_toolbar(ui, &draft.suspendable_apps, |query, rule| {
             query.matches(rule.selector.value())
         });
@@ -208,25 +216,29 @@ impl Editor {
         ]
         .map(|label| t!(label));
         let columns = [
-            TableColumn::new(&enable).w(62).align(Align::Center),
-            TableColumn::new(&state).w(146),
-            TableColumn::new(&app),
-            TableColumn::new(&audio).w(60).align(Align::Center),
-            TableColumn::new(&tcp).w(60).align(Align::Center),
-            TableColumn::new(&download).w(168),
-            TableColumn::new(&upload).w(168),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(62)
+                .align(Align::Center),
+            TableColumn::new(&state).sortable().w(146),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&audio)
+                .sortable()
+                .w(60)
+                .align(Align::Center),
+            TableColumn::new(&tcp).sortable().w(60).align(Align::Center),
+            TableColumn::new(&download).sortable().w(168),
+            TableColumn::new(&upload).sortable().w(168),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
-        app_rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index, icons| {
-            let rule = &mut draft.suspendable_apps[index];
-            let selector = &rule.selector;
-            let target = selector.value();
+        let path_field = &self.path;
+        let state = |selector: &ExecutableSelector, enabled| {
             let exact_path = selector.exact_path();
             let frozen = selector_matches_paths(selector, &status.suspended_apps);
             let guarded = exact_path.is_some_and(is_builtin_process_excluded);
             let blocked = exact_path.is_some_and(|path| {
                 app_suspension::contains_process(&status.auto_excluded_processes, path)
-                    || self.path.unavailable(path)
+                    || path_field.unavailable(path)
             });
             let saved_enabled = status.enabled
                 && saved.general.enabled
@@ -236,25 +248,40 @@ impl Editor {
                     .suspendable_apps
                     .iter()
                     .any(|rule| rule.enabled && rule.selector.same_target(selector));
-            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
-            let can_suspend = rule.enabled
+            let can_suspend = enabled
                 && !status.unsupported
                 && !guarded
                 && !blocked
                 && exact_path.is_some_and(|path| Path::new(path).is_absolute())
                 && saved_enabled;
-            let state = t!(if guarded {
+            let key = if guarded {
                 "app_suspension.indicator.protected"
             } else {
-                rule_state(
-                    status,
-                    selector,
-                    rule.enabled,
-                    frozen,
-                    blocked,
-                    saved_enabled,
-                )
-            });
+                rule_state(status, selector, enabled, frozen, blocked, saved_enabled)
+            };
+            (key, frozen, can_suspend)
+        };
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &draft.suspendable_apps[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::text(t!(state(&rule.selector, rule.enabled).0)),
+                2 => TableSortKey::target(&rule.selector),
+                3 => TableSortKey::number(rule.audio_wake_enabled),
+                4 => TableSortKey::number(rule.network_wake_enabled),
+                5 => TableSortKey::number(rule.network_download_threshold_bytes),
+                6 => TableSortKey::number(rule.network_upload_threshold_bytes),
+                _ => TableSortKey::Empty,
+            }
+        });
+        app_rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index, icons| {
+            let rule = &mut draft.suspendable_apps[index];
+            let selector = &rule.selector;
+            let target = selector.value();
+            let exact_path = selector.exact_path();
+            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
+            let (key, frozen, can_suspend) = state(selector, rule.enabled);
+            let state = t!(key);
             row.text(&state).truncate().tooltip(&state);
             row.cell(|ui| icons.target(ui, selector));
             row.cell(|ui| {
@@ -316,6 +343,8 @@ impl Editor {
                                 .and_then(|receiver| self.action.wait(ui, receiver))
                             {
                                 notifications::error(ui, error);
+                            } else {
+                                self.action_suspends = !frozen;
                             }
                         }
                     }

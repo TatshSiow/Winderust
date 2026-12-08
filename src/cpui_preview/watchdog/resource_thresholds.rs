@@ -14,6 +14,7 @@ use crate::{
         rule_picker::{MatchPreview, PathField},
         table::{
             app_rule_table, rule_actions, rule_enabled, rule_notify, rule_target, rule_toolbar,
+            TableSortKey,
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
@@ -136,15 +137,43 @@ impl Editor {
         let memory = t!("resource_thresholds.memory_tab");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&notify).w(64).align(Align::Center),
-            TableColumn::new(&app),
-            TableColumn::new(&cpu).w(100),
-            TableColumn::new(&memory).w(148),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(64)
+                .align(Align::Center),
+            TableColumn::new(&notify)
+                .sortable()
+                .w(64)
+                .align(Align::Center),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&cpu).sortable().w(100),
+            TableColumn::new(&memory).sortable().w(148),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
         let editing_details = add || modal_open(ui) || PathField::add_rule_dialog_open(ui);
         let mut edit_rule = None;
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &draft.rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::number(rule.notify),
+                2 => TableSortKey::target(&rule.selector),
+                3 | 4 => {
+                    let resource = Resource::ALL[column - 3];
+                    let monitor = rule.monitor(resource);
+                    if monitor.enabled {
+                        TableSortKey::Numbers(
+                            rule.metric(resource) as u64,
+                            monitor.warning.threshold,
+                            monitor.critical.threshold,
+                        )
+                    } else {
+                        TableSortKey::Empty
+                    }
+                }
+                _ => TableSortKey::Empty,
+            }
+        });
         app_rule_table(ui, &columns, rows, 680, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -846,8 +875,8 @@ mod tests {
         let assert_rules_view = |context: &Context, empty: bool| {
             let tree = context.accessibility();
             assert!(tree.nodes.iter().any(|(_, node)| {
-                node.role() == Role::Label
-                    && node.value() == Some(&*t!("resource_thresholds.cpu_tab"))
+                node.role() == Role::ColumnHeader
+                    && node.label() == Some(&*t!("resource_thresholds.cpu_tab"))
             }));
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == Role::TextInput

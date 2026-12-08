@@ -41,7 +41,10 @@ use super::{
     inputs::{bounded_number_input, percentage_number_input, step_button},
     notifications::{self, Observed},
     rule_picker::PathField,
-    table::{app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, RuleRows},
+    table::{
+        app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, TableRows,
+        TableSortKey,
+    },
     watchdog::remove_rule,
     widgets::{
         dialog_footer, rule_editor_buttons, setting_row, settings_card, settings_heading,
@@ -329,7 +332,6 @@ impl Editor {
             }
             return;
         }
-        ui.text(t!("cpu_limiter.rules_help")).muted().w_fill();
         let saved = settings.persisted();
         let source = settings.selected_power_source();
         let saved_profile = if source == PowerSourceProfile::OnBattery {
@@ -365,16 +367,53 @@ impl Editor {
         ]
         .map(|key| t!(key));
         let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&status).w(192),
-            TableColumn::new(&app),
-            TableColumn::new(&method).w(160),
-            TableColumn::new(&focus).w(160),
-            TableColumn::new(&window).w(160),
-            TableColumn::new(&background).w(160),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(64)
+                .align(Align::Center),
+            TableColumn::new(&status).sortable().w(192),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&method).sortable().w(160),
+            TableColumn::new(&focus).sortable().w(160),
+            TableColumn::new(&window).sortable().w(160),
+            TableColumn::new(&background).sortable().w(160),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
         let modes = limiter_modes();
+        let state_key = |rule: &CpuLimiterRule| {
+            saved_rule(rule).map_or("common.unknown", |rule| {
+                rule_status(&saved_profile.cpu_limiter, rule, enabled, current_status)
+            })
+        };
+        let matching_rows = matching_rows.sorted(ui, |index, column| {
+            let rule = &rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::text(t!(state_key(rule))),
+                2 => TableSortKey::target(&rule.selector),
+                3 => TableSortKey::number(rule.affinity_limit.is_some()),
+                4..=6 if rule.affinity_limit.is_none() => {
+                    let (mode, limit) = [
+                        (rule.focus_mode, rule.focus_allowed_cpu_time_percent),
+                        (
+                            rule.visible_window_mode,
+                            rule.visible_window_allowed_cpu_time_percent,
+                        ),
+                        (
+                            rule.background_mode,
+                            rule.background_allowed_cpu_time_percent,
+                        ),
+                    ][column - 4];
+                    let cap = if mode == ProcessRuleMode::Enabled {
+                        u64::from(limit)
+                    } else {
+                        0
+                    };
+                    TableSortKey::Numbers(mode as u64, cap, 0)
+                }
+                _ => TableSortKey::Empty,
+            }
+        });
         app_rule_table(
             ui,
             &columns,
@@ -383,9 +422,7 @@ impl Editor {
             50,
             |row, index, icons| {
                 let rule = &mut rules[index];
-                let key = saved_rule(rule).map_or("common.unknown", |rule| {
-                    rule_status(&saved_profile.cpu_limiter, rule, enabled, current_status)
-                });
+                let key = state_key(rule);
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
                 row.cell(|ui| status_badge(ui, key, ""));
                 row.cell(|ui| icons.target(ui, &rule.selector));
@@ -610,14 +647,18 @@ impl Editor {
             "cpu_sets_soft.enable"
         };
         let mut enabled = allocation_settings(settings, hard).enabled;
-        toggle_card(ui, &mut enabled, &t!(key), None);
+        toggle_card(
+            ui,
+            &mut enabled,
+            &t!(key),
+            Some(&t!("cpu_allocation.rule_scope")),
+        );
         if enabled != allocation_settings(settings, hard).enabled {
             allocation_settings_mut(settings, hard).enabled = enabled;
         }
         self.load_topology(ui);
         let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
         settings_heading(ui, &t!("common.rules"));
-        ui.text(t!("cpu_allocation.rules_help")).muted().w_fill();
         let presets = &settings.global().cpu_allocation_presets;
         let mut rules = allocation_settings(settings, hard).rules.clone();
         let (matching_rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
@@ -692,15 +733,17 @@ impl Editor {
         let master_enabled =
             settings.persisted().general.enabled && settings.persisted().instance_balancing.enabled;
         let mut enabled = settings.global().instance_balancing.enabled;
-        toggle_card(ui, &mut enabled, &t!("instance_balancing.enable"), None);
+        toggle_card(
+            ui,
+            &mut enabled,
+            &t!("instance_balancing.enable"),
+            Some(&t!("instance_balancing.enable_help")),
+        );
         if enabled != settings.global().instance_balancing.enabled {
             settings.edit_global(|settings| settings.instance_balancing.enabled = enabled);
         }
         let mut rules = settings.global().instance_balancing.rules.clone();
         settings_heading(ui, &t!("common.rules"));
-        ui.text(t!("instance_balancing.rules_help"))
-            .w_fill()
-            .muted();
         let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
             query.matches(rule.selector.value())
         });
@@ -714,11 +757,26 @@ impl Editor {
         ]
         .map(|key| t!(key));
         let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&state).w(104),
-            TableColumn::new(&app),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(64)
+                .align(Align::Center),
+            TableColumn::new(&state).sortable().w(104),
+            TableColumn::new(&app).sortable(),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::text(t!(instance_balancing_status(
+                    master_enabled && rule.enabled,
+                    status.rule_result(rule)
+                ))),
+                2 => TableSortKey::target(&rule.selector),
+                _ => TableSortKey::Empty,
+            }
+        });
         app_rule_table(ui, &columns, rows, 430, 50, |row, index, icons| {
             let rule = &mut rules[index];
             let result = status.rule_result(rule);
@@ -946,7 +1004,6 @@ fn limiter_affinity_fields(
         CpuLimiterAffinityLimit::SUSTAIN_RANGE,
         numbers,
     );
-    ui.text(t!("cpu_limiter.affinity_sustain_help")).muted();
     ui.text(t!("cpu_limiter.affinity_processors_help")).muted();
     changed |= processor_picker_with_open(
         ui,
@@ -992,7 +1049,7 @@ fn limiter_affinity_fields(
 fn allocation_rule_table(
     ui: &mut Ui<'_>,
     rules: &mut [CpuAllocationRule],
-    rows: RuleRows,
+    rows: TableRows,
     status: &CpuAllocationSnapshot,
     topology: Option<&CpuTopology>,
     hard: bool,
@@ -1007,12 +1064,15 @@ fn allocation_rule_table(
     .map(|key| t!(key));
     let [focus, window, background] = ALLOCATION_TIERS.map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable).w(64).align(Align::Center),
-        TableColumn::new(&state).w(114),
-        TableColumn::new(&app),
-        TableColumn::new(&focus).w(142),
-        TableColumn::new(&window).w(142),
-        TableColumn::new(&background).w(160),
+        TableColumn::new(&enable)
+            .sortable()
+            .w(64)
+            .align(Align::Center),
+        TableColumn::new(&state).sortable().w(114),
+        TableColumn::new(&app).sortable(),
+        TableColumn::new(&focus).sortable().w(142),
+        TableColumn::new(&window).sortable().w(142),
+        TableColumn::new(&background).sortable().w(160),
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
     let built_in = topology
@@ -1025,6 +1085,45 @@ fn allocation_rule_table(
             core_presets(topology, &processors).ok()
         })
         .unwrap_or_default();
+    let unavailable = |rule: &CpuAllocationRule| {
+        status
+            .auto_excluded_processes
+            .iter()
+            .any(|path| rule.selector.matches_path(std::path::Path::new(path)))
+    };
+    let selection_label = |selection: &CpuSelection| {
+        if topology.is_some_and(|topology| valid_selection(selection, topology, hard)) {
+            built_in
+                .iter()
+                .map(|(selection, name)| (selection, name))
+                .chain(
+                    presets
+                        .iter()
+                        .map(|preset| (&preset.selection, &preset.name)),
+                )
+                .find(|(preset, _)| *preset == selection)
+                .map_or_else(|| t!("common.custom"), |(_, name)| name.as_str().into())
+        } else {
+            t!("cpu_allocation.unavailable_selection")
+        }
+    };
+    let rows = rows.sorted(ui, |index, column| {
+        let rule = &rules[index];
+        match column {
+            0 => TableSortKey::number(rule.enabled),
+            1 => TableSortKey::number(unavailable(rule)),
+            2 => TableSortKey::target(&rule.selector),
+            3..=5 => {
+                let selection = [
+                    &rule.focus_selection,
+                    &rule.visible_window_selection,
+                    &rule.background_selection,
+                ][column - 3];
+                TableSortKey::text(selection_label(selection))
+            }
+            _ => TableSortKey::Empty,
+        }
+    });
     let mut edit = None;
     let mut remove = None;
     app_rule_table(
@@ -1037,11 +1136,7 @@ fn allocation_rule_table(
             let rule = &mut rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| {
-                if status
-                    .auto_excluded_processes
-                    .iter()
-                    .any(|path| rule.selector.matches_path(std::path::Path::new(path)))
-                {
+                if unavailable(rule) {
                     ui.text(t!("common.unavailable")).muted();
                 }
             });
@@ -1052,22 +1147,7 @@ fn allocation_rule_table(
                 &rule.background_selection,
             ]) {
                 if row.cell(|ui| {
-                    let label = if topology
-                        .is_some_and(|topology| valid_selection(selection, topology, hard))
-                    {
-                        built_in
-                            .iter()
-                            .map(|(selection, name)| (selection, name))
-                            .chain(
-                                presets
-                                    .iter()
-                                    .map(|preset| (&preset.selection, &preset.name)),
-                            )
-                            .find(|(preset, _)| *preset == selection)
-                            .map_or_else(|| t!("common.custom"), |(_, name)| name.as_str().into())
-                    } else {
-                        t!("cpu_allocation.unavailable_selection")
-                    };
+                    let label = selection_label(selection);
                     let detail = format!("{label} · {}", selection_text(selection));
                     ui.row().w_fill().gap(4).items_center().children(|ui| {
                         ui.text(label).truncate().tooltip(&detail);

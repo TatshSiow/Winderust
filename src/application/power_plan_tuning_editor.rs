@@ -43,7 +43,6 @@ enum Feedback {
     None,
     Failure(String),
     ReadbackRequired(String),
-    Loaded(String),
     NoChanges,
     Applied(String),
     Restored(String),
@@ -246,7 +245,6 @@ impl ApplyReview {
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     Plan(String),
-    Refresh,
     ReviewRestore,
     ValueText(Source, Field, String),
     Boost(Source, ProcessorBoostMode),
@@ -313,7 +311,6 @@ impl Editor {
                 "processor_power.refresh_unverified_apply",
                 error = error.as_str()
             ),
-            Feedback::Loaded(plan) => t!("processor_power.loaded_values", plan = plan.as_str()),
             Feedback::NoChanges => t!("processor_power.no_changes"),
             Feedback::Applied(plan) => t!("processor_power.applied_custom", plan = plan.as_str()),
             Feedback::Restored(plan) => {
@@ -343,6 +340,15 @@ impl Editor {
                 self.status,
                 Feedback::Failure(_) | Feedback::ReadbackRequired(_)
             )
+    }
+
+    pub(crate) fn can_refresh_values(&self) -> bool {
+        !self.has_pending_editor()
+            && (self.unverified_apply.is_some() || !self.dirty && !self.has_invalid_inputs())
+    }
+
+    pub(crate) fn write_verified(&self) -> bool {
+        matches!(self.status, Feedback::Applied(_) | Feedback::Restored(_))
     }
 
     pub(crate) fn has_invalid_inputs(&self) -> bool {
@@ -453,7 +459,7 @@ impl Editor {
         self.personality = personality;
         match readback {
             Ok(v) => {
-                self.status = Feedback::Loaded(plan.name.clone());
+                self.status = Feedback::None;
                 if self
                     .pending_activation
                     .as_ref()
@@ -547,6 +553,7 @@ impl Editor {
 
     fn begin_apply_review(&mut self, review: ApplyReview) -> Result<(), String> {
         if self.readback != Some(review.current) {
+            self.rebase_draft(review.current);
             return Err(t!("processor_power.review_refresh_required").to_string());
         }
         if review.requested == review.current.writable() && !self.is_activation_retry(&review) {
@@ -557,6 +564,34 @@ impl Editor {
         }
         self.review = Some(review);
         Ok(())
+    }
+
+    fn rebase_draft(&mut self, current: AdvancedPowerPlanTuningReadback) {
+        let draft = self.readback.zip(self.values).map(|(before, draft)| {
+            let before = before.writable();
+            let observed = current.writable();
+            AdvancedPowerPlanTuningSourceValues {
+                ac: recover_tuning_edits(before.ac, draft.ac, observed.ac),
+                battery: recover_tuning_edits(before.battery, draft.battery, observed.battery),
+            }
+        });
+        self.set_readback(Some(current));
+        if let Some(draft) = draft {
+            self.values = Some(draft);
+        }
+        self.pending_activation = None;
+        self.update_dirty();
+    }
+
+    fn refresh_after_conflict(&mut self, guid: &str) {
+        self.status = match self.service.read_values(guid) {
+            Ok(current) => {
+                self.rebase_draft(current);
+                t!("processor_power.review_refresh_required").into_owned()
+            }
+            Err(error) => tuning_error_message(&error),
+        }
+        .into();
     }
 
     pub(crate) fn is_activation_retry(&self, review: &ApplyReview) -> bool {
@@ -682,9 +717,7 @@ impl Editor {
                 true
             }
             Err(AdvancedPowerPlanTuningError::ValuesChanged) => {
-                self.status = t!("processor_power.review_refresh_required")
-                    .to_string()
-                    .into();
+                self.refresh_after_conflict(&review.guid);
                 false
             }
             Err(error) => {
@@ -707,13 +740,14 @@ impl Editor {
             {
                 Ok(outcome) => outcome,
                 Err(AdvancedPowerPlanTuningError::ValuesChanged) => {
-                    self.status = if restoring {
+                    if restoring {
                         self.set_readback(self.service.read_values(&review.guid).ok());
-                        t!("processor_power.restore_values_changed").to_string()
+                        self.status = t!("processor_power.restore_values_changed")
+                            .to_string()
+                            .into();
                     } else {
-                        t!("processor_power.review_refresh_required").to_string()
+                        self.refresh_after_conflict(&review.guid);
                     }
-                    .into();
                     return false;
                 }
                 Err(error) => {
@@ -830,7 +864,6 @@ impl Editor {
                     self.select_plan(Some(plan));
                 }
             }
-            Message::Refresh => self.refresh(plans),
             Message::ReviewRestore => {
                 if let Err(error) = self.review_restore(plans) {
                     self.status = error.into();

@@ -20,7 +20,7 @@ use super::{
     rule_picker::PathField,
     table::{
         app_rule_table, rule_actions, rule_enabled, rule_notify, rule_remove, rule_target,
-        rule_toolbar,
+        rule_toolbar, TableSortKey,
     },
     widgets::{
         editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card, settings_heading,
@@ -90,6 +90,7 @@ pub(super) struct Editor {
     thresholds: resource_thresholds::Editor,
     sleep_minutes: [Option<String>; 2],
     sleep_request: Job<()>,
+    sleep_request_starts_timer: bool,
     trim_request: Job<MemoryTrimSnapshot>,
     trim_result: Option<MemoryTrimSnapshot>,
     keep_running_error: Observed,
@@ -152,14 +153,37 @@ impl Editor {
     }
 
     pub(super) fn poll_actions(&mut self, ui: &mut Ui<'_>) {
-        if let Some(Err(error)) = self.sleep_request.take() {
-            notifications::error(ui, error);
+        if let Some(result) = self.sleep_request.take() {
+            match result {
+                Ok(()) => notifications::report(
+                    ui,
+                    &t!(if self.sleep_request_starts_timer {
+                        "sleep_prevention.temporary_started"
+                    } else {
+                        "sleep_prevention.temporary_stopped"
+                    }),
+                    Tone::Success,
+                ),
+                Err(error) => notifications::error(ui, error),
+            }
         }
         if let Some(result) = self.trim_request.take() {
             match result {
                 Ok(snapshot) => {
                     if let Some(error) = trim_error(&snapshot) {
                         notifications::error(ui, error);
+                    } else {
+                        let detail = trim_summary(&snapshot);
+                        let message = if snapshot.trimmed_processes > 0 {
+                            let result = t!(
+                                "memory_trim.manual_completed",
+                                count = snapshot.trimmed_processes
+                            );
+                            format!("{result}\n{detail}").into()
+                        } else {
+                            detail
+                        };
+                        notifications::report(ui, &message, Tone::Success);
                     }
                     if snapshot.status == MemoryTrimStatus::ManualCompleted {
                         self.trim_result = Some(snapshot);
@@ -231,14 +255,8 @@ impl Editor {
                 });
                 if let Some(result) = &self.trim_result {
                     ui.text(t!("memory_trim.last_manual_trim")).font_semibold();
-                    if result.trimmed_processes == 0 {
-                        ui.text(t!("memory_trim.manual_no_trim")).muted();
-                    } else if let Some(readback) = result.readback {
-                        ui.text(t!(
-                            "memory_trim.manual_reduction",
-                            reduction = size_label(readback.reduction_bytes)
-                        ))
-                        .muted();
+                    ui.text(trim_summary(result)).muted();
+                    if let Some(readback) = result.readback {
                         if readback.processes < result.trimmed_processes {
                             ui.text(t!(
                                 "memory_trim.manual_readback_coverage",
@@ -247,9 +265,6 @@ impl Editor {
                             ))
                             .muted();
                         }
-                    } else {
-                        ui.text(t!("memory_trim.manual_reduction_unavailable"))
-                            .muted();
                     }
                 }
             });
@@ -310,7 +325,6 @@ impl Editor {
         } else {
             let field = &mut self.paths[0];
             let guard = &settings.global().advanced.process_guard;
-            ui.text(t!("memory_trim.rules_help")).muted();
             let (rows, add) = rule_toolbar(ui, &draft.exclusions, |query, rule| {
                 query.matches(rule.selector.value())
             });
@@ -319,10 +333,21 @@ impl Editor {
             let enable = t!("common.enable");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&enable).w(86).align(Align::Center),
-                TableColumn::new(&app),
+                TableColumn::new(&enable)
+                    .sortable()
+                    .w(86)
+                    .align(Align::Center),
+                TableColumn::new(&app).sortable(),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
+            let rows = rows.sorted(ui, |index, column| {
+                let rule = &draft.exclusions[index];
+                match column {
+                    0 => TableSortKey::number(rule.enabled),
+                    1 => TableSortKey::target(&rule.selector),
+                    _ => TableSortKey::Empty,
+                }
+            });
             app_rule_table(ui, &columns, rows, 400, 50, |row, index, icons| {
                 let rule = &mut draft.exclusions[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -468,6 +493,8 @@ impl Editor {
                                 .and_then(|_| self.sleep_request.wait(ui, receiver))
                             {
                                 notifications::error(ui, error);
+                            } else {
+                                self.sleep_request_starts_timer = duration.is_some();
                             }
                         }
                     }
@@ -485,11 +512,26 @@ impl Editor {
             let display = t!("sleep_prevention.keep_display_on");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&enable).w(86).align(Align::Center),
-                TableColumn::new(&app),
-                TableColumn::new(&display).w(140).align(Align::Center),
+                TableColumn::new(&enable)
+                    .sortable()
+                    .w(86)
+                    .align(Align::Center),
+                TableColumn::new(&app).sortable(),
+                TableColumn::new(&display)
+                    .sortable()
+                    .w(140)
+                    .align(Align::Center),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
+            let rows = rows.sorted(ui, |index, column| {
+                let rule = &draft.rules[index];
+                match column {
+                    0 => TableSortKey::number(rule.enabled),
+                    1 => TableSortKey::target(&rule.selector),
+                    2 => TableSortKey::number(rule.keep_display_on),
+                    _ => TableSortKey::Empty,
+                }
+            });
             app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
                 let rule = &mut draft.rules[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -560,14 +602,40 @@ impl Editor {
         ]
         .map(|label| t!(label));
         let columns = [
-            TableColumn::new(&enable).w(56).align(Align::Center),
-            TableColumn::new(&notify).w(56).align(Align::Center),
-            TableColumn::new(&state).w(136),
-            TableColumn::new(&app),
-            TableColumn::new(&arguments).w(184),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(56)
+                .align(Align::Center),
+            TableColumn::new(&notify)
+                .sortable()
+                .w(56)
+                .align(Align::Center),
+            TableColumn::new(&state).sortable().w(136),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&arguments).sortable().w(184),
             TableColumn::new(&actions).w(110).align(Align::End),
         ];
         let runtime_status = &status.keep_running;
+        let state_key = |rule: &KeepRunningRule| {
+            if !draft.enabled || !rule.enabled {
+                Some(KeepRunningState::Disabled)
+            } else {
+                runtime_status.rule_status(rule).map(|status| status.state)
+            }
+        };
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &draft.rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::number(rule.notify),
+                2 => TableSortKey::text(t!(
+                    state_key(rule).map_or("common.unknown", KeepRunningState::label_key)
+                )),
+                3 => TableSortKey::target(&rule.selector),
+                4 => TableSortKey::text(&rule.arguments),
+                _ => TableSortKey::Empty,
+            }
+        });
         let pending = settings.has_unsaved_changes();
         let row_height = if runtime_status.rules.is_empty() {
             50
@@ -579,11 +647,7 @@ impl Editor {
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
             let rule_status = runtime_status.rule_status(rule);
-            let state = if !draft.enabled || !rule.enabled {
-                Some(KeepRunningState::Disabled)
-            } else {
-                rule_status.map(|status| status.state)
-            };
+            let state = state_key(rule);
             row.cell(|ui| {
                 ui.column().w_fill().gap(2).children(|ui| {
                     let label = t!(state.map_or("common.unknown", KeepRunningState::label_key));
@@ -651,6 +715,12 @@ impl Editor {
                                     rule.launch_executable().to_owned(),
                                 ) {
                                     notifications::error(ui, error);
+                                } else {
+                                    notifications::report(
+                                        ui,
+                                        &t!("keep_running.resume_requested"),
+                                        Tone::Success,
+                                    );
                                 }
                             }
                         }
@@ -791,13 +861,32 @@ impl Editor {
         let maximum = t!("instance_limits.maximum");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable).w(68).align(Align::Center),
-            TableColumn::new(&notify).w(68).align(Align::Center),
-            TableColumn::new(&app),
-            TableColumn::new(&maximum).w(184).align(Align::Center),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(68)
+                .align(Align::Center),
+            TableColumn::new(&notify)
+                .sortable()
+                .w(68)
+                .align(Align::Center),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&maximum)
+                .sortable()
+                .w(184)
+                .align(Align::Center),
             TableColumn::new(&actions).w(88).align(Align::Center),
         ];
         let mut edit_rule = None;
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &draft.rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::number(rule.notify),
+                2 => TableSortKey::target(&rule.selector),
+                3 => TableSortKey::number(rule.max_instances),
+                _ => TableSortKey::Empty,
+            }
+        });
         app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -974,10 +1063,22 @@ fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {
     }
 }
 
+fn trim_summary(snapshot: &MemoryTrimSnapshot) -> std::borrow::Cow<'static, str> {
+    if snapshot.trimmed_processes == 0 {
+        t!("memory_trim.manual_no_trim")
+    } else if let Some(readback) = snapshot.readback {
+        t!(
+            "memory_trim.manual_reduction",
+            reduction = size_label(readback.reduction_bytes)
+        )
+    } else {
+        t!("memory_trim.manual_reduction_unavailable")
+    }
+}
+
 fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
     let key = match &snapshot.status {
         MemoryTrimStatus::AutomationDisabled => "memory_trim.manual_automation_disabled",
-        MemoryTrimStatus::Disabled => "memory_trim.manual_disabled",
         MemoryTrimStatus::ForegroundUnknown => "memory_trim.manual_foreground_unknown",
         MemoryTrimStatus::VisibleWindowsUnknown => "memory_trim.manual_visible_windows_unknown",
         MemoryTrimStatus::ManualCompleted if snapshot.failed_processes == 0 => {
@@ -994,9 +1095,9 @@ fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
             );
         }
         MemoryTrimStatus::Error(error) => return Some(error.clone()),
-        MemoryTrimStatus::WaitingForMemoryLoad { .. } | MemoryTrimStatus::Active => {
-            "memory_trim.manual_result_unavailable"
-        }
+        MemoryTrimStatus::Disabled
+        | MemoryTrimStatus::WaitingForMemoryLoad { .. }
+        | MemoryTrimStatus::Active => "memory_trim.manual_result_unavailable",
     };
     Some(t!(key).into_owned())
 }
@@ -1086,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_manual_memory_trim_is_reported_without_the_watchdog_page() {
+    fn manual_memory_trim_is_reported_without_the_watchdog_page() {
         use cpui::accesskit::{Live, Role};
 
         struct App(Editor);
@@ -1098,7 +1199,12 @@ mod tests {
         }
 
         let (sender, receiver) = mpsc::channel();
-        sender.send(Ok(MemoryTrimSnapshot::default())).unwrap();
+        sender
+            .send(Ok(MemoryTrimSnapshot {
+                status: MemoryTrimStatus::ManualCompleted,
+                ..MemoryTrimSnapshot::default()
+            }))
+            .unwrap();
         let mut app = App(Editor {
             trim_request: Job::from_receiver(receiver),
             ..Editor::default()
@@ -1113,7 +1219,7 @@ mod tests {
             context.frame(&mut surface, &mut app);
         }
 
-        let message = t!("memory_trim.manual_disabled");
+        let message = t!("memory_trim.manual_no_trim");
         let (_, toast) = context
             .accessibility()
             .nodes
@@ -1122,16 +1228,16 @@ mod tests {
                 node.role() == Role::Status
                     && (node.label() == Some(&message) || node.description() == Some(&message))
             })
-            .expect("disabled Memory Trim appears in a toast");
+            .expect("manual trim result appears in a toast");
         let bounds = toast.bounds().unwrap();
         let center_x = (bounds.x0 + bounds.x1) / 2.0;
         assert!(
             (center_x - 300.0).abs() < 1.0 && bounds.y1 > 400.0,
             "{bounds:?}"
         );
-        assert_eq!(toast.live(), Some(Live::Assertive));
+        assert_eq!(toast.live(), Some(Live::Polite));
         assert!(!app.0.trim_request.pending());
-        assert!(app.0.trim_result.is_none());
+        assert!(app.0.trim_result.is_some());
     }
 
     #[test]
@@ -1521,16 +1627,18 @@ mod tests {
                 surface.invalidate();
                 assert!(context.frame(&mut surface, &mut content).drawn);
                 let tree = context.accessibility();
-                let header_x = |name: &str| {
+                let header_x = |name: &str, role: Role| {
                     tree.nodes
                         .iter()
-                        .find(|(_, node)| node.role() == Role::Label && node.value() == Some(name))
+                        .find(|(_, node)| {
+                            node.role() == role && node.label().or(node.value()) == Some(name)
+                        })
                         .and_then(|(_, node)| node.bounds())
                         .unwrap_or_else(|| panic!("missing {name} header for {}", page.label()))
                         .x0
                 };
-                let enable = header_x(&t!("common.enable"));
-                let app = header_x(&t!("process_list.app_name"));
+                let enable = header_x(&t!("common.enable"), Role::ColumnHeader);
+                let app = header_x(&t!("process_list.app_name"), Role::ColumnHeader);
                 assert!(enable < app, "{}", page.label());
 
                 if width == 960.0 {
@@ -1561,8 +1669,8 @@ mod tests {
                 }
                 if page == Page::KeepRunning {
                     if width == 960.0 {
-                        let arguments = header_x(&t!("keep_running.arguments"));
-                        let actions = header_x(&t!("common.actions"));
+                        let arguments = header_x(&t!("keep_running.arguments"), Role::ColumnHeader);
+                        let actions = header_x(&t!("common.actions"), Role::Label);
                         assert!(app < arguments && arguments < actions);
                         let edit = format!("{} · {path}", t!("keep_running.edit_arguments"));
                         let bounds = tree

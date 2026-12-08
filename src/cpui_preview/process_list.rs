@@ -14,7 +14,10 @@ use crate::{
     foreground::process_list::list_process_entries,
 };
 
-use super::{notifications::Observed, table::table_empty_state};
+use super::{
+    notifications::Observed,
+    table::{table_empty_state, TableRows, TableSortKey},
+};
 
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
@@ -83,14 +86,6 @@ impl ProcessList {
         self.live.poll_action(ui);
     }
 
-    pub(super) fn gpu_usage_visible(&self) -> bool {
-        self.live.gpu_usage_visible()
-    }
-
-    pub(super) fn gpu_memory_visible(&self) -> bool {
-        self.live.gpu_memory_visible()
-    }
-
     pub(super) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
         self.live.overlay_open(ui)
     }
@@ -153,16 +148,26 @@ impl ProcessList {
         let name = t!("process_list.process_name");
         let pid = t!("process_list.pid");
         let columns = [
-            TableColumn::new(&name),
-            TableColumn::new(&pid).w(104).align(Align::End),
+            TableColumn::new(&name).sortable(),
+            TableColumn::new(&pid).sortable().w(104).align(Align::End),
         ];
+        let rows = TableRows::all(self.matches.len()).sorted(ui, |index, column| {
+            let process = &processes[self.matches[index]];
+            match column {
+                0 => TableSortKey::text(&process.search_name),
+                1 => TableSortKey::number(process.pid),
+                _ => TableSortKey::Empty,
+            }
+        });
+        let mut sort = rows.sort();
         const ROW_HEIGHT: f32 = 36.0;
         ui.stack().w_fill().h_fill().children(|ui| {
             ui.table(&columns, self.matches.len())
                 .row_height(ROW_HEIGHT)
+                .sort(&mut sort)
                 .h_fill()
                 .show(|row, index| {
-                    let process = &processes[self.matches[index]];
+                    let process = &processes[self.matches[rows.index(index)]];
                     row.text(&process.name).truncate();
                     row.text(process.pid);
                 });
@@ -170,6 +175,7 @@ impl ProcessList {
                 table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
             }
         });
+        rows.remember_sort(ui, sort);
     }
 
     fn update_matches(&mut self) {

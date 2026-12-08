@@ -1,4 +1,6 @@
-use cpui::{IconName, Ui};
+use std::time::{Duration, Instant};
+
+use cpui::{IconName, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -30,6 +32,7 @@ use super::{
 
 const REVIEW: &str = "advanced-power-plan-review";
 const PRESET: &str = "advanced-power-plan-preset";
+const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     review_open(ui) || ui.is_dialog_open(PRESET)
@@ -55,7 +58,8 @@ pub(super) struct Editor {
     pub(super) profile: PowerSourceProfile,
     model: tuning::Editor,
     plans: Vec<PowerPlan>,
-    loaded: bool,
+    next_refresh: Option<Instant>,
+    read_error: notifications::Observed,
     mode: Option<EffectivePowerModeMonitor>,
     closing_review: Option<ClosingReview>,
     closing_preset: Option<ClosingPreset>,
@@ -80,7 +84,7 @@ impl Editor {
             active: true,
             managed_adaptive: false,
         }];
-        model.update(settings, &plans, Message::Refresh);
+        model.refresh(&plans);
         model.update(
             settings,
             &plans,
@@ -90,24 +94,25 @@ impl Editor {
         Self {
             model,
             plans,
-            loaded: true,
+            next_refresh: Some(Instant::now() + REFRESH_INTERVAL),
             ..Self::default()
         }
     }
 
-    pub(super) fn view(
-        &mut self,
-        ui: &mut Ui<'_>,
-        settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
-    ) {
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let invalid = self.invalid_profiles();
-        if !self.loaded {
-            self.loaded = true;
+        if self.next_refresh.is_none() {
             self.mode = EffectivePowerModeMonitor::new().ok();
-            self.refresh(ui, settings);
         }
-        if let Some(message) = self.setup(ui, settings, status) {
+        let now = Instant::now();
+        if self.next_refresh.is_none_or(|deadline| now >= deadline) {
+            self.refresh(ui);
+            self.next_refresh = Some(now + REFRESH_INTERVAL);
+        }
+        if let Some(deadline) = self.next_refresh {
+            ui.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+        }
+        if let Some(message) = self.setup(ui, settings) {
             let selecting_plan = matches!(message, Message::Plan(_));
             self.model.update(settings, &self.plans, message);
             if selecting_plan {
@@ -126,9 +131,14 @@ impl Editor {
     pub(super) fn preset_panel(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         if let Some(message) = self.presets(ui, settings) {
             self.model.update(settings, &self.plans, message);
-            if self.model.preset.is_some() {
+            if self.model.review.is_some() {
+                self.closing_review = None;
+                ui.open_dialog(REVIEW);
+            } else if self.model.preset.is_some() {
                 self.closing_preset = None;
                 ui.open_dialog(PRESET);
+            } else {
+                self.report_model_error(ui);
             }
         }
     }
@@ -194,15 +204,25 @@ impl Editor {
         self.report_model_error(ui);
     }
 
-    fn refresh(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        match power::list_plans() {
+    fn refresh(&mut self, ui: &mut Ui<'_>) {
+        let error = match power::list_plans() {
             Ok(plans) => {
                 self.plans = plans;
-                self.model.update(settings, &self.plans, Message::Refresh);
-                self.report_model_error(ui);
+                if self.model.can_refresh_values() {
+                    self.model.refresh(&self.plans);
+                    if self.model.write_verified() {
+                        notifications::report(ui, &self.model.status(), Tone::Success);
+                    }
+                }
+                let target = self.model.selected_plan(&self.plans);
+                self.model
+                    .status_is_error(target)
+                    .then(|| self.model.status_for_plan(target).into_owned())
             }
-            Err(error) => notifications::error(ui, error),
-        }
+            Err(error) => Some(error),
+        };
+        self.read_error
+            .update(ui, "power-plan-tuning-read", error.as_deref(), Tone::Danger);
     }
 
     fn report_model_error(&self, ui: &mut Ui<'_>) {
@@ -212,12 +232,7 @@ impl Editor {
         }
     }
 
-    fn setup(
-        &mut self,
-        ui: &mut Ui<'_>,
-        settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
-    ) -> Option<Message> {
+    fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
         let mut action = None;
         settings_section(ui, &t!("common.power_plan"), |ui| {
             settings_card(ui).children(|ui| {
@@ -236,37 +251,6 @@ impl Editor {
                         .changed()
                     {
                         action = Some(Message::Plan(guid));
-                    }
-                });
-                if let Some(note) = target_status(target, &self.plans, status) {
-                    ui.text(note).muted();
-                }
-                let feedback = self.model.status_for_plan(target);
-                if !feedback.is_empty() && !self.model.status_is_error(target) {
-                    ui.text(feedback);
-                }
-                ui.flow().gap(8).children(|ui| {
-                    if ui
-                        .button(t!("processor_power.refresh_values"))
-                        .outline()
-                        .clicked()
-                    {
-                        self.refresh(ui, settings);
-                    }
-                    if ui
-                        .button(t!("processor_power.restore_previous"))
-                        .outline()
-                        .disabled(!self.model.can_restore(&self.plans))
-                        .clicked()
-                    {
-                        self.model
-                            .update(settings, &self.plans, Message::ReviewRestore);
-                        if self.model.review.is_some() {
-                            self.closing_review = None;
-                            ui.open_dialog(REVIEW);
-                        } else {
-                            self.report_model_error(ui);
-                        }
                     }
                 });
             })
@@ -428,6 +412,14 @@ impl Editor {
                 message = Some(Message::OpenPreset(PresetTarget::Custom(None)));
             }
         });
+        if self.model.can_restore(&self.plans)
+            && ui
+                .button(t!("processor_power.restore_previous"))
+                .outline()
+                .clicked()
+        {
+            message = Some(Message::ReviewRestore);
+        }
         message
     }
 
@@ -513,7 +505,9 @@ impl Editor {
             if !restoring {
                 return true;
             }
-            if !self.model.confirm_apply(&self.plans) {
+            if self.model.confirm_apply(&self.plans) {
+                notifications::report(ui, &self.model.status(), Tone::Success);
+            } else {
                 self.report_model_error(ui);
             }
         } else if !review_open(ui) {
@@ -922,17 +916,17 @@ mod tests {
 
     #[test]
     fn selected_power_source_renders_its_own_settings() {
-        struct Fixture(Editor, SettingsEditor, RuntimeStatusSnapshot);
+        struct Fixture(Editor, SettingsEditor);
 
         impl cpui::App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.view(ui, &mut self.1, &self.2);
+                self.0.view(ui, &mut self.1);
             }
         }
 
         let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
         let editor = Editor::with_pending_fixture(&mut settings);
-        let mut fixture = Fixture(editor, settings, RuntimeStatusSnapshot::default());
+        let mut fixture = Fixture(editor, settings);
         let mut surface = cpui::Offscreen::new(640.0, 1800.0, 1.0).expect("tuning layout surface");
         let mut context = cpui::Context::new(cpui::Theme::dark());
         let assert_profile = |context: &cpui::Context, active, inactive, maximum| {

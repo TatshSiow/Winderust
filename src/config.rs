@@ -22,6 +22,8 @@ mod instance_limits;
 pub use instance_limits::{InstanceLimitsRule, InstanceLimitsSettings};
 mod instance_balancing;
 pub use instance_balancing::{InstanceBalancingRule, InstanceBalancingSettings};
+mod process_list;
+pub use process_list::{ProcessListColumn, ProcessListSettings, ProcessListStatus};
 pub mod storage;
 
 pub use settings::{

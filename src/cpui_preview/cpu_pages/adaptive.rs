@@ -30,7 +30,7 @@ use super::{
     LimitDrafts, Tab,
 };
 use crate::cpui_preview::{
-    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, RuleRows},
+    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableRows, TableSortKey},
     watchdog::remove_rule,
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
@@ -167,9 +167,6 @@ impl Editor {
                     .exclude_service_hosts = exclude;
             }
         });
-        ui.text(t!("adaptive_engine_process.custom_rules_help"))
-            .muted()
-            .w_fill();
         let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
             query.matches(rule.selector.value())
         });
@@ -204,15 +201,26 @@ impl Editor {
     }
 }
 
-fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>, rows: RuleRows) {
+fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>, rows: TableRows) {
     let mut remove = None;
     let [enable, app, actions] =
         ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable).w(64).align(Align::Center),
-        TableColumn::new(&app),
+        TableColumn::new(&enable)
+            .sortable()
+            .w(64)
+            .align(Align::Center),
+        TableColumn::new(&app).sortable(),
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
+    let rows = rows.sorted(ui, |index, column| {
+        let rule = &rules[index];
+        match column {
+            0 => TableSortKey::number(rule.enabled),
+            1 => TableSortKey::target(&rule.selector),
+            _ => TableSortKey::Empty,
+        }
+    });
     app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
         let rule = &mut rules[index];
         row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
@@ -600,8 +608,6 @@ fn adaptive_tuning(
             ui.separator();
             ui.text(t!("adaptive_engine_process.app_recovery"))
                 .font_semibold();
-            ui.text(t!("adaptive_engine_process.app_recovery_help"))
-                .muted();
             let label = "adaptive_engine_process.cpu_recovery_threshold";
             changed |= percentage_setting(
                 ui,

@@ -2,6 +2,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Duration,
 };
 
 use cpui::{Align, FileDialog, TableColumn, Ui};
@@ -13,7 +14,7 @@ use crate::backend::interrupt_timing::{
 };
 use crate::cpui_preview::{
     notifications,
-    table::fitted_table,
+    table::{fitted_table, TableRows, TableSortKey},
     widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
 
@@ -32,7 +33,6 @@ enum Export {
     #[default]
     Ready,
     Writing(Receiver<Result<(), String>>),
-    Saved,
 }
 
 #[derive(Default)]
@@ -133,14 +133,8 @@ impl Editor {
         if self.error.is_some() {
             ui.text(t!("interrupt_timing.previous_report")).muted();
         }
-        match &self.export {
-            Export::Ready => {}
-            Export::Writing(_) => {
-                ui.text(t!("interrupt_timing.export_saving")).muted();
-            }
-            Export::Saved => {
-                ui.text(t!("interrupt_timing.export_saved")).muted();
-            }
+        if writing {
+            ui.text(t!("interrupt_timing.export_saving")).muted();
         }
         if render_report(ui, report, writing) {
             ui.show_file_dialog(
@@ -163,7 +157,10 @@ impl Editor {
     pub(super) fn poll(&mut self, ui: &mut Ui<'_>) {
         if let Export::Writing(result) = &self.export {
             match result.try_recv() {
-                Ok(Ok(())) => self.export = Export::Saved,
+                Ok(Ok(())) => {
+                    self.export = Export::Ready;
+                    notifications::success(ui, &t!("interrupt_timing.export_saved"));
+                }
                 Ok(Err(error)) => self.export = export_failure(ui, &error),
                 Err(TryRecvError::Disconnected) => {
                     self.export = export_failure(ui, &t!("common.unavailable"));
@@ -186,6 +183,7 @@ impl Editor {
                     Ok(report) if !self.cancelling => {
                         self.report = Some(report);
                         self.export = Export::Ready;
+                        notifications::success(ui, &t!("interrupt_timing.capture_completed"));
                     }
                     Ok(_) | Err(InterruptTimingError::Cancelled) if self.cancelling => {
                         if self.error.is_none() {
@@ -334,23 +332,25 @@ fn render_report(ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool)
                     let dpc = t!("interrupt_timing.dpc_ms");
                     let isr = t!("interrupt_timing.isr_ms");
                     let columns = [
-                        TableColumn::new(&cpu),
-                        TableColumn::new(&dpc).align(Align::End),
-                        TableColumn::new(&isr).align(Align::End),
+                        TableColumn::new(&cpu).sortable(),
+                        TableColumn::new(&dpc).sortable().align(Align::End),
+                        TableColumn::new(&isr).sortable().align(Align::End),
                     ];
-                    fitted_table(
-                        ui,
-                        &columns,
-                        processors.len(),
-                        320,
-                        REPORT_ROW_HEIGHT,
-                        |row, index| {
-                            let value = &processors[index];
-                            row.text(value.cpu);
-                            row.text(format_args!("{:.3}", value.dpc_ms));
-                            row.text(format_args!("{:.3}", value.isr_ms));
-                        },
-                    );
+                    let rows = TableRows::all(processors.len()).sorted(ui, |index, column| {
+                        let value = &processors[index];
+                        match column {
+                            0 => TableSortKey::number(value.cpu),
+                            1 => timing_sort_key(value.dpc_ms),
+                            2 => timing_sort_key(value.isr_ms),
+                            _ => TableSortKey::Empty,
+                        }
+                    });
+                    fitted_table(ui, &columns, rows, 320, REPORT_ROW_HEIGHT, |row, index| {
+                        let value = &processors[index];
+                        row.text(value.cpu);
+                        row.text(format_args!("{:.3}", value.dpc_ms));
+                        row.text(format_args!("{:.3}", value.isr_ms));
+                    });
                 });
         }
     } else if !report.modules.is_empty() {
@@ -376,34 +376,48 @@ fn module_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
     let longest = t!("interrupt_timing.longest");
     let total = t!("interrupt_timing.total");
     let columns = [
-        TableColumn::new(&module),
-        TableColumn::new(&kind).w(112),
-        TableColumn::new(&count).w(64).align(Align::End),
-        TableColumn::new(&longest).w(86).align(Align::End),
-        TableColumn::new(&total).w(80).align(Align::End),
+        TableColumn::new(&module).sortable(),
+        TableColumn::new(&kind).sortable().w(112),
+        TableColumn::new(&count).sortable().w(64).align(Align::End),
+        TableColumn::new(&longest)
+            .sortable()
+            .w(86)
+            .align(Align::End),
+        TableColumn::new(&total).sortable().w(80).align(Align::End),
     ];
-    fitted_table(
-        ui,
-        &columns,
-        report.modules.len(),
-        520,
-        REPORT_ROW_HEIGHT,
-        |row, index| {
-            let timing = &report.modules[index];
-            let unknown = t!("interrupt_timing.unknown_module");
-            let module = timing.module.as_deref().unwrap_or(&unknown);
-            row.text(module).truncate().tooltip(module);
-            let kind = t!(match timing.kind {
-                InterruptKind::Dpc => "interrupt_timing.dpc",
-                InterruptKind::Isr => "interrupt_timing.isr",
-                InterruptKind::ThreadedDpc => "interrupt_timing.threaded_dpc",
-            });
-            row.text(&kind).truncate().tooltip(&kind);
-            row.text(timing.count);
-            row.text(format_args!("{:.3}", timing.max_inclusive_ms));
-            row.text(format_args!("{:.3}", timing.total_inclusive_ms));
-        },
-    );
+    let unknown = t!("interrupt_timing.unknown_module");
+    let kind_key = |kind| match kind {
+        InterruptKind::Dpc => "interrupt_timing.dpc",
+        InterruptKind::Isr => "interrupt_timing.isr",
+        InterruptKind::ThreadedDpc => "interrupt_timing.threaded_dpc",
+    };
+    let rows = TableRows::all(report.modules.len()).sorted(ui, |index, column| {
+        let timing = &report.modules[index];
+        match column {
+            0 => TableSortKey::text(timing.module.as_deref().unwrap_or(&unknown)),
+            1 => TableSortKey::text(t!(kind_key(timing.kind))),
+            2 => TableSortKey::Number(timing.count as u128),
+            3 => timing_sort_key(timing.max_inclusive_ms),
+            4 => timing_sort_key(timing.total_inclusive_ms),
+            _ => TableSortKey::Empty,
+        }
+    });
+    fitted_table(ui, &columns, rows, 520, REPORT_ROW_HEIGHT, |row, index| {
+        let timing = &report.modules[index];
+        let module = timing.module.as_deref().unwrap_or(&unknown);
+        row.text(module).truncate().tooltip(module);
+        let kind = t!(kind_key(timing.kind));
+        row.text(&kind).truncate().tooltip(&kind);
+        row.text(timing.count);
+        row.text(format_args!("{:.3}", timing.max_inclusive_ms));
+        row.text(format_args!("{:.3}", timing.total_inclusive_ms));
+    });
+}
+
+fn timing_sort_key(ms: f64) -> TableSortKey {
+    Duration::try_from_secs_f64(ms / 1_000.0).map_or(TableSortKey::Empty, |duration| {
+        TableSortKey::Number(duration.as_nanos())
+    })
 }
 
 fn timeline_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
@@ -412,29 +426,35 @@ fn timeline_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
     let isr = t!("interrupt_timing.isr_ms");
     let threaded = t!("interrupt_timing.threaded_dpc_ms");
     let columns = [
-        TableColumn::new(&elapsed),
-        TableColumn::new(&dpc).align(Align::End),
-        TableColumn::new(&isr).align(Align::End),
-        TableColumn::new(&threaded).w(140).align(Align::End),
+        TableColumn::new(&elapsed).sortable(),
+        TableColumn::new(&dpc).sortable().align(Align::End),
+        TableColumn::new(&isr).sortable().align(Align::End),
+        TableColumn::new(&threaded)
+            .sortable()
+            .w(140)
+            .align(Align::End),
     ];
-    fitted_table(
-        ui,
-        &columns,
-        report.timeline.len(),
-        460,
-        REPORT_ROW_HEIGHT,
-        |row, second| {
-            let timing = &report.timeline[second];
-            row.text(t!(
-                "interrupt_timing.second_range",
-                start = second,
-                end = second + 1
-            ));
-            row.text(format_args!("{:.3}", timing.dpc_ms));
-            row.text(format_args!("{:.3}", timing.isr_ms));
-            row.text(format_args!("{:.3}", timing.threaded_dpc_ms));
-        },
-    );
+    let rows = TableRows::all(report.timeline.len()).sorted(ui, |index, column| {
+        let timing = &report.timeline[index];
+        match column {
+            0 => TableSortKey::Number(index as u128),
+            1 => timing_sort_key(timing.dpc_ms),
+            2 => timing_sort_key(timing.isr_ms),
+            3 => timing_sort_key(timing.threaded_dpc_ms),
+            _ => TableSortKey::Empty,
+        }
+    });
+    fitted_table(ui, &columns, rows, 460, REPORT_ROW_HEIGHT, |row, second| {
+        let timing = &report.timeline[second];
+        row.text(t!(
+            "interrupt_timing.second_range",
+            start = second,
+            end = second + 1
+        ));
+        row.text(format_args!("{:.3}", timing.dpc_ms));
+        row.text(format_args!("{:.3}", timing.isr_ms));
+        row.text(format_args!("{:.3}", timing.threaded_dpc_ms));
+    });
 }
 
 #[cfg(test)]
@@ -666,5 +686,16 @@ mod tests {
                     .is_some_and(|label| label.contains("fixture error"))
         }));
         assert_eq!(editor.report, Some(report(false)));
+
+        let (send, result) = mpsc::channel();
+        editor.export = Export::Writing(result);
+        send.send(Ok(())).expect("complete fake export");
+        surface.invalidate();
+        context.frame(&mut surface, &mut editor);
+        assert!(!editor.export_writing());
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Status
+                && node.label() == Some(t!("interrupt_timing.export_saved").as_ref())
+        }));
     }
 }

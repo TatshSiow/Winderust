@@ -16,7 +16,7 @@ use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
 
 use super::{
-    table::{scroll_table, table_empty_state},
+    table::{scroll_table, table_empty_state, TableRows, TableSortKey},
     widgets::{dialog_footer, setting_row, stateful_dialog},
 };
 
@@ -192,22 +192,42 @@ impl Editor {
         let process = t!("action_log.process");
         let reason = t!("action_log.reason");
         let columns = [
-            TableColumn::new("#").w(48),
-            TableColumn::new(&time).w(80),
-            TableColumn::new(&feature).w(148),
-            TableColumn::new(&level).w(76),
-            TableColumn::new(&result).w(95),
-            TableColumn::new(&process).w(192),
-            TableColumn::new(&reason),
+            TableColumn::new("#").sortable().w(54),
+            TableColumn::new(&time).sortable().w(80),
+            TableColumn::new(&feature).sortable().w(148),
+            TableColumn::new(&level).sortable().w(76),
+            TableColumn::new(&result).sortable().w(95),
+            TableColumn::new(&process).sortable().w(192),
+            TableColumn::new(&reason).sortable(),
         ];
+        let rows = TableRows::all(groups.len()).sorted(ui, |index, column| {
+            let group = &groups[index];
+            let entry = group.first;
+            match column {
+                0 => TableSortKey::Number((groups.len() - index) as u128),
+                1 => TableSortKey::number(entry.timestamp_epoch_ms),
+                2 => TableSortKey::text(action_log_feature_label(entry.feature)),
+                3 => TableSortKey::text(action_log_level_label(entry.result.level())),
+                4 => TableSortKey::text(action_log_result_label(entry.result)),
+                5 if group.len() > 1 => {
+                    TableSortKey::text(t!("action_log.affected_processes", count = group.len()))
+                }
+                5 => TableSortKey::text(action_log_process_label(entry)),
+                6 => TableSortKey::text(&entry.reason),
+                _ => TableSortKey::Empty,
+            }
+        });
+        let mut sort = rows.sort();
         let mut detail = None;
         let theme = ui.theme();
         let render_table = |ui: &mut Ui<'_>| {
             let table = ui
                 .table(&columns, groups.len())
                 .row_height(TABLE_ROW_HEIGHT)
+                .sort(&mut sort)
                 .h_fill();
-            table.show(|row, index| {
+            table.show(|row, visible| {
+                let index = rows.index(visible);
                 let group = &groups[index];
                 let entry = group.first;
                 let feature = action_log_feature_label(entry.feature);
@@ -262,6 +282,7 @@ impl Editor {
                 table_empty_state(ui, TABLE_ROW_HEIGHT, message);
             }
         });
+        rows.remember_sort(ui, sort);
         if let Some(group) = detail {
             self.affected = group.iter().map(action_log_process_label).collect();
             ui.open_dialog(AFFECTED_PROCESSES);
@@ -538,7 +559,7 @@ mod tests {
                 .nodes
                 .into_iter()
                 .find_map(|(_, node)| {
-                    (node.role() == role && node.value() == value)
+                    (node.role() == role && node.label().or(node.value()) == value)
                         .then(|| node.bounds())
                         .flatten()
                 })
@@ -546,7 +567,7 @@ mod tests {
         };
         let table = bounds(&context, Role::Table, None);
         let time = t!("action_log.time");
-        let header = bounds(&context, Role::Label, Some(&time));
+        let header = bounds(&context, Role::ColumnHeader, Some(&time));
         let search = t!("action_log.search_placeholder");
         let (id, _) = context
             .accessibility()
@@ -573,7 +594,7 @@ mod tests {
             surface.invalidate();
             context.frame(&mut surface, &mut log);
             assert_eq!(bounds(&context, Role::Table, None), table);
-            assert_eq!(bounds(&context, Role::Label, Some(&time)), header);
+            assert_eq!(bounds(&context, Role::ColumnHeader, Some(&time)), header);
             let message = bounds(&context, Role::Label, Some(&t!(key)));
             assert!(message.y0 >= header.y1 && message.y1 <= table.y1);
         }

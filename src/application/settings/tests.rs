@@ -1,6 +1,40 @@
 use super::*;
 use std::{path::PathBuf, sync::Mutex};
 
+impl SettingsEditor {
+    pub(crate) fn with_memory_storage(settings: Settings) -> Self {
+        let storage = FakeStorage::new(settings, Ok(Settings::default()), Ok(()), Ok(()));
+        editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(()))).0
+    }
+}
+
+#[test]
+fn process_list_preferences_save_without_committing_pending_policy_edits() {
+    let storage = FakeStorage::new(Settings::default(), Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, storage, _) =
+        editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(())));
+    editor.edit_global(|settings| settings.keep_running.enabled = true);
+    let preferences = config::ProcessListSettings {
+        grouped: false,
+        ..Default::default()
+    };
+    let revision = editor.runtime_settings_snapshot().runtime_revision;
+    assert!(editor
+        .set_process_list_settings(preferences.clone())
+        .unwrap());
+    let saved = storage.saved_payloads();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].process_list, preferences);
+    assert!(!saved[0].keep_running.enabled);
+    assert!(editor.has_unsaved_changes());
+    assert_eq!(
+        editor.runtime_settings_snapshot().runtime_revision,
+        revision
+    );
+    editor.cancel();
+    assert_eq!(editor.global().process_list, preferences);
+}
+
 #[derive(Clone)]
 struct FakeStorage {
     load: Settings,

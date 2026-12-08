@@ -1558,6 +1558,12 @@ fn toml_round_trip_preserves_settings() {
         crate::config::PowerSourceProfile::OnBattery,
     );
     let mut settings = Settings {
+        process_list: crate::config::ProcessListSettings {
+            grouped: false,
+            memory_percentage: true,
+            hidden_columns: vec![crate::config::ProcessListColumn::SharedGpuMemory],
+            hidden_statuses: vec![crate::config::ProcessListStatus::Suspended],
+        },
         general: GeneralSettings {
             enabled: false,
             startup_with_windows: true,

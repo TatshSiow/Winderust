@@ -688,8 +688,10 @@ fn manual_memory_trim_uses_shared_settings_with_or_without_a_known_source() {
     use crate::memory_trim::MemoryTrimStatus;
 
     let mut settings = Settings::default();
-    settings.memory_trim.enabled = true;
-    settings.battery_profile_mut().memory_trim.enabled = false;
+    settings
+        .battery_profile_mut()
+        .memory_trim
+        .exclude_foreground = false;
     let configured = Arc::new(settings);
     for plugged_in in [None, Some(true), Some(false)] {
         let mut runner = RuntimeCore::default();
@@ -701,10 +703,9 @@ fn manual_memory_trim_uses_shared_settings_with_or_without_a_known_source() {
             VecDeque::from([ProcessControlCommand::MemoryTrim { result }]),
             &mut observations,
         );
-        assert_eq!(
-            receiver.try_recv().unwrap().unwrap().status,
-            MemoryTrimStatus::ForegroundUnknown
-        );
+        let result = receiver.try_recv().unwrap().unwrap();
+        assert_eq!(result.status, MemoryTrimStatus::ForegroundUnknown);
+        assert!(!result.enabled);
     }
 }
 

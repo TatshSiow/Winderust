@@ -62,7 +62,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## App Shell
 
-- Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Follow the active Light, Dark, AMOLED, and accent palette. The workspace row and work area follow the custom title bar.
+- Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Give Search a distinct field surface, a visible outline, and readable placeholder text in each theme. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
 - The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
 - CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
 - Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
@@ -106,8 +106,15 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   each rule table. Keep the toolbar and table headers visible when empty.
   Disable and clear search when no rules exist, and keep Add rule enabled.
   Show No rules yet or No matching rules in the table body as appropriate.
-  Match rule names and executable targets case-insensitively and keep the
-  configured order while filtering.
+  Match rule names and executable targets case-insensitively. Start in the
+  configured order and let users sort by data columns. Column sorting changes
+  display order only. Keep sorted rows in position when an inline value changes
+  so keyboard focus stays on the same rule. Click a column header again or
+  change which rules match the search to refresh the order. Use the explicit
+  move actions to change evaluation order.
+- Use the Rules or Exclusions tab label as the heading for a dedicated list.
+  Give inline rule lists a Rules heading. Attach behavior help to its setting
+  or editor field so the list leads directly into its toolbar and table.
 - CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus
@@ -175,7 +182,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## Visual Language
 
 - Reuse shared theme tokens and control styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
-- Use an accent tint for the active workspace and page list entries. Segmented page, panel, and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors, including the Side panel's Status / Presets tabs. Weekday selectors share this design and retain multiple selection. Plugged In / On Battery retains its live-source dot independently of the selected editing profile, including in its Select options when compact. Respect the current theme and accent without shadows or underlines.
+- Use an accent tint for the active workspace and page list entries. Segmented page, panel, and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors, including the Side panel's Status / Presets tabs. Weekday selectors share this design and retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent. Respect the current theme and accent without shadows or underlines.
 - Choose toggle knobs and checkmarks for contrast against the accent color.
 
 - The workspace row, page list, and docked Side panel use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
@@ -270,18 +277,17 @@ hover/press; background shading supplies feedback.
   into view. Press the key again to act on the visible row.
 - Keep Stop process and Stop process tree consistent from their initiating action through the confirmation title and button. Tree confirmations name child processes, and both warnings retain the unsaved-work consequence.
 - Report `Efficiency mode` only when the process has both EcoQoS and `IDLE_PRIORITY_CLASS`, matching Task Manager rather than treating EcoQoS alone as full Efficiency mode.
-- Process List Settings puts filtering and grouping under Display
-  options. Columns groups related controls under Process and CPU and Memory and
-  GPU. Working Set units offers MB and %. Changes take effect immediately.
+- Process List Settings groups display options, column visibility, and visible
+  statuses. Show all columns by default and hide Access denied and Unavailable
+  processes. Display choices apply immediately and persist in portable settings.
   Open process rule details from the row's context menu.
-- The default Working Set column shows resident RAM in decimal MB or as a percentage of physical RAM. The optional Private Commit column is available under Columns and shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
-- The optional CPU Time column shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
-- GPU Usage is an optional column under Columns. It starts hidden and samples
-  only while enabled on the visible Process List. Show the busiest GPU engine
+- Working Set shows resident RAM in decimal MB or as a percentage of physical RAM. Private Commit shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
+- CPU Time shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
+- GPU Usage samples only while enabled on the visible Process List. Show the busiest GPU engine
   for each process as a percentage and sort by the unrounded value. A dash
   indicates an unavailable reading or a grouped parent row.
-- Dedicated GPU Memory and Shared GPU Memory are optional columns under Columns.
-  Both start hidden. Collect readings on the Process List refresh only while at
+- Dedicated GPU Memory and Shared GPU Memory have separate column controls.
+  Collect readings on the Process List refresh only while at
   least one is visible. Show decimal MB and sort by bytes. Show a dash for an
   unavailable reading and `0 MB` for a measured zero. Show readings on individual
   process rows. Leave grouped totals unavailable because Windows can attribute
@@ -399,7 +405,8 @@ hover/press; background shading supplies feedback.
 - By Focus and By Running App use the shared app target form. By Focus evaluates
   the app with input focus. Process List edits individual path rules.
 - By Focus and By Running App put Preview matches beside Add rule in the rules
-  toolbar and explain that the first eligible rule wins in table order.
+  toolbar. Their enable cards explain that the first eligible rule wins in
+  the configured order.
 - In By Focus, Preview matches checks a full executable path against the
   draft rules as the user enters it. It shows the first eligible rule and its
   selected plan, followed by any other eligible matches in rule order.
@@ -497,10 +504,11 @@ hover/press; background shading supplies feedback.
   draft. If a catalog refresh finds the target unavailable, keep the review open
   and show the reason in the target card. Disable confirmation until a refresh
   confirms the target is available.
-- Offer Refresh values and Restore previous tuning values in the Presets Side
-  panel. Restore opens the review for the selected plan's previous values. It
-  is available for the current Winderust session after a
-  verified change and requires applying or discarding any pending edits first.
+- Refresh the saved-plan catalog and clean tuning values while the page is open.
+  After an external change, rebase pending edits onto the current values and
+  require a fresh review before applying them. Put Restore previous tuning
+  values in the Presets Side panel when the selected plan can be restored.
+  Restore requires a clean editor and confirmation in the current session.
 
 ### Watchdog
 
@@ -521,8 +529,9 @@ hover/press; background shading supplies feedback.
   Per-app policies live in Custom Rules, with a Status column for observed app
   state. Show one warning on both tabs when Windows suspension support is unavailable.
 - Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
-  sits on the right, uses saved settings, and shows the running state while a request
-  is pending. Show the last completed trim in the same card, with the observed
+  sits on the right and uses saved settings even when automatic trimming is off.
+  Show the running state while a request is pending. Report the outcome in a
+  toast and keep the last completed trim in the same card, with the observed
   working-set reduction and measurement coverage.
 - Put each Memory Trim exclusion switch and threshold in its own card under
   Settings. Exclude focused apps and Exclude apps with visible windows apply
@@ -762,7 +771,8 @@ hover/press; background shading supplies feedback.
 - Compact charts show 60 seconds of recorded history without axes. Hover shows
   the sample timestamp and named series values in a floating tooltip, with a
   dashed crosshair and point markers on the plot. Keep tooltips within the viewport.
-  Show gaps when samples are unavailable or paused, and retain recorded zeros.
+  Show gaps when samples are unavailable or paused, draw isolated readings as
+  points, and retain recorded zeros.
   Use decimal byte rates for disk and network. Round their scales up to cover
   the peak combined rate in the displayed history. Plot CPU frequency relative to
   its reference frequency on the shared percentage scale and show the current
@@ -799,8 +809,8 @@ hover/press; background shading supplies feedback.
   before removing all entries and their summaries.
 - Keep category shortcuts in navigation and global search; omit the old dashboard shortcut grid.
 - Dashboard sampling and process refresh run only while Dashboard is selected
-  and the window is visible. Background automation retains its independent
-  monitoring.
+  and the window is visible. Chart sampling runs independently of process
+  enumeration. Background automation retains its independent monitoring.
 - After a sampling gap exceeds 1.5 seconds, CPU Usage, Disk I/O, and Network I/O
   start a fresh rate baseline. The first reading shows Collecting until a
   fresh interval supplies a rate.

@@ -20,7 +20,7 @@ use crate::{
 use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
-    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar},
+    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableSortKey},
     watchdog::remove_rule,
     widgets::{setting_row, settings_card, settings_heading, toggle_card},
 };
@@ -79,9 +79,13 @@ impl Editor {
             PowerSourceProfile::OnBattery => 1,
         };
         let inputs = &mut self.timer_inputs[index];
-        toggle_card(ui, &mut draft.enabled, &t!("timer_resolution.enable"), None);
+        toggle_card(
+            ui,
+            &mut draft.enabled,
+            &t!("timer_resolution.enable"),
+            Some(&t!("timer_resolution.enable_help")),
+        );
         settings_heading(ui, &t!("common.rules"));
-        ui.text(t!("timer_resolution.rules_help")).muted();
         let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
             query.matches(rule.selector.value())
         });
@@ -91,12 +95,24 @@ impl Editor {
         let requested = format!("{} (ms)", t!("timer_resolution.requested"));
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable).w(64).align(Align::Center),
-            TableColumn::new(&app),
-            TableColumn::new(&requested).w(168),
+            TableColumn::new(&enable)
+                .sortable()
+                .w(64)
+                .align(Align::Center),
+            TableColumn::new(&app).sortable(),
+            TableColumn::new(&requested).sortable().w(168),
             TableColumn::new(&actions).w(80).align(Align::Center),
         ];
         let invalid_request = t!("timer_resolution.invalid_request");
+        let rows = rows.sorted(ui, |index, column| {
+            let rule = &draft.rules[index];
+            match column {
+                0 => TableSortKey::number(rule.enabled),
+                1 => TableSortKey::target(&rule.selector),
+                2 => TableSortKey::number(rule.desired_100ns),
+                _ => TableSortKey::Empty,
+            }
+        });
         app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             let target = &rule.selector;
@@ -116,7 +132,11 @@ impl Editor {
                         let label = format!("{requested} · {}", target.value());
                         let (input, changed) =
                             restrict(ui, &mut raw, InputFormat::TimerResolution, |ui, text| {
-                                ui.text_input(text).aria_label(&label).w(112).response()
+                                ui.text_input(text)
+                                    .aria_label(&label)
+                                    .tooltip(t!("timer_resolution.requested_help"))
+                                    .w(112)
+                                    .response()
                             });
                         let settled = input.submitted() || !input.focused();
                         if changed
@@ -194,7 +214,6 @@ struct PrioritySeparation {
     current: Option<u32>,
     backup: Option<u32>,
     value: u32,
-    status: Option<String>,
 }
 
 impl PrioritySeparation {
@@ -326,16 +345,10 @@ impl PrioritySeparation {
             }
         });
         if let Some(result) = result {
-            self.status = match result {
-                Ok(status) => Some(status),
-                Err(error) => {
-                    notifications::error(ui, error);
-                    None
-                }
-            };
-        }
-        if let Some(status) = &self.status {
-            ui.text(status).muted();
+            match result {
+                Ok(status) => notifications::success(ui, &status),
+                Err(error) => notifications::error(ui, error),
+            }
         }
     }
 

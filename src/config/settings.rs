@@ -36,6 +36,11 @@ pub(crate) const DEFAULT_ADAPTIVE_RESTRAINT_IDLE_TIMEOUT_SECONDS: u64 = 300;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub general: GeneralSettings,
+    #[serde(
+        default,
+        skip_serializing_if = "super::ProcessListSettings::is_default"
+    )]
+    pub process_list: super::ProcessListSettings,
     #[serde(default)]
     pub advanced: AdvancedSettings,
     pub adaptive_engine: AdaptiveEngineSettings,
@@ -145,6 +150,7 @@ impl Settings {
         };
         battery.general = self.general.clone();
         battery.advanced = self.advanced.clone();
+        battery.process_list = super::ProcessListSettings::default();
         battery.resource_thresholds = self.resource_thresholds.clone();
         battery.keep_running = self.keep_running.clone();
         battery.instance_limits = self.instance_limits.clone();
@@ -2277,6 +2283,7 @@ pub enum WeekdaySetting {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            process_list: super::ProcessListSettings::default(),
             general: GeneralSettings {
                 enabled: true,
                 startup_with_windows: false,

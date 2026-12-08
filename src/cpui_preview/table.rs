@@ -1,13 +1,17 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
+    cmp::Reverse,
     collections::HashMap,
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use cpui::{Bitmap, IconName, Key, Response, Sizing, TableColumn, TableResponse, TableRow, Ui};
+use cpui::{
+    Bitmap, IconName, Key, Response, Sizing, Sort, SortDirection, TableColumn, TableResponse,
+    TableRow, Ui,
+};
 use rust_i18n::t;
 
 use super::{icons::executable_icon, job::Job};
@@ -67,14 +71,11 @@ fn rule_target_with_icon(
     icon: impl FnOnce(&mut Ui<'_>),
 ) {
     let exact_path = target.exact_path();
-    let (name, detail) = if let Some(path) = exact_path {
-        let name = Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(path);
-        (name, (name != path).then_some(Cow::Borrowed(path)))
+    let name = rule_target_name(target);
+    let detail = if let Some(path) = exact_path {
+        (name != path).then_some(Cow::Borrowed(path))
     } else {
-        (target.value(), Some(t!("common.any_path")))
+        Some(t!("common.any_path"))
     };
     ui.row().w_fill().gap(8).items_center().children(|ui| {
         icon(ui);
@@ -89,6 +90,13 @@ fn rule_target_with_icon(
             }
         });
     });
+}
+
+fn rule_target_name(target: &ExecutableSelector) -> &str {
+    target
+        .exact_path()
+        .and_then(|path| Path::new(path).file_name()?.to_str())
+        .unwrap_or_else(|| target.value())
 }
 
 #[derive(Default)]
@@ -188,16 +196,144 @@ impl RuleQuery<'_> {
     }
 }
 
-pub(super) enum RuleRows {
-    All(usize),
-    Filtered { text: String, indices: Vec<usize> },
+pub(super) struct TableRows {
+    search: Option<String>,
+    indices: Option<Vec<usize>>,
+    count: usize,
+    sort: Option<Sort>,
+    editing_rules: bool,
+    order: Option<Rc<[usize]>>,
+}
+
+struct RuleOrder {
+    sort: Sort,
+    matches: Option<Vec<usize>>,
+    count: usize,
+    indices: Rc<[usize]>,
+}
+
+impl TableRows {
+    pub(super) fn all(count: usize) -> Self {
+        Self {
+            search: None,
+            indices: None,
+            count,
+            sort: None,
+            editing_rules: false,
+            order: None,
+        }
+    }
+
+    pub(super) fn sorted<K: Ord>(
+        mut self,
+        ui: &mut Ui<'_>,
+        mut key: impl FnMut(usize, usize) -> K,
+    ) -> Self {
+        self.sort = ui.local("table-sort", || None);
+        if let Some(sort) = self.sort {
+            if self.editing_rules {
+                // CPUI scopes focused controls to row positions. Keep those positions
+                // stable while users edit sort keys or a rule's live status changes.
+                self.order = Some(ui.local_mut(
+                    "rule-order",
+                    || None::<RuleOrder>,
+                    |cached| {
+                        if let Some(order) = cached.as_ref().filter(|order| {
+                            order.sort == sort
+                                && order.count == self.count
+                                && order.matches == self.indices
+                        }) {
+                            return Rc::clone(&order.indices);
+                        }
+                        let indices = Rc::from(self.sorted_indices(sort, &mut key));
+                        *cached = Some(RuleOrder {
+                            sort,
+                            matches: self.indices.clone(),
+                            count: self.count,
+                            indices: Rc::clone(&indices),
+                        });
+                        indices
+                    },
+                ));
+            } else {
+                self.indices = Some(self.sorted_indices(sort, key));
+            }
+        }
+        self
+    }
+
+    fn sorted_indices<K: Ord>(
+        &self,
+        sort: Sort,
+        mut key: impl FnMut(usize, usize) -> K,
+    ) -> Vec<usize> {
+        let mut indices = self
+            .indices
+            .clone()
+            .unwrap_or_else(|| (0..self.count).collect());
+        if sort.direction == SortDirection::Ascending {
+            indices.sort_by_cached_key(|&index| key(index, sort.column));
+        } else {
+            indices.sort_by_cached_key(|&index| Reverse(key(index, sort.column)));
+        }
+        indices
+    }
+
+    pub(super) fn index(&self, visible: usize) -> usize {
+        self.order
+            .as_deref()
+            .or(self.indices.as_deref())
+            .map_or(visible, |indices| indices[visible])
+    }
+
+    pub(super) fn sort(&self) -> Option<Sort> {
+        self.sort
+    }
+
+    pub(super) fn remember_sort(&self, ui: &mut Ui<'_>, sort: Option<Sort>) {
+        if sort != self.sort {
+            ui.local_mut("table-sort", || None::<Sort>, |current| *current = sort);
+            if self.editing_rules {
+                ui.local_mut("rule-order", || None::<RuleOrder>, |order| *order = None);
+            }
+            ui.request_repaint();
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TableSortKey {
+    Empty,
+    Number(u128),
+    Numbers(u64, u64, u64),
+    Text(String),
+}
+
+impl TableSortKey {
+    pub(super) fn target(selector: &ExecutableSelector) -> Self {
+        Self::text(rule_target_name(selector))
+    }
+
+    pub(super) fn text(value: impl AsRef<str>) -> Self {
+        Self::Text(value.as_ref().to_lowercase())
+    }
+
+    pub(super) fn number(value: impl Into<u128>) -> Self {
+        Self::Number(value.into())
+    }
+}
+
+pub(super) fn clear_rule_sort(ui: &mut Ui<'_>) {
+    ui.local_mut("table-sort", || None::<Sort>, |sort| *sort = None);
+    ui.local_mut("rule-order", || None::<RuleOrder>, |order| *order = None);
+    ui.request_repaint();
 }
 
 pub(super) fn rule_toolbar<T>(
     ui: &mut Ui<'_>,
     rules: &[T],
     matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
-) -> (RuleRows, bool) {
+) -> (TableRows, bool) {
     let (rows, (), add) = rule_toolbar_with_action(ui, rules, matches, |_| ());
     (rows, add)
 }
@@ -207,7 +343,7 @@ pub(super) fn rule_toolbar_with_action<T, A>(
     rules: &[T],
     matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
     action: impl FnOnce(&mut Ui<'_>) -> A,
-) -> (RuleRows, A, bool) {
+) -> (TableRows, A, bool) {
     ui.row().w_fill().gap(8).items_center().children(|ui| {
         let rows = rule_search(ui, rules, matches);
         ui.spacer();
@@ -221,7 +357,7 @@ fn rule_search<T>(
     ui: &mut Ui<'_>,
     rules: &[T],
     mut matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
-) -> RuleRows {
+) -> TableRows {
     let mut search = ui.local("rule-search", String::new);
     let empty = rules.is_empty();
     let reset = empty && !search.is_empty();
@@ -244,10 +380,13 @@ fn rule_search<T>(
 
     let text = search.trim();
     if text.is_empty() {
-        return RuleRows::All(rules.len());
+        return TableRows {
+            editing_rules: true,
+            ..TableRows::all(rules.len())
+        };
     }
     let text = text.to_lowercase();
-    let indices = rules
+    let indices: Vec<_> = rules
         .iter()
         .enumerate()
         .filter_map(|(source_index, rule)| {
@@ -258,7 +397,13 @@ fn rule_search<T>(
             matches(&query, rule).then_some(source_index)
         })
         .collect();
-    RuleRows::Filtered { text, indices }
+    TableRows {
+        search: Some(text),
+        count: indices.len(),
+        indices: Some(indices),
+        editing_rules: true,
+        ..TableRows::all(0)
+    }
 }
 
 pub(super) fn scroll_table<'a>(
@@ -313,36 +458,32 @@ pub(super) fn table_empty_state(ui: &mut Ui<'_>, row_height: f32, message: impl 
 pub(super) fn fitted_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
-    rows: usize,
+    rows: TableRows,
     min_width: i32,
     row_height: i32,
-    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+    mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
-    viewport_table(
-        ui,
-        columns,
-        rows,
-        min_width,
-        row_height,
-        Sizing::Fit,
-        render,
-    );
+    let mut sort = rows.sort();
+    scroll_table(ui, min_width as f32, Sizing::Fit, true, |ui| {
+        ui.table(columns, rows.count)
+            .row_height(row_height)
+            .sort(&mut sort)
+            .show(|row, index| render(row, rows.index(index)))
+    });
+    rows.remember_sort(ui, sort);
 }
 
 pub(super) fn rule_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
-    rows: RuleRows,
+    rows: TableRows,
     min_width: i32,
     row_height: i32,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
-    let (search, indices, count) = match &rows {
-        RuleRows::All(count) => (None, None, *count),
-        RuleRows::Filtered { text, indices } => {
-            (Some(text.as_str()), Some(indices.as_slice()), indices.len())
-        }
-    };
+    let search = rows.search.as_deref();
+    let count = rows.count;
+    let mut sort = rows.sort;
 
     // CPUI uses one header row and 3 px for the frame and separator.
     ui.key(search, |ui| {
@@ -352,19 +493,15 @@ pub(super) fn rule_table<'a>(
             .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
             .children(|ui| {
                 ui.stack().w_fill().h_fill().children(|ui| {
-                    viewport_table(
-                        ui,
-                        columns,
-                        count,
-                        min_width,
-                        row_height,
-                        Sizing::FILL,
-                        |row, visible_index| {
-                            let source_index =
-                                indices.map_or(visible_index, |indices| indices[visible_index]);
-                            render(row, source_index);
-                        },
-                    );
+                    scroll_table(ui, min_width as f32, Sizing::FILL, true, |ui| {
+                        ui.table(columns, count)
+                            .row_height(row_height)
+                            .h_fill()
+                            .sort(&mut sort)
+                            .show(|row, visible_index| {
+                                render(row, rows.index(visible_index));
+                            })
+                    });
                     if count == 0 {
                         let message = if search.is_some() {
                             t!("common.no_matching_rules")
@@ -376,12 +513,13 @@ pub(super) fn rule_table<'a>(
                 });
             });
     });
+    rows.remember_sort(ui, sort);
 }
 
 pub(super) fn app_rule_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
-    rows: RuleRows,
+    rows: TableRows,
     min_width: i32,
     row_height: i32,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut ExecutableIcons),
@@ -397,25 +535,6 @@ pub(super) fn app_rule_table<'a>(
     icons.start_queued(ui);
 }
 
-fn viewport_table<'a>(
-    ui: &mut Ui<'a>,
-    columns: &[TableColumn<'_>],
-    rows: usize,
-    min_width: i32,
-    row_height: i32,
-    height: Sizing,
-    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
-) -> TableResponse {
-    scroll_table(ui, min_width as f32, height, true, |ui| {
-        let mut table = ui.table(columns, rows).row_height(row_height);
-        if height != Sizing::Fit {
-            table = table.h(height);
-        }
-        table.show(render)
-    })
-    .0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +542,112 @@ mod tests {
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    #[test]
+    fn sorting_filtered_rules_keeps_ties_and_edits_the_source_record() {
+        struct Rules([(&'static str, bool); 4]);
+
+        impl App for Rules {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().h_fill().children(|ui| {
+                    let (rows, _) =
+                        rule_toolbar(ui, &self.0, |query, (name, _)| query.matches(name));
+                    let rows = rows.sorted(ui, |index, _| TableSortKey::text(self.0[index].0));
+                    let columns = [
+                        TableColumn::new("Application").sortable(),
+                        TableColumn::new("Enabled").w(128),
+                    ];
+                    rule_table(ui, &columns, rows, 400, 40, |row, index| {
+                        let (name, enabled) = &mut self.0[index];
+                        row.text(*name);
+                        row.cell(|ui| ui.checkbox(enabled, *name).changed());
+                    });
+                });
+            }
+        }
+
+        let mut app = Rules([
+            ("Z app", false),
+            ("A app", false),
+            ("a APP", false),
+            ("hide", false),
+        ]);
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(480.0, 320.0, 1.0).expect("sorted rules surface");
+        context.frame(&mut surface, &mut app);
+        let search = t!("common.search_rules");
+        let search_id = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
+            .expect("rules search")
+            .0;
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: search_id,
+            data: Some(ActionData::Value("app".into())),
+        }));
+        context.frame(&mut surface, &mut app);
+        let header = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::ColumnHeader && node.label() == Some("Application")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("sortable header");
+        let visible_names = |context: &Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .filter(|(_, node)| node.role() == Role::CheckBox)
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
+        let click_header = |context: &mut Context, surface: &mut Offscreen, app: &mut Rules| {
+            context.input.pointer = Some((
+                (header.x0 + header.x1) as f32 * 0.5,
+                (header.y0 + header.y1) as f32 * 0.5,
+            ));
+            context.input.pressed = true;
+            context.frame(surface, app);
+            context.input.released = true;
+            context.frame(surface, app);
+            context.frame(surface, app);
+        };
+        click_header(&mut context, &mut surface, &mut app);
+        assert_eq!(visible_names(&context), ["A app", "a APP", "Z app"]);
+        let edited = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some("a APP"))
+            .expect("sorted rule checkbox")
+            .0;
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: edited,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut app);
+        assert_eq!(
+            app.0.map(|(_, enabled)| enabled),
+            [false, false, true, false]
+        );
+
+        click_header(&mut context, &mut surface, &mut app);
+        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
+        click_header(&mut context, &mut surface, &mut app);
+        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
+    }
 
     #[test]
     fn rule_icon_cache_queues_each_absolute_path_once() {
@@ -457,7 +682,7 @@ mod tests {
                 app_rule_table(
                     ui,
                     &[TableColumn::new("Application")],
-                    RuleRows::All(1),
+                    TableRows::all(1),
                     320,
                     50,
                     |row, _, icons| {
@@ -629,7 +854,7 @@ mod tests {
                     rule_table(
                         ui,
                         &columns,
-                        RuleRows::All(self.0),
+                        TableRows::all(self.0),
                         440,
                         48,
                         |row, index| {
@@ -697,7 +922,7 @@ mod tests {
                     ui.text_input(&mut self.0).aria_label("Filter");
                     ui.column().h(120);
                     let columns = [TableColumn::new("Rule"), TableColumn::new("Actions").w(100)];
-                    fitted_table(ui, &columns, 4, 920, 48, |row, index| {
+                    fitted_table(ui, &columns, TableRows::all(4), 920, 48, |row, index| {
                         row.text(format!("Rule {}", index + 1));
                         row.cell(|ui| ui.button("Edit").clicked());
                     });

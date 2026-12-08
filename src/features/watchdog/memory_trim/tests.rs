@@ -296,6 +296,7 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
         ..Default::default()
     };
     for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
+        settings.enabled = mode == MemoryTrimMode::Automatic;
         for (exclude_foreground, exclude_visible_windows, expected) in [
             (true, true, 2),
             (true, false, 4),

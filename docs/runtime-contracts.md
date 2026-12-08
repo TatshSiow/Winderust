@@ -585,17 +585,16 @@ Read the relevant section before changing feature policy, ownership, restoration
   Windows write preflight exclude the temporary Winderust Adaptive plan. Apply
   and Restore write only changed fields and skip missing, unreadable, and
   unknown optional settings.
-  A stale review or failed preflight read preserves the draft. After a plan
-  value changes externally, Refresh values reloads the plan for a new edit and
-  review. A failed read or a missing plan during refresh keeps pending edits
-  tied to their original plan.
+  A stale review triggers a fresh read and retains still-writable edits over the
+  new readback. Applying them requires a new review. A failed read or a missing
+  plan during refresh keeps pending edits tied to their original plan.
   Readback verifies the outcome. Each mismatch identifies the power
   source, setting, requested value, and actual value. When a write stage fails,
   the report includes the stage error and any differences from a successful readback.
   On a failed Apply with readback, the draft retains the original changes that
   are still writable and differ from the plan. When readback fails, the editor
-  keeps the reviewed edits pending. Refresh values reads the same plan before
-  recovering changes that are still writable. If the write succeeded, a later
+  keeps the reviewed edits pending. The tuning page reads the same plan again
+  before recovering changes that are still writable. If the write succeeded, a later
   exact read of that plan verifies the result and updates the restore point
   without writing again. Discard drops the retained edits. A retry requires a
   new review.
@@ -638,6 +637,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Memory Trim
 
+- Trim now does not require the Enable Memory Trim switch. It still respects
+  the Winderust master switch, saved exclusions, and protected-process checks.
 - Automatic trimming and Trim now honor Exclude focused apps and Exclude apps
   with visible windows on either power source. Focus exclusion is on by
   default and requires an observed foreground executable path for the catalog

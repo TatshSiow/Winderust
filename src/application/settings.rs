@@ -475,6 +475,23 @@ impl SettingsEditor {
         )
     }
 
+    pub(crate) fn set_process_list_settings(
+        &mut self,
+        preferences: config::ProcessListSettings,
+    ) -> SettingsResult<bool> {
+        self.coordinator.apply_runtime_patch(
+            &mut self.draft,
+            self.coordinator.persisted_revision,
+            |settings| {
+                if settings.process_list == preferences {
+                    return false;
+                }
+                settings.process_list.clone_from(&preferences);
+                true
+            },
+        )
+    }
+
     pub(crate) fn apply_auto_exclusion_patch(
         &mut self,
         patch: &AutoExclusionPatch,
@@ -772,6 +789,7 @@ fn process_exclusion_rule(path: &str) -> crate::config::ProcessExclusionRule {
 
 pub fn runtime_settings_for(current: &Settings, persisted: &Settings) -> Settings {
     let mut projected = persisted.clone();
+    projected.process_list = config::ProcessListSettings::default();
     projected.general = current.general.clone();
     projected.general.enabled = persisted.general.enabled;
     projected.general.windows_notifications = persisted.general.windows_notifications;

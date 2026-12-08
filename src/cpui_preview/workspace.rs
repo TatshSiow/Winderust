@@ -11,7 +11,7 @@ use super::{
     interrupt_timing, lifecycle, notifications, power_pages, priority_pages, process_list,
     rule_picker, search, settings_pages, watchdog,
 };
-use super::{ReadRequest, Reader, Reading};
+use super::{ReadRequest, ReaderState, Reading};
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
     History, Page,
@@ -61,12 +61,6 @@ enum PowerPlanTab {
 enum PanelTab {
     Status,
     Presets,
-}
-
-enum WorkspaceReader {
-    Parked,
-    Active(Reader),
-    Unavailable,
 }
 
 pub(crate) fn run_workspace(
@@ -120,7 +114,8 @@ impl Workspace {
             recovery_client,
             shutdown: None,
             lifecycle: lifecycle::Lifecycle::default(),
-            reader: WorkspaceReader::Parked,
+            reader: ReaderState::Parked,
+            metrics_reader: ReaderState::Parked,
             dashboard: dashboard::Dashboard::default(),
             processes: process_list::ProcessList::default(),
             settings_pages: settings_pages::Editor::default(),
@@ -160,7 +155,8 @@ struct Workspace {
     recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     shutdown: Option<mpsc::Receiver<()>>,
     lifecycle: lifecycle::Lifecycle,
-    reader: WorkspaceReader,
+    reader: ReaderState,
+    metrics_reader: ReaderState,
     dashboard: dashboard::Dashboard,
     processes: process_list::ProcessList,
     settings_pages: settings_pages::Editor,
@@ -239,7 +235,7 @@ impl App for Workspace {
             || self.power_pages.switch_pending()
             || self.lifecycle.tray_registration_pending()
         {
-            if let WorkspaceReader::Active(reader) = &self.reader {
+            if let ReaderState::Active(reader) = &self.reader {
                 reader.expedite_status();
             }
         }
@@ -518,48 +514,33 @@ impl Workspace {
             self.record_runtime_status(snapshot);
         }
         let request = if self.page == Page::Dashboard {
+            if let Some(Reading::Metrics(sample)) =
+                self.metrics_reader.refresh(ui, ReadRequest::Metrics, None)
+            {
+                self.dashboard.record(sample);
+            }
             ReadRequest::Dashboard {
-                gpu_usage: self.processes.gpu_usage_visible(),
-                gpu_memory: self.processes.gpu_memory_visible(),
+                gpu_usage: self.settings.global().process_list.gpu_usage_visible(),
+                gpu_memory: self.settings.global().process_list.gpu_memory_visible(),
             }
         } else {
+            self.metrics_reader.park();
             ReadRequest::Status {
                 generation: self.status.generation,
             }
         };
-        if matches!(self.reader, WorkspaceReader::Parked) {
-            match Reader::start(Some(Arc::downgrade(&self.runtime))) {
-                Ok(reader) => self.reader = WorkspaceReader::Active(reader),
-                Err(error) => {
-                    crate::backend::diagnostics::error(
-                        "ui.readings.start_failed",
-                        format_args!("Could not start Windows readings. {error}"),
-                    );
-                    self.reader = WorkspaceReader::Unavailable;
-                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
-                }
-            }
-        }
-        if let WorkspaceReader::Active(reader) = &mut self.reader {
-            match reader.refresh(request, ui.waker()) {
-                Ok(Some(Reading::Dashboard { metrics, processes })) => {
-                    self.dashboard.record(metrics);
-                    self.processes.record_live(processes);
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    self.reader = WorkspaceReader::Unavailable;
-                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
-                }
-            }
+        if let Some(Reading::Dashboard(processes)) =
+            self.reader
+                .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
+        {
+            self.processes.record_live(processes);
         }
         true
     }
 
     fn park_readings(&mut self) {
-        if matches!(self.reader, WorkspaceReader::Active(_)) {
-            self.reader = WorkspaceReader::Parked;
-        }
+        self.reader.park();
+        self.metrics_reader.park();
         self.processes.clear_live();
     }
 
@@ -800,8 +781,7 @@ impl Workspace {
                             self.adaptive_processor_power.view(ui, &mut self.settings)
                         }
                         Page::AdvancedPowerPlanTuning => {
-                            self.advanced_power_plan
-                                .view(ui, &mut self.settings, &self.status)
+                            self.advanced_power_plan.view(ui, &mut self.settings)
                         }
                         Page::PowerPlanControl if self.power_plan_tab != PowerPlanTab::Setup => {}
                         _ => {
@@ -1287,7 +1267,7 @@ impl Workspace {
     fn finish_save(&mut self, ui: &mut Ui<'_>, exit: bool, apply_tuning: bool) {
         match self.save_settings(apply_tuning) {
             Ok(()) if exit => self.begin_shutdown(ui),
-            Ok(()) => {}
+            Ok(()) => notifications::success(ui, &t!("settings.saved")),
             Err(error) => {
                 self.advanced_power_plan.cancel_review(ui);
                 self.report_save_error(ui, exit, error);
@@ -1385,22 +1365,26 @@ impl Workspace {
                             ui,
                             t!("settings.saved_startup_failed", error = error),
                         );
+                    } else {
+                        notifications::success(ui, &t!("settings.imported"));
                     }
                 }
                 Err(error) => notifications::error(ui, error),
             }
         }
         if let Some([path]) = ui.file_dialog_result(SETTINGS_EXPORT) {
-            if let Err(error) = self.settings.export_toml_to(path) {
-                notifications::error(ui, error);
+            match self.settings.export_toml_to(path) {
+                Ok(()) => notifications::success(ui, &t!("settings.exported")),
+                Err(error) => notifications::error(ui, error),
             }
         }
         if let Some(outcome) = ui.file_dialog_outcome(LOG_EXPORT) {
             if let (Some(csv), FileDialogOutcome::Chosen([path])) =
                 (self.log_export.take(), outcome)
             {
-                if let Err(error) = crate::config::storage::export_bytes(path, csv.as_bytes()) {
-                    notifications::error(ui, error);
+                match crate::config::storage::export_bytes(path, csv.as_bytes()) {
+                    Ok(()) => notifications::success(ui, &t!("action_log.exported")),
+                    Err(error) => notifications::error(ui, error),
                 }
             }
         }
@@ -1408,7 +1392,10 @@ impl Workspace {
 
     fn handle_log_action(&mut self, ui: &mut Ui<'_>, action: Option<action_log::Action>) {
         match action {
-            Some(action_log::Action::Clear) => self.runtime.clear_action_log(),
+            Some(action_log::Action::Clear) => {
+                self.runtime.clear_action_log();
+                notifications::success(ui, &t!("action_log.cleared"));
+            }
             Some(action_log::Action::Export(entries)) => {
                 let csv =
                     crate::application::action_log_values::action_log_entries_to_csv(&entries);
@@ -1546,9 +1533,10 @@ fn power_profile_control(
     let plugged_in = crate::backend::power_source::is_plugged_in();
     if compact {
         let profiles = power_profile_options(plugged_in, invalid);
+        let width = (124.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
         ui.select(profile, &profiles)
-            .w(124)
-            .aria_label(t!("power_source.editing_profile"));
+            .w(width)
+            .aria_label(power_profile_label(plugged_in));
     } else {
         power_profile_tabs(ui, profile, plugged_in, invalid);
     }
@@ -1560,23 +1548,35 @@ fn power_profile_tabs(
     plugged_in: Option<bool>,
     invalid: [bool; 2],
 ) {
-    let marker = |ui: &mut Ui<'_>, source, label| {
-        ui.row().w(8).justify_center().children(|ui| {
-            if plugged_in == Some(source) {
-                ui.text("•")
-                    .muted()
-                    .aria_role(Role::Status)
-                    .aria_label(t!("power_source.live_status", source = t!(label)));
-            }
-        });
-    };
     let profiles = power_profile_options(None, invalid);
-    ui.row().gap(2).items_center().children(|ui| {
-        marker(ui, true, "power_source.plugged_in");
-        ui.tabs(profile, &profiles)
-            .aria_label(t!("power_source.editing_profile"));
-        marker(ui, false, "power_source.on_battery");
+    let width = (240.0 * ui.theme().text_scale).min((ui.window_size().0 - 96.0).max(0.0));
+    ui.row().w(width).children(|ui| {
+        ui.segmented(profile)
+            .aria_label(power_profile_label(plugged_in))
+            .w_fill()
+            .children(|group| {
+                for (choice, label) in profiles {
+                    let live = plugged_in == Some(choice == PowerSourceProfile::PluggedIn);
+                    group.item(choice, label).when(live, |item| item.badge("•"));
+                }
+            });
     });
+}
+
+fn power_profile_label(plugged_in: Option<bool>) -> String {
+    let editing = t!("power_source.editing_profile");
+    let Some(on_ac) = plugged_in else {
+        return editing.into_owned();
+    };
+    let power_source = t!(if on_ac {
+        "power_source.plugged_in"
+    } else {
+        "power_source.on_battery"
+    });
+    format!(
+        "{editing} · {}",
+        t!("power_source.live_status", source = power_source)
+    )
 }
 
 fn power_profile_options(
@@ -1982,30 +1982,39 @@ mod tests {
                     .nodes
                     .iter()
                     .map(|(_, node)| node)
-                    .find(|node| node.role() == Role::Tab && node.label() == Some(label.as_ref()))
-                    .expect("profile tab with its plain label");
-                assert_eq!(tab.is_selected(), Some(*profile == selected));
+                    .find(|node| {
+                        node.role() == Role::RadioButton && node.label() == Some(label.as_ref())
+                    })
+                    .expect("profile segment with its plain label");
+                assert_eq!(
+                    tab.toggled(),
+                    Some(if *profile == selected {
+                        cpui::accesskit::Toggled::True
+                    } else {
+                        cpui::accesskit::Toggled::False
+                    })
+                );
+                assert_eq!(
+                    tab.description()
+                        .filter(|description| !description.is_empty()),
+                    source
+                        .filter(|&on_ac| on_ac == (*profile == PluggedIn))
+                        .map(|_| "•")
+                );
                 tab.bounds().expect("visible profile tab")
             });
             assert_eq!(bounds, *baseline.get_or_insert(bounds));
 
-            let mut markers = tree
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.role() == Role::Status);
             if let Some(plugged_in) = source {
-                let (_, marker) = markers.next().expect("live power source marker");
                 let label = &choices[usize::from(!plugged_in)].1;
                 let expected = t!("power_source.live_status", source = label);
-                assert_eq!(marker.label(), Some(expected.as_ref()));
-                let marker = marker.bounds().expect("visible power source marker");
-                assert!(if plugged_in {
-                    marker.x1 <= bounds[0].x0
-                } else {
-                    marker.x0 >= bounds[1].x1
-                });
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::RadioGroup
+                        && node
+                            .label()
+                            .is_some_and(|label| label.ends_with(expected.as_ref()))
+                }));
             }
-            assert!(markers.next().is_none());
         }
     }
 
@@ -2032,7 +2041,8 @@ mod tests {
             Vec::new(),
             None,
         ));
-        app.0.reader = WorkspaceReader::Unavailable;
+        app.0.reader = ReaderState::Unavailable;
+        app.0.metrics_reader = ReaderState::Unavailable;
         let target = Page::ResourceThresholds;
         let label = format!("{}, {}", target.label(), t!("common.enabled"));
         let mut theme = cpui::Theme::dark();
@@ -2273,7 +2283,8 @@ mod tests {
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
         let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
-        workspace.reader = WorkspaceReader::Unavailable;
+        workspace.reader = ReaderState::Unavailable;
+        workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
         let mut app = ReviewFlow(workspace, None);
         let mut theme = cpui::Theme::dark();
@@ -2366,7 +2377,8 @@ mod tests {
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
         let mut workspace = Workspace::new("Test".into(), editor, runtime, Vec::new(), None);
-        workspace.reader = WorkspaceReader::Unavailable;
+        workspace.reader = ReaderState::Unavailable;
+        workspace.metrics_reader = ReaderState::Unavailable;
         workspace.navigate(Page::AppSuspension);
         let mut app = Content(workspace);
 
@@ -2546,7 +2558,8 @@ mod tests {
             Vec::new(),
             None,
         );
-        workspace.reader = WorkspaceReader::Unavailable;
+        workspace.reader = ReaderState::Unavailable;
+        workspace.metrics_reader = ReaderState::Unavailable;
         let latest_entry = ActionLogEntry {
             sequence: 2,
             batch_id: 1,
@@ -2893,8 +2906,10 @@ mod tests {
                     .iter()
                     .rev()
                     .find_map(|(_, node)| {
-                        (matches!(node.role(), Role::Button | Role::Tab | Role::MenuItem)
-                            && node.label() == Some(label))
+                        (matches!(
+                            node.role(),
+                            Role::Button | Role::Tab | Role::RadioButton | Role::MenuItem
+                        ) && node.label() == Some(label))
                         .then(|| node.bounds())
                         .flatten()
                     })
@@ -2924,7 +2939,7 @@ mod tests {
                     .iter()
                     .map(|(_, node)| node)
                     .find(|node| {
-                        node.role() == Role::Tab
+                        node.role() == Role::RadioButton
                             && node
                                 .label()
                                 .is_some_and(|text| text.starts_with(label.as_ref()))
