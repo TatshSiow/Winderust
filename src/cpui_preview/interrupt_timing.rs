@@ -14,13 +14,18 @@ use crate::backend::interrupt_timing::{
 use crate::cpui_preview::{
     notifications,
     table::fitted_table,
-    widgets::{setting_row, settings_card},
+    widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
 
 use crate::platform::windows::local_clock::local_date_today;
 
+const DIALOG: &str = "interrupt-timing";
 const EXPORT: &str = "cpui-interrupt-timing-export";
 const REPORT_ROW_HEIGHT: i32 = 30;
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(DIALOG)
+}
 
 #[derive(Default)]
 enum Export {
@@ -41,89 +46,114 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn view(&mut self, ui: &mut Ui<'_>) {
-        let writing = self.export_writing();
-        settings_card(ui).children(|ui| {
-            let status = setting_row(
-                ui,
-                &t!("interrupt_timing.title"),
-                Some(&t!("interrupt_timing.title_help")),
-                |ui| match &mut self.capture {
-                    Some(capture) if self.error.is_none() => {
-                        if ui
-                            .button(t!("common.cancel"))
-                            .disabled(self.cancelling)
-                            .clicked()
-                        {
-                            self.cancelling = true;
-                            capture.cancel();
-                        }
-                        Some(if self.cancelling {
-                            "interrupt_timing.cancelling"
-                        } else {
-                            "interrupt_timing.capturing"
-                        })
-                    }
-                    capture => {
-                        if ui
-                            .button(t!("interrupt_timing.run"))
-                            .primary()
-                            .disabled(capture.is_some() || writing)
-                            .clicked()
-                        {
-                            self.error = None;
-                            match InterruptTimingCapture::start() {
-                                Ok(queued) => *capture = Some(queued),
-                                Err(error) => self.error = Some(report_failure(ui, error)),
-                            }
-                        }
-                        if capture.is_some() {
-                            Some(if self.error.is_some() {
-                                "interrupt_timing.timed_out_cleanup"
-                            } else {
-                                "interrupt_timing.capturing"
-                            })
-                        } else {
-                            matches!(self.error, Some(InterruptTimingError::Cancelled))
-                                .then_some("interrupt_timing.cancelled")
-                        }
-                    }
-                },
-            );
-            if let Some(status) = status {
-                ui.text(t!(status)).muted();
-            }
-            if let Some(report) = self
-                .report
-                .as_ref()
-                .filter(|_| self.capture.is_none() || self.error.is_some())
-            {
-                if self.error.is_some() {
-                    ui.text(t!("interrupt_timing.previous_report")).muted();
-                }
-                match &self.export {
-                    Export::Ready => {}
-                    Export::Writing(_) => {
-                        ui.text(t!("interrupt_timing.export_saving")).muted();
-                    }
-                    Export::Saved => {
-                        ui.text(t!("interrupt_timing.export_saved")).muted();
-                    }
-                }
-                ui.separator();
-                if render_report(ui, report, writing) {
-                    ui.show_file_dialog(
-                        EXPORT,
-                        FileDialog::save_file()
-                            .title(t!("interrupt_timing.export_report"))
-                            .file_name(format!(
-                                "winderust_interrupt_timing_{}.json",
-                                local_date_today()
-                            ))
-                            .filter(t!("interrupt_timing.report_files"), &["json"]),
-                    );
-                }
-            }
+        let open = settings_card(ui).children(|ui| {
+            setting_row(ui, &t!("interrupt_timing.title"), None, |ui| {
+                ui.button(t!("interrupt_timing.open")).outline().clicked()
+            })
         });
+        if open {
+            ui.open_dialog(DIALOG);
+        }
+        // Keep the capture controls and Close button visible when the report scrolls.
+        let report_height = (ui.window_size().1 - 256.0).clamp(120.0, 600.0);
+        stateful_dialog(ui, DIALOG, t!("interrupt_timing.title"), |ui, open| {
+            ui.column().w_fill().gap(12).disabled(!open).children(|ui| {
+                let writing = self.export_writing();
+                let status = ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    ui.text(t!("interrupt_timing.title_help")).w_fill().muted();
+                    self.capture_control(ui, writing)
+                });
+                if let Some(status) = status {
+                    ui.text(t!(status)).muted();
+                }
+                if let Some(report) = self
+                    .report
+                    .as_ref()
+                    .filter(|_| self.capture.is_none() || self.error.is_some())
+                {
+                    ui.separator();
+                    ui.scroll()
+                        .w_fill()
+                        .max_h(report_height)
+                        .gap(8)
+                        .children(|ui| self.report_body(ui, report, writing));
+                }
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+                    ui.close_dialog(DIALOG);
+                }
+            });
+        });
+    }
+
+    fn capture_control(&mut self, ui: &mut Ui<'_>, writing: bool) -> Option<&'static str> {
+        match &mut self.capture {
+            Some(capture) if self.error.is_none() => {
+                if ui
+                    .button(t!("common.cancel"))
+                    .disabled(self.cancelling)
+                    .clicked()
+                {
+                    self.cancelling = true;
+                    capture.cancel();
+                }
+                Some(if self.cancelling {
+                    "interrupt_timing.cancelling"
+                } else {
+                    "interrupt_timing.capturing"
+                })
+            }
+            capture => {
+                if ui
+                    .button(t!("interrupt_timing.run"))
+                    .primary()
+                    .disabled(capture.is_some() || writing)
+                    .clicked()
+                {
+                    self.error = None;
+                    match InterruptTimingCapture::start() {
+                        Ok(queued) => *capture = Some(queued),
+                        Err(error) => self.error = Some(report_failure(ui, error)),
+                    }
+                }
+                if capture.is_some() {
+                    Some(if self.error.is_some() {
+                        "interrupt_timing.timed_out_cleanup"
+                    } else {
+                        "interrupt_timing.capturing"
+                    })
+                } else {
+                    matches!(self.error, Some(InterruptTimingError::Cancelled))
+                        .then_some("interrupt_timing.cancelled")
+                }
+            }
+        }
+    }
+
+    fn report_body(&self, ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool) {
+        if self.error.is_some() {
+            ui.text(t!("interrupt_timing.previous_report")).muted();
+        }
+        match &self.export {
+            Export::Ready => {}
+            Export::Writing(_) => {
+                ui.text(t!("interrupt_timing.export_saving")).muted();
+            }
+            Export::Saved => {
+                ui.text(t!("interrupt_timing.export_saved")).muted();
+            }
+        }
+        if render_report(ui, report, writing) {
+            ui.show_file_dialog(
+                EXPORT,
+                FileDialog::save_file()
+                    .title(t!("interrupt_timing.export_report"))
+                    .file_name(format!(
+                        "winderust_interrupt_timing_{}.json",
+                        local_date_today()
+                    ))
+                    .filter(t!("interrupt_timing.report_files"), &["json"]),
+            );
+        }
     }
 
     pub(super) fn export_writing(&self) -> bool {
@@ -411,8 +441,8 @@ fn timeline_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
 mod tests {
     use super::*;
     use cpui::{
-        accesskit::{Action, ActionRequest, Role, TreeId},
-        App, Context, Key, Offscreen, Theme,
+        accesskit::{Action, ActionRequest, NodeId, Role, TreeId},
+        App, Context, FileDialogKind, FrameOutput, Key, Offscreen, Theme,
     };
 
     impl App for Editor {
@@ -450,6 +480,31 @@ mod tests {
         .expect("valid Interrupt Timing report")
     }
 
+    fn request(context: &mut Context, action: Action, target_node: NodeId) {
+        assert!(context.accessibility_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+    }
+
+    fn click(
+        context: &mut Context,
+        surface: &mut Offscreen,
+        editor: &mut Editor,
+        label: &str,
+    ) -> FrameOutput {
+        let (id, _) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {label} button"));
+        request(context, Action::Click, id);
+        context.frame(surface, editor)
+    }
+
     #[test]
     fn capture_warns_before_results_and_keeps_the_previous_report_on_cleanup() {
         let (capture, result) = InterruptTimingCapture::expired_for_test();
@@ -458,9 +513,23 @@ mod tests {
             report: Some(report(true)),
             ..Editor::default()
         };
-        let mut context = Context::new(Theme::dark());
-        let mut surface = Offscreen::new(560.0, 640.0, 1.0).expect("create diagnostic surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create diagnostic surface");
         context.frame(&mut surface, &mut editor);
+        assert!(context.accessibility().nodes.iter().all(|(_, node)| {
+            node.role() != Role::Dialog
+                && node.label() != Some(t!("interrupt_timing.run").as_ref())
+                && node.label() != Some(t!("interrupt_timing.title_help").as_ref())
+                && node.label() != Some(t!("interrupt_timing.top_routine_modules").as_ref())
+        }));
+        click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            &t!("interrupt_timing.open"),
+        );
         let tree = context.accessibility();
         let find = |label: &str| {
             tree.nodes
@@ -476,6 +545,31 @@ mod tests {
         assert!(warning.y0 < results.y0);
         find(&t!("interrupt_timing.longest"));
         find(&t!("common.unavailable"));
+        let close = find(&t!("common.close"));
+        assert!(close.y1 <= 454.0, "Close button is at {close:?}");
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Dialog
+                && node.label() == Some(t!("interrupt_timing.title").as_ref())
+        }));
+
+        let export = click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            &t!("interrupt_timing.export_report"),
+        );
+        let (id, dialog) = export.file_dialog.expect("native report export request");
+        assert_eq!(dialog.kind, FileDialogKind::SaveFile);
+        assert_eq!(dialog.filters[0].extensions, ["json"]);
+        context.input.file_dialog = Some((id, Vec::new()));
+        context.frame(&mut surface, &mut editor);
+
+        click(&mut context, &mut surface, &mut editor, &t!("common.close"));
+        assert!(context.accessibility().nodes.iter().all(|(_, node)| {
+            node.role() != Role::Dialog
+                && node.label() != Some(t!("interrupt_timing.export_report").as_ref())
+        }));
+        assert!(editor.capture.is_some());
 
         result
             .send(Err(InterruptTimingError::Cancelled))
@@ -508,29 +602,18 @@ mod tests {
         let mut context = Context::new(theme);
         let mut surface = Offscreen::new(300.0, 960.0, 1.0).expect("narrow report surface");
         context.frame(&mut surface, &mut editor);
+        click(
+            &mut context,
+            &mut surface,
+            &mut editor,
+            &t!("interrupt_timing.open"),
+        );
 
-        let request = |context: &mut Context, action, target_node| {
-            assert!(context.accessibility_action(ActionRequest {
-                action,
-                target_tree: TreeId::ROOT,
-                target_node,
-                data: None,
-            }));
-        };
         for label in [
             t!("interrupt_timing.timeline"),
             t!("interrupt_timing.per_cpu"),
         ] {
-            let (id, _) = context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find(|(_, node)| {
-                    node.role() == Role::Button && node.label() == Some(label.as_ref())
-                })
-                .expect("report section toggle");
-            request(&mut context, Action::Click, id);
-            context.frame(&mut surface, &mut editor);
+            click(&mut context, &mut surface, &mut editor, &label);
         }
         let tables: Vec<_> = context
             .accessibility()

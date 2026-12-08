@@ -254,7 +254,8 @@ show views within the selected page.
 - Advanced Controls includes Timer Resolution and Win32 Priority Separation.
 - Action Log.
 - Settings includes Winderust Behaviour, Language and Appearance, and
-  Experimental. The Experimental page hosts Interrupt Timing under Diagnostics.
+  Experimental. Open the Interrupt Timing modal from Diagnostics on the
+  Experimental page.
 - About.
 
 Keep navigation changes in `Page`, `PAGE_SECTIONS`, labels, locale files, and

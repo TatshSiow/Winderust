@@ -285,8 +285,9 @@ hover/press; background shading supplies feedback.
 
 - Settings and its Winderust Behaviour, Language and Appearance, and Experimental
   pages keep help inline in the editor beside the Settings page list.
-- Experimental shows Interrupt Timing capture, results, and export in a
-  Diagnostics section.
+- Experimental keeps Process Guard settings in an expandable card that starts
+  collapsed. Open Interrupt Timing from Diagnostics to run a capture, review
+  results, and export a report in a modal.
 - The Settings Files card explains each file action before its picker opens. Export includes
   unsaved settings edits. A valid import replaces the active settings immediately and requires
   a clean settings draft.

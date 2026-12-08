@@ -976,25 +976,59 @@ pub(super) fn experimental(
             draft.advanced.show_advanced_controls = visibility;
         });
     }
-    ui.accordion().children(|items| {
-        items.item(t!("settings.process_guard")).children(|ui| {
-            ui.text(t!("settings.process_guard_help")).muted();
-            for &name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
-                let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
-                if ui.switch(&mut enabled, name).changed() {
-                    settings.edit_global(|draft| {
-                        draft.advanced.process_guard.set_enabled(name, enabled)
-                    });
+    process_guard(ui, settings);
+}
+
+fn process_guard(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    const EXPANDED: &str = "process-guard-expanded";
+    let label = t!("settings.process_guard");
+    let theme = ui.theme();
+    settings_card(ui).p(0).gap(0).children(|ui| {
+        let mut expanded = ui.local(EXPANDED, || false);
+        let card = CardDisclosure::new(ui, "process-guard", expanded);
+        let (disclosure, header) = ui
+            .row()
+            .w_fill()
+            .min_h(72)
+            .p(16)
+            .gap(8)
+            .items_center()
+            .rounded(CARD_RADIUS)
+            .hover(|style| style.bg(theme.muted))
+            .children_with_response(|ui| {
+                ui.text(&label).w_fill().font_medium();
+                card.button(ui, &label)
+            });
+        if header.hovered() && !disclosure.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        if header.clicked() || disclosure.clicked() {
+            expanded = !expanded;
+            ui.local_mut(EXPANDED, || false, |value| *value = expanded);
+        }
+        card.body(ui, expanded, |ui| {
+            ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
+                ui.separator();
+                ui.text(t!("settings.process_guard_help")).muted();
+                ui.column().w_fill().gap(theme.spacing).children(|ui| {
+                    for &name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+                        let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
+                        if ui.switch(&mut enabled, name).changed() {
+                            settings.edit_global(|draft| {
+                                draft.advanced.process_guard.set_enabled(name, enabled)
+                            });
+                        }
+                    }
+                });
+                if ui
+                    .button(t!("settings.process_guard_reset"))
+                    .outline()
+                    .disabled(settings.global().advanced.process_guard == Default::default())
+                    .clicked()
+                {
+                    settings.edit_global(|draft| draft.advanced.process_guard = Default::default());
                 }
-            }
-            if ui
-                .button(t!("settings.process_guard_reset"))
-                .outline()
-                .disabled(settings.global().advanced.process_guard == Default::default())
-                .clicked()
-            {
-                settings.edit_global(|draft| draft.advanced.process_guard = Default::default());
-            }
+            });
         });
     });
 }
@@ -1310,6 +1344,74 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
         assert_eq!(fixture.1.source, expected_source);
         assert_eq!(fixture.0.accent_expanded, Some(after));
     }
+}
+
+#[test]
+fn process_guard_header_reveals_independent_draft_controls() {
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+    struct Fixture(SettingsEditor);
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            process_guard(ui, &mut self.0);
+        }
+    }
+
+    let mut fixture = Fixture(SettingsEditor::with_settings(
+        crate::config::Settings::default(),
+    ));
+    let mut theme = Theme::dark();
+    theme.motion = 0.0;
+    let mut context = cpui::Context::new(theme);
+    let mut surface = cpui::Offscreen::new(560.0, 2048.0, 1.0).expect("process guard surface");
+    let node = |context: &cpui::Context, role, label: &str| {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+    };
+    let name = crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS[0];
+    let label = t!("settings.process_guard");
+    context.frame(&mut surface, &mut fixture);
+    assert!(node(&context, Role::Switch, name).is_none());
+    let (disclosure, header) = node(&context, Role::Button, &label).expect("guard disclosure");
+    let bounds = header.bounds().expect("disclosure position");
+    context.input.pointer = Some((12.0, ((bounds.y0 + bounds.y1) * 0.5) as f32));
+    (context.input.pressed, context.input.down) = (true, true);
+    context.frame(&mut surface, &mut fixture);
+    (context.input.released, context.input.down) = (true, false);
+    context.frame(&mut surface, &mut fixture);
+
+    let click = |context: &mut cpui::Context, target_node| {
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+    };
+    let guard = node(&context, Role::Switch, name)
+        .expect("expanded guard switch")
+        .0;
+    click(&mut context, guard);
+    context.frame(&mut surface, &mut fixture);
+    assert!(!fixture.0.global().advanced.process_guard.is_enabled(name));
+    assert!(fixture
+        .0
+        .persisted()
+        .advanced
+        .process_guard
+        .is_enabled(name));
+
+    let reset = t!("settings.process_guard_reset");
+    let reset = node(&context, Role::Button, &reset).expect("guard reset").0;
+    click(&mut context, reset);
+    context.frame(&mut surface, &mut fixture);
+    assert!(!fixture.0.has_unsaved_changes());
+    click(&mut context, disclosure);
+    context.frame(&mut surface, &mut fixture);
+    assert!(node(&context, Role::Switch, name).is_none());
 }
 
 #[test]

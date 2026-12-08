@@ -642,6 +642,7 @@ efficiency_mode:
 interrupt_timing:
   title: "Interrupt Timing"
   title_help: "Experimental five-second capture. A routine may be listed under its driver framework."
+  open: "Open diagnostic"
   run: "Run diagnostic"
   export_report: "Export report"
   report_files: "JSON reports"

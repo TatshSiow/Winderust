@@ -644,6 +644,7 @@ efficiency_mode:
 interrupt_timing:
   title: "中斷計時"
   title_help: "擷取五秒的中斷計時（實驗性功能）。報告可能將常式歸在其驅動程式架構下。"
+  open: "開啟診斷"
   run: "執行診斷"
   export_report: "匯出報告"
   report_files: "JSON 報告"

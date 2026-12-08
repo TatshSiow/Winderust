@@ -1091,6 +1091,7 @@ impl Workspace {
             && !match self.page {
                 Page::Dashboard => self.processes.overlay_open(ui),
                 Page::ActionLog => action_log::modal_open(ui),
+                Page::ExperimentalFeatures => interrupt_timing::modal_open(ui),
                 Page::AdaptiveEngine | Page::InstanceBalancing => cpu_pages::modal_open(ui),
                 Page::AdaptiveProcessorPower => adaptive_processor_power::modal_open(ui),
                 page if page.section_landing_page() == Page::Watchdog => watchdog::modal_open(ui),
@@ -2517,9 +2518,12 @@ mod tests {
                     if matches!(page, Page::ExperimentalFeatures | Page::AdaptiveEngine) {
                         let tree = context.accessibility();
                         let run_label = t!("interrupt_timing.run");
-                        let run = tree.nodes.iter().find(|(_, node)| {
-                            node.role() == Role::Button && node.label() == Some(&run_label)
-                        });
+                        assert!(
+                            !tree.nodes.iter().any(|(_, node)| {
+                                node.role() == Role::Button && node.label() == Some(&run_label)
+                            }),
+                            "Run diagnostic belongs in the modal"
+                        );
                         if page == Page::ExperimentalFeatures {
                             let diagnostics = t!("settings.diagnostics");
                             let heading = tree
@@ -2531,16 +2535,22 @@ mod tests {
                                 })
                                 .and_then(|(_, node)| node.bounds())
                                 .expect("Diagnostics section heading");
-                            let (_, run) = run.expect("Run diagnostic action");
-                            let bounds = run.bounds().expect("Run diagnostic bounds");
-                            assert!(!run.is_disabled());
+                            let open_label = t!("interrupt_timing.open");
+                            let (_, open) = tree
+                                .nodes
+                                .iter()
+                                .find(|(_, node)| {
+                                    node.role() == Role::Button && node.label() == Some(&open_label)
+                                })
+                                .expect("Open diagnostic action");
+                            let bounds = open.bounds().expect("Open diagnostic bounds");
+                            assert!(!open.is_disabled());
                             assert!(
                                 heading.y1 <= bounds.y0 && bounds.y1 <= f64::from(height) - 16.0,
-                                "Run diagnostic is outside the editor at {width}x{height}: {bounds:?}"
+                                "Open diagnostic is outside the editor at {width}x{height}: {bounds:?}"
                             );
                         } else {
                             let label = t!("interrupt_timing.title");
-                            assert!(run.is_none());
                             assert!(!tree.nodes.iter().any(|(_, node)| {
                                 node.label() == Some(&label) || node.value() == Some(&label)
                             }));
@@ -2943,6 +2953,24 @@ mod tests {
             surface.invalidate();
             context.frame(&mut surface, &mut content);
             assert!(!contains_label(&context, &t!("settings.action_log_mode")));
+            assert!(title_search_available(&context));
+            content.0.navigate(Page::ExperimentalFeatures);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("interrupt_timing.open"),
+            );
+            assert!(contains_label(&context, &t!("interrupt_timing.run")));
+            assert!(!title_search_available(&context));
+            context.input.push_key(Key::Escape);
+            context.frame(&mut surface, &mut content);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            assert_eq!(content.0.page, Page::ExperimentalFeatures);
+            assert!(!contains_label(&context, &t!("interrupt_timing.run")));
             assert!(title_search_available(&context));
             content.0.navigate(Page::PowerPlanControl);
             for (tab, label) in [
