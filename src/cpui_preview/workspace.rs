@@ -1173,18 +1173,18 @@ impl Workspace {
         let update = available && !show_save && self.settings_pages.has_update_notice();
         let update_reveal = reveal_progress(ui, "startup-update-notice", update);
         if update {
-            notifications::action_card(ui, update_reveal, 3, |ui| {
+            notifications::action_card(ui, update_reveal, true, 3, |ui| {
                 self.settings_pages.update_notice(ui);
             });
             return;
         }
         if !show_save {
-            notifications::position(ui, 0.0, available);
+            notifications::position(ui, Some(0.0), available);
             return;
         }
         let inline = notifications::inline_actions(ui);
         let rows = if inline { 1 } else { 2 };
-        notifications::action_card(ui, save_reveal, rows, |ui| {
+        notifications::action_card(ui, save_reveal, unsaved, rows, |ui| {
             let title = t!("unsaved.title");
             let height = ui.theme().control_height;
             if !inline {
@@ -2003,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_save_notice_fades_before_the_toast_stack_slides_down() {
+    fn floating_save_notice_pushes_the_toast_stack_before_releasing_it() {
         use cpui::accesskit::{Action, ActionRequest, TreeId};
         use std::time::{Duration, Instant};
 
@@ -2026,7 +2026,7 @@ mod tests {
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
             let mut app = Notice(
                 Workspace::new("Test".into(), settings, runtime, vec![], None),
-                false,
+                true,
             );
             let mut theme = cpui::Theme::dark();
             theme.motion = motion;
@@ -2065,34 +2065,41 @@ mod tests {
                     .expect("action toast bounds")
             };
             let discard = t!("common.discard");
-            frame(&mut context, &mut surface, &mut app, 0);
+            for ms in (0..=256).step_by(16) {
+                frame(&mut context, &mut surface, &mut app, ms);
+            }
             let page = button(&context, "Page action").expect("page action");
+            let unstacked = toast_bounds(&context);
             assert!(button(&context, &discard).is_none());
 
             app.0
                 .settings
                 .edit_global(|draft| draft.general.show_feature_status_on_cards = false);
-            app.1 = true;
-            let opened = frame(&mut context, &mut surface, &mut app, 16);
+            let opened = frame(&mut context, &mut surface, &mut app, 272);
             let (_, entering) =
                 button(&context, &discard).expect("discard is immediately available");
-            for ms in (32..=256).step_by(16) {
+            let mut previous = toast_bounds(&context).y1;
+            let mut steps = usize::from(previous < unstacked.y1);
+            for ms in (288..=512).step_by(16) {
                 frame(&mut context, &mut surface, &mut app, ms);
                 let (_, discard) = button(&context, &discard).expect("discard during entrance");
                 let toast = toast_bounds(&context);
-                if toast.height() > 0.0 {
-                    assert!(toast.y1 <= discard.y0 - f64::from(theme.spacing * 1.5));
-                }
+                assert!(toast.y1 <= discard.y0 - f64::from(theme.spacing * 1.5));
+                assert!(toast.y1 <= previous, "the toast moved down at {ms} ms");
+                steps += usize::from(toast.y1 < previous);
+                previous = toast.y1;
             }
-            let idle = frame(&mut context, &mut surface, &mut app, 272);
+            let idle = frame(&mut context, &mut surface, &mut app, 528);
             let (id, settled) = button(&context, &discard).expect("discard at rest");
             let stacked = toast_bounds(&context);
             assert_eq!(opened.repaint, motion > 0.0);
             assert_eq!(entering.x0, settled.x0);
             if motion > 0.0 {
                 assert!(entering.y0 > settled.y0);
+                assert!(steps >= 3, "the toast jumped upward instead of sliding");
             } else {
                 assert_eq!(entering.y0, settled.y0);
+                assert_eq!(steps, 1);
             }
             assert!(!idle.repaint);
             assert_eq!(button(&context, "Page action"), Some(page));
@@ -2103,8 +2110,8 @@ mod tests {
                 target_node: id,
                 data: None,
             }));
-            frame(&mut context, &mut surface, &mut app, 288);
-            let closing = frame(&mut context, &mut surface, &mut app, 304);
+            frame(&mut context, &mut surface, &mut app, 544);
+            let closing = frame(&mut context, &mut surface, &mut app, 560);
             assert!(!app.0.pending_changes());
             assert_eq!(closing.repaint, motion > 0.0);
             if motion > 0.0 {
@@ -2126,7 +2133,7 @@ mod tests {
                 assert_eq!(toast_bounds(&context), stacked);
                 let mut previous = stacked.y1;
                 let mut steps = 0;
-                for ms in (320..=608).step_by(16) {
+                for ms in (576..=864).step_by(16) {
                     frame(&mut context, &mut surface, &mut app, ms);
                     let bottom = toast_bounds(&context).y1;
                     if button(&context, &discard).is_some() {
@@ -2137,10 +2144,10 @@ mod tests {
                     previous = bottom;
                 }
                 assert!(steps >= 3, "the toast jumped instead of sliding");
-                assert!(!frame(&mut context, &mut surface, &mut app, 624).repaint);
+                assert!(!frame(&mut context, &mut surface, &mut app, 880).repaint);
             }
             assert!(button(&context, &discard).is_none());
-            assert!(toast_bounds(&context).y1 > stacked.y1);
+            assert_eq!(toast_bounds(&context), unstacked);
             assert_eq!(button(&context, "Page action"), Some(page));
             let unloaded_plan = t!("processor_power.no_active_plan");
             assert!(!context.accessibility().nodes.iter().any(|(_, node)| {

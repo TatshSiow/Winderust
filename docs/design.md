@@ -207,9 +207,10 @@ hover/press; background shading supplies feedback.
   Keep a closing dialog visible through its fade and return focus immediately.
   With motion off, show and hide the dialog immediately.
 - Use the same fast timing for the entrance of floating Save and update notices,
-  function search, and the Process List context menu. Keep the notice and search
-  movement short and the menu anchored to the pointer. After Save or Discard,
-  disable both actions immediately and fade the card downward over 125 ms.
+  function search, and the Process List context menu. Keep Search movement short
+  and the menu anchored to the pointer. Slide existing toasts up as a floating
+  card enters below them. After Save or Discard, disable both actions immediately
+  and fade the card downward over 125 ms.
   After the card clears, slide any visible toasts down to the bottom-center inset.
   Dismiss the card immediately with motion off or when a modal or Search opens.
   Dismiss the update notice, search, and context menu immediately.

@@ -1388,7 +1388,7 @@ fn startup_update_remains_available_after_dismissing_the_notice() {
     impl cpui::App for Notice {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             if self.0.has_update_notice() {
-                notifications::action_card(ui, 1.0, 3, |ui| self.0.update_notice(ui));
+                notifications::action_card(ui, 1.0, true, 3, |ui| self.0.update_notice(ui));
             }
         }
     }

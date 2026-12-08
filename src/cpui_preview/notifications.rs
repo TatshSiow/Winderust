@@ -15,38 +15,28 @@ fn width(ui: &Ui<'_>) -> f32 {
         .min((ui.window_size().0 - 2.0 * TOAST_MARGIN).max(0.0))
 }
 
-pub(super) fn position(ui: &mut Ui<'_>, action_card_height: f32, slide_down: bool) {
+/// `None` holds the toast stack in place while the action card fades.
+pub(super) fn position(ui: &mut Ui<'_>, reserve: Option<f32>, animate: bool) -> f32 {
     let side = ((ui.window_size().0 - width(ui)) * 0.5 - TOAST_MARGIN).max(0.0);
-    let stack_gap = if action_card_height == 0.0 {
-        0.0
-    } else if ui.theme().motion > 0.0 {
-        // A native toast enters from below its resting position.
-        TOAST_ENTRANCE
-    } else {
-        ui.theme().spacing
-    };
-    let occupied = action_card_height > 0.0;
-    let reserved = ui.local_mut(
-        "toast-stack-reserve",
-        || 0.0,
-        |reserved| {
-            if occupied {
-                *reserved = action_card_height + stack_gap;
-            }
-            *reserved
-        },
+    let (last_reserve, last_inset) = ui.local("toast-stack", || (0.0, 0.0));
+    let span = reserve.filter(|&value| value > 0.0).unwrap_or(last_reserve);
+    // CPUI scales transition duration by the distance between its targets.
+    let duration = if animate { 0.167 / span.max(1.0) } else { 0.0 };
+    let motion = Motion::new(duration).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    let inset = ui.animate_with("toast-stack-inset", reserve.unwrap_or(last_inset), motion);
+    ui.local_mut(
+        "toast-stack",
+        || (span, inset),
+        |state| *state = (span, inset),
     );
-    // Reserve space immediately for a visible card, then release it once the card is gone.
-    let duration = if slide_down && !occupied { 0.167 } else { 0.0 };
-    let motion = Motion::new(duration).cubic_bezier(0.0, 0.0, 0.0, 1.0);
-    let reservation = ui.animate_with("toast-stack-reservation", f32::from(occupied), motion);
     ui.set_toast_position(ToastPosition::BottomCenter);
     ui.set_toast_insets(Edges {
-        bottom: BOTTOM_INSET - TOAST_MARGIN + reserved * reservation,
+        bottom: BOTTOM_INSET - TOAST_MARGIN + inset,
         left: side,
         right: side,
         ..Edges::default()
     });
+    inset
 }
 
 pub(super) fn inline_actions(ui: &Ui<'_>) -> bool {
@@ -56,17 +46,25 @@ pub(super) fn inline_actions(ui: &Ui<'_>) -> bool {
 pub(super) fn action_card(
     ui: &mut Ui<'_>,
     shown: f32,
+    open: bool,
     rows: u8,
     content: impl FnOnce(&mut Ui<'_>),
 ) {
     let theme = ui.theme();
     let padding = theme.spacing * 1.5;
     let rows = f32::from(rows);
-    // Reserve the card height on its first frame, before CPUI has measured the overlay.
     let height = rows * theme.control_height + (rows - 1.0) * theme.spacing + 2.0 * padding;
     let width = width(ui);
     let x = (ui.window_size().0 - width) * 0.5;
-    position(ui, height, false);
+    // Leave room for native toasts to enter from below without crossing the card.
+    let reserve = height
+        + if theme.motion > 0.0 {
+            TOAST_ENTRANCE
+        } else {
+            theme.spacing
+        };
+    let inset = position(ui, open.then_some(reserve), open);
+    let slide = (reserve - inset).max(0.0) + 8.0 * (1.0 - shown);
     ui.overlay(Place::Edge(Side::Bottom))
         .w(width)
         .h(height)
@@ -77,7 +75,7 @@ pub(super) fn action_card(
         .rounded_lg()
         .shadow_lg()
         .opacity(shown)
-        .offset(x, -BOTTOM_INSET + 8.0 * (1.0 - shown))
+        .offset(x, slide - BOTTOM_INSET)
         .children(content);
 }
 
@@ -168,7 +166,7 @@ fn toasts_expire_after_five_seconds() {
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            position(ui, 0.0, false);
+            position(ui, Some(0.0), false);
             if let Some(tone) = self.0.take() {
                 report(ui, "Test message", tone);
             }
