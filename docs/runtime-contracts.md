@@ -771,7 +771,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   tier. Required observations that are unavailable pause CPU Limiter and its eligible rule status.
   When A/C and battery limits differ, CPU Limiter pauses and releases its limits until Windows
   reports the power source. App Suspension retains its own freeze claims.
-  Process inventory and retained cleanup errors remain visible in the status rail.
+  The feature's live status shows incomplete observations and retained cleanup errors.
 - Load-triggered affinity is a separate method for an app target. Consecutive CPU
   samples are normalized to host logical processor capacity and tracked per process generation.
   A qualified rule requests a group-0 selection through the CPU allocation coordinator. It can
@@ -1121,7 +1121,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   features pause if an eligible process would receive different Focus App and
   fallback policies after accounting for custom rules and I/O preservation.
   Existing automatic claims yield through the usual restoration. Verified
-  Process List changes keep their manual owner. Home and the status rail
+  Process List changes keep their manual owner. Dashboard and the feature's live status
   distinguish paused observations from a confirmed zero. Missing required
   inventory and failed restoration surface as errors.
 - Process Priority, Power Throttling/Efficiency Mode, Dynamic Priority Boost,
@@ -1160,7 +1160,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   same eligible process would receive as the Focus App. This comparison covers
   custom rules and preservation as well as priority values. Existing claims
   yield through the usual owner-aware restoration.
-  Home and the status rail distinguish incomplete Process Priority and Thread
+  Dashboard and the feature's live status distinguish incomplete Process Priority and Thread
   Priority observations from a completed scan with no matches. Show a real
   restoration error ahead of an inventory error. Thread inventory failure still
   leaves otherwise eligible existing ownership in place and stops the pass.
@@ -1171,7 +1171,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   resolves the queued change and only credits baseline writes made by its own
   retries.
   GPU Priority pauses the policy when required focus, session, window or process
-  observations are unavailable. Its Home summary and status rail distinguish
+  observations are unavailable. Its Dashboard summary and live status distinguish
   missing observations from a completed scan. A restoration error takes
   precedence over a process inventory error in runtime status. Quiet GPU
   restoration retries update that feature's status and record confirmed

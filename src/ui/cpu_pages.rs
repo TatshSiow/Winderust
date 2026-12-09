@@ -132,16 +132,10 @@ impl Editor {
             Page::CpuSetsSoft | Page::ProcessorAffinityHard => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Presets, t!("common.presets")),
-                (Tab::Status, t!("common.status")),
             ],
             Page::CpuLimiter => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Rules, t!("common.rules")),
-                (Tab::Status, t!("common.status")),
-            ],
-            Page::InstanceBalancing => &[
-                (Tab::Setup, t!("common.setup")),
-                (Tab::Status, t!("common.status")),
             ],
             _ => return,
         };

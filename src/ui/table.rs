@@ -597,12 +597,13 @@ pub(super) fn preset_table(
             let name = names[index];
             let builtin = built_in.get(index);
             if row.cell(|ui| {
-                ui.button(name)
-                    .ghost()
-                    .small()
-                    .w_fill()
-                    .tooltip(builtin.and_then(|(_, help)| *help).unwrap_or(name))
-                    .clicked()
+                ui.row().w_fill().overflow_hidden().children(|ui| {
+                    ui.button(name)
+                        .ghost()
+                        .small()
+                        .tooltip(builtin.and_then(|(_, help)| *help).unwrap_or(name))
+                        .clicked()
+                })
             }) {
                 action = Some(if builtin.is_some() {
                     PresetAction::PreviewBuiltIn(index)

@@ -250,7 +250,7 @@ pub(crate) enum Message {
     Boost(Source, ProcessorBoostMode),
     Scheduling(Source, SchedulingField, ProcessorSchedulingPolicy),
     Load(Source, PresetChoice),
-    OpenPreset(PresetTarget),
+    OpenPreset(Source, PresetTarget),
     PresetName(String),
     PresetValueText(Field, String),
     PresetBoost(ProcessorBoostMode),
@@ -914,7 +914,7 @@ impl Editor {
                     }
                 }
             }
-            Message::OpenPreset(target) => {
+            Message::OpenPreset(source, target) => {
                 let (name, values) = match target {
                     PresetTarget::BuiltIn(p) => (
                         preset_label(p),
@@ -932,9 +932,12 @@ impl Editor {
                             ProcessorPowerPreset::Balanced,
                         );
                         let values = self.values.map_or(balanced, |values| {
-                            values.ac.with_boost_mode(
+                            let values = match source {
+                                Source::Ac => values.ac,
+                                Source::Battery => values.battery,
+                            };
+                            values.with_boost_mode(
                                 values
-                                    .ac
                                     .processor
                                     .boost_mode
                                     .unwrap_or(balanced.processor.boost_mode),

@@ -31,6 +31,14 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn setup_selected(&self, page: Page) -> bool {
+        self.tab(page) == Tab::Setup
+    }
+
+    fn tab(&self, page: Page) -> Tab {
+        self.tabs.get(&page).copied().unwrap_or_default()
+    }
+
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
         super::widgets::editor_tabs(
             ui,
@@ -48,7 +56,7 @@ impl Editor {
             self.page = Some(page);
             self.reset_drafts();
         }
-        let tab = self.tabs.get(&page).copied().unwrap_or_default();
+        let tab = self.tab(page);
         let kind = match page {
             Page::ProcessPriority => Kind::Process,
             Page::ThreadPriority => Kind::Thread,

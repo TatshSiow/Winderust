@@ -89,9 +89,6 @@ nav:
   keep_running: "Keep Running"
   watchdog: Watchdog
   resource_thresholds: "Resource Thresholds"
-  side_panel: "Side panel"
-  show_side_panel: "Show side panel"
-  hide_side_panel: "Hide side panel"
   dashboard: "Dashboard"
   power_plan_control: "Power Plan Control"
   cpu_control: "CPU Control"
@@ -196,12 +193,6 @@ common:
   protected_or_denied_processes: "Protected or denied process"
   skipped_processes: "Skipped process"
   process_activity: "Process activity"
-  successful_actions: "Successful actions"
-  failed_actions: "Failed actions"
-  success_count: "Success count"
-  last_success: "Last success"
-  failed_count: "Failed count"
-  last_failed: "Last failed"
   selected_plan_unavailable: "Selected plan unavailable"
   browse_local_executable: "Browse local executable..."
   select_executable: "Select executable"
@@ -1234,7 +1225,7 @@ exit_prompt:
   save_and_exit: "Save and exit"
   without_saving: "Exit without saving"
 
-sidebar_status:
+feature_status:
   current_error: "Current error"
   paused: "Paused"
   blocked: "Blocked"

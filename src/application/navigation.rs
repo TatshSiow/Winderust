@@ -665,7 +665,7 @@ fn page_search_text(page: Page) -> String {
             t!("settings.windows_notifications"),
         ),
         Page::LanguageAndAppearance => format!(
-            "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui sidebar enabled feature counts status cards pills",
+            "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui enabled feature counts status cards pills",
             t!("common.theme_help"),
         ),
         Page::ExperimentalFeatures => format!(

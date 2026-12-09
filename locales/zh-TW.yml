@@ -89,9 +89,6 @@ nav:
   keep_running: "持續執行"
   watchdog: Watchdog
   resource_thresholds: "資源門檻"
-  side_panel: "側邊面板"
-  show_side_panel: "顯示側邊面板"
-  hide_side_panel: "隱藏側邊面板"
   dashboard: "儀表板"
   power_plan_control: "電源計畫控制"
   cpu_control: "CPU 控制"
@@ -196,12 +193,6 @@ common:
   protected_or_denied_processes: "受保護或拒絕存取的處理程序"
   skipped_processes: "已略過處理程序"
   process_activity: "處理程序活動"
-  successful_actions: "成功動作"
-  failed_actions: "失敗動作"
-  success_count: "成功次數"
-  last_success: "最後成功"
-  failed_count: "失敗次數"
-  last_failed: "最後失敗"
   selected_plan_unavailable: "選取的電源計畫無法使用"
   browse_local_executable: "瀏覽本機執行檔..."
   select_executable: "選擇執行檔"
@@ -1237,7 +1228,7 @@ exit_prompt:
   save_and_exit: "儲存並結束"
   without_saving: "不儲存並結束"
 
-sidebar_status:
+feature_status:
   current_error: "目前錯誤"
   paused: "已暫停"
   blocked: "受阻"

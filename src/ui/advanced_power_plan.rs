@@ -54,9 +54,17 @@ struct ClosingPreset {
     can_save: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Setup,
+    Presets,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) profile: PowerSourceProfile,
+    tab: Tab,
     model: tuning::Editor,
     plans: Vec<PowerPlan>,
     next_refresh: Option<Instant>,
@@ -100,6 +108,22 @@ impl Editor {
         }
     }
 
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        super::widgets::editor_tabs(
+            ui,
+            &mut self.tab,
+            &[
+                (Tab::Setup, t!("common.setup")),
+                (Tab::Presets, t!("common.presets")),
+            ],
+            compact,
+        );
+    }
+
+    pub(super) fn presets_selected(&self) -> bool {
+        self.tab == Tab::Presets
+    }
+
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let invalid = self.invalid_profiles();
         if self.next_refresh.is_none() {
@@ -113,11 +137,23 @@ impl Editor {
         if let Some(deadline) = self.next_refresh {
             ui.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
-        if let Some(message) = self.setup(ui, settings) {
-            let selecting_plan = matches!(message, Message::Plan(_));
-            self.model.update(settings, &self.plans, message);
-            if selecting_plan {
-                self.report_model_error(ui);
+        if self.presets_selected() {
+            ui.column().w_fill().h_fill().gap(12).children(|ui| {
+                let selection = self.target_plan(ui);
+                let preset = self.presets(ui, settings);
+                if let Some(message) = selection.or(preset) {
+                    self.preset_action(ui, settings, message);
+                }
+            });
+        } else {
+            let selection = self.target_plan(ui);
+            let edits = self.setup(ui, settings);
+            if let Some(message) = selection.or(edits) {
+                let selecting_plan = matches!(message, Message::Plan(_));
+                self.model.update(settings, &self.plans, message);
+                if selecting_plan {
+                    self.report_model_error(ui);
+                }
             }
         }
         if self.invalid_profiles() != invalid {
@@ -129,18 +165,16 @@ impl Editor {
         [Source::Ac, Source::Battery].map(|source| self.model.invalid_profile(source))
     }
 
-    pub(super) fn preset_panel(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        if let Some(message) = self.presets(ui, settings) {
-            self.model.update(settings, &self.plans, message);
-            if self.model.review.is_some() {
-                self.closing_review = None;
-                ui.open_dialog(REVIEW);
-            } else if self.model.preset.is_some() {
-                self.closing_preset = None;
-                ui.open_dialog(PRESET);
-            } else {
-                self.report_model_error(ui);
-            }
+    fn preset_action(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, message: Message) {
+        self.model.update(settings, &self.plans, message);
+        if self.model.review.is_some() {
+            self.closing_review = None;
+            ui.open_dialog(REVIEW);
+        } else if self.model.preset.is_some() {
+            self.closing_preset = None;
+            ui.open_dialog(PRESET);
+        } else {
+            self.report_model_error(ui);
         }
     }
 
@@ -233,8 +267,7 @@ impl Editor {
         }
     }
 
-    fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
-        let mut action = None;
+    fn target_plan(&self, ui: &mut Ui<'_>) -> Option<Message> {
         settings_section(ui, &t!("common.power_plan"), |ui| {
             settings_card(ui).children(|ui| {
                 let target = self.model.selected_plan(&self.plans);
@@ -244,18 +277,19 @@ impl Editor {
                 let mut guid = target.map_or_else(String::new, |plan| plan.guid.clone());
                 let label = t!("processor_power.target_plan");
                 setting_row(ui, &label, None, |ui| {
-                    if ui
-                        .select(&mut guid, &choices)
+                    ui.select(&mut guid, &choices)
                         .w(216)
                         .aria_label(&label)
                         .disabled(self.has_pending_changes() || choices.is_empty())
                         .changed()
-                    {
-                        action = Some(Message::Plan(guid));
-                    }
-                });
+                        .then_some(Message::Plan(guid))
+                })
             })
-        });
+        })
+    }
+
+    fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
+        let mut action = None;
         if let (Some(values), Some(readback)) = (self.model.values, self.model.readback) {
             let options: Vec<_> = BUILT_INS
                 .into_iter()
@@ -395,7 +429,11 @@ impl Editor {
             Some(PresetAction::Remove(index)) => return Some(Message::Remove(index)),
             None => return restore.then_some(Message::ReviewRestore),
         };
-        Some(Message::OpenPreset(target))
+        let source = match self.profile {
+            PowerSourceProfile::PluggedIn => Source::Ac,
+            PowerSourceProfile::OnBattery => Source::Battery,
+        };
+        Some(Message::OpenPreset(source, target))
     }
 
     pub(super) fn review_dialog(
@@ -793,7 +831,7 @@ mod tests {
                         self.editor.model.update(
                             &mut self.settings,
                             &self.editor.plans,
-                            Message::OpenPreset(PresetTarget::Custom(None)),
+                            Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
                         );
                         ui.open_dialog(PRESET);
                     }
@@ -891,11 +929,14 @@ mod tests {
 
     #[test]
     fn selected_power_source_renders_its_own_settings() {
+        use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+
         struct Fixture(Editor, SettingsEditor);
 
         impl cpui::App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 self.0.view(ui, &mut self.1);
+                self.0.preset_dialog(ui, &mut self.1);
             }
         }
 
@@ -936,6 +977,44 @@ mod tests {
         context.frame(&mut surface, &mut fixture);
         assert_profile(&context, battery, ac, 100.0);
 
+        fixture.0.tab = Tab::Presets;
+        context.frame(&mut surface, &mut fixture);
+        let selected_plan = plan_label(&fixture.0.plans[0]);
+        let target_label = t!("processor_power.target_plan");
+        let tree = context.accessibility();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::ComboBox
+                && node.label() == Some(&target_label)
+                && node.value() == Some(&selected_plan)
+                && node.is_disabled()
+        }));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Table));
+        let add_label = t!("common.add_preset");
+        let (add, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&add_label))
+            .expect("Add preset action");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *add,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut fixture);
+        let preset = fixture.0.model.preset.as_ref().expect("new preset");
+        assert_eq!(preset.values.processor.performance_max, 100);
+        context.input.push_key(cpui::Key::Escape);
+        context.frame(&mut surface, &mut fixture);
+        assert!(fixture.0.model.preset.is_none());
+
+        fixture.0.tab = Tab::Setup;
+        context.frame(&mut surface, &mut fixture);
+        assert_profile(&context, battery, ac, 100.0);
+
         fixture.0.profile = PowerSourceProfile::PluggedIn;
         context.frame(&mut surface, &mut fixture);
         assert_profile(&context, ac, battery, 80.0);
@@ -951,7 +1030,7 @@ mod tests {
                     self.0.model.update(
                         &mut self.1,
                         &self.0.plans,
-                        Message::OpenPreset(PresetTarget::BuiltIn(BUILT_INS[0])),
+                        Message::OpenPreset(Source::Ac, PresetTarget::BuiltIn(BUILT_INS[0])),
                     );
                     ui.open_dialog(PRESET);
                 }

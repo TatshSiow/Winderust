@@ -29,6 +29,7 @@ enum Tab {
     #[default]
     BasePolicy,
     DemandProfiles,
+    Presets,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,12 +71,21 @@ impl Editor {
                     Tab::DemandProfiles,
                     t!("adaptive_processor_power.demand_profiles"),
                 ),
+                (Tab::Presets, t!("common.presets")),
             ],
             compact,
         );
     }
 
+    pub(super) fn presets_selected(&self) -> bool {
+        self.tab == Tab::Presets
+    }
+
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        if self.presets_selected() {
+            self.presets(ui, settings);
+            return;
+        }
         let source = settings.selected_power_source();
         let mut draft = settings.adaptive_engine.clone();
         let selected = active_preset(settings, source);
@@ -137,13 +147,14 @@ impl Editor {
                     source,
                 );
             }
+            Tab::Presets => unreachable!("preset library renders before the settings editor"),
         }
         if draft != settings.adaptive_engine {
             settings.adaptive_engine = draft;
         }
     }
 
-    pub(super) fn presets(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    fn presets(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let source = settings.selected_power_source();
         let built_in = BuiltInPreset::ALL.map(BuiltInPreset::label);
         let names = built_in.each_ref().map(|name| (name.as_str(), None));
@@ -608,16 +619,11 @@ mod tests {
     struct Fixture {
         editor: Editor,
         settings: SettingsEditor,
-        show_presets: bool,
     }
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if self.show_presets {
-                self.editor.presets(ui, &mut self.settings);
-            } else {
-                self.editor.view(ui, &mut self.settings);
-            }
+            self.editor.view(ui, &mut self.settings);
             self.editor.dialogs(ui, &mut self.settings);
         }
     }
@@ -629,7 +635,6 @@ mod tests {
             Self {
                 editor: Editor::default(),
                 settings,
-                show_presets: false,
             }
         }
     }
@@ -779,7 +784,7 @@ mod tests {
         saved.adaptive_engine.base_processor_policy.performance_max = 120;
         let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
         assert!(active_preset(&fixture.settings, PowerSourceProfile::PluggedIn).is_none());
-        fixture.show_presets = true;
+        fixture.editor.tab = Tab::Presets;
         let mut surface = Offscreen::new(760.0, 1200.0, 1.0).expect("processor power presets");
         let mut context = Context::new(Theme::dark());
         context.frame(&mut surface, &mut fixture);
@@ -808,7 +813,7 @@ mod tests {
                 PowerSourceProfile::PluggedIn,
             ));
         let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
-        fixture.show_presets = true;
+        fixture.editor.tab = Tab::Presets;
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preset editor surface");
         let mut theme = Theme::dark();
         theme.motion = 0.0;

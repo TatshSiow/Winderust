@@ -46,7 +46,7 @@ fn energy_preference_is_reviewed_per_source_and_preset_can_keep_current() {
     editor.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::Custom(None)),
+        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
     );
     editor.update(
         &mut settings,
@@ -215,7 +215,7 @@ fn invalid_preset_values_refuse_save_without_changing_the_page_draft() {
     editor.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::Custom(None)),
+        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
     );
     editor.update(&mut settings, &[], Message::PresetName("Fixture".into()));
     editor.invalid_percentages[0].edit(Field::Parking, "".into());
@@ -975,7 +975,7 @@ fn scheduling_edits_and_presets_preserve_power_source_and_availability() {
     editor.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::Custom(None)),
+        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
     );
     editor.update(&mut settings, &[], Message::PresetName("Scheduling".into()));
     editor.update(
@@ -1040,7 +1040,10 @@ fn scheduling_edits_and_presets_preserve_power_source_and_availability() {
     editor.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced)),
+        Message::OpenPreset(
+            Source::Ac,
+            PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
+        ),
     );
     editor.update(
         &mut settings,
@@ -1297,12 +1300,14 @@ fn presets_are_unique_readonly_and_change_only_requested_source() {
             ),
         ),
     );
+    assert_ne!(e.values.unwrap().ac, loaded.ac);
     assert_eq!(e.values.unwrap().battery, loaded.battery);
     e.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::Custom(None)),
+        Message::OpenPreset(Source::Battery, PresetTarget::Custom(None)),
     );
+    assert_eq!(e.preset.as_ref().unwrap().values, balanced);
     e.update(&mut settings, &[], Message::PresetName(" Custom ".into()));
     e.update(&mut settings, &[], Message::SavePreset);
     assert_eq!(saved_presets(&settings)[0].name, "Custom");
@@ -1311,7 +1316,10 @@ fn presets_are_unique_readonly_and_change_only_requested_source() {
     e.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced)),
+        Message::OpenPreset(
+            Source::Battery,
+            PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
+        ),
     );
     e.update(
         &mut settings,
@@ -1323,7 +1331,7 @@ fn presets_are_unique_readonly_and_change_only_requested_source() {
     e.update(
         &mut settings,
         &[],
-        Message::OpenPreset(PresetTarget::CustomPreview(0)),
+        Message::OpenPreset(Source::Battery, PresetTarget::CustomPreview(0)),
     );
     e.update(&mut settings, &[], Message::PresetName("Changed".into()));
     e.update(&mut settings, &[], Message::SavePreset);

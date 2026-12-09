@@ -2,8 +2,7 @@
 
 use super::table::SCROLLBAR_GUTTER;
 use super::widgets::{
-    dialog_footer, reveal_progress, reveal_progress_with_exit, settings_heading, tab_bar,
-    tab_theme, CARD_RADIUS,
+    dialog_footer, reveal_progress, reveal_progress_with_exit, tab_theme, CARD_RADIUS,
 };
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -38,11 +37,7 @@ const EXIT_DIALOG: &str = "workspace-exit";
 const SETTINGS_IMPORT: &str = "workspace-settings-import";
 const SETTINGS_EXPORT: &str = "workspace-settings-export";
 const LOG_EXPORT: &str = "workspace-action-log-export";
-const SIDE_PANEL: &str = "workspace-side-panel";
 const PAGE_LIST_WIDTH: i32 = 232;
-const PANEL_WIDTH: i32 = 280;
-const WIDE_PANEL_WIDTH: i32 = 320;
-const PANEL_DOCK_MIN_WIDTH: f32 = 1024.0;
 const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
 const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
@@ -56,12 +51,6 @@ enum PowerPlanTab {
     Setup,
     Automation,
     Advanced,
-}
-
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-enum PanelTab {
-    Status,
-    Presets,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,10 +136,6 @@ impl Workspace {
             auto_exclusion_error: None,
             page: Page::Dashboard,
             power_plan_tab: PowerPlanTab::Setup,
-            panel_open: false,
-            panel_is_sheet: false,
-            panel_tab: PanelTab::Status,
-            focus_panel_toggle: false,
             request_exit: false,
             exit_after_tuning_review: false,
             log_export: None,
@@ -188,10 +173,6 @@ struct Workspace {
     auto_exclusion_error: Option<String>,
     page: Page,
     power_plan_tab: PowerPlanTab,
-    panel_open: bool,
-    panel_is_sheet: bool,
-    panel_tab: PanelTab,
-    focus_panel_toggle: bool,
     request_exit: bool,
     exit_after_tuning_review: bool,
     log_export: Option<String>,
@@ -265,7 +246,6 @@ impl App for Workspace {
 
 impl Workspace {
     fn workspace(&mut self, ui: &mut Ui<'_>, custom_title_bar: bool) {
-        self.sync_panel_layout(ui);
         let title_height = ui.theme().control_height_lg;
         let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
         let search_width =
@@ -401,28 +381,18 @@ impl Workspace {
                     .h(navbar_height)
                     .gap(8)
                     .items_center()
-                    .children(|ui| {
-                        self.navigation(ui);
-                        if ui.window_size().0 >= WORKSPACE_TABS_MIN_WIDTH {
-                            ui.spacer();
-                        }
-                        if self.has_side_panel() {
-                            self.side_panel_toggle(ui);
-                        }
-                    });
+                    .children(|ui| self.navigation(ui));
                 if !self.page_list_visible(ui) {
                     self.compact_section_links(ui);
                 }
                 let page_list = self.page_list_visible(ui);
-                let dock_width = self.dock_width(ui);
                 let editor_width = ui.window_size().0
                     - 32.0
                     - if page_list {
                         PAGE_LIST_WIDTH as f32 + 16.0
                     } else {
                         0.0
-                    }
-                    - dock_width.map_or(0.0, |width| width as f32 + 16.0);
+                    };
                 ui.row().w_fill().h_fill().gap(16).children(|ui| {
                     if page_list {
                         self.section_links(ui);
@@ -437,29 +407,14 @@ impl Workspace {
                                 if self.page != Page::Dashboard {
                                     self.page_header(ui, editor_width < 720.0);
                                 }
-                                let tuning_profile = (self.page == Page::AdvancedPowerPlanTuning)
-                                    .then_some(self.advanced_power_plan.profile as u8);
+                                let tuning_profile = (self.page == Page::AdvancedPowerPlanTuning
+                                    && !self.advanced_power_plan.presets_selected())
+                                .then_some(self.advanced_power_plan.profile as u8);
                                 ui.key((self.page, tuning_profile), |ui| self.content(ui));
                             });
                     });
-                    if let Some(width) = dock_width {
-                        ui.column()
-                            .w(width)
-                            .h_fill()
-                            .gap(8)
-                            .p(12)
-                            .bg_surface()
-                            .bordered()
-                            .children(|ui| self.side_panel(ui));
-                    }
                 });
             });
-        if self.panel_is_sheet && self.has_side_panel() {
-            ui.sheet(SIDE_PANEL)
-                .size(PANEL_WIDTH)
-                .title(t!("nav.side_panel"))
-                .children(|ui| self.side_panel(ui));
-        }
         self.adaptive_processor_power
             .dialogs(ui, &mut self.settings);
         self.advanced_power_plan
@@ -682,6 +637,7 @@ impl Workspace {
                         Page::AdaptiveProcessorPower => {
                             self.adaptive_processor_power.tabs(ui, compact)
                         }
+                        Page::AdvancedPowerPlanTuning => self.advanced_power_plan.tabs(ui, compact),
                         Page::PowerPlanControl => {
                             let invalid = self.power_pages.invalid_setup();
                             super::widgets::editor_tabs_with_errors(
@@ -709,7 +665,7 @@ impl Workspace {
     fn profile_selector(&mut self, ui: &mut Ui<'_>, compact: bool) {
         if self.page == Page::AdvancedPowerPlanTuning {
             let invalid = self.advanced_power_plan.invalid_profiles();
-            power_profile_control(ui, &mut self.advanced_power_plan.profile, false, invalid);
+            power_profile_control(ui, &mut self.advanced_power_plan.profile, compact, invalid);
             return;
         }
         if !self.page.supports_power_source_profiles() {
@@ -736,6 +692,10 @@ impl Workspace {
                         .status_strip(ui, self.settings.persisted(), &self.status, &plan)
                 {
                     self.navigate(page);
+                    if self.page == Page::ActionLog {
+                        self.action_log.open_from_status(None);
+                        ui.request_repaint();
+                    }
                 }
                 self.processes.view_interactive(
                     ui,
@@ -748,6 +708,12 @@ impl Workspace {
                 let action = self.action_log.view(ui, &self.status, &mut self.settings);
                 self.handle_log_action(ui, action);
             }
+            Page::AdaptiveProcessorPower if self.adaptive_processor_power.presets_selected() => {
+                self.adaptive_processor_power.view(ui, &mut self.settings);
+            }
+            Page::AdvancedPowerPlanTuning if self.advanced_power_plan.presets_selected() => {
+                self.advanced_power_plan.view(ui, &mut self.settings);
+            }
             page if page.section_landing_page() == Page::CpuControl && page != Page::CpuControl => {
                 self.cpu.prepare_page(page);
                 self.cpu.observe_runtime(ui, page, &self.status);
@@ -755,12 +721,16 @@ impl Workspace {
                 ui.key(tab, |ui| match tab {
                     cpu_pages::Tab::Presets => self.cpu.presets(ui, page, &mut self.settings),
                     cpu_pages::Tab::Status => {
-                        ui.scroll()
+                        let action = ui
+                            .scroll()
                             .w_fill()
                             .h_fill()
                             .pr(SCROLLBAR_GUTTER)
                             .gap(12)
-                            .children(|ui| self.feature_status(ui));
+                            .children(|ui| {
+                                self.feature_status(ui, feature_status::Layout::Detailed)
+                            });
+                        self.handle_feature_status_action(ui, action);
                     }
                     _ => self.editor_content(ui),
                 });
@@ -770,12 +740,18 @@ impl Workspace {
     }
 
     fn editor_content(&mut self, ui: &mut Ui<'_>) {
-        ui.scroll()
+        let action = ui
+            .scroll()
             .w_fill()
             .h_fill()
             .pr(SCROLLBAR_GUTTER)
             .gap(12)
             .children(|ui| {
+                let action = if self.shows_inline_status() {
+                    self.feature_status(ui, feature_status::Layout::Inline)
+                } else {
+                    None
+                };
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
                         ui,
@@ -851,7 +827,9 @@ impl Workspace {
                 {
                     self.links(ui);
                 }
+                action
             });
+        self.handle_feature_status_action(ui, action);
     }
 
     fn links(&mut self, ui: &mut Ui<'_>) {
@@ -940,141 +918,64 @@ impl Workspace {
         }
     }
 
-    fn has_side_panel(&self) -> bool {
-        self.page == Page::AdvancedPowerPlanTuning
-            || (self.page.section_landing_page() != Page::CpuControl
-                && crate::application::feature_status::supports(self.page))
-    }
-
-    fn dock_width(&self, ui: &Ui<'_>) -> Option<i32> {
-        let width = ui.window_size().0;
-        (self.has_side_panel() && self.panel_open && width >= PANEL_DOCK_MIN_WIDTH).then(|| {
-            if width >= 1280.0 || !self.page_list_visible(ui) {
-                WIDE_PANEL_WIDTH
-            } else {
-                PANEL_WIDTH
-            }
-        })
-    }
-
-    fn sync_panel_layout(&mut self, ui: &mut Ui<'_>) {
-        let as_sheet = self.has_side_panel() && ui.window_size().0 < PANEL_DOCK_MIN_WIDTH;
-        if self.panel_is_sheet {
-            let open = ui.is_dialog_open(SIDE_PANEL);
-            self.focus_panel_toggle |= self.panel_open && !open;
-            self.panel_open = open;
-        }
-        match (self.panel_is_sheet, as_sheet) {
-            (true, false) => ui.close_dialog(SIDE_PANEL),
-            (false, true) if self.panel_open => ui.open_dialog(SIDE_PANEL),
-            _ => {}
-        }
-        self.panel_is_sheet = as_sheet;
-    }
-
-    fn side_panel_toggle(&mut self, ui: &mut Ui<'_>) {
-        let action = if self.panel_open {
-            "nav.hide_side_panel"
-        } else {
-            "nav.show_side_panel"
-        };
-        let toggle = ui
-            .button(t!("nav.side_panel"))
-            .outline()
-            .aria_label(t!(action))
-            .response();
-        if std::mem::take(&mut self.focus_panel_toggle) {
-            ui.focus(&toggle);
-        }
-        if toggle.clicked() {
-            if !self.panel_is_sheet {
-                self.panel_open = !self.panel_open;
-            } else if self.panel_open {
-                self.panel_open = false;
-                ui.close_dialog(SIDE_PANEL);
-            } else {
-                self.panel_open = true;
-                ui.open_dialog(SIDE_PANEL);
-            }
-        }
-    }
-
-    fn side_panel(&mut self, ui: &mut Ui<'_>) {
-        let close = ui
-            .row()
-            .w_fill()
-            .justify_between()
-            .gap(8)
-            .items_center()
-            .children(|ui| {
-                match self.page {
-                    Page::AdvancedPowerPlanTuning => {
-                        settings_heading(ui, &t!("common.presets"));
-                    }
-                    Page::AdaptiveProcessorPower => {
-                        tab_bar(
-                            ui,
-                            &mut self.panel_tab,
-                            &[
-                                (PanelTab::Status, t!("common.status")),
-                                (PanelTab::Presets, t!("common.presets")),
-                            ],
-                        );
-                    }
-                    _ => {
-                        settings_heading(ui, &t!("common.status"));
-                    }
+    fn shows_inline_status(&self) -> bool {
+        crate::application::feature_status::supports(self.page)
+            && match self.page.section_landing_page() {
+                Page::CpuControl => self.cpu.tab(self.page) == cpu_pages::Tab::Setup,
+                Page::PriorityControl => self.priority.setup_selected(self.page),
+                _ if self.page == Page::PowerPlanControl => {
+                    self.power_plan_tab == PowerPlanTab::Automation
                 }
-                ui.button(t!("common.close")).ghost().small().clicked()
-            });
-        if close {
-            self.panel_open = false;
-            self.focus_panel_toggle = true;
-            ui.close_dialog(SIDE_PANEL);
-        }
-        ui.key((self.page, self.panel_tab), |ui| match self.page {
-            Page::AdvancedPowerPlanTuning => {
-                self.advanced_power_plan
-                    .preset_panel(ui, &mut self.settings);
+                _ => true,
             }
-            Page::AdaptiveProcessorPower if self.panel_tab == PanelTab::Presets => {
-                self.adaptive_processor_power
-                    .presets(ui, &mut self.settings);
-            }
-            _ => {
-                ui.scroll()
-                    .w_fill()
-                    .h_fill()
-                    .gap(8)
-                    .children(|ui| self.feature_status(ui));
-            }
-        });
     }
 
-    fn feature_status(&mut self, ui: &mut Ui<'_>) {
+    fn feature_status(
+        &mut self,
+        ui: &mut Ui<'_>,
+        layout: feature_status::Layout,
+    ) -> Option<feature_status::Action> {
         let plans = if self.page.section_landing_page() == Page::PowerPlanControl {
             self.power_pages.catalog(ui, &self.status.power_plan_status)
         } else {
             &[]
         };
-        let action = feature_status::view(
+        feature_status::view(
             ui,
             self.page,
             &self.settings,
             &self.status,
             plans,
             crate::backend::power_source::is_plugged_in(),
-        );
-        if let Some(feature_status::Action::RelaunchAdmin) = action {
-            use crate::privilege::{relaunch_as_admin, RelaunchOutcome};
+            layout,
+        )
+    }
 
-            match relaunch_as_admin() {
-                Ok(RelaunchOutcome::Started) => self.request_exit = true,
-                Ok(RelaunchOutcome::Cancelled) => {}
-                Err(error) => {
-                    notifications::error(ui, t!("admin_rights.relaunch_failed", error = error));
+    fn handle_feature_status_action(
+        &mut self,
+        ui: &mut Ui<'_>,
+        action: Option<feature_status::Action>,
+    ) {
+        match action {
+            Some(feature_status::Action::ViewLog(feature)) => {
+                self.navigate(Page::ActionLog);
+                if self.page == Page::ActionLog {
+                    self.action_log.open_from_status(Some(feature));
+                    ui.request_repaint();
                 }
             }
+            Some(feature_status::Action::RelaunchAdmin) => {
+                use crate::privilege::{relaunch_as_admin, RelaunchOutcome};
+
+                match relaunch_as_admin() {
+                    Ok(RelaunchOutcome::Started) => self.request_exit = true,
+                    Ok(RelaunchOutcome::Cancelled) => {}
+                    Err(error) => {
+                        notifications::error(ui, t!("admin_rights.relaunch_failed", error = error));
+                    }
+                }
+            }
+            None => {}
         }
     }
 
@@ -1087,7 +988,6 @@ impl Workspace {
             && !self.settings_pages.recording_shortcut()
             && !self.cpu.editor_open()
             && !ui.is_dialog_open(EXIT_DIALOG)
-            && !ui.is_dialog_open(SIDE_PANEL)
             && !rule_picker::PathField::add_rule_dialog_open(ui)
             && !settings_pages::modal_open(ui)
             && !advanced_power_plan::modal_open(ui)
@@ -1123,7 +1023,6 @@ impl Workspace {
         self.history.visit(page);
         if self.page != page {
             self.settings_pages.cancel_shortcut_capture();
-            self.panel_tab = PanelTab::Status;
             self.page = page;
         }
     }
@@ -1597,7 +1496,7 @@ fn power_profile_control(
     let plugged_in = crate::backend::power_source::is_plugged_in();
     if compact {
         let profiles = power_profile_options(plugged_in, invalid);
-        let width = (124.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
+        let width = (144.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
         ui.select(profile, &profiles)
             .w(width)
             .aria_label(power_profile_label(plugged_in));
@@ -1759,6 +1658,7 @@ fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::tab_bar;
 
     #[test]
     fn windows_text_scaling_keeps_search_and_caption_controls_reachable() {
@@ -2755,11 +2655,9 @@ mod tests {
                 None,
             ));
             app.0.navigate(Page::AdaptiveEngine);
-            app.0.panel_open = true;
             let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
             let mut context = cpui::Context::new(theme);
             context.frame(&mut surface, &mut app);
-            assert!(!app.0.has_side_panel());
             let source_bounds = |context: &cpui::Context| {
                 let label = t!("power_source.editing_profile");
                 context
@@ -2933,7 +2831,6 @@ mod tests {
             (1120.0, 680.0, cpui::Theme::light()),
             (1400.0, 620.0, cpui::Theme::light()),
         ] {
-            content.0.panel_open = false;
             theme.motion = 0.0;
             let mut surface =
                 cpui::Offscreen::new(width, height, 1.0).expect("create CPUI test surface");
@@ -3249,7 +3146,12 @@ mod tests {
                     .find_map(|(_, node)| {
                         (matches!(
                             node.role(),
-                            Role::Button | Role::Tab | Role::RadioButton | Role::MenuItem
+                            Role::Button
+                                | Role::Tab
+                                | Role::RadioButton
+                                | Role::MenuItem
+                                | Role::ComboBox
+                                | Role::ListBoxOption
                         ) && node.label() == Some(label))
                         .then(|| node.bounds())
                         .flatten()
@@ -3266,40 +3168,77 @@ mod tests {
                 surface.invalidate();
                 context.frame(surface, content);
             };
+            let feature_view = |context: &mut cpui::Context,
+                                surface: &mut cpui::Offscreen,
+                                content: &mut Content,
+                                label: &str| {
+                if width == 560.0 {
+                    activate(context, surface, content, &t!("nav.feature_view"));
+                }
+                activate(context, surface, content, label);
+            };
             content.0.navigate(Page::AdvancedPowerPlanTuning);
             let settings_profile = content.0.settings.selected_power_source();
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            for (profile, label) in [
-                (PowerSourceProfile::OnBattery, t!("power_source.on_battery")),
-                (PowerSourceProfile::PluggedIn, t!("power_source.plugged_in")),
-            ] {
+            for (profile, label) in power_profile_options(
+                (width == 560.0)
+                    .then(crate::backend::power_source::is_plugged_in)
+                    .flatten(),
+                [false; 2],
+            )
+            .into_iter()
+            .rev()
+            {
+                let role = if width == 560.0 {
+                    Role::ComboBox
+                } else {
+                    Role::RadioGroup
+                };
+                let selector = t!("power_source.editing_profile");
                 let tree = context.accessibility();
                 let tab = tree
                     .nodes
                     .iter()
                     .map(|(_, node)| node)
                     .find(|node| {
-                        node.role() == Role::RadioButton
+                        node.role() == role
                             && node
                                 .label()
-                                .is_some_and(|text| text.starts_with(label.as_ref()))
+                                .is_some_and(|text| text.starts_with(selector.as_ref()))
                     })
-                    .expect("Power source tab");
+                    .expect("Power source selector");
                 let bounds = tab.bounds().expect("Visible power source tab");
                 assert!(
                     bounds.x1 <= f64::from(width) - 16.0,
                     "{bounds:?} at {width}px"
                 );
-                activate(
-                    &mut context,
-                    &mut surface,
-                    &mut content,
-                    tab.label().expect("Named power source tab"),
-                );
+                if width == 560.0 {
+                    activate(
+                        &mut context,
+                        &mut surface,
+                        &mut content,
+                        tab.label().expect("Named power source selector"),
+                    );
+                }
+                activate(&mut context, &mut surface, &mut content, &label);
                 assert_eq!(content.0.advanced_power_plan.profile, profile);
                 assert_eq!(content.0.settings.selected_power_source(), settings_profile);
             }
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("common.presets"),
+            );
+            assert!(content.0.advanced_power_plan.presets_selected());
+            assert!(contains_label(&context, &t!("common.search_presets")));
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("common.setup"),
+            );
             content.0.navigate(Page::Dashboard);
             let sample = crate::backend::dashboard_metrics::Sample {
                 power_source: crate::backend::dashboard_metrics::PowerSourceReading::Available(
@@ -3329,7 +3268,6 @@ mod tests {
                 "dashboard.enabled_features_count",
                 count = status.enabled_features.expect("known power source").count()
             );
-            assert!(!contains_label(&context, &t!("nav.show_side_panel")));
             for label in [
                 t!("common.status"),
                 t!("dashboard.recent_activity"),
@@ -3374,9 +3312,8 @@ mod tests {
                 &t!("dashboard.view_log"),
             );
             assert_eq!(content.0.page, Page::ActionLog);
-            assert!(!contains_label(&context, &t!("nav.show_side_panel")));
-            assert!(!contains_label(&context, &t!("nav.hide_side_panel")));
             assert!(contains_label(&context, &t!("action_log.export_csv")));
+            assert!(contains_label(&context, &t!("action_log.settings")));
             assert!(!contains_label(&context, &t!("settings.action_log_mode")));
             let title_search_available = |context: &cpui::Context| {
                 let label = t!("dashboard.search_placeholder");
@@ -3402,6 +3339,20 @@ mod tests {
             context.frame(&mut surface, &mut content);
             assert!(!contains_label(&context, &t!("settings.action_log_mode")));
             assert!(title_search_available(&context));
+            content.0.navigate(Page::ProcessPriority);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            activate(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("dashboard.view_log"),
+            );
+            assert_eq!(content.0.page, Page::ActionLog);
+            assert!(contains_label(
+                &context,
+                &t!("action_log.settings_filtered")
+            ));
             content.0.navigate(Page::ExperimentalFeatures);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
@@ -3445,31 +3396,24 @@ mod tests {
                 &Page::AdaptiveProcessorPower.label(),
             );
             assert_eq!(content.0.page, Page::AdaptiveProcessorPower);
-            if width >= PANEL_DOCK_MIN_WIDTH {
-                content.0.panel_open = true;
-                content.0.panel_tab = PanelTab::Presets;
-                surface.invalidate();
-                assert!(context.frame(&mut surface, &mut content).drawn);
-                assert!(contains_label(&context, &t!("common.search_presets")));
-                assert!(contains_label(
-                    &context,
-                    &t!("adaptive_processor_power.enable")
-                ));
-                let mut compact =
-                    cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create compact surface");
-                context.frame(&mut compact, &mut content);
-                assert!(content.0.panel_is_sheet && content.0.panel_open);
-                assert!(contains_label(&context, &t!("common.search_presets")));
-                surface.invalidate();
-                context.frame(&mut surface, &mut content);
-                assert!(!content.0.panel_is_sheet && content.0.panel_open);
-                context.frame(&mut compact, &mut content);
-                context.input.push_key(Key::Escape);
-                context.frame(&mut compact, &mut content);
-                compact.invalidate();
-                context.frame(&mut compact, &mut content);
-                assert!(!content.0.panel_open);
-            }
+            assert!(contains_label(
+                &context,
+                &t!("adaptive_processor_power.enable")
+            ));
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("common.presets"),
+            );
+            assert!(content.0.adaptive_processor_power.presets_selected());
+            assert!(contains_label(&context, &t!("common.search_presets")));
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("adaptive_processor_power.base_processor_policy"),
+            );
         }
         runtime.shutdown().expect("stop isolated runtime");
     }

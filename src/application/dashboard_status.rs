@@ -98,7 +98,7 @@ fn observation_pause_detail(failed: bool) -> String {
     t!(if failed {
         "common.error"
     } else {
-        "sidebar_status.paused"
+        "feature_status.paused"
     })
     .into_owned()
 }
@@ -225,9 +225,9 @@ fn enabled_features<'a>(
                     || (efficiency.throttled_processes == 0
                         && efficiency.access_denied_processes > 0)
                 {
-                    t!("sidebar_status.blocked").into_owned()
+                    t!("feature_status.blocked").into_owned()
                 } else if efficiency.observation_paused {
-                    t!("sidebar_status.paused").into_owned()
+                    t!("feature_status.paused").into_owned()
                 } else if efficiency.enabled {
                     t!(
                         "dashboard.throttled_count",
@@ -315,7 +315,7 @@ fn enabled_features<'a>(
                     t!(if gpu_priority.last_error.is_some() {
                         "common.error"
                     } else {
-                        "sidebar_status.paused"
+                        "feature_status.paused"
                     })
                     .to_string()
                 } else if gpu_priority.enabled {

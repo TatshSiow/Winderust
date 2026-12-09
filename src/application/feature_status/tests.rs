@@ -57,7 +57,7 @@ fn adaptive_processor_power_status_tracks_confirmed_ownership_and_release() {
 }
 
 #[test]
-fn adaptive_processor_power_rail_distinguishes_source_wait_from_restoration() {
+fn adaptive_processor_power_status_distinguishes_source_wait_from_restoration() {
     use crate::control::power_plan::{PowerPlanOwner, PowerPlanStatus};
 
     let settings = Settings::default();
@@ -73,7 +73,7 @@ fn adaptive_processor_power_rail_distinguishes_source_wait_from_restoration() {
         .into(),
         ..Default::default()
     };
-    let labels = rail_text(adaptive_processor_power_panel(&settings, &runtime, &[]));
+    let labels = rendered_status(adaptive_processor_power_panel(&settings, &runtime, &[]));
     assert_eq!(labels[0], t!("common.waiting"));
     assert_eq!(
         labels[1],
@@ -83,17 +83,17 @@ fn adaptive_processor_power_rail_distinguishes_source_wait_from_restoration() {
 
     std::sync::Arc::make_mut(&mut runtime.power_plan_status)
         .adaptive_processor_power_waiting_for_source = false;
-    let labels = rail_text(adaptive_processor_power_panel(&settings, &runtime, &[]));
+    let labels = rendered_status(adaptive_processor_power_panel(&settings, &runtime, &[]));
     assert_eq!(labels[0], t!("common.waiting"));
     assert_eq!(labels[1], t!("adaptive_processor_power.releasing_plan"));
 }
 
-fn rail_text(panel: StatusPanel) -> Vec<String> {
+fn rendered_status(panel: FeatureStatus) -> Vec<String> {
     fn collect(rows: Vec<StatusRow>, text: &mut Vec<String>) {
         for row in rows {
             match row {
                 StatusRow::Badge { label, .. } => text.push(t!(label).into_owned()),
-                StatusRow::Text(value) | StatusRow::Muted(value) => text.push(value),
+                StatusRow::Muted(value) => text.push(value),
                 StatusRow::Metric { label, value } | StatusRow::Detail { label, value } => {
                     text.extend([t!(label).into_owned(), value]);
                 }
@@ -105,14 +105,14 @@ fn rail_text(panel: StatusPanel) -> Vec<String> {
     let mut text = Vec::new();
     collect(panel.overview, &mut text);
     for section in panel.sections {
-        text.extend(section.title.map(|title| t!(title).into_owned()));
+        text.push(t!(section.title).into_owned());
         collect(section.rows, &mut text);
     }
     text
 }
 
 #[test]
-fn adaptive_engine_restraint_rail_keeps_pending_rows_across_sources_and_pauses() {
+fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses() {
     use crate::control::{priority_efficiency::AdaptiveRestraintProcess, process::ProcessIdentity};
     use std::sync::Arc;
 
@@ -150,7 +150,17 @@ fn adaptive_engine_restraint_rail_keeps_pending_rows_across_sources_and_pauses()
             ..Default::default()
         };
     let render = |settings: &Settings, runtime: &RuntimeStatusSnapshot, plugged_in| {
-        rail_text(project(Page::AdaptiveEngine, settings, runtime, &[], plugged_in).unwrap())
+        rendered_status(
+            project(
+                Page::AdaptiveEngine,
+                settings,
+                runtime,
+                &[],
+                plugged_in,
+                Layout::Detailed,
+            )
+            .unwrap(),
+        )
     };
     let live = render(&settings, &runtime, Some(true));
     let mismatched = render(&settings, &runtime, Some(false));
@@ -158,8 +168,9 @@ fn adaptive_engine_restraint_rail_keeps_pending_rows_across_sources_and_pauses()
     disabled.adaptive_engine.enabled = false;
     let inactive = render(&disabled, &runtime, Some(true));
 
-    let item_visible = |rail: &[String], name: &str, key: &str| {
-        rail.windows(2)
+    let item_visible = |status: &[String], name: &str, key: &str| {
+        status
+            .windows(2)
             .any(|pair| pair[0] == name && pair[1] == t!(key))
     };
     assert!(item_visible(
@@ -172,21 +183,21 @@ fn adaptive_engine_restraint_rail_keeps_pending_rows_across_sources_and_pauses()
         "placement.exe (4)",
         "adaptive_engine_process.restraint_placement_verified",
     ));
-    for rail in [&live, &mismatched, &inactive] {
+    for status in [&live, &mismatched, &inactive] {
         assert!(item_visible(
-            rail,
+            status,
             "restore.exe (2)",
             "adaptive_engine_process.restraint_restoration_pending",
         ));
         assert!(item_visible(
-            rail,
+            status,
             "uncertain.exe (3)",
             "adaptive_engine_process.restraint_confirmation_pending",
         ));
     }
-    for rail in [mismatched, inactive] {
-        assert!(!rail.iter().any(|line| line == "verified.exe (1)"));
-        assert!(!rail.iter().any(|line| line == "placement.exe (4)"));
+    for status in [mismatched, inactive] {
+        assert!(!status.iter().any(|line| line == "verified.exe (1)"));
+        assert!(!status.iter().any(|line| line == "placement.exe (4)"));
     }
 
     settings.adaptive_engine_process.pause_restraint_when_idle = true;
@@ -223,9 +234,10 @@ fn adaptive_engine_policy_status_follows_live_source_and_preserves_cleanup_failu
         AdaptiveEngineProcessSnapshot, DynamicResourceZoneSnapshot, ZoneStatus,
     };
 
-    fn value<'a>(rail: &'a [String], key: &str) -> &'a str {
+    fn value<'a>(status: &'a [String], key: &str) -> &'a str {
         let label = t!(key);
-        rail.windows(2)
+        status
+            .windows(2)
             .find(|pair| pair[0] == label)
             .map(|pair| pair[1].as_str())
             .expect("status metric")
@@ -271,32 +283,34 @@ fn adaptive_engine_policy_status_follows_live_source_and_preserves_cleanup_failu
     features.bottleneck_classifier.total_cpu_tenths = Some(420);
     let render = |observed, runtime: &RuntimeStatusSnapshot| {
         let page = Page::AdaptiveEngine;
-        let settings = saved_rail_settings(&editor, page, runtime, observed);
-        rail_text(project(page, settings, runtime, &[], observed).unwrap())
+        let settings = saved_feature_settings(&editor, page, runtime, observed);
+        rendered_status(project(page, settings, runtime, &[], observed, Layout::Detailed).unwrap())
     };
     for observed in [Some(false), None] {
-        let rail = render(observed, &runtime);
-        assert_eq!(value(&rail, "common.adjusted_processes"), "4");
+        let status = render(observed, &runtime);
+        assert_eq!(value(&status, "common.adjusted_processes"), "4");
         assert_eq!(
-            value(&rail, "adaptive_engine_process.zone_foreground_targets"),
+            value(&status, "adaptive_engine_process.zone_foreground_targets"),
             "3"
         );
-        assert!(rail.iter().any(|text| text == "reported process error"));
+        assert!(status.iter().any(|text| text == "reported process error"));
     }
 
-    let rail = render(Some(true), &runtime);
-    assert_eq!(rail[0], t!("common.inactive"));
+    let status = render(Some(true), &runtime);
+    assert_eq!(status[0], t!("common.inactive"));
     assert_eq!(
-        value(&rail, "adaptive_engine_process.dynamic_resource_zones"),
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
         t!("common.inactive")
     );
     assert_eq!(
-        value(&rail, "adaptive_engine_process.zone_foreground_targets"),
+        value(&status, "adaptive_engine_process.zone_foreground_targets"),
         count(None)
     );
-    assert_eq!(value(&rail, "common.adjusted_processes"), count(None));
-    assert!(!rail.iter().any(|text| text == "reported process error"));
-    assert_eq!(value(&rail, "common.failed_count"), "1");
+    assert_eq!(value(&status, "common.adjusted_processes"), count(None));
+    assert!(!status.iter().any(|text| text == "reported process error"));
+    assert!(!status
+        .iter()
+        .any(|text| text.contains("earlier process error")));
 
     std::sync::Arc::make_mut(&mut runtime.feature_status).adaptive_engine_process =
         AdaptiveEngineProcessSnapshot {
@@ -309,36 +323,39 @@ fn adaptive_engine_policy_status_follows_live_source_and_preserves_cleanup_failu
             last_error: Some("could not restore process allocation".into()),
             ..Default::default()
         };
-    let rail = render(Some(true), &runtime);
+    let status = render(Some(true), &runtime);
     assert_eq!(
-        value(&rail, "adaptive_engine_process.dynamic_resource_zones"),
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
         t!("adaptive_engine_process.zone_degraded")
     );
-    assert!(rail
+    assert!(status
         .iter()
         .any(|text| text == "could not restore process allocation"));
-    let rail = render(Some(false), &runtime);
-    assert_eq!(rail[0], t!("common.unknown"));
+    let status = render(Some(false), &runtime);
+    assert_eq!(status[0], t!("common.unknown"));
     assert_eq!(
-        value(&rail, "adaptive_engine_process.dynamic_resource_zones"),
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
         t!("common.unknown")
     );
     assert_eq!(
-        value(&rail, "adaptive_engine_process.limit_background_processors"),
+        value(
+            &status,
+            "adaptive_engine_process.limit_background_processors"
+        ),
         t!("common.unknown")
     );
     assert_eq!(
-        value(&rail, "adaptive_engine_process.zone_foreground_targets"),
+        value(&status, "adaptive_engine_process.zone_foreground_targets"),
         count(None)
     );
-    assert!(!rail
+    assert!(!status
         .iter()
         .any(|text| text == "could not restore process allocation"));
-    assert!(rail.iter().any(|text| text == "42.0%"));
+    assert!(status.iter().any(|text| text == "42.0%"));
 }
 
 #[test]
-fn adaptive_background_limit_rail_follows_effective_restraint_scope() {
+fn adaptive_background_limit_status_follows_effective_restraint_scope() {
     use crate::config::AdaptiveRestraintPriority;
 
     let mut settings = Settings::default();
@@ -352,9 +369,19 @@ fn adaptive_background_limit_rail_follows_effective_restraint_scope() {
     let runtime = RuntimeStatusSnapshot::default();
     let label = t!("adaptive_engine_process.limit_background_processors");
     let shows_limit = |settings: &Settings| {
-        rail_text(project(Page::AdaptiveEngine, settings, &runtime, &[], Some(true)).unwrap())
-            .iter()
-            .any(|text| text == label.as_ref())
+        rendered_status(
+            project(
+                Page::AdaptiveEngine,
+                settings,
+                &runtime,
+                &[],
+                Some(true),
+                Layout::Detailed,
+            )
+            .unwrap(),
+        )
+        .iter()
+        .any(|text| text == label.as_ref())
     };
     assert!(!shows_limit(&settings));
 
@@ -372,7 +399,7 @@ fn adaptive_background_limit_rail_follows_effective_restraint_scope() {
 }
 
 #[test]
-fn bottleneck_rail_distinguishes_inactive_priming_and_unavailable_readings() {
+fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
     use crate::bottleneck_classifier::{BottleneckSnapshot, BottleneckState};
 
     let mut settings = Settings::default();
@@ -384,9 +411,17 @@ fn bottleneck_rail_distinguishes_inactive_priming_and_unavailable_readings() {
             ..Default::default()
         };
         std::sync::Arc::make_mut(&mut runtime.feature_status).bottleneck_classifier = snapshot;
-        let rail = project(Page::AdaptiveEngine, settings, &runtime, &[], Some(true)).unwrap();
+        let status = project(
+            Page::AdaptiveEngine,
+            settings,
+            &runtime,
+            &[],
+            Some(true),
+            Layout::Detailed,
+        )
+        .unwrap();
         let title = t!("adaptive_engine.bottleneck_classifier");
-        let mut values = rail_text(rail)
+        let mut values = rendered_status(status)
             .into_iter()
             .skip_while(|value| value != title.as_ref())
             .skip(1);
@@ -455,7 +490,7 @@ fn bottleneck_rail_distinguishes_inactive_priming_and_unavailable_readings() {
 }
 
 #[test]
-fn sidebar_shows_a_current_error_alongside_an_older_failed_action() {
+fn live_status_preserves_current_error_when_action_log_contains_it() {
     use crate::action_log::{ActionLog, ActionLogResult};
 
     let mut settings = Settings::default();
@@ -469,23 +504,45 @@ fn sidebar_shows_a_current_error_alongside_an_older_failed_action() {
         ActionLogResult::Failed,
         "older apply failure",
     );
+    log.record(
+        ActionLogFeature::IoPriority,
+        Some(42),
+        "app.exe",
+        ActionLogResult::Failed,
+        "current restore failure",
+    );
     let mut runtime = RuntimeStatusSnapshot {
         generation: 1,
         action_log_summaries: log.summaries().into(),
+        worker_error: Some("global worker error".into()),
         ..Default::default()
     };
     let features = std::sync::Arc::make_mut(&mut runtime.feature_status);
     features.io_priority.last_error = Some("current restore failure".to_owned());
 
-    let details = rail_text(project(Page::IoPriority, &settings, &runtime, &[], None).unwrap());
+    let status = project(
+        Page::IoPriority,
+        &settings,
+        &runtime,
+        &[],
+        None,
+        Layout::Inline,
+    )
+    .unwrap();
+    assert_eq!(status.log_feature, Some(ActionLogFeature::IoPriority));
+    assert!(status.sections.is_empty());
+    let details = rendered_status(status);
     assert!(details.iter().any(|text| text == "current restore failure"));
-    assert!(details
+    assert!(!details
         .iter()
-        .any(|text| text.ends_with(" - older apply failure")));
+        .any(|text| text.contains("older apply failure")));
+    assert!(!details
+        .iter()
+        .any(|text| text.contains("global worker error")));
 }
 
 #[test]
-fn unsaved_toggle_edits_do_not_change_sidebar_settings() {
+fn unsaved_toggle_edits_do_not_change_status_settings() {
     let mut saved = Settings::default();
     saved.general.enabled = true;
     saved.process_priority.enabled = true;
@@ -507,14 +564,14 @@ fn unsaved_toggle_edits_do_not_change_sidebar_settings() {
 }
 
 #[test]
-fn sidebar_distinguishes_enabled_from_actual_work() {
+fn status_distinguishes_enabled_from_actual_work() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.process_priority.enabled = true;
     let mut runtime = RuntimeStatusSnapshot::default();
     let state = |settings: &Settings, runtime: &RuntimeStatusSnapshot| {
         let summary = feature_status_summary(Page::ProcessPriority, runtime).unwrap();
-        sidebar_state(Page::ProcessPriority, settings, runtime, &summary, None)
+        run_state(Page::ProcessPriority, settings, runtime, &summary, None)
     };
     assert_eq!(state(&settings, &runtime), FeatureRunState::Unknown);
     runtime.generation = 1;
@@ -537,7 +594,7 @@ fn sidebar_distinguishes_enabled_from_actual_work() {
 }
 
 #[test]
-fn cpu_control_sidebar_preserves_pause_and_restore_errors() {
+fn cpu_control_status_preserves_pause_and_restore_errors() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.cpu_limiter.enabled = true;
@@ -556,7 +613,7 @@ fn cpu_control_sidebar_preserves_pause_and_restore_errors() {
         .map(|page| {
             let summary = feature_status_summary(page, runtime).unwrap();
             (
-                sidebar_state(page, &settings, runtime, &summary, None),
+                run_state(page, &settings, runtime, &summary, None),
                 [summary.scanned, summary.adjusted, summary.skipped],
             )
         })
@@ -599,14 +656,24 @@ fn cpu_control_sidebar_preserves_pause_and_restore_errors() {
         .cpu_limiter
         .waiting_for_power_source = true;
     let labels = |runtime: &RuntimeStatusSnapshot| {
-        rail_text(project(Page::CpuLimiter, &settings, runtime, &[], None).unwrap())
+        rendered_status(
+            project(
+                Page::CpuLimiter,
+                &settings,
+                runtime,
+                &[],
+                None,
+                Layout::Inline,
+            )
+            .unwrap(),
+        )
     };
     assert_eq!(labels(&runtime)[0], t!("common.error"));
     std::sync::Arc::make_mut(&mut runtime.feature_status)
         .cpu_limiter
         .last_error = None;
     let waiting = labels(&runtime);
-    assert_eq!(waiting[0], t!("sidebar_status.paused"));
+    assert_eq!(waiting[0], t!("feature_status.paused"));
     assert_eq!(waiting[1], t!("cpu_limiter.waiting_for_power_source"));
 
     let limiter = &mut std::sync::Arc::make_mut(&mut runtime.feature_status).cpu_limiter;
@@ -617,13 +684,20 @@ fn cpu_control_sidebar_preserves_pause_and_restore_errors() {
     assert_eq!(releasing[0], t!("common.error"));
     assert!(releasing.iter().any(|text| text == "release failed"));
 
+    std::sync::Arc::make_mut(&mut runtime.feature_status)
+        .cpu_limiter
+        .last_error = None;
+    let releasing = labels(&runtime);
+    assert_eq!(releasing[0], t!("common.waiting"));
+    assert_eq!(releasing[1], t!("cpu_limiter.restore_pending"));
+
     let limiter = &mut std::sync::Arc::make_mut(&mut runtime.feature_status).cpu_limiter;
     limiter.release_pending = false;
     assert_eq!(labels(&runtime)[0], t!("common.inactive"));
 }
 
 #[test]
-fn process_control_rail_shows_source_wait_and_restore_failure() {
+fn process_control_status_shows_source_wait_and_restore_failure() {
     let settings = Settings::default();
     let mut runtime = RuntimeStatusSnapshot {
         generation: 1,
@@ -650,8 +724,9 @@ fn process_control_rail_shows_source_wait_and_restore_failure() {
         Page::CpuSetsSoft,
         Page::ProcessorAffinityHard,
     ] {
-        let paused = rail_text(project(page, &settings, &runtime, &[], None).unwrap());
-        assert_eq!(paused[0], t!("sidebar_status.paused"));
+        let paused =
+            rendered_status(project(page, &settings, &runtime, &[], None, Layout::Inline).unwrap());
+        assert_eq!(paused[0], t!("feature_status.paused"));
         assert_eq!(paused[1], t!("dashboard.power_source_unavailable"));
     }
 
@@ -676,14 +751,15 @@ fn process_control_rail_shows_source_wait_and_restore_failure() {
         (Page::CpuSetsSoft, "CPU Sets restore failed"),
         (Page::ProcessorAffinityHard, "affinity restore failed"),
     ] {
-        let error = rail_text(project(page, &settings, &runtime, &[], None).unwrap());
+        let error =
+            rendered_status(project(page, &settings, &runtime, &[], None, Layout::Inline).unwrap());
         assert_eq!(error[0], t!("common.error"));
         assert!(error.iter().any(|text| text == reason));
     }
 }
 
 #[test]
-fn efficiency_mode_sidebar_keeps_power_source_pause_and_restore_errors_across_drafts() {
+fn efficiency_mode_status_keeps_power_source_pause_and_restore_errors_across_drafts() {
     let mut saved = Settings::default();
     saved.general.enabled = true;
     saved.efficiency_mode.enabled = false;
@@ -697,8 +773,8 @@ fn efficiency_mode_sidebar_keeps_power_source_pause_and_restore_errors_across_dr
         ..Default::default()
     };
     let render = |runtime: &RuntimeStatusSnapshot, plugged_in| {
-        let settings = saved_rail_settings(&editor, page, runtime, plugged_in);
-        rail_text(project(page, settings, runtime, &[], plugged_in).unwrap())
+        let settings = saved_feature_settings(&editor, page, runtime, plugged_in);
+        rendered_status(project(page, settings, runtime, &[], plugged_in, Layout::Inline).unwrap())
     };
     assert_eq!(render(&runtime, Some(true))[0], t!("common.inactive"));
 
@@ -707,7 +783,7 @@ fn efficiency_mode_sidebar_keeps_power_source_pause_and_restore_errors_across_dr
     efficiency.observation_paused = true;
     efficiency.waiting_for_power_source = true;
     let paused = render(&runtime, None);
-    assert_eq!(paused[0], t!("sidebar_status.paused"));
+    assert_eq!(paused[0], t!("feature_status.paused"));
     assert_eq!(paused[1], t!("dashboard.power_source_unavailable"));
 
     let efficiency = &mut std::sync::Arc::make_mut(&mut runtime.feature_status).efficiency_mode;
@@ -722,15 +798,15 @@ fn efficiency_mode_sidebar_keeps_power_source_pause_and_restore_errors_across_dr
     efficiency.observation_paused = false;
     efficiency.throttled_processes = 1;
     let summary = feature_status_summary(page, &runtime).unwrap();
-    let settings = saved_rail_settings(&editor, page, &runtime, Some(false));
+    let settings = saved_feature_settings(&editor, page, &runtime, Some(false));
     assert_eq!(
-        sidebar_state(page, settings, &runtime, &summary, None),
+        run_state(page, settings, &runtime, &summary, None),
         FeatureRunState::Running
     );
 }
 
 #[test]
-fn timer_resolution_sidebar_shows_power_source_pause_and_release_failure() {
+fn timer_resolution_status_shows_power_source_pause_and_release_failure() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.timer_resolution.enabled = false;
@@ -746,7 +822,17 @@ fn timer_resolution_sidebar_shows_power_source_pause_and_release_failure() {
         ..Default::default()
     };
     let labels = |runtime: &RuntimeStatusSnapshot| {
-        rail_text(project(Page::TimerResolution, &settings, runtime, &[], None).unwrap())
+        rendered_status(
+            project(
+                Page::TimerResolution,
+                &settings,
+                runtime,
+                &[],
+                None,
+                Layout::Inline,
+            )
+            .unwrap(),
+        )
     };
     assert_eq!(labels(&runtime)[0], t!("common.inactive"));
 
@@ -755,7 +841,7 @@ fn timer_resolution_sidebar_shows_power_source_pause_and_release_failure() {
     timer.observation_paused = true;
     timer.waiting_for_power_source = true;
     let paused = labels(&runtime);
-    assert_eq!(paused[0], t!("sidebar_status.paused"));
+    assert_eq!(paused[0], t!("feature_status.paused"));
     assert_eq!(paused[1], t!("dashboard.power_source_unavailable"));
 
     let timer = &mut std::sync::Arc::make_mut(&mut runtime.feature_status).timer_resolution;
@@ -770,7 +856,7 @@ fn timer_resolution_sidebar_shows_power_source_pause_and_release_failure() {
 }
 
 #[test]
-fn instance_balancing_sidebar_waits_for_accepted_runtime_work() {
+fn instance_balancing_status_waits_for_accepted_runtime_work() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.instance_balancing.enabled = true;
@@ -784,7 +870,7 @@ fn instance_balancing_sidebar_waits_for_accepted_runtime_work() {
     );
     let state = |settings: &Settings, runtime: &RuntimeStatusSnapshot| {
         let summary = feature_status_summary(Page::InstanceBalancing, runtime).unwrap();
-        sidebar_state(Page::InstanceBalancing, settings, runtime, &summary, None)
+        run_state(Page::InstanceBalancing, settings, runtime, &summary, None)
     };
     assert_eq!(state(&settings, &runtime), FeatureRunState::Unknown);
     let pending = feature_status_summary(Page::InstanceBalancing, &runtime).unwrap();
@@ -825,7 +911,7 @@ fn instance_balancing_sidebar_waits_for_accepted_runtime_work() {
 }
 
 #[test]
-fn ordinary_power_rule_rails_explain_pause_reasons() {
+fn ordinary_power_rule_status_explain_pause_reasons() {
     use crate::control::power_plan::PowerPlanStatus;
 
     let pages = [
@@ -844,12 +930,20 @@ fn ordinary_power_rule_rails_explain_pause_reasons() {
         generation: 1,
         ..Default::default()
     };
-    let assert_rail =
-        |page, settings: &Settings, runtime: &RuntimeStatusSnapshot, label: &str, detail: &str| {
-            let text = rail_text(project(page, settings, runtime, &[], None).unwrap());
-            assert_eq!(text[0], t!(label), "{page:?}");
-            assert_eq!(text[1], t!(detail), "{page:?}");
-        };
+    let assert_status = |page,
+                         settings: &Settings,
+                         runtime: &RuntimeStatusSnapshot,
+                         label: &str,
+                         detail: Option<&str>| {
+        let text =
+            rendered_status(project(page, settings, runtime, &[], None, Layout::Inline).unwrap());
+        assert_eq!(text[0], t!(label), "{page:?}");
+        if let Some(detail) = detail {
+            assert!(text.iter().any(|line| line == detail), "{page:?}");
+        } else {
+            assert_eq!(text.len(), 3, "{page:?}");
+        }
+    };
     for (owner, decision, detail) in [
         (
             None,
@@ -875,32 +969,32 @@ fn ordinary_power_rule_rails_explain_pause_reasons() {
             ..Default::default()
         };
         for page in pages {
-            assert_rail(page, &settings, &runtime, "sidebar_status.paused", detail);
+            assert_status(
+                page,
+                &settings,
+                &runtime,
+                "feature_status.paused",
+                Some(&t!(detail)),
+            );
         }
     }
 
     settings.by_time.enabled = false;
-    assert_rail(
-        Page::ByTime,
-        &settings,
-        &runtime,
-        "common.inactive",
-        "sidebar_status.inactive_help",
-    );
+    assert_status(Page::ByTime, &settings, &runtime, "common.inactive", None);
     settings.by_time.enabled = true;
     std::sync::Arc::make_mut(&mut runtime.power_plan_status).active_plan_read_error =
         Some("Could not read the active plan.".into());
-    assert_rail(
+    assert_status(
         Page::ByTime,
         &settings,
         &runtime,
         "common.error",
-        "sidebar_status.error_help",
+        Some("Could not read the active plan."),
     );
 }
 
 #[test]
-fn power_sidebar_requires_ownership_and_confirmed_target() {
+fn power_status_requires_ownership_and_confirmed_target() {
     use crate::{
         control::power_plan::{PowerPlanOwner, PowerPlanStatus},
         rules::DecisionState,
@@ -920,7 +1014,7 @@ fn power_sidebar_requires_ownership_and_confirmed_target() {
         last_error: None,
     };
     let state = |runtime: &RuntimeStatusSnapshot| {
-        sidebar_state(Page::ByTime, &settings, runtime, &summary, None)
+        run_state(Page::ByTime, &settings, runtime, &summary, None)
     };
     let plan = std::sync::Arc::make_mut(&mut runtime.power_plan_status);
     *plan = PowerPlanStatus {

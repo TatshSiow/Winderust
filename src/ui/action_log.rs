@@ -41,6 +41,7 @@ pub(super) struct Editor {
     levels: Vec<ActionLogLevel>,
     features: Vec<ActionLogFeature>,
     search: String,
+    filter_revision: u64,
     affected: Vec<String>,
 }
 
@@ -50,27 +51,48 @@ impl Default for Editor {
             levels: ActionLogLevel::ALL.to_vec(),
             features: FEATURES.to_vec(),
             search: String::new(),
+            filter_revision: 0,
             affected: Vec::new(),
         }
     }
 }
 
 impl Editor {
+    pub(super) fn open_from_status(&mut self, feature: Option<ActionLogFeature>) {
+        self.levels.clear();
+        self.levels.extend(ActionLogLevel::ALL);
+        self.features.clear();
+        match feature {
+            Some(feature) => self.features.push(feature),
+            None => self.features.extend(FEATURES),
+        }
+        self.search.clear();
+        self.reset_table_position();
+    }
+
+    fn reset_table_position(&mut self) {
+        self.filter_revision = self.filter_revision.wrapping_add(1);
+    }
+
     fn toolbar(&mut self, ui: &mut Ui<'_>, status: &RuntimeStatusSnapshot) -> Option<Action> {
         let entries = &status.action_log_entries;
         let filtered =
             self.levels.len() != ActionLogLevel::ALL.len() || self.features.len() != FEATURES.len();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             let search_label = t!("action_log.search_placeholder");
-            ui.column().w_fill().children(|ui| {
+            let search_changed = ui.column().w_fill().children(|ui| {
                 ui.column().w_fill().max_w(280).children(|ui| {
                     ui.text_input(&mut self.search)
                         .w_fill()
                         .placeholder(&search_label)
                         .aria_label(&search_label)
-                        .clearable();
-                });
+                        .clearable()
+                        .changed()
+                })
             });
+            if search_changed {
+                self.reset_table_position();
+            }
             let export = ui
                 .button(t!("action_log.export_csv"))
                 .outline()
@@ -129,9 +151,9 @@ impl Editor {
                             }
                         });
                         ui.separator();
-                        ui.column().w_fill().gap(8).children(|ui| {
+                        let filter_changed = ui.column().w_fill().gap(8).children(|ui| {
                             ui.text(t!("action_log.filters")).font_semibold();
-                            filters(
+                            let levels_changed = filters(
                                 ui,
                                 &t!("action_log.level_filter"),
                                 &mut self.levels,
@@ -139,7 +161,7 @@ impl Editor {
                                 action_log_level_label,
                                 3,
                             );
-                            filters(
+                            let features_changed = filters(
                                 ui,
                                 &t!("action_log.feature_filter"),
                                 &mut self.features,
@@ -147,7 +169,12 @@ impl Editor {
                                 action_log_feature_label,
                                 2,
                             );
+                            levels_changed || features_changed
                         });
+                        if filter_changed {
+                            self.reset_table_position();
+                            ui.request_repaint();
+                        }
                     });
                 if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
                     ui.close_dialog(SETTINGS_DIALOG);
@@ -265,22 +292,24 @@ impl Editor {
                 row.text(&entry.reason).truncate().tooltip(&entry.reason);
             })
         };
-        ui.stack().w_fill().h_fill().children(|ui| {
-            scroll_table(
-                ui,
-                TABLE_WIDTH as f32,
-                Sizing::FILL,
-                !modal_open(ui),
-                render_table,
-            );
-            if groups.is_empty() {
-                let message = t!(if entries.is_empty() {
-                    "action_log.empty"
-                } else {
-                    "action_log.no_filter_matches"
-                });
-                table_empty_state(ui, TABLE_ROW_HEIGHT, message);
-            }
+        ui.key(self.filter_revision, |ui| {
+            ui.stack().w_fill().h_fill().children(|ui| {
+                scroll_table(
+                    ui,
+                    TABLE_WIDTH as f32,
+                    Sizing::FILL,
+                    !modal_open(ui),
+                    render_table,
+                );
+                if groups.is_empty() {
+                    let message = t!(if entries.is_empty() {
+                        "action_log.empty"
+                    } else {
+                        "action_log.no_filter_matches"
+                    });
+                    table_empty_state(ui, TABLE_ROW_HEIGHT, message);
+                }
+            });
         });
         rows.remember_sort(ui, sort);
         if let Some(group) = detail {
@@ -330,9 +359,10 @@ fn filters<T: Copy + PartialEq>(
     options: &[T],
     label: impl Fn(T) -> String,
     columns: u32,
-) {
+) -> bool {
     ui.column().w_fill().gap(4).children(|ui| {
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let mut changed = ui.row().w_fill().gap(8).items_center().children(|ui| {
+            let mut changed = false;
             ui.text(heading).w_fill().font_medium();
             let check_all = t!("action_log.check_all");
             if ui
@@ -341,9 +371,10 @@ fn filters<T: Copy + PartialEq>(
                 .small()
                 .outline()
                 .clicked()
+                && selected.len() != options.len()
             {
                 *selected = options.to_vec();
-                ui.request_repaint();
+                changed = true;
             }
             let clear_all = t!("action_log.clear_all");
             if ui
@@ -352,10 +383,12 @@ fn filters<T: Copy + PartialEq>(
                 .small()
                 .outline()
                 .clicked()
+                && !selected.is_empty()
             {
                 selected.clear();
-                ui.request_repaint();
+                changed = true;
             }
+            changed
         });
         ui.grid_cols(columns).w_fill().gap(4).children(|ui| {
             for &option in options {
@@ -366,11 +399,12 @@ fn filters<T: Copy + PartialEq>(
                     } else {
                         selected.retain(|item| *item != option);
                     }
-                    ui.request_repaint();
+                    changed = true;
                 }
             }
         });
-    });
+        changed
+    })
 }
 
 #[cfg(test)]
@@ -423,6 +457,60 @@ mod tests {
             result,
             reason: "Fixture result".into(),
         }
+    }
+
+    #[test]
+    fn feature_link_opens_matching_history_from_the_first_row() {
+        let mut entries = (1..=30)
+            .map(|pid| ActionLogEntry {
+                batch_id: pid.into(),
+                ..entry(pid, "Older.exe", ActionLogResult::Applied)
+            })
+            .collect::<Vec<_>>();
+        entries.extend([
+            entry(31, "Newest.exe", ActionLogResult::Applied),
+            entry(32, "Failed.exe", ActionLogResult::Failed),
+            ActionLogEntry {
+                feature: ActionLogFeature::CpuLimiter,
+                ..entry(33, "Unrelated.exe", ActionLogResult::Failed)
+            },
+        ]);
+        let mut log = Log::new(entries.into());
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(1080.0, 430.0, 1.0).expect("log surface");
+        let visible = |context: &Context, text: &str| {
+            context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
+        };
+        context.frame(&mut surface, &mut log);
+        assert!(visible(&context, "Unrelated.exe"));
+        context.input.pointer = Some((300.0, 100.0));
+        context.input.scroll = 700.0;
+        context.frame(&mut surface, &mut log);
+        assert!(
+            !visible(&context, "Newest.exe"),
+            "log scrolled past the latest rows"
+        );
+
+        log.editor.levels = vec![ActionLogLevel::Error];
+        log.editor.search = "unrelated".into();
+        log.editor
+            .open_from_status(Some(ActionLogFeature::MemoryTrim));
+        surface.invalidate();
+        context.frame(&mut surface, &mut log);
+
+        assert!(visible(&context, "Newest.exe"));
+        assert!(visible(&context, "Failed.exe"));
+        assert!(!visible(&context, "Unrelated.exe"));
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some(&t!("action_log.settings_filtered"))
+        }));
+        assert!(!log.settings.has_unsaved_changes());
     }
 
     #[test]

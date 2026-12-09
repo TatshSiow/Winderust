@@ -5,8 +5,8 @@ controls. The default CPUI workspace uses a custom title bar. The read-only
 preview uses its native Windows title bar.
 In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
 controls for workspace, page, editor view, and power source as space requires.
-The Side panel docks on wide windows and opens from the right edge on compact
-windows. CPUI Dashboard puts live status and recent activity under the charts.
+CPUI Dashboard puts live status and recent activity under the charts. Feature
+editors show live state beside their settings, with history available in Action Log.
 Action Log uses its full editor width, with Log Settings and log actions in
 the toolbar above the table.
 CPUI Search anchors results below its centered title-bar field. Process List
@@ -39,8 +39,8 @@ Winderust is an operational Windows power and process-control utility. The UI sh
 Prefer visible state, compact controls, and predictable rows. Use restrained accent-derived chrome, light/dark finely outlined panels, and more panel spacing; preserve dense operational tables.
 
 - Keep the workflow predictable. Dashboard shows current conditions and running
-  processes, feature pages edit rules, the Side panel shows live status and
-  secondary controls, and Action Log records outcomes.
+  processes, feature pages show live state and edit rules, and Action Log records
+  outcomes.
 - Make settings easy to discover through navigation and search. Put common actions
   first and reveal advanced options where users need them.
 - Distinguish a switch's configured state, an unsaved edit, and the last verified
@@ -65,9 +65,9 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Use a compact themed title bar with the app icon/name, a centered Search field using the shared text input style, and Minimize, Maximize/Restore, and Close controls. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
 - The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
 - CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
-- Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
-- The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs, compact workspace selector, and Side panel toggle vertically within that row.
-- Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the available width beside any open right Side panel.
+- Put text-only workspace tabs in one row under the title bar. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
+- The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs and compact workspace selector vertically within that row.
+- Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the full width of the content canvas.
 - When Show enabled feature counts is on in Language and Appearance, display nonzero counts on the Watchdog, Power Plan Control, Priority Control, and CPU Control buttons in the workspace row. Mark enabled features with a dot beside their names in the left page list.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
@@ -77,16 +77,14 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Search. Help explains the valid combinations and that enabling the shortcut
   keeps Winderust in the notification area. Show conflicts and registration
   failures in text. Save commits the selection and Esc cancels recording.
-- Center the shared header and content canvas between the optional page list and
-  Side panel, with shared padding and a 1440px width cap. Use one 48px header
+- Center the shared header and content canvas in the available editor area, with
+  shared padding and a 1440px width cap. Use one 48px header
   row for the page title on the left and any feature tabs and power-source
   selector on the right. Use a Select for feature tabs below 720px of editor
   width, and for the power-source selector when both groups share that space.
   Start editor content directly below the header on every page.
 - CPUI page titles use 18px semibold in the shared header. Section headings use
-  the semibold body size across editors, side panels, and dialog contents.
-- The right Side panel docks beside the editor, reserving its own width. Use a 320px dock on wide windows and on standalone pages. When the window is narrower than 1280 logical pixels and the page list is visible, reduce the dock to 280px to leave more room for the editor. Both areas remain interactive. Start closed and retain its open state throughout navigation, search, focus changes, and settings edits. Close through the workspace-row toggle or the panel's Close button. Pages with no panel content use the available editor width and preserve the session's open preference for the next supported page. Dialogs cover the work area.
-- The Side panel toggle shows the panel's current state and is inactive while a modal is open or the page has no panel. The in-panel Close button returns keyboard focus to the toggle.
+  the semibold body size across editors and dialog contents.
 - Navigation labels and page sections live in `src/application/navigation.rs`.
   Page rendering dispatch stays in `src/ui/workspace.rs`.
 
@@ -96,7 +94,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Rows and table headers should have stable heights across state changes.
 - Keep table headers and the table frame visible when filters return no results.
   Place the empty-state message inside the table body below the header.
-- Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
+- Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the editor has too little room. Do not let dynamic labels resize the process list.
 - CPUI rule tables fill the space below their controls. Long lists scroll under
   a fixed header. At short window heights, the page can scroll to a table that
   shows at least one full rule row.
@@ -119,7 +117,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   horizontal overflow scrolling. With the table focused, Left and Right reveal
   columns and Up and Down move between rows. Focused controls and open menus
   handle their own keys.
-- Keep the last rule reachable with the dock open at the minimum window size,
+- Keep the last rule reachable at the minimum window size,
   including when both scrollbars are needed. Float the Save card at the bottom
   center with standard-height actions and room for the horizontal scrollbar.
   Move the buttons beneath the title when text size requires more room. The card
@@ -182,11 +180,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## Visual Language
 
 - Reuse shared theme tokens and control styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
-- Use an accent tint for the active workspace and page list entries. Segmented page, panel, and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors, including the Side panel's Status / Presets tabs. Weekday selectors share this design and retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent. Respect the current theme and accent without shadows or underlines.
+- Use an accent tint for the active workspace and page list entries. Segmented page and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors. Weekday selectors share this design and retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent. Respect the current theme and accent without shadows or underlines.
 - Choose toggle knobs and checkmarks for contrast against the accent color.
 
-- The workspace row, page list, and docked Side panel use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
-- Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and dock remain pure black. Accent color marks primary action, active navigation, selection, and important status.
+- The workspace row and page list use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
+- Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and page list remain pure black. Accent color marks primary action, active navigation, selection, and important status.
 - Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the workspace theme. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
 - Language and Appearance offers System, Light, Dark, and AMOLED. AMOLED uses a pure-black workspace and docked navigation with near-black accent-tinted cards and controls. System follows Windows light, dark, and contrast themes. During a Windows contrast theme, System uses the Windows window and selection color pairs and holds the saved accent for when the contrast theme is turned off. Composite rows retain readable text and icons with an outlined selection. Menus use a paired fill and foreground, and keyboard focus uses a separate outline.
 - Do not add purple/blue gradients, decorative blobs, glow backgrounds, or one-note palettes.
@@ -310,15 +308,15 @@ hover/press; background shading supplies feedback.
   Prevention, Instance Limits, and App Suspension. Memory Trim uses Exclusions. Keep manual
   trim and temporary sleep prevention controls in Setup.
   Keep a feature's last selected tab for the session. Opening a feature page or switching
-  tabs starts at the top of the selected content and preserves the settings draft, power
-  profile, and side panel.
+  tabs starts at the top of the selected content and preserves the settings draft and
+  power profile.
 - Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
   Render the tabs each feature supports. Keep the power-source selector in the header on
-  every tab of a profiled page. Status displays the currently observed runtime state.
+  every tab of a profiled page. Reserve a Status tab for Adaptive Engine diagnostics.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan
-  Tuning uses Plugged In and On Battery tabs for the selected plan. Its target, Apply actions,
-  and validation of both drafts span the source tabs.
+  Tuning uses Setup and Presets with a shared target plan and Plugged In and On Battery
+  profiles. Keep the target and both drafts available across those tabs.
 - Adaptive Engine opens on Setup. Group the enable switch, CPU preset, and the
   selected preset's practical effect in one card. First enable stages Balanced
   when the selected source has factory tuning. Show a message if the engine is
@@ -342,9 +340,16 @@ hover/press; background shading supplies feedback.
 - Place a Protect child processes switch inside each Priority Control feature's
   Foreground Detection and Visible Window Detection cards. Both switches
   default on and use the selected power profile and the standard Save flow.
-- Adaptive Processor Power lives under Power Plan Control. Its Plugged In and On Battery editors each have an enable switch, off by default, with a Preset dropdown below it. Both editors share the preset library. The dropdown stages tuning for the selected source. The Presets tab opens a read-only preview of the base policy and demand values for that source. Use preset stages the preview, and closing it preserves existing edits. Add preset names a copy of the selected source's tuning. List edits and tuning use the shared Save and Discard flow. Configuration remains editable while the feature is off.
+- Adaptive Processor Power lives under Power Plan Control. Its Plugged In and On Battery
+  editors each have an enable switch, off by default, with a Preset dropdown below it. The
+  dropdown stages tuning for the selected source. The Presets tab shows the shared library
+  and opens a read-only preview of each preset's base policy and demand values. Use preset
+  stages the preview, and closing it preserves existing edits. Add preset names a copy of
+  the selected source's tuning. List edits and tuning use the shared Save and Discard flow.
+  Configuration remains editable while the feature is off.
 - The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab explains automatic profile selection and shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
-- The Adaptive Processor Power Status rail reports live ownership, errors, and restoration. The source profile selected for editing can differ from the live power source.
+- Adaptive Processor Power shows current plan ownership, errors, and restoration. The
+  source profile selected for editing can differ from the live power source.
 - The minimum unparked controls for CPU restraint follow the normal core parking control
   in Base Processor Policy. Use separate rows for Windows processor efficiency classes 0
   and 1. Preset previews name the normal policy at 0% and show the configured percentage
@@ -364,15 +369,11 @@ hover/press; background shading supplies feedback.
 
 ### CPU Allocation
 
-- Runtime-backed feature pages use the shared docked status panel at the right edge instead of interrupting
-  the settings flow. Every rail uses the same Running / Not running / Unknown state, process
-  counts, and latest success/failure Action Log summary; unavailable snapshot metrics show an
-  em dash rather than a fabricated zero. Action counts and latest outcomes are runtime telemetry,
-  independent of Action Log visibility mode and its bounded visible history; clearing the Action
-  Log resets both. The status area shows a current error when it differs from the latest failed
-  action. The Failed actions section uses Action Log history.
-- By Focus, By Running App, By CPU Load, By Activity, and By Time also use the right rail;
-  every power-plan rail uses Status, Current power plan, Successful actions, and Failed actions.
+- Runtime-backed feature pages show live state in a compact row on Setup. Include relevant
+  process counts, waiting reasons, and current errors when reported. Keep individual rule
+  observations in their tables. Adaptive Engine keeps a dedicated Status tab for process
+  and demand diagnostics. Use View Log to open the Action Log filtered to the feature.
+- Show the current Windows plan and pause reason on the switching-rule pages.
   Power-plan actions are recorded only after the controller verifies the Windows plan transition.
 - The Power Plan Control landing page shows the active Windows plan in a compact
   selector. Show a summary when automation selects, pauses, waits, restores,
@@ -382,7 +383,7 @@ hover/press; background shading supplies feedback.
   draft. If a read fails, report it in a bottom-center toast.
   When Adaptive Processor Power owns the active plan, show Winderust Adaptive
   in the disabled selector next to its settings shortcut. Enable manual selection
-  after Windows confirms the plan release. Keep restoration status in the Status rail.
+  after Windows confirms the plan release. Show restoration status with the live automation state.
 - Keep the Power Plan Control landing page in one scroll area. Align the active
   plan card, Switching settings group, and Automation and Advanced destination
   cards to the same width.
@@ -401,9 +402,8 @@ hover/press; background shading supplies feedback.
 - Explain rule priority under the Automation heading above the five switching
   modes, which appear in priority order. Show the current switching status in
   the current-plan card, including the reason when switching is paused.
-  The Power Plan Control side panel shows the active Windows plan, the current
-  automation decision, and lower-priority modes that also selected a plan in
-  the same pass. Ordinary rule Status rails identify a confirmed pause due to
+  The Automation tab shows the current decision and expands lower-priority matches
+  from the same pass. Switching-rule pages identify a confirmed pause due to
   Adaptive Processor Power, A/C, or missing observations.
 - By Focus and By Running App use the shared app target form. By Focus evaluates
   the app with input focus. Process List edits individual path rules.
@@ -419,13 +419,13 @@ hover/press; background shading supplies feedback.
   winner shows its selected plan using the same rule number and name as its card.
   Lower-priority matching cards show their selected plans. Power Plan Control
   decides the active Windows plan.
-- CPU Sets (Soft) and Processor Affinity (Hard) use Setup, Presets, and Status page tabs.
+- CPU Sets (Soft) and Processor Affinity (Hard) use Setup and Presets page tabs.
 - Instance Balancing lives under CPU Control and shares one configuration across
   power sources. Use the shared app target form and rule table with activation, edit,
   and delete actions. Keep configuration editable while disabled. The table shows
-  each saved rule's latest live result, with details on hover. Its Status
-  tab shows the overall scheduling preference assignment or waiting reason.
-  When several cohorts are waiting, Status prioritizes insufficient core capacity,
+  each saved rule's latest live result, with details on hover. The live status
+  above the settings shows the overall scheduling assignment or waiting reason.
+  When several cohorts are waiting, prioritize insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
 - CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table.
   Preview a verified preset with the editor's processor grid and selected count in read-only mode.
@@ -475,7 +475,7 @@ hover/press; background shading supplies feedback.
   limit for the selected power profile and app state. No Time Cap turns off the cap for
   that state. Select a Custom percentage to edit that tier's cap with the 1% to
   100% Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap.
-  CPU Limiter uses Setup, Rules, and Status page tabs. Setup shows the Enable CPU Limiter
+  CPU Limiter uses Setup and Rules page tabs. Setup shows the Enable CPU Limiter
   card followed by the selected profile's three default limit cards under CPU time.
   Inactive rules retain their selections.
   Explain both methods beside the selector. The Load-triggered affinity form
@@ -520,7 +520,7 @@ hover/press; background shading supplies feedback.
 - Refresh the saved-plan catalog and clean tuning values while the page is open.
   After an external change, rebase pending edits onto the current values and
   require a fresh review before applying them. Put Restore previous tuning
-  values in the Presets Side panel when the selected plan can be restored.
+  values in the Presets tab when the selected plan can be restored.
   Restore requires a clean editor and confirmation in the current session.
 
 ### Watchdog
@@ -709,7 +709,6 @@ hover/press; background shading supplies feedback.
   opening and retain keyboard and outside-click behavior.
 - Removing a rule, exclusion, or custom preset immediately updates the settings draft.
   Save commits and Discard restores; do not add a second removal confirmation.
-- Side panels follow tabs (when present), main title, subtitle, then content. Subtitles stay outside cards. Put primary panel actions in the bottom footer.
 - Preset libraries use the shared sortable table and a toolbar with Search presets on
   the left and Add preset on the right. Identify built-in and custom presets and keep
   row actions together. Use the shared dialog frame for preview and editing. Page and
@@ -772,7 +771,7 @@ hover/press; background shading supplies feedback.
 ## Current reference layout
 
 - The user-approved 2026-10-30 dashboard direction guides the palette, spacing, and metric hierarchy. The App Shell section owns current navigation and window behavior.
-- Use 16px standard card padding, 12px card gaps, regular Segoe UI body text at 14px, 13px Side panel labels, and semibold headings. Describe text rendering in terms of advanced shaping, system font fallback, and DPI-aware software rendering.
+- Use 16px standard card padding, 12px card gaps, regular Segoe UI body text at 14px, 13px secondary labels, and semibold headings. Describe text rendering in terms of advanced shaping, system font fallback, and DPI-aware software rendering.
 - Show the current page name as an 18px semibold title.
 - Dense virtual process and log tables retain borderless tiled backgrounds and existing row geometry.
 - Keep System/Light/Dark/AMOLED and custom/system accent behavior. Do not infer new telemetry or optimization guarantees from the reference image.
@@ -822,6 +821,9 @@ hover/press; background shading supplies feedback.
   right. Search by process name or exact PID. Search combines with level and
   feature filters before entries are grouped and returns the list to the first
   row. Indicate active filters on the Log Settings button.
+- A feature's View Log link selects its Feature Filter, clears search, and shows
+  all recorded levels from the first row in the current sort order. The link
+  keeps Capture Mode as configured. Dashboard's View Log opens all features.
 - In Log Settings, group Level Filter and Feature Filter under Filters. Each
   filter updates the table immediately. Put Capture Mode under Recording and
   apply its changes to new entries after Save.
@@ -843,7 +845,7 @@ hover/press; background shading supplies feedback.
 Check the interactive Windows build in both locales, with Light, Dark, and
 AMOLED themes, at minimum and desktop window sizes. Exercise empty and
 populated rules, collapsed and expanded groups, live and editable or read-only
-presets, workspace navigation, Side panels, and search. Check that header
+presets, workspace navigation, feature status, and search. Check that header
 controls and expansion each retain their own hit target. Preserve navigation
 and collapse state independently in live and preset views.
 

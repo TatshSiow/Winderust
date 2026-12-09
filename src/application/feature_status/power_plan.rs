@@ -1,4 +1,4 @@
-use super::{section, StatusPanel, StatusRow, StatusSection};
+use super::{detail_row, metric, section, FeatureStatus, StatusRow};
 use crate::{
     control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
     features::power_plan_control::ByCpuLoadMatch,
@@ -8,21 +8,24 @@ use crate::{
 use rust_i18n::t;
 use std::borrow::Cow;
 
-pub(super) fn status_panel(
+pub(super) fn live_status(
     status: &PowerPlanStatus,
     plans: &[PowerPlan],
     automation_enabled: bool,
-) -> StatusPanel {
+) -> FeatureStatus {
     let current = current_plan_guid(status, plans);
-    let mut summary = vec![StatusRow::Detail {
-        label: "common.current_power_plan",
-        value: current_plan_name(status, plans),
-    }];
-    if let Some((value, _)) = status_automation_detail(status, plans, current, automation_enabled) {
-        summary.push(StatusRow::Detail {
-            label: "power_plan_control.automation",
-            value,
-        });
+    let mut overview = vec![metric(
+        "common.current_power_plan",
+        current_plan_name(status, plans),
+    )];
+    if let Some((value, failed)) =
+        status_automation_detail(status, plans, current, automation_enabled)
+    {
+        if failed {
+            overview.push(detail_row("feature_status.current_error", value));
+        } else {
+            overview.push(detail_row("power_plan_control.automation", value));
+        }
     }
     if let Some(error) = status
         .active_plan_read_error
@@ -35,15 +38,11 @@ pub(super) fn status_panel(
                 .map(adaptive_error_message)
         })
     {
-        summary.push(StatusRow::Detail {
-            label: "sidebar_status.current_error",
-            value: error.into_owned(),
-        });
+        overview.push(detail_row(
+            "feature_status.current_error",
+            error.into_owned(),
+        ));
     }
-    let mut sections = vec![StatusSection {
-        title: None,
-        rows: summary,
-    }];
     let matches: Vec<_> = status
         .competing_modes
         .iter()
@@ -59,12 +58,13 @@ pub(super) fn status_panel(
             Some(StatusRow::Pair { title, detail })
         })
         .collect();
-    if !matches.is_empty() {
-        sections.push(section("power_plan_control.other_matches", matches));
-    }
-    StatusPanel {
-        sections,
-        ..StatusPanel::default()
+    FeatureStatus {
+        overview,
+        sections: (!matches.is_empty())
+            .then(|| section("power_plan_control.other_matches", matches))
+            .into_iter()
+            .collect(),
+        ..FeatureStatus::default()
     }
 }
 

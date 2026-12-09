@@ -296,9 +296,7 @@ pub(super) fn editor_tabs<T: Clone + PartialEq>(
     compact: bool,
 ) {
     if compact {
-        ui.select(selected, tabs)
-            .w(172)
-            .aria_label(t!("nav.feature_view"));
+        ui.select(selected, tabs).aria_label(t!("nav.feature_view"));
     } else {
         tab_bar(ui, selected, tabs);
     }

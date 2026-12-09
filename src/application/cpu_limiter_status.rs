@@ -34,7 +34,7 @@ pub(crate) fn rule_status(
     } else if status.waiting_for_power_source
         || (rule.affinity_limit.is_none() && status.observation_paused)
     {
-        "sidebar_status.paused"
+        "feature_status.paused"
     } else if !status.enabled {
         "common.unknown"
     } else if status.restore_pending_apps.iter().any(matches_rule) {

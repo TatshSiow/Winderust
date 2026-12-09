@@ -149,7 +149,7 @@ background count is `ceil(N * (100 - foreground_share_percent) / 100)`; the fore
 complement. P/E strategies apply the share within their candidate pool, so realized totals can
 differ. Missing pools and invalid custom selections do not fall back to All. CPU Sets control
 placement, not exclusive physical-core reservation, and can reduce foreground multi-thread throughput.
-The status rail reports eligibility, effective foreground/background counts, and incomplete recovery.
+The Status tab reports eligibility, effective foreground/background counts, and incomplete recovery.
 
 ### Independent zone settings
 

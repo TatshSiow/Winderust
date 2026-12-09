@@ -1,10 +1,9 @@
 use super::{
-    action_log_values::{action_log_process_label, action_log_time_label},
     navigation::{feature_page_enabled, Page},
     SettingsEditor,
 };
 use crate::{
-    action_log::{ActionLogEntry, ActionLogFeature},
+    action_log::ActionLogFeature,
     adaptive_engine_process::{AdaptiveEngineProcessSnapshot, RestraintIdlePause},
     config::{PowerSourceProfile, Settings},
     control::{power_plan::PowerPlanOwner, priority_efficiency::AdaptiveRestraintState},
@@ -22,14 +21,21 @@ use power_plan::{
 };
 
 #[derive(Default)]
-pub(crate) struct StatusPanel {
+pub(crate) struct FeatureStatus {
     pub overview: Vec<StatusRow>,
     pub sections: Vec<StatusSection>,
     pub can_relaunch_admin: bool,
+    pub log_feature: Option<ActionLogFeature>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Inline,
+    Detailed,
 }
 
 pub(crate) struct StatusSection {
-    pub title: Option<&'static str>,
+    pub title: &'static str,
     pub rows: Vec<StatusRow>,
 }
 
@@ -38,7 +44,6 @@ pub(crate) enum StatusRow {
         label: &'static str,
         color: &'static str,
     },
-    Text(String),
     Muted(String),
     Metric {
         label: &'static str,
@@ -55,10 +60,7 @@ pub(crate) enum StatusRow {
 }
 
 fn section(title: &'static str, rows: Vec<StatusRow>) -> StatusSection {
-    StatusSection {
-        title: Some(title),
-        rows,
-    }
+    StatusSection { title, rows }
 }
 
 fn metric(label: &'static str, value: String) -> StatusRow {
@@ -85,33 +87,33 @@ impl FeatureRunState {
         match self {
             Self::Running => (
                 "common.running",
-                "sidebar_status.running_help",
+                "feature_status.running_help",
                 "common.applied",
             ),
             Self::Waiting => (
                 "common.waiting",
-                "sidebar_status.waiting_help",
+                "feature_status.waiting_help",
                 "common.waiting",
             ),
             Self::Paused => (
-                "sidebar_status.paused",
-                "sidebar_status.paused_help",
+                "feature_status.paused",
+                "feature_status.paused_help",
                 "common.waiting",
             ),
             Self::Blocked => (
-                "sidebar_status.blocked",
-                "sidebar_status.blocked_help",
+                "feature_status.blocked",
+                "feature_status.blocked_help",
                 "common.error",
             ),
-            Self::Error => ("common.error", "sidebar_status.error_help", "common.error"),
+            Self::Error => ("common.error", "feature_status.error_help", "common.error"),
             Self::Inactive => (
                 "common.inactive",
-                "sidebar_status.inactive_help",
+                "feature_status.inactive_help",
                 "common.inactive",
             ),
             Self::Unknown => (
                 "common.unknown",
-                "sidebar_status.unknown_help",
+                "feature_status.unknown_help",
                 "common.unknown",
             ),
         }
@@ -167,9 +169,10 @@ pub(crate) fn project(
     runtime: &RuntimeStatusSnapshot,
     plans: &[PowerPlan],
     plugged_in: Option<bool>,
-) -> Option<StatusPanel> {
+    layout: Layout,
+) -> Option<FeatureStatus> {
     if page == Page::PowerPlanControl {
-        return Some(power_plan::status_panel(
+        return Some(power_plan::live_status(
             &runtime.power_plan_status,
             plans,
             settings.general.enabled,
@@ -228,41 +231,42 @@ pub(crate) fn project(
         }
         _ => None,
     };
-    let state = sidebar_state(page, settings, runtime, &summary, observed_state);
-    let (state_label, detail, color) = match (page, state) {
+    let state = run_state(page, settings, runtime, &summary, observed_state);
+    let (state_label, fallback, color) = state.status_keys();
+    let reason = match (page, state) {
         (_, FeatureRunState::Paused) if power_rule.is_some() => {
             let plan = &runtime.power_plan_status;
-            let (label, fallback, color) = state.status_keys();
-            let detail = match (plan.owner, plan.decision_state) {
+            match (plan.owner, plan.decision_state) {
                 (Some(PowerPlanOwner::AdaptiveProcessorPower), _)
                     if managed_by_adaptive_processor_power(plan, plans) =>
                 {
-                    "power_plan_control.switch_managed_active"
+                    Some("power_plan_control.switch_managed_active")
                 }
-                (Some(PowerPlanOwner::AdaptiveProcessorPower), _) => fallback,
-                (_, Some(DecisionState::PausedWhilePluggedIn)) => "power_plan_control.paused_on_ac",
+                (Some(PowerPlanOwner::AdaptiveProcessorPower), _) => None,
+                (_, Some(DecisionState::PausedWhilePluggedIn)) => {
+                    Some("power_plan_control.paused_on_ac")
+                }
                 (_, Some(DecisionState::WaitingForObservation)) => {
-                    "power_plan_control.waiting_for_observation"
+                    Some("power_plan_control.waiting_for_observation")
                 }
-                _ => fallback,
-            };
-            (label, detail, color)
+                _ => None,
+            }
         }
-        (_, FeatureRunState::Paused) if waiting_for_power_source(page, runtime) => (
-            "sidebar_status.paused",
-            "dashboard.power_source_unavailable",
-            "common.waiting",
-        ),
+        (_, FeatureRunState::Paused) if waiting_for_power_source(page, runtime) => {
+            Some("dashboard.power_source_unavailable")
+        }
         (Page::CpuLimiter, FeatureRunState::Paused)
             if runtime.feature_status.cpu_limiter.waiting_for_power_source =>
         {
-            (
-                "sidebar_status.paused",
-                "cpu_limiter.waiting_for_power_source",
-                "common.waiting",
-            )
+            Some("cpu_limiter.waiting_for_power_source")
         }
-        _ => state.status_keys(),
+        (Page::CpuLimiter, FeatureRunState::Waiting)
+            if runtime.feature_status.cpu_limiter.release_pending =>
+        {
+            Some("cpu_limiter.restore_pending")
+        }
+        (_, FeatureRunState::Blocked) => Some("feature_status.blocked_help"),
+        _ => None,
     };
     let detail = if page == Page::InstanceBalancing
         && available
@@ -273,20 +277,29 @@ pub(crate) fn project(
     } else {
         None
     }
-    .unwrap_or_else(|| t!(detail).into_owned());
-    let mut panel = StatusPanel {
+    .or_else(|| reason.map(|key| t!(key).into_owned()))
+    .or_else(|| (layout == Layout::Detailed).then(|| t!(fallback).into_owned()));
+    let mut panel = FeatureStatus {
         overview: status_rows(state_label, detail, color),
-        ..StatusPanel::default()
+        log_feature: Some(log_feature),
+        ..FeatureStatus::default()
     };
-    let actions = runtime.action_log_summaries.get(&log_feature);
-    let last_failed = actions.and_then(|summary| summary.last_failed.as_ref());
-    let current_error = summary
-        .last_error
-        .filter(|reason| last_failed.is_none_or(|entry| entry.reason.as_str() != *reason));
-    if let Some(error) = current_error {
+    if let Some(error) = summary.last_error {
         panel
             .overview
-            .push(detail_row("sidebar_status.current_error", error.to_owned()));
+            .push(detail_row("feature_status.current_error", error.to_owned()));
+    } else if power_rule.is_some() && state == FeatureRunState::Error {
+        let plan = &runtime.power_plan_status;
+        if let Some(target) = plan.target_guid.as_deref().filter(|_| plan.apply_failed) {
+            panel.overview.push(detail_row(
+                "feature_status.current_error",
+                t!(
+                    "power_plan_control.automation_switch_failed",
+                    plan = power_plan::plan_name(plans, target)
+                )
+                .into_owned(),
+            ));
+        }
     }
     if power_rule.is_some() {
         let plan = current_plan_guid(&runtime.power_plan_status, plans)
@@ -298,21 +311,16 @@ pub(crate) fn project(
                     .unwrap_or_else(|| guid.to_owned())
             })
             .unwrap_or_else(|| t!("common.unknown").to_string());
-        panel.sections.push(section(
-            "common.current_power_plan",
-            vec![StatusRow::Text(plan)],
-        ));
+        panel
+            .overview
+            .push(metric("common.current_power_plan", plan));
     } else if page == Page::TimerResolution {
-        let request = runtime
-            .feature_status
-            .timer_resolution
-            .requested_100ns
-            .map(crate::timer_resolution::format_resolution_ms)
-            .unwrap_or_else(|| "\u{2014}".to_owned());
-        panel.sections.push(section(
-            "timer_resolution.requested",
-            vec![StatusRow::Text(request)],
-        ));
+        if let Some(request) = runtime.feature_status.timer_resolution.requested_100ns {
+            panel.overview.push(metric(
+                "timer_resolution.requested",
+                crate::timer_resolution::format_resolution_ms(request),
+            ));
+        }
     } else {
         let shadowed = (page == Page::ProcessPriority && available && summary.scanned.is_some())
             .then_some(
@@ -322,37 +330,47 @@ pub(crate) fn project(
                     .efficiency_mode_shadowed_processes,
             )
             .filter(|&count| count != 0);
-        let mut readings = vec![
-            metric(
-                "common.scanned_processes",
-                count(available.then_some(summary.scanned).flatten()),
-            ),
-            metric(
-                "common.adjusted_processes",
-                count(available.then_some(summary.adjusted).flatten()),
-            ),
-            metric(
-                "common.protected_or_denied_processes",
-                count(available.then_some(summary.protected_or_denied).flatten()),
-            ),
-            metric(
-                "common.skipped_processes",
-                count(available.then_some(summary.skipped).flatten()),
-            ),
-        ];
-        if let Some(shadowed) = shadowed {
-            readings.push(metric(
-                "process_priority.shadowed_by_efficiency_mode",
-                shadowed.to_string(),
+        if layout == Layout::Detailed {
+            let readings = [
+                ("common.scanned_processes", summary.scanned),
+                ("common.adjusted_processes", summary.adjusted),
+                (
+                    "common.protected_or_denied_processes",
+                    summary.protected_or_denied,
+                ),
+                ("common.skipped_processes", summary.skipped),
+            ];
+            panel.sections.push(section(
+                "common.process_activity",
+                readings
+                    .into_iter()
+                    .map(|(label, value)| metric(label, count(value.filter(|_| available))))
+                    .collect(),
             ));
+        } else if available {
+            panel.overview.extend(
+                [
+                    ("common.adjusted_processes", summary.adjusted),
+                    (
+                        "common.protected_or_denied_processes",
+                        summary.protected_or_denied,
+                    ),
+                    ("process_priority.shadowed_by_efficiency_mode", shadowed),
+                ]
+                .into_iter()
+                .filter_map(|(label, value)| {
+                    value
+                        .filter(|&value| value != 0)
+                        .map(|value| metric(label, value.to_string()))
+                }),
+            );
         }
-        panel
-            .sections
-            .push(section("common.process_activity", readings));
     }
-    if page == Page::AdaptiveEngine {
-        let configured = settings.general.enabled
-            && settings.adaptive_engine.enabled
+    if page == Page::AdaptiveEngine && layout == Layout::Detailed {
+        use crate::{adaptive_engine_process::ZoneStatus, bottleneck_classifier::BottleneckState};
+
+        let enabled = settings.general.enabled && settings.adaptive_engine.enabled;
+        let configured = enabled
             && settings
                 .adaptive_engine_process
                 .cpu_pressure_restraint_enabled;
@@ -368,33 +386,7 @@ pub(crate) fn project(
             verified_available,
             idle_pause,
         ));
-    }
-    panel.sections.push(section(
-        "common.successful_actions",
-        vec![
-            metric(
-                "common.success_count",
-                count(available.then(|| actions.map_or(0, |s| s.successful_actions))),
-            ),
-            log(
-                "common.last_success",
-                actions.and_then(|s| s.last_success.as_ref()),
-            ),
-        ],
-    ));
-    panel.sections.push(section(
-        "common.failed_actions",
-        vec![
-            metric(
-                "common.failed_count",
-                count(available.then(|| actions.map_or(0, |s| s.failed_actions))),
-            ),
-            log("common.last_failed", last_failed),
-        ],
-    ));
-    if page == Page::AdaptiveEngine {
-        use crate::adaptive_engine_process::ZoneStatus;
-        let enabled = settings.general.enabled && settings.adaptive_engine.enabled;
+
         let zones_enabled = enabled
             && settings
                 .adaptive_engine_process
@@ -403,7 +395,7 @@ pub(crate) fn project(
         let waits_for_source =
             zones_enabled && adaptive.is_some_and(|status| status.waiting_for_power_source);
         let (key, color) = match zones.map(|zones| zones.status) {
-            _ if waits_for_source => ("sidebar_status.paused", "common.waiting"),
+            _ if waits_for_source => ("feature_status.paused", "common.waiting"),
             None if zones_enabled => ("common.unknown", "common.unknown"),
             None | Some(ZoneStatus::Disabled) => ("common.inactive", "common.inactive"),
             Some(ZoneStatus::Waiting) => ("common.waiting", "common.waiting"),
@@ -452,7 +444,7 @@ pub(crate) fn project(
             .background_processor_limit_enabled()
         {
             let key = match adaptive.filter(|status| status.enabled) {
-                Some(status) if status.observation_paused => "sidebar_status.paused",
+                Some(status) if status.observation_paused => "feature_status.paused",
                 Some(status) if status.zones.status == ZoneStatus::Active => {
                     "adaptive_engine_process.limit_waiting_zones"
                 }
@@ -466,10 +458,7 @@ pub(crate) fn project(
                 vec![StatusRow::Muted(t!(key).into_owned())],
             ));
         }
-    }
-    if page == Page::AdaptiveEngine {
-        use crate::bottleneck_classifier::BottleneckState;
-        let enabled = settings.general.enabled && settings.adaptive_engine.enabled;
+
         let status = enabled
             .then_some(&runtime.feature_status.bottleneck_classifier)
             .filter(|status| status.enabled);
@@ -503,7 +492,7 @@ pub(crate) fn project(
             ),
         ];
         if let Some(error) = error {
-            readings.push(detail_row("sidebar_status.current_error", error.to_owned()));
+            readings.push(detail_row("feature_status.current_error", error.to_owned()));
         }
         panel
             .sections
@@ -583,33 +572,33 @@ fn adaptive_processor_power_panel(
     settings: &Settings,
     runtime: &RuntimeStatusSnapshot,
     plans: &[PowerPlan],
-) -> StatusPanel {
+) -> FeatureStatus {
     let enabled =
         settings.general.enabled && settings.adaptive_engine.adaptive_processor_power_enabled;
     let (state, error) = adaptive_processor_power_state(enabled, runtime, plans);
     let plan_status = &runtime.power_plan_status;
-    let (label, mut detail, color) = state.status_keys();
-    if state == FeatureRunState::Waiting {
-        if plan_status.adaptive_processor_power_waiting_for_source {
-            detail = "adaptive_processor_power.waiting_for_power_source";
-        } else if !enabled {
-            detail = "adaptive_processor_power.releasing_plan";
+    let (label, _, color) = state.status_keys();
+    let detail = match state {
+        FeatureRunState::Waiting if plan_status.adaptive_processor_power_waiting_for_source => {
+            Some("adaptive_processor_power.waiting_for_power_source")
         }
-    }
-    let mut overview = status_rows(label, t!(detail).into_owned(), color);
+        FeatureRunState::Waiting if !enabled => Some("adaptive_processor_power.releasing_plan"),
+        _ => None,
+    };
+    let mut overview = status_rows(label, detail.map(|key| t!(key).into_owned()), color);
     if let Some(error) = error {
         overview.push(detail_row(
-            "sidebar_status.current_error",
+            "feature_status.current_error",
             error.into_owned(),
         ));
     }
-    StatusPanel {
+    overview.push(metric(
+        "common.current_power_plan",
+        current_plan_name(plan_status, plans),
+    ));
+    FeatureStatus {
         overview,
-        sections: vec![section(
-            "common.current_power_plan",
-            vec![StatusRow::Text(current_plan_name(plan_status, plans))],
-        )],
-        ..StatusPanel::default()
+        ..FeatureStatus::default()
     }
 }
 
@@ -651,11 +640,13 @@ fn adaptive_processor_power_state<'a>(
     (state, error)
 }
 
-fn status_rows(label: &'static str, detail: String, color: &'static str) -> Vec<StatusRow> {
-    vec![StatusRow::Badge { label, color }, StatusRow::Muted(detail)]
+fn status_rows(label: &'static str, detail: Option<String>, color: &'static str) -> Vec<StatusRow> {
+    let mut rows = vec![StatusRow::Badge { label, color }];
+    rows.extend(detail.map(StatusRow::Muted));
+    rows
 }
 
-pub(crate) fn saved_rail_settings<'a>(
+pub(crate) fn saved_feature_settings<'a>(
     editor: &'a SettingsEditor,
     page: Page,
     runtime: &RuntimeStatusSnapshot,
@@ -745,7 +736,7 @@ fn waiting_for_power_source(page: Page, runtime: &RuntimeStatusSnapshot) -> bool
     }
 }
 
-fn sidebar_state(
+fn run_state(
     page: Page,
     settings: &Settings,
     runtime: &RuntimeStatusSnapshot,
@@ -781,6 +772,9 @@ fn sidebar_state(
             } else {
                 FeatureRunState::Paused
             };
+        }
+        if limiter.release_pending {
+            return FeatureRunState::Waiting;
         }
     }
     if !settings.general.enabled || feature_page_enabled(settings, page) == Some(false) {
@@ -918,20 +912,6 @@ fn percent(value: Option<u16>) -> String {
         .map(|v| format!("{}.{:01}%", v / 10, v % 10))
         .unwrap_or_else(|| "\u{2014}".to_owned())
 }
-fn log(label: &'static str, entry: Option<&ActionLogEntry>) -> StatusRow {
-    let value = entry
-        .map(|e| {
-            format!(
-                "[{}] {} - {}",
-                action_log_time_label(e.timestamp_epoch_ms),
-                action_log_process_label(e),
-                e.reason
-            )
-        })
-        .unwrap_or_else(|| t!("common.none").to_string());
-    detail_row(label, value)
-}
-
 fn feature_status_summary(
     page: Page,
     runtime: &RuntimeStatusSnapshot,
