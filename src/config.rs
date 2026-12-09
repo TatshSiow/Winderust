@@ -24,6 +24,10 @@ mod instance_balancing;
 pub use instance_balancing::{InstanceBalancingRule, InstanceBalancingSettings};
 mod process_list;
 pub use process_list::{ProcessListColumn, ProcessListSettings, ProcessListStatus};
+mod process_priority_at_launch;
+pub use process_priority_at_launch::{
+    ProcessPriorityAtLaunchRule, ProcessPriorityAtLaunchSettings,
+};
 pub mod storage;
 
 pub use settings::{

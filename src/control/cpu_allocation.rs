@@ -10,13 +10,14 @@ use crate::{
         RecoveryIntent,
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId, SelectionError},
+    foreground::ProcessActionTarget,
     platform::windows::{cpu_allocation as windows_cpu_allocation, ProcessOperationError},
     win_util::WinHandle,
 };
 
 use super::process::{
-    open_process_for_cpu_rule, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 use windows_cpu_allocation::CpuSetRecord;
 
@@ -26,6 +27,17 @@ mod instance_balancing;
 mod restart_affinity;
 pub(crate) use eligibility::EligibilityError as InstanceBalancingSelectionError;
 pub(crate) use instance_balancing::InstanceBalancingEligibilityError;
+
+pub(crate) fn current_process_affinity(
+    target: &ProcessActionTarget,
+    allow_cross_session_process_control: bool,
+) -> Result<usize, ProcessControlError> {
+    let handle = open_process_for_property_query(target, allow_cross_session_process_control)?;
+    windows_cpu_allocation::validate_group_zero_affinity(&handle)?;
+    windows_cpu_allocation::query_affinity(&handle)
+        .map(|(mask, _)| mask)
+        .map_err(Into::into)
+}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CpuAllocationApplyError {
@@ -281,11 +293,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        open_process_for_cpu_rule(
-            target,
-            allow_cross_session_process_control,
-            super::process::ProcessGuardOperation::ProcessorAffinityHard,
-        )
+        open_process_for_set_information(target, allow_cross_session_process_control)
     }
 
     fn query_affinity(
@@ -795,10 +803,10 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                         return Ok(CpuAllocationApplyOutcome::NoUsableTarget);
                     };
                     if desired == current
-                        && !self
+                        && self
                             .managed_affinity
                             .get(identity)
-                            .is_some_and(|managed| managed.owner == owner)
+                            .is_none_or(|managed| managed.owner != owner)
                     {
                         return Ok(CpuAllocationApplyOutcome::NoUsableTarget);
                     }

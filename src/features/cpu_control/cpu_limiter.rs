@@ -9,7 +9,10 @@ pub(crate) use affinity::{AffinityLimiter, AffinityLimiterCycle, CpuLimiterAffin
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuLimiterRule, CpuLimiterSettings, PowerSourceProfile, ProcessRuleMode},
+    config::{
+        CpuLimiterRule, CpuLimiterSettings, PowerSourceProfile, ProcessGuardSettings,
+        ProcessRuleMode,
+    },
     control::{
         cpu_limiter::{
             CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget,
@@ -29,8 +32,6 @@ use crate::{
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
-
-use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuLimiterSnapshot {
@@ -73,6 +74,7 @@ struct SelectedTarget {
 
 pub(crate) struct DutyLimiterCycle<'a> {
     pub(crate) settings: &'a CpuLimiterSettings,
+    pub(crate) process_guard: &'a ProcessGuardSettings,
     pub(crate) automation_enabled: bool,
     pub(crate) allow_cross_session_process_control: bool,
     pub(crate) affinity_targets: &'a BTreeSet<ProcessTargetKey>,
@@ -88,6 +90,7 @@ impl CpuLimiterManager {
     ) -> CpuLimiterSnapshot {
         let DutyLimiterCycle {
             settings,
+            process_guard,
             automation_enabled,
             allow_cross_session_process_control,
             affinity_targets,
@@ -186,7 +189,12 @@ impl CpuLimiterManager {
             let executable_path = executable_path.to_string_lossy().into_owned();
             let failure_key = process_failure_key(&executable_path);
             active_failure_keys.insert(failure_key);
-            if !eligible_process(process, current_process_id, current_session_id) {
+            if !eligible_process(
+                process,
+                current_process_id,
+                current_session_id,
+                process_guard,
+            ) {
                 skipped_processes += 1;
                 continue;
             }
@@ -204,13 +212,14 @@ impl CpuLimiterManager {
                 skipped_processes += 1;
                 continue;
             }
-            let suspension_target = SuspensionTarget::automatic(
+            let mut suspension_target = SuspensionTarget::automatic(
                 process.id,
                 process.name.clone(),
                 Path::new(&executable_path).to_path_buf(),
                 creation_time,
                 process.is_service_account,
             );
+            suspension_target.process = suspension_target.process.with_process_guard(process_guard);
             selected.insert(
                 suspension_target.key(),
                 SelectedTarget {
@@ -504,14 +513,19 @@ fn limiter_activation_detail(activation: CpuLimiterActivation) -> String {
     format!("Set the managed app group's Allowed CPU Time target to {allowed_cpu_time_percent}%.{detail}")
 }
 
-fn eligible_process(process: &ProcessInfo, self_id: u32, session: Option<u32>) -> bool {
+fn eligible_process(
+    process: &ProcessInfo,
+    self_id: u32,
+    session: Option<u32>,
+    process_guard: &ProcessGuardSettings,
+) -> bool {
     process.id != 0
         && process.id != self_id
         && process.is_critical == Some(false)
         && process.can_set_information
         && process.is_service_account == Some(false)
         && process.session_id.is_some_and(|session| session != 0)
-        && !is_builtin_process_excluded(&process.name)
+        && !process_guard.excludes(&process.name)
         && session.is_none_or(|session| process.session_id == Some(session))
 }
 
@@ -795,6 +809,31 @@ mod tests {
     }
 
     #[test]
+    fn disabling_process_guard_keeps_cpu_limiter_session_and_service_safety() {
+        let mut process = ProcessInfo {
+            id: 7,
+            creation_time: Some(7),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            name: "audiodg.exe".into(),
+            image_path: Some(Path::new(r"C:\Fixture\audiodg.exe").to_path_buf()),
+        };
+        let mut guard = ProcessGuardSettings::default();
+        assert!(!eligible_process(&process, 99, Some(1), &guard));
+        guard.set_enabled(&process.name, false);
+        assert!(eligible_process(&process, 99, Some(1), &guard));
+        process.is_service_account = Some(true);
+        assert!(!eligible_process(&process, 99, None, &guard));
+        process.is_service_account = Some(false);
+        process.session_id = Some(0);
+        assert!(!eligible_process(&process, 99, None, &guard));
+    }
+
+    #[test]
     fn matching_rule_preserves_literal_executable_path_suffix() {
         let ordinary = r"C:\Apps\encoder.exe";
         let distinct = concat!(r"C:\Apps\encoder.exe", "\u{3000}");
@@ -981,6 +1020,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 DutyLimiterCycle {
+                    process_guard: &Default::default(),
                     settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,

@@ -6,10 +6,7 @@ use std::{
 
 use crate::{
     crash_recovery::{self, RecoveryIntent},
-    foreground::{
-        is_builtin_process_excluded, process_runs_as_service_account_from_handle,
-        ProcessActionTarget,
-    },
+    foreground::{process_runs_as_service_account_from_handle, ProcessActionTarget},
     platform::windows::{
         job::{self as windows_job, JobHandle, JobObjectError},
         process as windows_process, suspension as windows_suspension,
@@ -75,6 +72,14 @@ impl SuspensionTarget {
         }
     }
 
+    pub(crate) fn with_process_guard(
+        mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Self {
+        self.process = self.process.with_process_guard(guard);
+        self
+    }
+
     pub(crate) fn key(&self) -> ProcessTargetKey {
         self.process.key()
     }
@@ -82,7 +87,7 @@ impl SuspensionTarget {
 
 #[cfg(test)]
 pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
-    !is_builtin_process_excluded(&target.name)
+    !crate::foreground::is_builtin_process_excluded(&target.name)
         && target.session_id.is_some_and(|session_id| session_id != 0)
         && target.is_service_account == Some(false)
 }
@@ -91,8 +96,7 @@ pub(crate) fn verify_unmanaged_resume_target(
     target: &SuspensionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(), SuspensionError> {
-    if is_builtin_process_excluded(&target.process.name) || target.is_service_account != Some(false)
-    {
+    if target.is_service_account != Some(false) {
         return Err(SuspensionError::AccessDenied);
     }
     let (identity, process) =
@@ -192,6 +196,7 @@ impl SuspensionController<WindowsSuspensionPlatform> {
         &self,
         targets: &[ProcessActionTarget],
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<bool, String> {
         let frozen_jobs = self
             .managed
@@ -220,7 +225,7 @@ impl SuspensionController<WindowsSuspensionPlatform> {
         // The restart parent can pass the entire job to its replacement, including its freeze.
         for target in targets {
             let (_, process) = open_process_for_observation(
-                &ProcessControlTarget::from_action_target(target),
+                &ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 allow_cross_session_process_control,
             )
             .map_err(|error| error.to_string())?;
@@ -961,9 +966,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Handle), SuspensionError> {
-        if is_builtin_process_excluded(&target.process.name)
-            || target.is_service_account != Some(false)
-        {
+        if target.is_service_account != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =
@@ -1016,9 +1019,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<bool, SuspensionError> {
-        if is_builtin_process_excluded(&target.process.name)
-            || target.is_service_account != Some(false)
-        {
+        if target.is_service_account != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =
@@ -1450,11 +1451,11 @@ mod tests {
 
         // The inert job has no Windows handle, so preflight must fail closed until thawed.
         assert!(controller
-            .app_suspension_blocks_restart(&[], false)
+            .app_suspension_blocks_restart(&[], false, &Default::default())
             .is_err());
         controller.thaw_keep_target(&target).unwrap();
         assert_eq!(
-            controller.app_suspension_blocks_restart(&[], false),
+            controller.app_suspension_blocks_restart(&[], false, &Default::default()),
             Ok(false)
         );
     }

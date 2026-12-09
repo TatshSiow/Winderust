@@ -39,10 +39,18 @@ fn focus_and_launch_profile_window_includes_new_processes_only() {
 }
 
 #[test]
-fn builtin_exclusions_cover_system_shell_processes() {
-    assert!(is_builtin_process_excluded("explorer.exe"));
-    assert!(is_builtin_process_excluded("winlogon.exe"));
-    assert!(!is_builtin_process_excluded("browser.exe"));
+fn process_guard_controls_background_restraint_independently_of_focus_protection() {
+    let name = "audiodg.exe";
+    let mut guard = ProcessGuardSettings::default();
+    let skip = |guard: &ProcessGuardSettings, focused| {
+        should_skip_process(guard, 42, name, 100, focused, None)
+    };
+    assert!(skip(&guard, false));
+    guard.set_enabled(name, false);
+    assert!(!skip(&guard, false));
+    assert!(skip(&guard, true));
+    guard.set_enabled(name, true);
+    assert!(skip(&guard, false));
 }
 
 #[test]
@@ -1364,6 +1372,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     );
     let confirmed = manager.update(
         AdaptiveEngineProcessUpdate {
+            process_guard: &Default::default(),
             settings: &settings,
             automation_enabled: false,
             allow_cross_session_process_control: false,
@@ -1532,6 +1541,7 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
         let mut manager = AdaptiveEngineProcessManager::default();
         let snapshot = manager.update(
             AdaptiveEngineProcessUpdate {
+                process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
                 allow_cross_session_process_control: false,
@@ -1623,6 +1633,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
             .with_visible_windows(BTreeSet::from([target.id]));
             let status = manager.update_with_activity(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: false,
@@ -1740,6 +1751,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
     ] {
         let status = manager.update_with_activity(
             AdaptiveEngineProcessUpdate {
+                process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
                 allow_cross_session_process_control: false,

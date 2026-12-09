@@ -59,6 +59,30 @@ fn locale(language: AppLanguage) -> Locale {
     locale
 }
 
+#[cfg(test)]
+fn test_both_languages(run: impl FnOnce(AppLanguage)) {
+    // rust-i18n changes the process-wide locale. Isolate the Chinese render from other tests.
+    const CHINESE: &str = "WINDERUST_TEST_UI_ZH";
+    if std::env::var_os(CHINESE).is_some() {
+        rust_i18n::set_locale(AppLanguage::ZhTw.locale());
+        run(AppLanguage::ZhTw);
+        return;
+    }
+    run(AppLanguage::English);
+    let current = thread::current();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", current.name().expect("named test thread")])
+        .env(CHINESE, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[derive(Clone, Copy)]
 enum ReadRequest {
     Preview,

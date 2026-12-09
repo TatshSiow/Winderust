@@ -192,33 +192,31 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Restoration and process safety
 
-- Winderust itself, the recovery helper, and Windows-protected or critical processes
-  are ineligible for new control. Cross-session targeting still requires Windows access,
-  the shared built-in process exclusions, and exact identity validation.
-  Rule editors, runtime filters, and **Process Guard** use the same built-in
-  executable names. Executable-path comparisons preserve whitespace in native
-  filenames.
-- **Process Guard** in **Experimental** lists the shared built-in entries.
-  Each guard starts on, and **Reset to defaults** restores them all. Switching
-  a guard off makes its executable path eligible in the rule editors that use
-  Process Guard. The picker uses observed process images and installed Windows
-  executables. Use **Browse** for executables installed elsewhere. Entries without
-  an executable file, such as System and Registry, have no path to select.
-- Explicit Process Priority and Processor Affinity (Hard) rules can target a
-  listed executable when its guard is off. The rule path must match the live
-  process image. Process Priority applies the rule's explicit tier. Restoring
-  the guard releases existing claims through the owning controller, which can
-  still restore its captured baseline. The switches are shared across power
-  profiles and take effect in automation on **Save**. Efficiency Mode uses
-  the switch for an explicitly enabled rule in the active tier. By Running
-  App and Sleep Prevention use it for verified exact-path matches. Each
-  operation still enforces Windows access, process identity, and its own
-  safety checks.
+- **Experimental → Process Guard** lists protected executable names and describes
+  what each process does. All guards start on. **Reset to defaults** restores
+  them all. The switches are shared across power profiles. A change takes effect
+  when settings are saved or imported.
+- Turning off one guard makes every matching instance eligible for the normal
+  controls of each feature, including Process List actions, priority and CPU
+  rules, Adaptive Engine, power-plan triggers, and Watchdog actions. Existing
+  matching rules and automatic defaults can act immediately, including suspending,
+  stopping or restarting a process. Independent feature exclusions still apply.
+- Turning a guard back on prevents new actions and releases reversible changes
+  Winderust still owns. A completed Stop, Restart or Memory Trim cannot be undone.
+  Winderust can still observe and display an identified process and users can
+  keep independent exclusion rules for it.
+- The named switch applies across executable locations. Before a live mutation,
+  Winderust verifies the PID, creation time and actual image path on the opened
+  handle. Windows must grant the required access. Critical and Windows-protected
+  processes, Winderust, and its recovery helper remain ineligible. Each feature
+  also enforces its session, service-account and other eligibility checks.
+  The picker can show installed Windows executables before they are running.
+  System and Registry have no executable path to select.
 - App Suspension, CPU Limiter, and Memory Trim compare ordinary slash separators
   as interchangeable across saved power profiles. Verbatim Windows paths retain
   their exact saved spelling for this comparison.
-- Keep High/Realtime priority out of automatic paths; broad App Suspension stays
-  narrow and opt-in. Restore owned state on disable, rule mismatch, observed exit,
+- High and Realtime priority require explicit configuration. App Suspension
+  uses opt-in rules. Restore owned state on disable, rule mismatch, observed exit,
   or shutdown without bypassing identity and external-state checks.
 - Before reversible process/thread, suspension, or automatic power-plan mutations,
   synchronously journal the original and expected state to the crash helper and wait
@@ -1075,9 +1073,38 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Priority and efficiency
 
+- **Process Priority → At launch** sets the initial CPU priority for an exact
+  executable path. Add an executable, select Idle, Below Normal, Normal, Above
+  Normal or High, then save as administrator. High requires **Expose all priority
+  values**. Windows applies saved rules to future launches across both power
+  sources and all sessions, including while Winderust is closed. A running
+  instance keeps its current priority. Live Custom Rules can change it later.
+  On startup, Save, or Import, Winderust reconciles its machine-wide launch
+  settings against the rules in the active portable configuration.
+- **Process Guard** also gates launch rules. For a listed executable, turn off
+  its guard in **Experimental → Process Guard** before adding it. Existing rows
+  stay in the table if their guard is turned back on. Applying a rule requires
+  **Allow cross-session process control**. Disabling the rule,
+  re-enabling its guard, or turning off cross-session control withdraws its
+  Windows setting. Disabling advanced priorities also withdraws High rules.
+  Remove a row and save to forget it. Any existing external registry policy takes
+  precedence for that filename. If a registry update fails, the table shows
+  the error and offers **Retry saved launch rules**. A previous launch setting
+  can remain active until Windows accepts its removal.
+- **Processor Affinity (Hard)** uses an exact-path live rule for the audio
+  process after its guard is disabled. Select the logical processors of the
+  desired physical core. Windows must grant access on each new instance
+  before Winderust can capture its mask, apply the rule and later restore it.
+  **Adaptive Engine** skips `audiodg.exe` while its guard is on. Add an
+  Adaptive Engine exclusion to keep skipping it after turning the guard off.
+  Saving a name or path exclusion needs no process modification access.
 - Process List shows a current priority, Dynamic Priority Boost, or Efficiency
   Mode value for a group only when every selected process has a matching
   verified value. Readback follows Allow cross-session process control.
+  Immediate Action can display Process Priority, Efficiency Mode, group-0 hard
+  affinity, Dynamic Priority Boost, Thread Priority, I/O Priority and Memory
+  Priority when Windows grants query access to the identified target. GPU
+  Priority readback also requires process control access and an eligible target.
   Eligible selections with unknown Efficiency Mode can still choose Enabled or
   Disabled.
 - The Process Priority Status panel counts processes whose automatic priority

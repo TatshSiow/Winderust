@@ -75,7 +75,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
 ] }
-winreg = "0.56.0"
+winreg = { version = "0.56.0", features = ["transactions"] }
 
 [lints.rust]
 ambiguous_negative_literals = "warn"

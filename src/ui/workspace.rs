@@ -735,7 +735,7 @@ impl Workspace {
             power_profile_control(ui, &mut self.advanced_power_plan.profile, compact, invalid);
             return;
         }
-        if !self.page.supports_power_source_profiles() {
+        if !self.page.supports_power_source_profiles() || self.priority.at_launch(self.page) {
             return;
         }
         let mut profile = self.settings.selected_power_source();
@@ -1226,12 +1226,11 @@ impl Workspace {
         let outcome = self.settings.save().map_err(|error| error.to_string())?;
         self.lifecycle.commit_shortcut(prepared);
         self.publish_settings();
-        let startup_warning = outcome
-            .startup_registration_error()
-            .map(|error| t!("settings.saved_startup_failed", error = error).into_owned());
+        let windows_warning =
+            outcome.saved_warning(self.settings.persisted().general.language.locale());
         if apply_tuning {
             if let Err(error) = self.advanced_power_plan.apply_review() {
-                return Err(if let Some(warning) = startup_warning {
+                return Err(if let Some(warning) = windows_warning {
                     let tuning_error = t!("processor_power.apply_failed", error = &error);
                     format!("{warning}\n{tuning_error}")
                 } else if settings_changed {
@@ -1246,7 +1245,7 @@ impl Workspace {
             }
         }
         self.reset_editors();
-        startup_warning.map_or(Ok(()), Err)
+        windows_warning.map_or(Ok(()), Err)
     }
 
     fn settings_action(&mut self, ui: &mut Ui<'_>, action: settings_pages::Action) {
@@ -1288,11 +1287,10 @@ impl Workspace {
                     self.lifecycle.commit_shortcut(prepared);
                     self.publish_settings();
                     self.reset_editors();
-                    if let Some(error) = outcome.startup_registration_error() {
-                        notifications::warning(
-                            ui,
-                            t!("settings.saved_startup_failed", error = error),
-                        );
+                    if let Some(warning) =
+                        outcome.saved_warning(self.settings.persisted().general.language.locale())
+                    {
+                        notifications::warning(ui, warning);
                     } else {
                         notifications::success(ui, &t!("settings.imported"));
                     }

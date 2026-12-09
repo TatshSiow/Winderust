@@ -221,7 +221,10 @@ pub(super) fn efficiency_mode_policy_varies_by_source(settings: &Settings) -> bo
 pub(super) fn app_suspension_required(settings: &Settings) -> bool {
     settings.general.enabled
         && settings.app_suspension.enabled
-        && app_suspension::has_enabled_rules(&settings.app_suspension)
+        && app_suspension::has_enabled_rules(
+            &settings.app_suspension,
+            &settings.advanced.process_guard,
+        )
 }
 
 pub(super) fn app_suspension_focus_hooks_required(settings: &Settings) -> bool {
@@ -484,11 +487,13 @@ pub(super) fn resource_thresholds_required(settings: &Settings) -> bool {
 pub(super) fn keep_running_required(settings: &Settings) -> bool {
     settings.general.enabled
         && settings.keep_running.enabled
-        && settings
-            .keep_running
-            .rules
-            .iter()
-            .any(|rule| enabled_executable_path_rule(rule.enabled, rule.launch_executable()))
+        && settings.keep_running.rules.iter().any(|rule| {
+            enabled_executable_path_rule(rule.enabled, rule.launch_executable())
+                && !settings
+                    .advanced
+                    .process_guard
+                    .excludes(rule.launch_executable())
+        })
 }
 
 pub(super) fn instance_limits_required(settings: &Settings) -> bool {

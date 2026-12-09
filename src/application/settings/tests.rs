@@ -2,9 +2,25 @@ use super::*;
 use std::{path::PathBuf, sync::Mutex};
 
 impl SettingsEditor {
+    pub(crate) fn with_settings(settings: Settings) -> Self {
+        let (coordinator, draft) =
+            SettingsCoordinator::from_loaded_settings(settings, Box::new(ConfigStorage));
+        Self::from_parts(
+            coordinator,
+            draft,
+            Box::new(FakeStartupRegistration::new(Ok(()))),
+        )
+    }
+
     pub(crate) fn with_memory_storage(settings: Settings) -> Self {
         let storage = FakeStorage::new(settings, Ok(Settings::default()), Ok(()), Ok(()));
         editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(()))).0
+    }
+
+    pub(crate) fn with_launch_priority_error(settings: Settings, message: &str) -> Self {
+        let mut editor = Self::with_memory_storage(settings);
+        editor.launch_priority_error = Some(message.into());
+        editor
     }
 }
 
@@ -97,6 +113,8 @@ impl SettingsStorage for FakeStorage {
 struct FakeStartupRegistration {
     result: Result<(), StartupRegistrationError>,
     applied: Arc<Mutex<Vec<bool>>>,
+    launch_settings: Arc<Mutex<Vec<Settings>>>,
+    launch_error: Option<String>,
 }
 
 impl FakeStartupRegistration {
@@ -104,6 +122,8 @@ impl FakeStartupRegistration {
         Self {
             result,
             applied: Arc::new(Mutex::new(Vec::new())),
+            launch_settings: Arc::default(),
+            launch_error: None,
         }
     }
 
@@ -112,10 +132,18 @@ impl FakeStartupRegistration {
     }
 }
 
-impl StartupRegistration for FakeStartupRegistration {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
+impl WindowsSettings for FakeStartupRegistration {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
         self.applied.lock().expect("startup lock").push(enabled);
         self.result.clone()
+    }
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        _: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.launch_settings.lock().unwrap().push(settings.clone());
+        self.launch_error.clone().map_or(Ok(()), Err)
     }
 }
 
@@ -410,6 +438,61 @@ impl SettingsStorage for FileStorage {
 }
 
 #[test]
+fn launch_rules_reconcile_saved_global_settings_on_load_save_and_import() {
+    let mut windows = FakeStartupRegistration::new(Ok(()));
+    windows.launch_error = Some("Access denied".into());
+    let attempts = windows.launch_settings.clone();
+    let storage = FakeStorage::new(Settings::default(), Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, loaded) = SettingsEditor::load_from(Box::new(storage), Box::new(windows));
+    assert!(loaded
+        .launch_priority_warning("en")
+        .unwrap()
+        .contains("Access denied"));
+
+    editor.select_power_source(PowerSourceProfile::OnBattery);
+    let rule = config::ProcessPriorityAtLaunchRule {
+        enabled: true,
+        executable_path: r"C:\Windows\System32\audiodg.exe".into(),
+        priority: config::ProcessPrioritySetting::AboveNormal,
+    };
+    editor.edit_global(|s| s.process_priority_at_launch.rules.push(rule.clone()));
+    editor.cancel();
+    assert!(editor.global().process_priority_at_launch.rules.is_empty());
+    editor.edit_global(|s| s.process_priority_at_launch.rules.push(rule.clone()));
+    let saved = editor.save().unwrap();
+    assert!(saved.saved_warning("en").unwrap().contains("Access denied"));
+    editor.edit_global(|s| s.advanced.process_guard.set_enabled("audiodg.exe", false));
+    editor.save().unwrap();
+
+    editor.edit_global(|s| s.process_priority_at_launch.rules[0].executable_path = "*.exe".into());
+    assert!(editor.save().is_err());
+    assert_eq!(editor.launch_priority_error(), Some("Access denied"));
+    let (imported, ()) = editor
+        .import_toml_from(Path::new("import.toml"), |_| Ok(()))
+        .unwrap();
+    assert!(imported
+        .launch_priority_warning("zh-TW")
+        .unwrap()
+        .contains("Access denied"));
+    let attempts = attempts.lock().unwrap();
+    assert_eq!(attempts.len(), 4);
+    assert!(attempts[0].process_priority_at_launch.rules.is_empty());
+    assert_eq!(
+        attempts[1].process_priority_at_launch.rules.as_slice(),
+        std::slice::from_ref(&rule)
+    );
+    assert!(!rule.is_permitted(&attempts[1]));
+    assert!(rule.is_permitted(&attempts[2]));
+    assert!(attempts[3].process_priority_at_launch.rules.is_empty());
+    drop(attempts);
+    assert!(editor.previous_launch_paths.contains(&rule.executable_path));
+    editor.windows = Box::new(FakeStartupRegistration::new(Ok(())));
+    editor.retry_launch_priority();
+    assert!(editor.launch_priority_error().is_none());
+    assert!(editor.previous_launch_paths.is_empty());
+}
+
+#[test]
 fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
     use std::sync::atomic::{AtomicBool, Ordering};
     for read_error in [false, true] {
@@ -434,6 +517,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
             );
             assert!(editor.load_error().is_some());
             assert!(startup_probe.applied_values().is_empty());
+            assert!(startup_probe.launch_settings.lock().unwrap().is_empty());
             assert_eq!(
                 editor.set_master_enabled(!editor.global().general.enabled),
                 Err(SettingsCoordinatorError::RecoveryRequired)
@@ -472,6 +556,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
             .is_err());
             assert!(editor.load_error().is_some());
             assert!(startup_probe.applied_values().is_empty());
+            assert!(startup_probe.launch_settings.lock().unwrap().is_empty());
             assert_eq!(std::fs::read(&path).unwrap(), original);
             write_error.store(false, Ordering::Relaxed);
             if import {
@@ -480,6 +565,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
                 editor.save().unwrap();
             }
             assert!(editor.load_error().is_none());
+            assert_eq!(startup_probe.launch_settings.lock().unwrap().len(), 1);
             assert_eq!(
                 config::storage::load_from_path(&path)
                     .unwrap()

@@ -13,6 +13,7 @@ use crate::{
     config::{
         AdaptiveEngineProcessSettings, AdaptivePressureSource, AdaptiveRestraintPriority,
         BackgroundProcessorSelection, CpuAllocationMethod, CpuAllocationRule, PowerSourceProfile,
+        ProcessGuardSettings,
     },
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
@@ -47,8 +48,6 @@ use crate::{
 
 mod policy;
 mod process_control;
-
-use crate::foreground::is_builtin_process_excluded;
 
 pub(crate) use policy::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 
@@ -287,6 +286,7 @@ impl PressureRestraintEpisode {
 
 pub struct AdaptiveEngineProcessUpdate<'a> {
     pub settings: &'a AdaptiveEngineProcessSettings,
+    pub process_guard: &'a ProcessGuardSettings,
     pub automation_enabled: bool,
     pub allow_cross_session_process_control: bool,
     pub foreground_process_id: Option<u32>,
@@ -380,6 +380,7 @@ impl AdaptiveEngineProcessManager {
         self.source_release = None;
         let AdaptiveEngineProcessUpdate {
             settings,
+            process_guard,
             automation_enabled,
             allow_cross_session_process_control,
             foreground_process_id,
@@ -720,6 +721,7 @@ impl AdaptiveEngineProcessManager {
                     excluded_process_id != Some(foreground_id)
                         && !excluded_by_name(process)
                         && focus_process_priority_eligible(
+                            process_guard,
                             foreground_id,
                             &process.name,
                             current_process_id,
@@ -785,6 +787,7 @@ impl AdaptiveEngineProcessManager {
             if let Ok(catalog) = read_background_processes(observations) {
                 let release = cpu_allocation_coordinator.restore_adaptive_child_affinity(
                     &catalog,
+                    process_guard,
                     |process, path| {
                         let path = path.to_string_lossy();
                         process.is_critical == Some(false)
@@ -792,6 +795,7 @@ impl AdaptiveEngineProcessManager {
                             && !excluded_service_host(process)
                             && !excluded_by_name(process)
                             && !should_skip_process(
+                                process_guard,
                                 process.id,
                                 &process.name,
                                 current_process_id,
@@ -839,6 +843,7 @@ impl AdaptiveEngineProcessManager {
                 || excluded_service_host(process)
                 || excluded_by_name(process)
                 || should_skip_process(
+                    process_guard,
                     process.id,
                     &process.name,
                     current_process_id,
@@ -1134,7 +1139,8 @@ impl AdaptiveEngineProcessManager {
                             process.name.clone(),
                             PathBuf::from(executable_path),
                             creation_time,
-                        ),
+                        )
+                        .with_process_guard(process_guard),
                     ));
                 }
             }
@@ -1223,6 +1229,7 @@ impl AdaptiveEngineProcessManager {
                         || excluded_process_id == Some(*process_id)
                         || excluded_by_name(process)
                         || !focus_process_priority_eligible(
+                            process_guard,
                             *process_id,
                             &process.name,
                             current_process_id,
@@ -1517,7 +1524,7 @@ impl AdaptiveEngineProcessManager {
                 cpu_allocation_coordinator,
                 topology,
                 ControlOwner::AdaptiveEngine,
-                None,
+                process_guard,
                 cpu_allocation_targets,
                 placement_only.then_some(target_limit),
                 attempted_zones.then_some((zone_background_targets, zone_foreground_targets)),

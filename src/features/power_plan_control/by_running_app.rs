@@ -15,7 +15,8 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
-use crate::foreground::{is_builtin_process_excluded, is_process_guard_override_path};
+#[cfg(test)]
+use crate::foreground::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ByRunningAppSnapshot {
@@ -408,11 +409,7 @@ where
         } else {
             target.selector.matches_name(&process.name)
         };
-        if !name_matches
-            || (is_builtin_process_excluded(&process.name)
-                && (self.process_guard.is_enabled(&process.name)
-                    || !target.path.is_some_and(is_process_guard_override_path)))
-        {
+        if !name_matches || self.process_guard.excludes(&process.name) {
             return None;
         }
         let observation = self
@@ -1101,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_disabled_allows_only_matching_exact_paths() {
+    fn disabled_guard_allows_selectors_with_verified_matching_paths() {
         let path = Path::new(r"C:\Windows\System32\audiodg.exe");
         let exact = ExecutableSelector::ExactPath {
             executable_path: r"C:\Windows\System32\audiodg.exe".into(),
@@ -1126,7 +1123,7 @@ mod tests {
         for selector in [name, pattern] {
             assert_eq!(
                 matcher.classify(&process, RuleExecutable::new(&selector).unwrap()),
-                None
+                Some((ByRunningAppPreviewMatch::Match, Some(path)))
             );
         }
         assert_eq!(

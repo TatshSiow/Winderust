@@ -72,7 +72,7 @@ impl Platform for Fake {
     fn binding(_: &()) -> String {
         "desktop".into()
     }
-    fn identity(rule: &KeepRunningRule) -> Result<String, Failure> {
+    fn identity(rule: &KeepRunningRule, _: &ProcessGuardSettings) -> Result<String, Failure> {
         match IDENTITY_READS
             .get()
             .iter()
@@ -86,7 +86,11 @@ impl Platform for Fake {
             None => Ok(rule.launch_executable().to_owned()),
         }
     }
-    fn action_identity(target: &ProcessActionTarget, _: &()) -> Result<String, Failure> {
+    fn action_identity(
+        target: &ProcessActionTarget,
+        _: &(),
+        _: &ProcessGuardSettings,
+    ) -> Result<String, Failure> {
         let (contexts, identities) = ACTION_READS.get();
         ACTION_READS.set((contexts, identities + 1));
         ACTION_IDENTITIES.with_borrow(|targets| {
@@ -105,6 +109,7 @@ impl Platform for Fake {
         _: &(),
         exclude: Option<&ProcessTargetKey>,
         catalog: Option<&Self::Catalog>,
+        _: &ProcessGuardSettings,
     ) -> Result<Vec<ProcessTargetKey>, Failure> {
         let mut state = state().0.lock().unwrap();
         state.elapsed += state.scan_cost;
@@ -130,6 +135,7 @@ impl Platform for Fake {
         rule: &KeepRunningRule,
         context: &(),
         exclude: Option<&ProcessTargetKey>,
+        guard: &ProcessGuardSettings,
     ) -> Result<Vec<ProcessTargetKey>, Failure> {
         if exclude.is_some() && state().0.lock().unwrap().incomplete_admission_scan {
             return Err(Failure {
@@ -137,7 +143,7 @@ impl Platform for Fake {
                 kind: FailureKind::Retryable,
             });
         }
-        Self::scan(rule, context, exclude, None)
+        Self::scan(rule, context, exclude, None, guard)
     }
     fn key(member: &ProcessTargetKey) -> ProcessTargetKey {
         member.clone()
@@ -149,6 +155,7 @@ impl Platform for Fake {
         rule: &KeepRunningRule,
         _: &str,
         _: &String,
+        _: &ProcessGuardSettings,
     ) -> Result<Launch, PrepareFailure<Launch>> {
         let (lock, changed) = state();
         let mut state = lock.lock().unwrap();
@@ -227,6 +234,47 @@ fn drain(
     assert!(
         !coordinator.has_pending(),
         "native ownership must be acknowledged"
+    );
+}
+
+#[test]
+fn saved_guard_disables_only_the_matching_launch_owner() {
+    let path = r"C:\Apps\searchhost.exe";
+    let settings = KeepRunningSettings {
+        enabled: true,
+        rules: vec![
+            KeepRunningRule::new(path.into()),
+            KeepRunningRule::new(r"C:\Apps\other.exe".into()),
+        ],
+    };
+    let mut coordinator = Coordinator::<Fake>::default();
+    coordinator.sync_settings(&settings, true);
+    assert_eq!(
+        coordinator.owners[0].policy.state(),
+        KeepRunningState::Disabled
+    );
+    coordinator
+        .process_guard
+        .set_enabled("searchhost.exe", false);
+    coordinator.sync_settings(&settings, true);
+    assert_ne!(
+        coordinator.owners[0].policy.state(),
+        KeepRunningState::Disabled
+    );
+    coordinator.owners[1]
+        .policy
+        .pause(PauseReason::IntentionalStop);
+    coordinator
+        .process_guard
+        .set_enabled("searchhost.exe", true);
+    coordinator.sync_settings(&settings, true);
+    assert_eq!(
+        coordinator.owners[0].policy.state(),
+        KeepRunningState::Disabled
+    );
+    assert_eq!(
+        coordinator.owners[1].policy.state(),
+        KeepRunningState::Paused(PauseReason::IntentionalStop)
     );
 }
 
@@ -810,6 +858,7 @@ fn resource_thresholds_actions_pause_armed_keep_running_until_resume() {
         coordinator.pause_targets(
             std::slice::from_ref(&target),
             PauseReason::ResourceThresholds,
+            &Default::default(),
         );
         let policy = &mut coordinator.owners[0].policy;
         policy.exited(start, &original);
@@ -885,13 +934,18 @@ fn stop_pauses_a_pinned_alias_only_from_verified_action_identity() {
     coordinator.pause_targets(
         std::slice::from_ref(&alias),
         PauseReason::ResourceThresholds,
+        &Default::default(),
     );
     assert_eq!(ACTION_READS.get(), (0, 0));
     assert!(matches!(
         coordinator.owners[0].policy.state(),
         KeepRunningState::Retrying { .. }
     ));
-    coordinator.pause_targets(&[stale, foreign, unrelated.clone()], reason);
+    coordinator.pause_targets(
+        &[stale, foreign, unrelated.clone()],
+        reason,
+        &Default::default(),
+    );
     assert_eq!(ACTION_READS.get(), (1, 3));
     assert!(matches!(
         coordinator.owners[0].policy.state(),
@@ -899,13 +953,13 @@ fn stop_pauses_a_pinned_alias_only_from_verified_action_identity() {
     ));
 
     ACTION_READS.set((0, 0));
-    coordinator.pause_targets(&[alias.clone(), unrelated], reason);
+    coordinator.pause_targets(&[alias.clone(), unrelated], reason, &Default::default());
     assert_eq!(coordinator.owners[0].policy.state(), paused);
     assert_eq!(ACTION_READS.get(), (1, 1));
 
     coordinator.resume(original);
     ACTION_READS.set((0, 0));
-    coordinator.pause_targets(&[alias.clone(), literal], reason);
+    coordinator.pause_targets(&[alias.clone(), literal], reason, &Default::default());
     assert_eq!(coordinator.owners[0].policy.state(), paused);
     assert_eq!(ACTION_READS.get(), (0, 0));
 
@@ -915,7 +969,7 @@ fn stop_pauses_a_pinned_alias_only_from_verified_action_identity() {
         .members
         .insert(alias_key.clone(), alias_key);
     ACTION_READS.set((0, 0));
-    coordinator.pause_targets(&[alias], reason);
+    coordinator.pause_targets(&[alias], reason, &Default::default());
     assert_eq!(coordinator.owners[0].policy.state(), paused);
     assert_eq!(ACTION_READS.get(), (0, 0));
 }

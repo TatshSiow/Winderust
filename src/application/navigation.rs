@@ -558,9 +558,10 @@ fn page_search_text(page: Page) -> String {
             t!("cpu_limiter.load_triggered_affinity"),
         ),
         Page::ProcessPriority => format!(
-            "{label} {section} {} {} process priority base priority normal below normal idle above normal high background foreground exclusion",
+            "{label} {section} {} {} {} audiodg.exe registry IFEO process priority base priority normal below normal idle above normal high background foreground exclusion",
             t!("process_priority.enable_help"),
             t!("priority_control.rule_default_help"),
+            t!("process_priority.at_launch"),
         ),
         Page::ThreadPriority => format!(
             "{label} {section} {} {} thread priority time critical highest above normal normal below normal lowest idle background foreground exclusion",

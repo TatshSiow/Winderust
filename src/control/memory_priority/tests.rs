@@ -91,7 +91,8 @@ fn disabled_cleanup_retries_with_bounded_cadence_and_respects_manual_replacement
                 .apply_process_list_action(
                     &action_target(7, 1),
                     ProcessMemoryPriority::Medium,
-                    true
+                    true,
+                    &Default::default()
                 )
                 .is_err());
             assert_eq!(controller.pending_releases.len(), 1);
@@ -102,6 +103,7 @@ fn disabled_cleanup_retries_with_bounded_cadence_and_respects_manual_replacement
                     &action_target(7, 1),
                     ProcessMemoryPriority::Medium,
                     true,
+                    &Default::default(),
                 )
                 .unwrap();
         }
@@ -532,7 +534,12 @@ fn process_list_action_is_immediate_then_automatic_policy_supersedes_it() {
         is_service_account: Some(false),
     };
     controller
-        .apply_process_list_action(&action_target, ProcessMemoryPriority::Medium, true)
+        .apply_process_list_action(
+            &action_target,
+            ProcessMemoryPriority::Medium,
+            true,
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(controller.platform.processes[&7].value, 3);
 
@@ -876,7 +883,7 @@ fn memory_priority_live_apply_and_clean_release() -> Result<(), String> {
     let mut controller = MemoryPriorityController::default();
 
     controller
-        .apply_process_list_action(&target, expected, true)
+        .apply_process_list_action(&target, expected, true, &Default::default())
         .map_err(|error| error.to_string())?;
     assert_eq!(
         current_process_memory_priority(&target, true).map_err(|error| error.to_string())?,

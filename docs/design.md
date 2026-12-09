@@ -259,7 +259,7 @@ hover/press; background shading supplies feedback.
 - Keep the User column at the right edge. Show the exact process token account when available. When Windows denies token access, show `Unavailable · S#` with an explanatory tooltip; identify kernel pseudo-processes as `Windows kernel`.
 - Keep Windows-critical processes visible as read-only `Protected system process` rows in Process List, omit them from every Add process picker, and fail closed when criticality cannot be verified.
 - For other inaccessible rows, show `Administrator required` before elevation and `Access denied` when Winderust is already elevated.
-- When elevated, use normal Windows process permissions for discovery and automation while retaining every critical, built-in, identity, and protected-process barrier.
+- When elevated, use normal Windows process permissions for discovery and automation while enforcing the saved Process Guard, identity checks and Windows critical/protected-process checks.
 - Show Suspend/Resume in the Process List context menu and process details. Use the disabled style when the selected process cannot be safely suspended. Grouped rows apply the action to every captured process in the group. Keep unavailable App Suspension picker candidates visible, disabled, and explicitly labeled `Unavailable`. App Suspension safety must not disable unrelated process controls.
 - Stacked Process List parent rows expose only `Stop process tree`, covering every process in the stack and the union of their descendants; their expanded sub-items expose both stop actions. Non-stacked rows always expose `Stop process` and expose `Stop process tree` only while the selected process has a child in the current process snapshot.
 - Offer Trim memory in Process List's context menu. A stacked app row targets
@@ -304,7 +304,13 @@ hover/press; background shading supplies feedback.
 - Settings and its Winderust Behaviour, Language and Appearance, and Experimental
   pages keep help inline in the editor beside the Settings page list.
 - Experimental keeps Process Guard settings in an expandable card that starts
-  collapsed. Open Interrupt Timing from Diagnostics to run a capture, review
+  collapsed. Its searchable table shows the guard switch, executable name, and
+  a description of what each process does. Each column is sortable, and search
+  matches executable names and descriptions.
+  Keep the guard switch in each row and Reset to defaults beside the search field.
+  Its help explains that disabling a guard allows every applicable feature
+  and that existing automatic rules can immediately act on that executable after Save.
+  Open Interrupt Timing from Diagnostics to run a capture, review
   results, and export a report in a modal.
 - The Settings Files card explains each file action before its picker opens. Export includes
   unsaved settings edits. A valid import replaces the active settings immediately and requires
@@ -317,8 +323,11 @@ hover/press; background shading supplies feedback.
   tabs starts at the top of the selected content and preserves the settings draft and
   power profile.
 - Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
-  Render the tabs each feature supports. Keep the power-source selector in the header on
-  every tab of a profiled page. Reserve a Status tab for Adaptive Engine diagnostics.
+  Render the tabs each feature supports. Keep the power-source selector in the header
+  for profiled settings. Process Priority's **At launch** tab uses the Custom Rules
+  table for enabled state, full executable path, and launch priority. The table
+  edits one machine-wide set of rules across both power profiles.
+  Reserve a Status tab for Adaptive Engine diagnostics.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan
   Tuning uses Setup and Presets with a shared target plan and Plugged In and On Battery

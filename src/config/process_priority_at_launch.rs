@@ -1,0 +1,159 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::{ProcessPrioritySetting, Settings};
+use crate::foreground::process_list::{normalize_path_slashes, same_executable_name};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessPriorityAtLaunchSettings {
+    pub rules: Vec<ProcessPriorityAtLaunchRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessPriorityAtLaunchRule {
+    pub executable_path: String,
+    pub enabled: bool,
+    pub priority: ProcessPrioritySetting,
+}
+
+impl ProcessPriorityAtLaunchRule {
+    fn matches_path(&self, path: &str) -> bool {
+        same_executable_name(
+            &normalize_path_slashes(&self.executable_path),
+            &normalize_path_slashes(path),
+        )
+    }
+
+    pub(crate) fn valid_path(value: &str) -> bool {
+        Path::new(value)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && crate::control::instance_limits::validate_path(value).is_ok()
+    }
+
+    pub(crate) fn supports_priority(priority: ProcessPrioritySetting) -> bool {
+        use ProcessPrioritySetting::*;
+        matches!(priority, Idle | BelowNormal | Normal | AboveNormal | High)
+    }
+
+    pub(crate) fn is_permitted(&self, settings: &Settings) -> bool {
+        self.enabled
+            && settings.general.allow_cross_session_process_control
+            && !settings
+                .advanced
+                .process_guard
+                .excludes(&self.executable_path)
+            && Self::supports_priority(self.priority)
+            && (self.priority != ProcessPrioritySetting::High
+                || settings.advanced.expose_all_priority_values)
+    }
+}
+
+impl ProcessPriorityAtLaunchSettings {
+    pub(crate) fn contains_path(&self, path: &str) -> bool {
+        self.rules.iter().any(|rule| rule.matches_path(path))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let own_executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        for (index, rule) in self.rules.iter().enumerate() {
+            if !ProcessPriorityAtLaunchRule::valid_path(&rule.executable_path)
+                || !ProcessPriorityAtLaunchRule::supports_priority(rule.priority)
+            {
+                return Err(rust_i18n::t!(
+                    "process_priority.at_launch_invalid",
+                    path = &rule.executable_path
+                )
+                .into_owned());
+            }
+            if crate::foreground::same_executable_path(
+                Path::new(&rule.executable_path),
+                &own_executable,
+            ) {
+                return Err(rust_i18n::t!("process_priority.at_launch_self").into_owned());
+            }
+            if self.rules[..index]
+                .iter()
+                .any(|other| other.matches_path(&rule.executable_path))
+            {
+                return Err(rust_i18n::t!(
+                    "process_priority.at_launch_duplicate",
+                    path = &rule.executable_path
+                )
+                .into_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_launch_requires_unique_exact_paths_and_verified_classes() {
+        let rule = ProcessPriorityAtLaunchRule {
+            executable_path: r"C:\App\測試.exe".into(),
+            priority: ProcessPrioritySetting::Normal,
+            enabled: true,
+        };
+        let mut config = ProcessPriorityAtLaunchSettings {
+            rules: vec![rule.clone()],
+        };
+        assert!(config.validate().is_ok());
+        for invalid in [
+            "*.exe",
+            "example.exe",
+            r"C:\Apps\..\app.exe",
+            r"C:\Apps\NUL.exe",
+            r"C:\Apps\app.dll",
+        ] {
+            assert!(!ProcessPriorityAtLaunchRule::valid_path(invalid));
+        }
+        for unsupported in [
+            ProcessPrioritySetting::Default,
+            ProcessPrioritySetting::Realtime,
+        ] {
+            config.rules[0].priority = unsupported;
+            assert!(config.validate().is_err());
+        }
+        config.rules[0] = rule.clone();
+        config.rules.push(ProcessPriorityAtLaunchRule {
+            executable_path: "c:/app/測試.EXE".into(),
+            ..rule
+        });
+        assert!(config.validate().is_err());
+        config.rules[1].executable_path = r"C:\Other\測試.exe".into();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn at_launch_is_global_and_high_respects_saved_permissions() {
+        let mut settings = Settings::default();
+        let rule = ProcessPriorityAtLaunchRule {
+            executable_path: r"C:\Apps\music.exe".into(),
+            priority: ProcessPrioritySetting::High,
+            enabled: true,
+        };
+        assert!(!rule.is_permitted(&settings));
+        settings.advanced.expose_all_priority_values = true;
+        assert!(rule.is_permitted(&settings));
+        settings.general.allow_cross_session_process_control = false;
+        assert!(!rule.is_permitted(&settings));
+        settings.process_priority_at_launch.rules.push(rule);
+        settings.battery_profile_mut();
+        settings.sync_shared_settings_to_battery();
+        let saved = toml::to_string(&settings).unwrap();
+        assert_eq!(saved.matches("music.exe").count(), 1);
+        assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
+    }
+}

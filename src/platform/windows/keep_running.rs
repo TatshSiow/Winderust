@@ -912,6 +912,7 @@ impl ProcessCatalog {
 pub(crate) fn matching_named_processes(
     selector: &crate::config::ExecutableSelector,
     catalog: Option<&ProcessCatalog>,
+    exclude_name: impl Fn(&str) -> bool,
 ) -> Result<Vec<(ObservedProcess, ExecutableIdentity)>> {
     let fresh = ProcessCatalog::default();
     let rows = catalog
@@ -926,7 +927,7 @@ pub(crate) fn matching_named_processes(
         let name = String::from_utf16(&row.name).map_err(|_| {
             KeepRunningError::Unsupported("A catalog executable name could not be verified.")
         })?;
-        if !selector.matches_name(&name) || crate::foreground::is_builtin_process_excluded(&name) {
+        if !selector.matches_name(&name) || exclude_name(&name) {
             continue;
         }
         let probe = row.probe.get_or_init(|| {

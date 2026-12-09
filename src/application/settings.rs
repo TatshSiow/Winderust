@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::process_priority_at_launch;
 use crate::backend::startup::{self, StartupRegistrationError};
 use crate::config::{self, PowerSourceProfile, Settings};
 use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
@@ -73,27 +75,65 @@ pub struct RuntimeSettingsSnapshot {
     pub value: Arc<Settings>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct PersistentSettingsOutcome {
     startup_registration_error: Option<StartupRegistrationError>,
+    launch_priority_error: Option<String>,
 }
 
 impl PersistentSettingsOutcome {
     pub(crate) fn startup_registration_error(&self) -> Option<&StartupRegistrationError> {
         self.startup_registration_error.as_ref()
     }
+    pub(crate) fn launch_priority_warning(&self, locale: &str) -> Option<String> {
+        self.launch_priority_error.as_ref().map(|error| {
+            rust_i18n::t!(
+                "process_priority.at_launch_reconcile_failed",
+                locale = locale,
+                error = error
+            )
+            .into_owned()
+        })
+    }
+    pub(crate) fn saved_warning(&self, locale: &str) -> Option<String> {
+        let startup = self.startup_registration_error().map(|error| {
+            rust_i18n::t!(
+                "settings.saved_startup_failed",
+                locale = locale,
+                error = error
+            )
+            .into_owned()
+        });
+        let launch = self.launch_priority_warning(locale);
+        match (startup, launch) {
+            (Some(startup), Some(launch)) => Some(format!("{startup}\n{launch}")),
+            (startup, launch) => startup.or(launch),
+        }
+    }
 }
 
-trait StartupRegistration: Send + Sync {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError>;
+trait WindowsSettings: Send + Sync {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError>;
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        previous_paths: &BTreeSet<String>,
+    ) -> Result<(), String>;
 }
 
 #[derive(Debug, Default)]
-struct WindowsStartupRegistration;
+struct SystemWindowsSettings;
 
-impl StartupRegistration for WindowsStartupRegistration {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
+impl WindowsSettings for SystemWindowsSettings {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
         startup::set_startup_with_windows(enabled)
+    }
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        previous_paths: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        process_priority_at_launch::reconcile(settings, previous_paths)
     }
 }
 
@@ -110,7 +150,9 @@ pub(crate) struct SettingsEditor {
     coordinator: SettingsCoordinator,
     draft: SettingsDraft,
     selected_power_source: PowerSourceProfile,
-    startup_registration: Box<dyn StartupRegistration>,
+    windows: Box<dyn WindowsSettings>,
+    launch_priority_error: Option<String>,
+    previous_launch_paths: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -333,37 +375,34 @@ impl SettingsEditor {
     fn from_parts(
         coordinator: SettingsCoordinator,
         draft: SettingsDraft,
-        startup_registration: Box<dyn StartupRegistration>,
+        windows: Box<dyn WindowsSettings>,
     ) -> Self {
         Self {
             coordinator,
             draft,
             selected_power_source: PowerSourceProfile::PluggedIn,
-            startup_registration,
+            windows,
+            launch_priority_error: None,
+            previous_launch_paths: BTreeSet::new(),
         }
     }
 
     fn load_from(
         storage: Box<dyn SettingsStorage>,
-        startup_registration: Box<dyn StartupRegistration>,
+        windows: Box<dyn WindowsSettings>,
     ) -> (Self, PersistentSettingsOutcome) {
         let (coordinator, draft) = SettingsCoordinator::load_from(storage);
-        let editor = Self::from_parts(coordinator, draft, startup_registration);
+        let mut editor = Self::from_parts(coordinator, draft, windows);
         let outcome = if editor.load_error().is_some() {
-            PersistentSettingsOutcome {
-                startup_registration_error: None,
-            }
+            PersistentSettingsOutcome::default()
         } else {
-            editor.reconcile_startup_registration()
+            editor.reconcile_windows_settings()
         };
         (editor, outcome)
     }
 
     pub(crate) fn load() -> (Self, PersistentSettingsOutcome) {
-        Self::load_from(
-            Box::new(ConfigStorage),
-            Box::new(WindowsStartupRegistration),
-        )
+        Self::load_from(Box::new(ConfigStorage), Box::new(SystemWindowsSettings))
     }
 
     pub(crate) fn saved_language() -> config::AppLanguage {
@@ -374,17 +413,6 @@ impl SettingsEditor {
 
     pub(crate) fn saved_general() -> Result<config::GeneralSettings, String> {
         ConfigStorage.load().map(|settings| settings.general)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_settings(settings: Settings) -> Self {
-        let (coordinator, draft) =
-            SettingsCoordinator::from_loaded_settings(settings, Box::new(ConfigStorage));
-        Self::from_parts(
-            coordinator,
-            draft,
-            Box::<WindowsStartupRegistration>::default(),
-        )
     }
 
     pub(crate) fn load_error(&self) -> Option<&str> {
@@ -501,8 +529,9 @@ impl SettingsEditor {
     }
 
     pub(crate) fn save(&mut self) -> SettingsResult<PersistentSettingsOutcome> {
+        self.remember_saved_launch_paths();
         let _ = self.coordinator.save(&mut self.draft)?;
-        Ok(self.reconcile_startup_registration())
+        Ok(self.reconcile_windows_settings())
     }
 
     pub(crate) fn import_toml_from<T>(
@@ -510,10 +539,11 @@ impl SettingsEditor {
         path: &Path,
         prepare: impl FnOnce(&Settings) -> Result<T, String>,
     ) -> SettingsResult<(PersistentSettingsOutcome, T)> {
+        self.remember_saved_launch_paths();
         let (_, prepared) = self
             .coordinator
             .import_toml_from(path, &mut self.draft, prepare)?;
-        Ok((self.reconcile_startup_registration(), prepared))
+        Ok((self.reconcile_windows_settings(), prepared))
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -532,12 +562,39 @@ impl SettingsEditor {
         self.coordinator.has_unsaved_changes(&self.draft)
     }
 
-    fn reconcile_startup_registration(&self) -> PersistentSettingsOutcome {
+    pub(crate) fn launch_priority_error(&self) -> Option<&str> {
+        self.launch_priority_error.as_deref()
+    }
+
+    fn remember_saved_launch_paths(&mut self) {
+        self.previous_launch_paths.extend(
+            self.coordinator
+                .persisted()
+                .process_priority_at_launch
+                .rules
+                .iter()
+                .map(|rule| rule.executable_path.clone()),
+        );
+    }
+
+    pub(crate) fn retry_launch_priority(&mut self) {
+        self.launch_priority_error = self
+            .windows
+            .reconcile_launch_priority(self.persisted(), &self.previous_launch_paths)
+            .err();
+        if self.launch_priority_error.is_none() {
+            self.previous_launch_paths.clear();
+        }
+    }
+
+    fn reconcile_windows_settings(&mut self) -> PersistentSettingsOutcome {
+        self.retry_launch_priority();
         PersistentSettingsOutcome {
             startup_registration_error: self
-                .startup_registration
-                .set_enabled(self.coordinator.persisted().general.startup_with_windows)
+                .windows
+                .set_startup_enabled(self.persisted().general.startup_with_windows)
                 .err(),
+            launch_priority_error: self.launch_priority_error.clone(),
         }
     }
 }

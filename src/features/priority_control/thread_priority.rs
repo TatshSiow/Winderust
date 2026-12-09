@@ -21,7 +21,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadPrioritySnapshot {
@@ -51,6 +51,7 @@ impl ThreadPriorityManager {
         &mut self,
         controller: &mut ThreadPriorityController,
         settings: &ThreadPrioritySettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -149,7 +150,7 @@ impl ThreadPriorityManager {
                 || process.id == current_process_id
                 || process.is_critical != Some(false)
                 || current_session_id.is_some_and(|session| process.session_id != Some(session))
-                || is_builtin_process_excluded(&process.name)
+                || process_guard.excludes(&process.name)
             {
                 continue;
             }
@@ -193,7 +194,8 @@ impl ThreadPriorityManager {
                 process.name.clone(),
                 executable_path.to_path_buf(),
                 creation_time,
-            );
+            )
+            .with_process_guard(process_guard);
             targets.insert(
                 target.key(),
                 AutomaticTarget {

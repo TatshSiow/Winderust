@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,10 +258,11 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessMemoryPriority,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<MemoryPriorityApplyOutcome, ProcessControlError> {
         self.apply_effective_claim(
             MemoryPriorityClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 priority,
                 preservation: MemoryPriorityPreservation::Exact,
@@ -375,6 +376,22 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                     self.managed.insert(identity, managed);
                 }
                 Err(failure.error)
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name) {
+                // A saved guard invalidates every fallback claim on this exact process.
+                let key = identity.key();
+                self.static_claims.remove(&key);
+                self.adaptive_claims.remove(&key);
+                queue_pending_release(&mut self.pending_releases, identity, None);
+                self.next_release_retry = Some(Instant::now());
             }
         }
     }
@@ -927,9 +944,8 @@ pub(crate) fn current_process_memory_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessMemoryPriority, ProcessControlError> {
-    let target = ProcessControlTarget::from_action_target(target);
     let mut platform = WindowsMemoryPriorityPlatform;
-    let (_, process) = platform.open(&target, allow_cross_session_process_control)?;
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
     let raw = platform.query(&process)?;
     memory_priority_from_raw(raw).ok_or_else(|| {
         ProcessControlError::Unavailable(format!(

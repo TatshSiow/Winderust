@@ -449,6 +449,7 @@ struct AutomationWorkerState {
     idle_action_log: Option<ActionLog>,
     action_log_clear_requested: bool,
     pending_events: AutomationWakeEvents,
+    pending_guarded_thresholds: BTreeSet<&'static str>,
     pending_keep_running_resets: keep_running::PendingResets,
     pending_instance_limits_resets: instance_limits::PendingResets,
     pending_instance_balancing_resets: instance_balancing::PendingResets,
@@ -548,6 +549,7 @@ impl RuntimeHandle {
                 idle_action_log: Some(ActionLog::default()),
                 action_log_clear_requested: false,
                 pending_events: AutomationWakeEvents::default(),
+                pending_guarded_thresholds: Default::default(),
                 pending_keep_running_resets: Default::default(),
                 pending_instance_limits_resets: instance_limits::PendingResets::default(),
                 pending_instance_balancing_resets: instance_balancing::PendingResets::default(),
@@ -620,12 +622,24 @@ impl RuntimeHandle {
             if state.runtime_revision == settings.runtime_revision {
                 false
             } else {
-                keep_running::record_settings_changes(&mut state, &settings.value);
-                instance_limits::record_settings_changes(&mut state, &settings.value);
+                let state = &mut *state;
+                if state.settings.advanced.process_guard != settings.value.advanced.process_guard {
+                    state.pending_guarded_thresholds.extend(
+                        crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+                            .iter()
+                            .copied()
+                            .filter(|name| {
+                                !state.settings.advanced.process_guard.excludes(name)
+                                    && settings.value.advanced.process_guard.excludes(name)
+                            }),
+                    );
+                }
+                keep_running::record_settings_changes(state, &settings.value);
+                instance_limits::record_settings_changes(state, &settings.value);
                 let balancing_changed =
-                    instance_balancing::record_settings_changes(&mut state, &settings.value);
+                    instance_balancing::record_settings_changes(state, &settings.value);
                 if balancing_changed {
-                    bump_status_generation(&self.shared, &mut state);
+                    bump_status_generation(&self.shared, state);
                 }
                 // A later save can restore the option before the worker sees this cancellation.
                 if state.settings.general.restore_previous_power_plan
@@ -634,7 +648,6 @@ impl RuntimeHandle {
                     state.pending_events.restore_previous_plan_disabled = true;
                 }
                 if state.pending_events.settings_changed {
-                    let state = &mut *state;
                     state
                         .pending_sleep_prevention_settings
                         .record(&state.settings);
@@ -1316,6 +1329,9 @@ fn run_background_automation(
         }
         runner.action_log.begin_batch();
         let plugged_in = power_source();
+        runner
+            .resource_thresholds_manager
+            .withdraw_guarded(&snapshot.guarded_thresholds);
         runner.replay_sleep_prevention_settings(&snapshot);
         let configured_settings = snapshot.settings;
         let settings = active_power_source_settings(configured_settings.as_ref(), plugged_in);
@@ -1336,6 +1352,12 @@ fn run_background_automation(
         runner
             .keep_running
             .invalidate_settings(&snapshot.keep_running_resets);
+        if runner.keep_running.process_guard != configured_settings.advanced.process_guard {
+            runner
+                .keep_running
+                .process_guard
+                .clone_from(&configured_settings.advanced.process_guard);
+        }
         runner.keep_running.sync_settings(
             &configured_settings.keep_running,
             configured_settings.general.enabled,
@@ -1958,7 +1980,7 @@ fn run_background_automation(
             ProcessControlCommandStatuses::default()
         } else {
             runner.run_process_control_commands(
-                &configured_settings,
+                &shared,
                 process_control_commands,
                 &mut observations,
             )
@@ -2596,6 +2618,7 @@ fn current_resource_thresholds_settings(
     shared: &SharedAutomationState,
     expected: &Settings,
     notification_rule: Option<usize>,
+    app: &str,
 ) -> Option<Arc<Settings>> {
     let state = lock_unpoisoned(&shared.state);
     let current = &state.settings.resource_thresholds;
@@ -2605,6 +2628,9 @@ fn current_resource_thresholds_settings(
         && state.settings.general.enabled
         && current.enabled
         && current.same_monitoring_policy(&expected.resource_thresholds)
+        && !state.settings.advanced.process_guard.excludes(app)
+        && crate::foreground::builtin_process_name(app)
+            .is_none_or(|name| !state.pending_guarded_thresholds.contains(name))
         && state.settings.general.allow_cross_session_process_control
             == expected.general.allow_cross_session_process_control
         && notification_rule.is_none_or(|index| {
@@ -2628,6 +2654,7 @@ fn reserve_keep_running_commit(
     let current_intents_clear = keep_running_context_is_current(&state, expected_watcher_active)
         && state.settings.general.enabled == expected_settings.general.enabled
         && state.settings.keep_running == expected_settings.keep_running
+        && state.settings.advanced.process_guard == expected_settings.advanced.process_guard
         && !state.pending_events.settings_changed
         && state.pending_keep_running_resets.is_empty();
     // This reservation orders accepted intents; native launch calls run after the guard is released.
@@ -2645,6 +2672,11 @@ fn keep_running_notification_is_current(
         && !state
             .pending_keep_running_resets
             .affects(rule.launch_executable())
+        && !state
+            .settings
+            .advanced
+            .process_guard
+            .excludes(rule.launch_executable())
         && state.settings.keep_running.rules.contains(rule)
         && !state
             .process_control_commands
@@ -2856,6 +2888,7 @@ mod keep_running_intake_tests {
                 idle_action_log: Some(ActionLog::default()),
                 action_log_clear_requested: false,
                 pending_events: AutomationWakeEvents::default(),
+                pending_guarded_thresholds: Default::default(),
                 pending_keep_running_resets: Default::default(),
                 pending_instance_limits_resets: instance_limits::PendingResets::default(),
                 pending_instance_balancing_resets: instance_balancing::PendingResets::default(),

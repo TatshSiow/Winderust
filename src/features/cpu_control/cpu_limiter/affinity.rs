@@ -6,7 +6,7 @@ use std::{
 use super::{eligible_process, has_affinity_rules, matching_rule, CpuLimiterSnapshot};
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuLimiterAffinityLimit, CpuLimiterSettings},
+    config::{CpuLimiterAffinityLimit, CpuLimiterSettings, ProcessGuardSettings},
     control::{
         cpu_allocation::{
             CpuAllocationApplyOutcome, CpuAllocationClaim, CpuAllocationCoordinator,
@@ -42,6 +42,7 @@ pub(crate) enum CpuLimiterAffinityStatus {
 
 pub(crate) struct AffinityLimiterCycle<'a> {
     pub(crate) settings: &'a CpuLimiterSettings,
+    pub(crate) process_guard: &'a ProcessGuardSettings,
     pub(crate) enabled: bool,
     pub(crate) allow_cross_session_process_control: bool,
     pub(crate) duty_targets: Result<&'a BTreeSet<ProcessTargetKey>, &'a str>,
@@ -292,11 +293,14 @@ impl AffinityLimiter {
                 process.name.clone(),
                 path.into_owned(),
                 created,
-            );
+            )
+            .with_process_guard(cycle.process_guard);
             if duty_targets.contains(&target.key()) {
                 statuses.push((observed_path, Shadowed));
                 snapshot.skipped_processes += 1;
-            } else if !limit.is_valid() || !eligible_process(process, self_id, session) {
+            } else if !limit.is_valid()
+                || !eligible_process(process, self_id, session, cycle.process_guard)
+            {
                 statuses.push((observed_path, Unavailable));
                 snapshot.skipped_processes += 1;
             } else {

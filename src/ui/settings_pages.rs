@@ -6,13 +6,15 @@ use std::{
 #[cfg(test)]
 use cpui::accesskit::Role;
 use cpui::{
-    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Shortcut, Theme, Tone, Ui, Waker,
+    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Shortcut, TableColumn,
+    Theme, Tone, Ui, Waker,
 };
 use rust_i18n::t;
 
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
 use super::inputs::{restrict, stepper, InputFormat};
 use super::notifications;
+use super::table::{table_search, viewport_table, TableSortKey};
 use super::widgets::{
     setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
     CardDisclosure, CARD_RADIUS,
@@ -988,26 +990,89 @@ fn process_guard(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
             ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
                 ui.separator();
                 ui.text(t!("settings.process_guard_help")).muted();
-                ui.column().w_fill().gap(theme.spacing).children(|ui| {
-                    for &name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
-                        let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
-                        if ui.switch(&mut enabled, name).changed() {
-                            settings.edit_global(|draft| {
-                                draft.advanced.process_guard.set_enabled(name, enabled)
-                            });
-                        }
-                    }
-                });
-                if ui
-                    .button(t!("settings.process_guard_reset"))
-                    .outline()
-                    .disabled(settings.global().advanced.process_guard == Default::default())
-                    .clicked()
-                {
-                    settings.edit_global(|draft| draft.advanced.process_guard = Default::default());
-                }
+                process_guard_table(ui, settings, &label);
             });
         });
+    });
+}
+
+fn process_guard_description(name: &str) -> std::borrow::Cow<'static, str> {
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    t!(format!("settings.process_guard_descriptions.{stem}"))
+}
+
+fn process_guard_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, label: &str) {
+    let names = crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS;
+    let rows = ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let rows = table_search(
+            ui,
+            &t!("settings.process_guard_search"),
+            names,
+            |query, name| query.matches(name) || query.matches(&process_guard_description(name)),
+        );
+        ui.spacer();
+        if ui
+            .button(t!("settings.process_guard_reset"))
+            .outline()
+            .disabled(settings.global().advanced.process_guard == Default::default())
+            .clicked()
+        {
+            settings.edit_global(|draft| draft.advanced.process_guard = Default::default());
+        }
+        rows
+    });
+    let guard = t!("settings.process_guard_column");
+    let name = t!("process_list.process_name");
+    let description = t!("settings.process_guard_description_column");
+    let columns = [
+        TableColumn::new(&guard)
+            .w(72)
+            .align(Align::Center)
+            .sortable(),
+        TableColumn::new(&name).w(184).sortable(),
+        TableColumn::new(&description).sortable(),
+    ];
+    let height = (ui.window_size().1 * 0.45).clamp(216.0, 360.0);
+    ui.column().w_fill().h(height).children(|ui| {
+        let rows = rows.sorted(ui, |index, column| {
+            let name = names[index];
+            match column {
+                0 => {
+                    TableSortKey::number(settings.global().advanced.process_guard.is_enabled(name))
+                }
+                1 => TableSortKey::text(name),
+                _ => TableSortKey::text(process_guard_description(name)),
+            }
+        });
+        viewport_table(
+            ui,
+            &columns,
+            rows,
+            44,
+            &t!("common.no_process_matches"),
+            |row, index| {
+                let name = names[index];
+                let description = process_guard_description(name);
+                row.cell(|ui| {
+                    let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
+                    if ui
+                        .switch(&mut enabled, "")
+                        .aria_label(format!("{label} · {name}"))
+                        .aria_description(&description)
+                        .changed()
+                    {
+                        settings.edit_global(|draft| {
+                            draft.advanced.process_guard.set_enabled(name, enabled)
+                        });
+                    }
+                });
+                row.text(name).truncate().tooltip(name);
+                row.text(&description)
+                    .text_sm()
+                    .line_clamp(2)
+                    .tooltip(&description);
+            },
+        );
     });
 }
 
@@ -1325,71 +1390,243 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
 }
 
 #[test]
-fn process_guard_header_reveals_independent_draft_controls() {
-    use cpui::accesskit::{Action, ActionRequest, TreeId};
+fn process_guard_table_filters_scrolls_and_edits_the_draft() {
+    use cpui::accesskit::{Action, ActionData, ActionRequest, Toggled, TreeId};
 
-    struct Fixture(SettingsEditor);
+    struct Fixture(SettingsEditor, crate::ui::interrupt_timing::Editor);
     impl cpui::App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            process_guard(ui, &mut self.0);
+            ui.scroll()
+                .w_fill()
+                .h_fill()
+                .children(|ui| experimental(ui, &mut self.0, &mut self.1));
         }
     }
-
-    let mut fixture = Fixture(SettingsEditor::with_settings(
-        crate::config::Settings::default(),
-    ));
-    let mut theme = Theme::dark();
-    theme.motion = 0.0;
-    let mut context = cpui::Context::new(theme);
-    let mut surface = cpui::Offscreen::new(560.0, 2048.0, 1.0).expect("process guard surface");
-    let node = |context: &cpui::Context, role, label: &str| {
+    fn node(
+        context: &cpui::Context,
+        role: Role,
+        label: &str,
+    ) -> Option<(cpui::accesskit::NodeId, cpui::accesskit::Node)> {
         context
             .accessibility()
             .nodes
             .into_iter()
             .find(|(_, node)| node.role() == role && node.label() == Some(label))
-    };
-    let name = crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS[0];
-    let label = t!("settings.process_guard");
-    context.frame(&mut surface, &mut fixture);
-    assert!(node(&context, Role::Switch, name).is_none());
-    let (disclosure, header) = node(&context, Role::Button, &label).expect("guard disclosure");
-    let bounds = header.bounds().expect("disclosure position");
-    context.input.pointer = Some((12.0, ((bounds.y0 + bounds.y1) * 0.5) as f32));
-    (context.input.pressed, context.input.down) = (true, true);
-    context.frame(&mut surface, &mut fixture);
-    (context.input.released, context.input.down) = (true, false);
-    context.frame(&mut surface, &mut fixture);
-
-    let click = |context: &mut cpui::Context, target_node| {
+    }
+    fn request(
+        context: &mut cpui::Context,
+        target_node: cpui::accesskit::NodeId,
+        action: Action,
+        data: Option<ActionData>,
+    ) {
         assert!(context.accessibility_action(ActionRequest {
-            action: Action::Click,
+            action,
             target_tree: TreeId::ROOT,
             target_node,
-            data: None,
+            data
         }));
-    };
-    let guard = node(&context, Role::Switch, name)
-        .expect("expanded guard switch")
-        .0;
-    click(&mut context, guard);
-    context.frame(&mut surface, &mut fixture);
-    assert!(!fixture.0.global().advanced.process_guard.is_enabled(name));
-    assert!(fixture
-        .0
-        .persisted()
-        .advanced
-        .process_guard
-        .is_enabled(name));
+    }
 
-    let reset = t!("settings.process_guard_reset");
-    let reset = node(&context, Role::Button, &reset).expect("guard reset").0;
-    click(&mut context, reset);
-    context.frame(&mut surface, &mut fixture);
-    assert!(!fixture.0.has_unsaved_changes());
-    click(&mut context, disclosure);
-    context.frame(&mut surface, &mut fixture);
-    assert!(node(&context, Role::Switch, name).is_none());
+    crate::ui::test_both_languages(|language| {
+        for name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+            let description = process_guard_description(name);
+            assert!(
+                !description.is_empty() && !description.starts_with("settings."),
+                "missing Process Guard description for {name}"
+            );
+            if language == AppLanguage::ZhTw {
+                assert!(
+                    !description.is_ascii(),
+                    "missing Chinese description for {name}"
+                );
+            }
+        }
+        for (width, height, mut theme) in [
+            (560.0, 470.0, Theme::light()),
+            (1400.0, 820.0, Theme::dark()),
+        ] {
+            let mut fixture = Fixture(
+                SettingsEditor::with_settings(crate::config::Settings::default()),
+                Default::default(),
+            );
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            context.set_locale(crate::ui::locale(language));
+            let mut surface =
+                cpui::Offscreen::new(width, height, 1.0).expect("process guard surface");
+            let frame = |context: &mut cpui::Context,
+                         surface: &mut cpui::Offscreen,
+                         fixture: &mut Fixture| {
+                context.frame(surface, fixture);
+                context.frame(surface, fixture);
+            };
+            let guard = t!("settings.process_guard");
+            let row_label = format!("{guard} · ");
+            let switch = |name| format!("{row_label}{name}");
+            let name = "audiodg.exe";
+            let search = t!("settings.process_guard_search");
+            let reset = t!("settings.process_guard_reset");
+            let column = t!("process_list.process_name");
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(node(&context, Role::TextInput, &search).is_none());
+            let (disclosure, header) =
+                node(&context, Role::Button, &guard).expect("guard disclosure");
+            let header = header.bounds().unwrap();
+            context.input.pointer = Some((12.0, ((header.y0 + header.y1) * 0.5) as f32));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut fixture);
+            (context.input.released, context.input.down) = (true, false);
+            frame(&mut context, &mut surface, &mut fixture);
+
+            // At the minimum height, reach the table by scrolling the surrounding page first.
+            context.input.pointer = Some((5.0, (header.y0 + 10.0) as f32));
+            context.input.scroll = 2000.0;
+            frame(&mut context, &mut surface, &mut fixture);
+            let help = t!("settings.process_guard_help");
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(&help) || node.value() == Some(&help)));
+            let search_id = node(&context, Role::TextInput, &search)
+                .expect("guard search")
+                .0;
+            let filter = |context: &mut cpui::Context, text: &str| {
+                request(
+                    context,
+                    search_id,
+                    Action::SetValue,
+                    Some(ActionData::Value(text.into())),
+                );
+            };
+            let (reset_id, reset_button) =
+                node(&context, Role::Button, &reset).expect("guard reset");
+            assert!(reset_button.is_disabled());
+            let table = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .and_then(|(_, node)| node.bounds())
+                .expect("guard table");
+            assert!(
+                table.x0 >= 0.0
+                    && table.x1 <= f64::from(width)
+                    && table.y0 >= 0.0
+                    && table.y1 <= f64::from(height),
+                "{width} x {height}: {table:?}"
+            );
+            assert!(node(
+                &context,
+                Role::ColumnHeader,
+                &t!("settings.process_guard_column")
+            )
+            .is_some());
+            assert!(node(&context, Role::Switch, &switch("wudfhost.exe")).is_none());
+            context.input.pointer = Some((
+                ((table.x0 + table.x1) / 2.0) as f32,
+                ((table.y0 + table.y1) / 2.0) as f32,
+            ));
+            context.input.scroll_began = true;
+            context.input.scroll = 4000.0;
+            frame(&mut context, &mut surface, &mut fixture);
+            let (_, last) = node(&context, Role::Switch, &switch("wudfhost.exe"))
+                .expect("last executable after scrolling");
+            let last = last.bounds().unwrap();
+            assert!(last.y0 >= table.y0 && last.y1 <= table.y1 && last.x1 <= table.x1);
+            filter(&mut context, "WmI");
+            frame(&mut context, &mut surface, &mut fixture);
+            let visible = |c: &cpui::Context| {
+                c.accessibility()
+                    .nodes
+                    .into_iter()
+                    .filter(|(_, n)| n.role() == Role::Switch)
+                    .filter_map(|(_, n)| n.label()?.strip_prefix(&row_label).map(str::to_owned))
+                    .collect::<Vec<_>>()
+            };
+            let matches = ["unsecapp.exe", "wmiprvse.exe"];
+            assert_eq!(visible(&context), matches);
+            let mut click_heading = |context: &mut cpui::Context, title: &str| {
+                let heading = node(context, Role::ColumnHeader, title)
+                    .expect("sortable guard column")
+                    .1
+                    .bounds()
+                    .unwrap();
+                context.input.pointer = Some((
+                    ((heading.x0 + heading.x1) / 2.0) as f32,
+                    ((heading.y0 + heading.y1) / 2.0) as f32,
+                ));
+                context.input.pressed = true;
+                context.frame(&mut surface, &mut fixture);
+                context.input.released = true;
+                frame(context, &mut surface, &mut fixture);
+            };
+            click_heading(&mut context, &column);
+            click_heading(&mut context, &column);
+            assert_eq!(visible(&context), ["wmiprvse.exe", "unsecapp.exe"]);
+            let mut sorted = matches;
+            sorted.sort_by_key(|name| process_guard_description(name).to_lowercase());
+            let description_heading = t!("settings.process_guard_description_column");
+            click_heading(&mut context, &description_heading);
+            assert_eq!(visible(&context), sorted);
+            sorted.reverse();
+            click_heading(&mut context, &description_heading);
+            assert_eq!(visible(&context), sorted);
+            filter(&mut context, &process_guard_description(name));
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(visible(&context), [name]);
+            let (id, row_switch) = node(&context, Role::Switch, &switch(name)).unwrap();
+            assert_eq!(row_switch.toggled(), Some(Toggled::True));
+            request(&mut context, id, Action::Focus, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(context.accessibility().focus, id);
+            assert_eq!(
+                node(&context, Role::Switch, &switch(name))
+                    .unwrap()
+                    .1
+                    .description(),
+                Some(process_guard_description(name).as_ref())
+            );
+            context.input.push_key(Key::Space);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(
+                node(&context, Role::Switch, &switch(name))
+                    .unwrap()
+                    .1
+                    .toggled(),
+                Some(Toggled::False)
+            );
+            assert!(crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+                .iter()
+                .all(
+                    |entry| fixture.0.global().advanced.process_guard.is_enabled(entry)
+                        == (*entry != name)
+                ));
+            assert!(fixture
+                .0
+                .persisted()
+                .advanced
+                .process_guard
+                .is_enabled(name));
+
+            filter(&mut context, "no-such-process");
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(visible(&context).is_empty());
+            assert!(node(&context, Role::ColumnHeader, &column).is_some());
+            let empty = t!("common.no_process_matches");
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(&empty) || n.label() == Some(&empty)));
+            request(&mut context, reset_id, Action::Click, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(!fixture.0.has_unsaved_changes());
+            request(&mut context, disclosure, Action::Click, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(node(&context, Role::TextInput, &search).is_none());
+        }
+    });
 }
 
 #[test]

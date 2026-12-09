@@ -114,7 +114,7 @@ impl Controls {
                     if ui
                         .select(&mut value, &choices)
                         .aria_label(&label)
-                        .disabled(!$can_set)
+                        .disabled(index.is_none() && !$can_set)
                         .changed()
                     {
                         let rules = &mut settings.$field.rules;
@@ -132,12 +132,12 @@ impl Controls {
                     }
                 }};
             }
-            plan_row!("nav.by_focus", by_focus, new_by_focus_rule, true);
             let allowed = can_add_exact_process_candidate(
                 path,
                 |_| false,
                 |name| settings.global().advanced.process_guard.excludes(name),
             );
+            plan_row!("nav.by_focus", by_focus, new_by_focus_rule, allowed);
             plan_row!(
                 "nav.by_running_app",
                 by_running_app,

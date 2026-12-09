@@ -34,10 +34,13 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
             &previous.instance_limits.rules,
         ),
     ] {
-        for rule in rules
-            .iter()
-            .filter(|rule| !other.iter().any(|other| rule.same_monitor(other)))
-        {
+        for rule in rules.iter().filter(|rule| {
+            settings
+                .advanced
+                .process_guard
+                .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
+                || !other.iter().any(|other| rule.same_monitor(other))
+        }) {
             if !pending
                 .paths
                 .iter()
@@ -99,7 +102,8 @@ impl RuntimeCore {
             .collect();
         let selectors: Vec<_> = enabled.iter().map(|(_, rule)| &rule.selector).collect();
         // Native queries use one fresh catalog and never hold the shared intake mutex.
-        let observed = instance_limits::collect_selectors(&selectors);
+        let observed =
+            instance_limits::collect_selectors(&selectors, &settings.advanced.process_guard);
         if observed.len() == enabled.len() {
             for ((index, _), count) in enabled.into_iter().zip(observed) {
                 counts[index] = count;

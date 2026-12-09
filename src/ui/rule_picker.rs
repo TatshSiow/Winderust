@@ -16,7 +16,9 @@ use crate::{
     control::instance_limits::validate_path,
     foreground::{
         executable_grouping_key, list_process_candidates,
-        process_list::{normalize_path_slashes, verified_process_executable_path},
+        process_list::{
+            builtin_process_name, normalize_path_slashes, verified_process_executable_path,
+        },
         same_executable_path, ProcessCandidateInfo,
     },
     runtime::observations::CycleObservations,
@@ -37,10 +39,18 @@ const ADD_RULE_DIALOG: &str = "rule-add-target";
 const OPTION_HEIGHT: f32 = 40.0;
 const PREVIEW_ROW_HEIGHT: f32 = 44.0;
 
+fn at_launch_targets_winderust(path: &str) -> bool {
+    static EXECUTABLE: std::sync::LazyLock<Option<PathBuf>> =
+        std::sync::LazyLock::new(|| std::env::current_exe().ok());
+    EXECUTABLE
+        .as_ref()
+        .is_some_and(|own_path| same_executable_path(Path::new(path), own_path))
+}
+
 #[derive(Default)]
 pub(super) struct PathField {
     text: String,
-    pub(super) suspendable_only: bool,
+    pub(super) candidates_for: RuleCandidates,
     by_name: bool,
     name: String,
     expanded: HashSet<OsString>,
@@ -49,6 +59,15 @@ pub(super) struct PathField {
     job: Job<Vec<Candidate>>,
     invalid_unicode: bool,
     target_valid: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RuleCandidates {
+    #[default]
+    Standard,
+    AppSuspension,
+    Exclusion,
+    AtLaunch,
 }
 
 struct Candidate {
@@ -83,12 +102,12 @@ impl PathField {
         ui: &mut Ui<'_>,
         open: bool,
         details_follow: bool,
-        guard: Option<&ProcessGuardSettings>,
+        guard: &ProcessGuardSettings,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
         if open {
             *self = Self {
-                suspendable_only: self.suspendable_only,
+                candidates_for: self.candidates_for,
                 ..Self::default()
             };
             ui.open_dialog(ADD_RULE_DIALOG);
@@ -123,7 +142,7 @@ impl PathField {
         dialog: &str,
         open: bool,
         label: &'static str,
-        guard: Option<&ProcessGuardSettings>,
+        guard: &ProcessGuardSettings,
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
         let (target, submitted) = self.target_input(ui, open, guard, &valid);
@@ -150,7 +169,7 @@ impl PathField {
         &mut self,
         ui: &mut Ui<'_>,
         open: bool,
-        guard: Option<&ProcessGuardSettings>,
+        guard: &ProcessGuardSettings,
         valid: &impl Fn(&ExecutableSelector) -> bool,
     ) -> (Option<ExecutableSelector>, bool) {
         if open {
@@ -167,7 +186,15 @@ impl PathField {
             }
         }
 
-        if tab_bar(
+        let at_launch = self.candidates_for == RuleCandidates::AtLaunch;
+        let valid = |target: &ExecutableSelector| {
+            valid(target)
+                && !(at_launch && target.exact_path().is_some_and(at_launch_targets_winderust))
+        };
+        if at_launch {
+            self.by_name = false;
+            ui.text(t!("common.executable_path")).font_medium();
+        } else if tab_bar(
             ui,
             &mut self.by_name,
             &[
@@ -182,6 +209,8 @@ impl PathField {
         }
         let (value, key) = if self.by_name {
             (&mut self.name, "common.executable_name")
+        } else if at_launch {
+            (&mut self.text, "common.executable_path")
         } else {
             (&mut self.text, "common.search_running_apps")
         };
@@ -190,7 +219,11 @@ impl PathField {
             let field = |ui: &mut Ui<'_>, text: &mut String| {
                 ui.text_input(text)
                     .aria_label(&label)
-                    .placeholder(&label)
+                    .placeholder(if at_launch {
+                        t!("process_priority.at_launch_path_placeholder")
+                    } else {
+                        label.clone()
+                    })
                     .icon(IconName::Search)
                     .w_fill()
                     .clearable()
@@ -213,7 +246,7 @@ impl PathField {
         let target = self.selector();
         let matching = target.as_ref().filter(|target| self.is_complete(target));
         if open && !self.job.pending() && (self.candidates.is_none() || matching.is_some()) {
-            self.load_candidates(ui, guard.cloned());
+            self.load_candidates(ui, guard.clone());
         }
         self.picker_actions(ui, open);
 
@@ -225,16 +258,41 @@ impl PathField {
                 "common.suggested_apps"
             };
             ui.text(t!(heading)).text_sm().font_bold();
+            if let Some(name) = target
+                .as_ref()
+                .and_then(|target| builtin_process_name(target.value()))
+                .filter(|name| guard.excludes(name))
+            {
+                let key = if self.candidates_for == RuleCandidates::Exclusion {
+                    "settings.process_guard_exclusion"
+                } else {
+                    "settings.process_guard_rule_blocked"
+                };
+                ui.text(t!(key, name = name)).text_sm().muted();
+            }
             if !self.by_name {
                 let path = exact_path_input(&self.text);
                 if self.invalid_unicode {
                     ui.alert(t!("common.unsupported_unicode_path")).danger();
+                } else if at_launch
+                    && target
+                        .as_ref()
+                        .is_some_and(|target| self.is_complete(target) && !valid(target))
+                {
+                    let key = if at_launch_targets_winderust(path) {
+                        "process_priority.at_launch_self"
+                    } else if crate::config::ProcessPriorityAtLaunchRule::valid_path(path) {
+                        "process_priority.at_launch_duplicate"
+                    } else {
+                        "process_priority.at_launch_invalid"
+                    };
+                    ui.text(t!(key, path = path)).muted();
                 } else if path.contains(['\\', '/', ':']) && validate_path(path).is_err() {
                     ui.text(t!("common.executable_path_format_hint")).muted();
                 }
             }
             ui.key(self.by_name, |ui| {
-                self.candidate_list(ui, &input, matching, guard, valid)
+                self.candidate_list(ui, &input, matching, guard, &valid)
             })
         });
         let (target, submitted) = if let Some(picked) = picked {
@@ -247,12 +305,15 @@ impl PathField {
             (target, input.submitted() && !list_activated)
         };
         let target = target.filter(|target| {
-            target.exact_path().is_none_or(|path| {
-                let blocked = self.suspendable_only
-                    && guard.is_none_or(|guard| guard.is_enabled(path))
-                    && self.unavailable(path);
-                !(self.invalid_unicode || blocked)
-            }) && valid(target)
+            (self.candidates_for == RuleCandidates::Exclusion || !guard.excludes(target.value()))
+                && target.exact_path().is_none_or(|path| {
+                    let blocked = self.candidates_for == RuleCandidates::AppSuspension
+                        && self.candidate(path).is_some_and(|info| {
+                            info.has_control_access && !info.has_suspendable_instance
+                        });
+                    !(self.invalid_unicode || blocked)
+                })
+                && valid(target)
         });
         (target, submitted)
     }
@@ -314,20 +375,26 @@ impl PathField {
     }
 
     pub(super) fn unavailable(&self, path: &str) -> bool {
+        self.candidate(path).is_some_and(|info| {
+            (info.has_control_access || info.guard_override) && !info.has_suspendable_instance
+        })
+    }
+
+    fn candidate(&self, path: &str) -> Option<&ProcessCandidateInfo> {
         self.candidates
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .is_some_and(|candidates| {
-                candidates.iter().any(|candidate| {
-                    (candidate.info.has_control_access || candidate.info.guard_override)
-                        && !candidate.info.has_suspendable_instance
-                        && same_executable_path(&candidate.info.image_path, Path::new(path))
-                })
+            .and_then(|candidates| {
+                candidates
+                    .iter()
+                    .map(|candidate| &candidate.info)
+                    .find(|info| same_executable_path(&info.image_path, Path::new(path)))
             })
     }
 
-    fn load_candidates(&mut self, ui: &mut Ui<'_>, guard: Option<ProcessGuardSettings>) {
+    fn load_candidates(&mut self, ui: &mut Ui<'_>, guard: ProcessGuardSettings) {
         let refreshing = self.candidates.is_some();
+        let exclusion = self.candidates_for == RuleCandidates::Exclusion;
         let mut icons: HashMap<_, _> = self
             .candidates
             .as_ref()
@@ -341,7 +408,7 @@ impl PathField {
                 thread::sleep(Duration::from_secs(3));
             }
             let mut candidates = list_process_candidates(|name| {
-                guard.as_ref().is_some_and(|guard| !guard.is_enabled(name))
+                (exclusion && builtin_process_name(name).is_some()) || !guard.is_enabled(name)
             })?;
             candidates.sort_by_cached_key(|candidate| {
                 (candidate.name.to_lowercase(), candidate.image_path.clone())
@@ -374,7 +441,7 @@ impl PathField {
         ui: &mut Ui<'_>,
         input: &Response,
         matching: Option<&ExecutableSelector>,
-        guard: Option<&ProcessGuardSettings>,
+        guard: &ProcessGuardSettings,
         valid: &impl Fn(&ExecutableSelector) -> bool,
     ) -> (Option<ExecutableSelector>, bool) {
         let candidates = match &self.candidates {
@@ -419,9 +486,13 @@ impl PathField {
             rows.extend(candidates.iter().filter_map(|candidate| {
                 let info = &candidate.info;
                 let path = info.image_path.to_str()?;
-                let guard_off = guard.is_some_and(|guard| !guard.is_enabled(path));
-                if guard.is_some_and(|guard| guard.excludes(path))
-                    || !(info.has_control_access || guard_off && info.guard_override)
+                let guard_off = !guard.is_enabled(path);
+                let exclusion = self.candidates_for == RuleCandidates::Exclusion;
+                if (!exclusion && guard.excludes(path))
+                    || !(exclusion
+                        || self.candidates_for == RuleCandidates::AtLaunch
+                        || info.has_control_access
+                        || guard_off && info.guard_override)
                     || !(query.is_empty()
                         || info.name.to_lowercase().contains(&query)
                         || path.to_lowercase().contains(&query))
@@ -433,10 +504,12 @@ impl PathField {
                 } else {
                     ExecutableSelector::from(path)
                 };
-                let available =
-                    (!self.suspendable_only || guard_off || info.has_suspendable_instance)
-                        && valid(&target);
-                (available || self.suspendable_only)
+                let suspendable_only = self.candidates_for == RuleCandidates::AppSuspension;
+                let available = (!suspendable_only
+                    || info.has_suspendable_instance
+                    || (guard_off && info.guard_override && !info.has_control_access))
+                    && valid(&target);
+                (available || suspendable_only)
                     .then_some(PickerRow::Suggestion(candidate, target, available))
             }));
         }
@@ -842,6 +915,7 @@ mod tests {
 
     struct Picker {
         field: PathField,
+        guard: ProcessGuardSettings,
         opened: bool,
         added: Option<ExecutableSelector>,
     }
@@ -852,13 +926,13 @@ mod tests {
                 ui.open_dialog(ADD_RULE_DIALOG);
                 self.opened = true;
             }
-            if let Some(target) = self
-                .field
-                .add_rule_dialog(ui, false, false, None, |target| {
-                    target
-                        .exact_path()
-                        .is_none_or(|path| Path::new(path).is_absolute())
-                })
+            if let Some(target) =
+                self.field
+                    .add_rule_dialog(ui, false, false, &self.guard, |target| {
+                        target
+                            .exact_path()
+                            .is_none_or(|path| Path::new(path).is_absolute())
+                    })
             {
                 self.added = Some(target);
             }
@@ -895,6 +969,102 @@ mod tests {
             ..PathField::default()
         };
         (field, sender)
+    }
+
+    #[test]
+    fn adaptive_engine_exclusions_offer_read_only_targets_by_path_and_name() {
+        let path = r"C:\Windows\System32\audiodg.exe";
+        let name = "audiodg.exe";
+        for by_name in [false, true] {
+            let mut entry = candidate(name, path, false, &[]);
+            entry.info.has_control_access = false;
+            entry.info.guard_override = true;
+            let (field, _update) = seeded_field(vec![entry]);
+            let mut editor = Picker {
+                field,
+                guard: ProcessGuardSettings::default(),
+                opened: false,
+                added: None,
+            };
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("picker surface");
+            context.frame(&mut surface, &mut editor);
+            assert!(!context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(name)));
+            editor.field.candidates_for = RuleCandidates::Exclusion;
+            if by_name {
+                activate(&mut context, Role::Tab, &t!("common.executable_name"));
+            }
+            surface.invalidate();
+            context.frame(&mut surface, &mut editor);
+            activate(&mut context, Role::Button, name);
+            context.frame(&mut surface, &mut editor);
+            context.frame(&mut surface, &mut editor);
+            assert!(text_node(
+                &context,
+                &t!("settings.process_guard_exclusion", name = name)
+            )
+            .is_some());
+            activate(&mut context, Role::Button, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut editor);
+            let expected = if by_name {
+                ExecutableSelector::from_name(name)
+            } else {
+                Some(path.into())
+            };
+            assert_eq!(editor.added, expected);
+        }
+    }
+
+    #[test]
+    fn process_guard_controls_typed_rules_without_disabling_exclusions() {
+        let name = "audiodg.exe";
+        let path = r"C:\Windows\System32\audiodg.exe";
+        crate::ui::test_both_languages(|language| {
+            for (width, theme) in [(560.0, Theme::light()), (1400.0, Theme::dark())] {
+                for target in [
+                    ExecutableSelector::from(path),
+                    ExecutableSelector::from_name(name).unwrap(),
+                ] {
+                    let (mut field, _update) = seeded_field(Vec::new());
+                    field.set_target(&target);
+                    let mut editor = Picker {
+                        field,
+                        guard: ProcessGuardSettings::default(),
+                        opened: false,
+                        added: None,
+                    };
+                    let mut theme = theme;
+                    theme.motion = 0.0;
+                    let mut context = Context::new(theme);
+                    context.set_locale(crate::ui::locale(language));
+                    let mut surface = Offscreen::new(width, 470.0, 1.0).expect("picker surface");
+                    let add = t!("common.add_rule");
+                    for (kind, guarded, disabled) in [
+                        (RuleCandidates::Standard, true, true),
+                        (RuleCandidates::Exclusion, true, false),
+                        (RuleCandidates::Standard, false, false),
+                    ] {
+                        editor.field.candidates_for = kind;
+                        editor.guard.set_enabled(name, guarded);
+                        surface.invalidate();
+                        context.frame(&mut surface, &mut editor);
+                        assert_eq!(
+                            picker_node(&context, Role::Button, &add).1.is_disabled(),
+                            disabled
+                        );
+                    }
+                    activate(&mut context, Role::Button, &add);
+                    context.frame(&mut surface, &mut editor);
+                    assert_eq!(editor.added, Some(target));
+                }
+            }
+        });
     }
 
     #[test]
@@ -959,7 +1129,7 @@ mod tests {
                         "test-target",
                         true,
                         "common.add_rule",
-                        None,
+                        &ProcessGuardSettings::default(),
                         |_| true,
                     ) {
                         self.1 = Some(target);
@@ -1019,9 +1189,10 @@ mod tests {
                 candidate("writable.exe", AVAILABLE, true, &[12]),
                 candidate("another.exe", r"C:\Other\another.exe", true, &[13]),
             ]);
-            field.suspendable_only = true;
+            field.candidates_for = RuleCandidates::AppSuspension;
             let mut editor = Picker {
                 field,
+                guard: ProcessGuardSettings::default(),
                 opened: false,
                 added: None,
             };
@@ -1168,6 +1339,7 @@ mod tests {
         ]);
         let mut editor = Picker {
             field,
+            guard: ProcessGuardSettings::default(),
             opened: false,
             added: None,
         };

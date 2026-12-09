@@ -24,7 +24,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicPriorityBoostSnapshot {
@@ -54,6 +54,7 @@ impl DynamicPriorityBoostManager {
         &mut self,
         controller: &mut DynamicPriorityBoostController,
         settings: &DynamicPriorityBoostSettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -150,7 +151,7 @@ impl DynamicPriorityBoostManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_process_excluded(&process.name)
+                || process_guard.excludes(&process.name)
             {
                 continue;
             }
@@ -227,7 +228,8 @@ impl DynamicPriorityBoostManager {
                         process_name,
                         PathBuf::from(executable_path.as_str()),
                         creation_time,
-                    ),
+                    )
+                    .with_process_guard(process_guard),
                     owner: ControlOwner::DynamicPriorityBoost,
                     state,
                 },
@@ -549,6 +551,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(process_id),

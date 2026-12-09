@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,10 +215,11 @@ impl<P: DynamicPriorityBoostPlatform> DynamicPriorityBoostController<P> {
         target: &ProcessActionTarget,
         state: DynamicPriorityBoostState,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<DynamicPriorityBoostApplyOutcome, ProcessControlError> {
         self.apply_claim(
             DynamicPriorityBoostClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 state,
             },
@@ -316,6 +317,18 @@ impl<P: DynamicPriorityBoostPlatform> DynamicPriorityBoostController<P> {
                     self.managed.insert(identity, managed);
                 }
                 Err(failure.error)
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name) {
+                self.pending_releases.insert(identity.clone());
+                self.next_release_retry = Some(Instant::now());
             }
         }
     }
@@ -603,11 +616,7 @@ pub(crate) fn current_dynamic_priority_boost_state(
     allow_cross_session_process_control: bool,
 ) -> Result<DynamicPriorityBoostState, String> {
     let mut platform = WindowsDynamicPriorityBoostPlatform;
-    let (_, process) = platform
-        .open(
-            &ProcessControlTarget::from_action_target(target),
-            allow_cross_session_process_control,
-        )
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)
         .map_err(|error| error.to_string())?;
     platform.query(&process).map_err(|error| error.to_string())
 }

@@ -7,7 +7,6 @@ use crate::{
     app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
     config::{AppSuspensionRule, AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
-    foreground::is_builtin_process_excluded,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         inputs::{restrict, InputFormat},
@@ -18,7 +17,7 @@ use crate::{
 
 use super::super::{
     job::Job,
-    rule_picker::{MatchPreview, PathField},
+    rule_picker::{MatchPreview, PathField, RuleCandidates},
     table::{
         quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled, rule_target,
         rule_toolbar, table_fill_width, TableSortKey,
@@ -220,7 +219,7 @@ impl Editor {
         status: &AppSuspensionSnapshot,
         settings: &SettingsEditor,
     ) {
-        self.path.suspendable_only = true;
+        self.path.candidates_for = RuleCandidates::AppSuspension;
         let guard = &settings.global().advanced.process_guard;
         let (rows, add) = rule_toolbar(ui, &draft.suspendable_apps, |query, rule| {
             query.matches(rule.selector.value())
@@ -263,7 +262,7 @@ impl Editor {
         let state = |selector: &ExecutableSelector, enabled| {
             let exact_path = selector.exact_path();
             let frozen = selector_matches_paths(selector, &status.suspended_apps);
-            let guarded = exact_path.is_some_and(is_builtin_process_excluded);
+            let guarded = saved.advanced.process_guard.excludes(selector.value());
             let blocked = exact_path.is_some_and(|path| {
                 app_suspension::contains_process(&status.auto_excluded_processes, path)
                     || path_field.unavailable(path)
@@ -406,18 +405,15 @@ impl Editor {
         }
         remove_rule(&mut draft.suspendable_apps, remove);
 
-        let added = self
-            .path
-            .add_rule_dialog(ui, add, true, Some(guard), |selector| {
-                process_rules::can_add_process_target(
-                    selector,
-                    draft.suspendable_apps.iter().map(|rule| &rule.selector),
-                    |target| guard.excludes(target),
-                ) && selector.exact_path().is_none_or(|path| {
-                    !guard.is_enabled(path)
-                        || !app_suspension::contains_process(&status.auto_excluded_processes, path)
-                })
-            });
+        let added = self.path.add_rule_dialog(ui, add, true, guard, |selector| {
+            process_rules::can_add_process_target(
+                selector,
+                draft.suspendable_apps.iter().map(|rule| &rule.selector),
+                |target| guard.excludes(target),
+            ) && selector.exact_path().is_none_or(|path| {
+                !app_suspension::contains_process(&status.auto_excluded_processes, path)
+            })
+        });
         if let Some(selector) = added {
             self.draft = Some(RuleDraft::new(
                 None,

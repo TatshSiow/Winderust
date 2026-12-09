@@ -113,7 +113,16 @@ fn main() {
         let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
             .err()
             .map(|error| format!("Adaptive power plan recovery failed: {error}"));
-        (settings, [settings_warning, adaptive_plan_recovery_error])
+        let launch_priority_warning =
+            outcome.launch_priority_warning(settings.persisted().general.language.locale());
+        (
+            settings,
+            [
+                settings_warning,
+                launch_priority_warning,
+                adaptive_plan_recovery_error,
+            ],
+        )
     });
     let (mut settings, recovered_warnings) = match startup {
         Ok(recovered) => recovered,

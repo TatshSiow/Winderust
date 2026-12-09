@@ -511,7 +511,7 @@ User-facing behavior:
   and preserves all protected-process and access checks. CPU Pressure Restraint
   protects the focused process group, visible-window apps, and active audio.
   Efficiency Mode uses its own foreground and window protection policy.
-- It skips Winderust itself, built-in Windows shell/input/system processes,
+- It skips Winderust itself, executables whose Process Guard is on,
   protected processes, inaccessible processes, exclusions, and any process
   protected by the active feature's tier policy.
 - The runtime worker reopens and revalidates PID, creation time, and exact
@@ -563,9 +563,9 @@ The Process Path picker uses query handles for observed images and
 [`GetSystemWindowsDirectoryW`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemwindowsdirectoryw)
 in `src/foreground/process_list.rs` to look for installed executables whose
 Process Guard switch is off. A path can be available for selection before a
-process runs or when only query access is available. For supported explicit
-rules, `src/control/process.rs` verifies the live executable path and creation
-time before granting the operation-specific exception. The retained handle
+process runs or when only query access is available. All process control
+features use the saved guard for their target. `src/control/process.rs` verifies
+the live executable path and creation time on acquisition. The retained handle
 still needs the Windows access for the operation and verified noncritical,
 unprotected status. The controller retains the exact identity for restoration.
 
@@ -574,13 +574,13 @@ unprotected status. The controller retains the exact identity for restoration.
 | `CreateToolhelp32Snapshot` / `PROCESSENTRY32W` | `src/runtime/observations.rs` keeps raw process rows from `src/foreground/process_list.rs` for the current catalog. Scoped path matching uses executable filenames and prior PIDs to select rows before opening query handles. A full consumer can finish reading the same rows without recapturing the snapshot or repeating earlier metadata attempts. A raw filename or PID only selects a candidate. Exact identity, path, and protection checks use the existing query paths. | [Toolhelp snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [Process row](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w) |
 | `OpenProcess` | `src/platform/windows/process.rs` maps each typed control operation to its minimal access profile and owns raw acquisition for process-control commands. `src/control/process.rs` then validates PID, creation time, absolute executable path, session policy, process name, critical/protected state, and operation-specific capability on that same retained handle. Other read-only discovery and recovery paths keep their independently justified openers. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess |
 | `GetProcessTimes` | Captures creation time when the shared process catalog reads a row's metadata using its existing query handle. Adaptive Engine samples candidate CPU counters in `src/foreground/process_list.rs` and requires creation time to match the catalog row's generation. Without an exact-path exclusion, a candidate that still needs its executable path can use the same `PROCESS_QUERY_LIMITED_INFORMATION` handle for both `GetProcessTimes` and `QueryFullProcessImageNameW`. Typed controls revalidate creation time and exact path immediately before mutation. `src/runtime/observations.rs` sums verified foreground descendant CPU counters. When Adaptive Processor Power is the sole consumer, `src/foreground/process_list.rs` supplies an ancestry snapshot using query access only. By Running App checks the captured creation time before accepting a candidate path. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes |
-| `QueryFullProcessImageNameW` | `src/platform/windows/process.rs` shares a checked image-path read across the Process List, Keep Running, Instance Limits, and crash recovery. It starts with 512 UTF-16 units on the stack, grows on `ERROR_INSUFFICIENT_BUFFER` up to 32,768 units including the terminator, and checks the returned count before converting it to a Windows `OsString`. The Process List and Keep Running preserve those code units in paths. Instance Limits rejects invalid Unicode. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Built-in Windows safety exclusions remain filename-based. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
+| `QueryFullProcessImageNameW` | `src/platform/windows/process.rs` shares a checked image-path read across the Process List, Keep Running, Instance Limits, and crash recovery. It starts with 512 UTF-16 units on the stack, grows on `ERROR_INSUFFICIENT_BUFFER` up to 32,768 units including the terminator, and checks the returned count before converting it to a Windows `OsString`. The Process List and Keep Running preserve those code units in paths. Instance Limits rejects invalid Unicode. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Process Guard selects listed executable names across locations. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
 | `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/foreground/process_list.rs::same_executable_path` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), Resource Thresholds (`src/features/watchdog/resource_thresholds.rs`), and the shared match preview (`src/ui/rule_picker.rs`) use ordinal name matching to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts a path match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
 | `GetExitCodeProcess` | After an identity-query failure, `src/control/process.rs` asks `src/platform/windows/process.rs::exit_confirmed` for positive termination evidence on the same handle. Confirmed exits enter existing restoration cleanup; `STILL_ACTIVE` (including explicit exit code 259) and failed queries preserve the original identity error. Existing query rights suffice; no debug privilege or additional access is requested. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess |
 | Process handles and identifiers | Documents that a process ID is valid only until process termination and can be reused, while an open handle continues to identify that process object. Winderust pairs executable-path checks with creation-time checks wherever sampled state crosses into a later mutation. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers |
 | Process Security and Access Rights | Documents the query-only `PROCESS_QUERY_LIMITED_INFORMATION` right and the `PROCESS_SET_INFORMATION` right required by `SetProcessInformation`. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights |
 
-Winderust does not enable debug privilege. Elevated process access continues to follow the target process's Windows access checks alongside Winderust's critical-process, built-in, identity, minimal-access, and protected-process barriers.
+Winderust does not enable debug privilege. Elevated process access continues to follow the target process's Windows access checks alongside Winderust's Process Guard, identity, minimal-access, critical-process and protected-process checks.
 
 Exact executable-path comparisons and Process List grouping in
 `src/foreground/process_list.rs` preserve whitespace in the native filename.
@@ -677,6 +677,49 @@ Optional setting details:
 - [Microsoft SDK declarations](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/winnt.h): direct source for the two scheduling GUIDs.
 
 ## Priority Control
+
+**Process Priority at launch.** The adapter in
+`src/application/process_priority_at_launch.rs` uses the 64-bit
+HKLM Image File Execution Options (IFEO) registry view. The image key contains
+`UseFilter=1` and an ownership record. Each Winderust filter has the exact
+`FilterFullPath` and a `PerfOptions\CpuPriorityClass` DWORD. Windows reads the
+policy during process creation. Process Lasso documents a registry enforcement
+option for CPU priorities. IFEO's public documentation identifies the image key.
+The priority encoding and full-path lookup are Windows implementation details.
+[Microsoft IFEO reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/xperf/image-file-execution-options) · [Process Lasso priority enforcement](https://bitsum.com/apps/process-lasso/docs/rules/priorities/#enforce-by-windows-registry) · [FilterFullPath lookup](https://www.geoffchappell.com/studies/windows/win32/ntdll/api/rtl/rtlexec/openimagefileoptionskey.htm)
+
+| At launch | Idle | Below Normal | Normal | Above Normal | High |
+| --- | --- | --- | --- | --- | --- |
+| `CpuPriorityClass` DWORD | 1 | 5 | 2 | 6 | 3 |
+
+Windows 11 build 26300.9974 honored these five values on suspended test
+processes. With a Below Normal parent, DWORD 2 selected Normal and DWORD 4
+left the child at Below Normal. The UI therefore omits Realtime at launch.
+A same-name executable outside the selected path retained its baseline.
+[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass)
+
+Winderust writes only fresh image keys or keys whose entire contents match its
+recorded filters. Each image update uses a registry transaction and committed
+readback. A conflict leaves that image intact and allows independent updates.
+Removing the last filter removes the owned image key. Windows resumes its own
+initial priority selection on the next launch.
+[Transacted registry creation](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeytransactedw) · [Transacted registry deletion](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regdeletekeytransactedw)
+
+Immediate Action uses `src/control/process.rs::open_process_for_property_query`
+to verify creation time, executable identity and session on a handle opened
+with `PROCESS_QUERY_LIMITED_INFORMATION`. Priority and Efficiency Mode use the
+existing priority and power-throttling readers. The affinity reader verifies
+the supported processor group before displaying its mask.
+[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [GetProcessAffinityMask](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask)
+
+Dynamic Priority Boost, I/O Priority and Memory Priority use the same identified
+query handle. Thread Priority opens query-only thread handles and verifies the
+owning process. GPU Priority uses the saved guard and the existing set-information
+access profile. The D3DKMT getter does not document its required access mask.
+A disposable Direct3D process on the tested Windows system returned
+`STATUS_ACCESS_DENIED` for both limited and full query-only handles and
+succeeded with `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION`.
+[GetProcessPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesspriorityboost) · [GetThreadPriority](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority) · [D3DKMTGetProcessSchedulingPriorityClass](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtgetprocessschedulingpriorityclass)
 
 Implementation entry points:
 

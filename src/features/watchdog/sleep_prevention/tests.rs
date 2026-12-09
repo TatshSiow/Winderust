@@ -304,32 +304,38 @@ fn app_suspension_withdraws_only_exact_frozen_instances() {
 }
 
 #[test]
-fn guard_disabled_allows_an_exact_path_and_reenabling_withdraws_the_claim() {
+fn guard_disabled_allows_verified_selectors_and_reenabling_withdraws_the_claim() {
     let path = r"C:\Windows\SystemApps\Package\searchhost.exe";
     let mut settings = settings();
-    settings.rules[0].selector = path.into();
-    let mut process_guard = ProcessGuardSettings::default();
-    let worker = process(7, path);
-    let mut manager = SleepPreventionManager::default();
-    let mut observe = |guard: &ProcessGuardSettings, worker| {
-        manager.observe(&settings, guard, &[worker], u32::MAX, Some(1), false);
-        manager.desired_mode()
-    };
-    assert_eq!(
-        observe(&process_guard, worker.clone()),
-        SleepPreventionMode::Off
-    );
-    process_guard.set_enabled("searchhost.exe", false);
-    let denied = ProcessInfo {
-        can_set_information: false,
-        ..worker.clone()
-    };
-    assert_eq!(observe(&process_guard, denied), SleepPreventionMode::Off);
-    assert_eq!(observe(&process_guard, worker), SleepPreventionMode::System);
-    process_guard.set_enabled("searchhost.exe", true);
-    manager.matches.known = false;
-    manager.retain_enabled_claims(&settings, &process_guard, false);
-    assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
+    for selector in [
+        path.into(),
+        ExecutableSelector::from_name("searchhost.exe").unwrap(),
+        ExecutableSelector::from_name("search*.exe").unwrap(),
+    ] {
+        settings.rules[0].selector = selector;
+        let mut process_guard = ProcessGuardSettings::default();
+        let worker = process(7, path);
+        let mut manager = SleepPreventionManager::default();
+        let mut observe = |guard: &ProcessGuardSettings, worker| {
+            manager.observe(&settings, guard, &[worker], u32::MAX, Some(1), false);
+            manager.desired_mode()
+        };
+        assert_eq!(
+            observe(&process_guard, worker.clone()),
+            SleepPreventionMode::Off
+        );
+        process_guard.set_enabled("searchhost.exe", false);
+        let denied = ProcessInfo {
+            can_set_information: false,
+            ..worker.clone()
+        };
+        assert_eq!(observe(&process_guard, denied), SleepPreventionMode::Off);
+        assert_eq!(observe(&process_guard, worker), SleepPreventionMode::System);
+        process_guard.set_enabled("searchhost.exe", true);
+        manager.matches.known = false;
+        manager.retain_enabled_claims(&settings, &process_guard, false);
+        assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
+    }
 }
 
 #[test]

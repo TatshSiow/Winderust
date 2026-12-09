@@ -14,6 +14,7 @@ pub(super) fn should_skip_foreground_process(
 }
 
 pub(crate) fn focus_process_priority_eligible(
+    process_guard: &ProcessGuardSettings,
     process_id: u32,
     process_name: &str,
     current_process_id: u32,
@@ -23,11 +24,12 @@ pub(crate) fn focus_process_priority_eligible(
     !process_name.is_empty()
         && process_id != 0
         && process_id != current_process_id
-        && !is_builtin_process_excluded(process_name)
+        && !process_guard.excludes(process_name)
         && process_session_id(process_id) == Some(current_session_id)
 }
 
 pub(super) fn should_skip_process(
+    process_guard: &ProcessGuardSettings,
     process_id: u32,
     process_name: &str,
     current_process_id: u32,
@@ -37,7 +39,7 @@ pub(super) fn should_skip_process(
     process_id == 0
         || process_id == current_process_id
         || excluded_process_id == Some(process_id)
-        || is_builtin_process_excluded(process_name)
+        || process_guard.excludes(process_name)
         || focus_protected
 }
 

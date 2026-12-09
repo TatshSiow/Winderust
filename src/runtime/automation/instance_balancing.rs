@@ -211,7 +211,13 @@ pub(super) fn record_settings_changes(
             &previous.instance_balancing.rules,
         ),
     ] {
-        for rule in rules.iter().filter(|rule| !other.contains(rule)) {
+        for rule in rules.iter().filter(|rule| {
+            settings
+                .advanced
+                .process_guard
+                .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
+                || !other.contains(rule)
+        }) {
             if !pending.targets.contains(&rule.selector) {
                 pending.targets.push(rule.selector.clone());
             }
@@ -543,7 +549,7 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
         if membership::member_state(member)? != MemberState::Current {
             return Err(t!("instance_balancing.changed").to_string());
         }
-        let target = target(member)?;
+        let target = target(member)?.with_process_guard(&settings.advanced.process_guard);
         if cpu_allocation::contains_process(explicit_rules, &member.path) {
             excluded.push(InstanceBalancingExclusion::ExplicitSelection {
                 process_name: target.name,
@@ -781,7 +787,8 @@ impl RuntimeCore {
             .iter()
             .map(|index| &runtime.rules[*index].settings.selector)
             .collect::<Vec<_>>();
-        let observations = membership::collect_selector_members(&selectors);
+        let observations =
+            membership::collect_selector_members(&selectors, &active.advanced.process_guard);
         if observations.len() != enabled.len() {
             runtime.invalidate();
             snapshot.last_error =
@@ -868,7 +875,10 @@ impl RuntimeCore {
                     "Instance Balancing lost its verified cohort path.".to_owned()
                 })?;
                 let target = ExecutableSelector::from(path.as_str());
-                let mut fresh = membership::collect_selector_members(&[&target]);
+                let mut fresh = membership::collect_selector_members(
+                    &[&target],
+                    &active.advanced.process_guard,
+                );
                 let observation = fresh.pop().ok_or_else(|| {
                     "Instance Balancing lost its membership observation.".to_owned()
                 })?;

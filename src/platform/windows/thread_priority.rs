@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         WaitForSingleObject, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL,
         THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST,
         THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, THREAD_QUERY_INFORMATION,
-        THREAD_SET_INFORMATION, THREAD_SYNCHRONIZE,
+        THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION, THREAD_SYNCHRONIZE,
     },
 };
 
@@ -65,14 +65,33 @@ pub(crate) fn thread_inventory() -> Result<BTreeMap<u32, Vec<u32>>, ThreadPriori
 }
 
 pub(crate) fn open_thread(thread_id: u32) -> Result<ThreadHandle, ThreadPriorityError> {
+    open_thread_with_access(
+        thread_id,
+        THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
+    )
+}
+
+pub(crate) fn query_thread_for_process(
+    thread_id: u32,
+    process_id: u32,
+) -> Result<i32, ThreadPriorityError> {
+    let handle = open_thread_with_access(
+        thread_id,
+        THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE,
+    )?;
+    if owner_process_id(&handle)? != process_id {
+        return Err(ThreadPriorityError::ThreadExited);
+    }
+    ensure_active(&handle)?;
+    query_priority(&handle)
+}
+
+fn open_thread_with_access(
+    thread_id: u32,
+    access: u32,
+) -> Result<ThreadHandle, ThreadPriorityError> {
     // SAFETY: thread_id came from a current Toolhelp snapshot and the handle is not inheritable.
-    let handle = unsafe {
-        OpenThread(
-            THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_SYNCHRONIZE,
-            0,
-            thread_id,
-        )
-    };
+    let handle = unsafe { OpenThread(access, 0, thread_id) };
     if handle.is_null() {
         return Err(capture_thread_error("OpenThread", thread_id));
     }

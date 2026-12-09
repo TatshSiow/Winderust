@@ -13,16 +13,12 @@ use crate::{
             CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationReconciliationSummary,
             CpuAllocationReleaseSummary, CpuAllocationRequest, CpuSetInventory,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
     foreground::{
-        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
-        process_executable_path, process_failure_key,
+        is_foreground_process, process_executable_path, process_failure_key,
         process_list::{catalog_process_executable_path, unicode_case_match},
         process_session_id, ProtectedProcesses,
     },
@@ -145,9 +141,6 @@ impl CpuAllocationManager {
         action_log: &mut ActionLog,
     ) -> CpuAllocationSnapshot {
         let (mode, action_log_feature) = allocation;
-        let process_guard = (owner == ControlOwner::ProcessorAffinityHard
-            && mode == CpuAllocationMode::HardAffinity)
-            .then_some(process_guard);
         self.action_log_feature = action_log_feature;
         self.status_after_release = None;
         if !automation_enabled {
@@ -265,13 +258,12 @@ impl CpuAllocationManager {
         );
         let mut targets = Vec::new();
         for process in processes.iter() {
-            let allow_guard_exception =
-                process_guard.is_some_and(|guard| !guard.is_enabled(&process.name));
+            let allow_guard_exception = !process_guard.is_enabled(&process.name);
             if process.id == 0
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
-                || (!allow_guard_exception
-                    && (!process.can_set_information || is_builtin_process_excluded(&process.name)))
+                || process_guard.excludes(&process.name)
+                || (!process.can_set_information && !allow_guard_exception)
                 || (!process_name_may_match(
                     &enabled_process_names,
                     &unicode_process_names,
@@ -298,10 +290,7 @@ impl CpuAllocationManager {
             {
                 continue;
             }
-            if allow_guard_exception
-                && !process_guard
-                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path))
-            {
+            if allow_guard_exception && !process_guard.allows_listed_path(&executable_path) {
                 continue;
             }
             let Some(creation_time) = process.creation_time else {
@@ -309,9 +298,6 @@ impl CpuAllocationManager {
             };
 
             if let Some(rule) = matching_rule(&settings.rules, &executable_path) {
-                if allow_guard_exception && rule.selector.exact_path().is_none() {
-                    continue;
-                }
                 let foreground = is_foreground_process(
                     process.id,
                     &executable_path,
@@ -401,7 +387,7 @@ impl CpuAllocationManager {
         coordinator: &mut CpuAllocationCoordinator<P>,
         topology: Result<&CpuTopology, &str>,
         owner: ControlOwner,
-        process_guard: Option<&ProcessGuardSettings>,
+        process_guard: &ProcessGuardSettings,
         targets: Vec<CpuAllocationTarget>,
         episode_limit: Option<usize>,
         zones: Option<(Vec<CpuAllocationTarget>, Vec<CpuAllocationTarget>)>,
@@ -508,10 +494,14 @@ impl CpuAllocationManager {
             let episode = episode_limit.is_some() && zone_role.is_none();
             let episode_key = episode.then(|| cpu_allocation_target_key(&target));
             let executable_path = PathBuf::from(&target.executable_path);
-            let allow_guard_exception = owner == ControlOwner::ProcessorAffinityHard
-                && target.mode == CpuAllocationMode::HardAffinity
-                && process_guard
-                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path));
+            let control_target = ProcessControlTarget::automatic(
+                target.process_id,
+                target.process_name.clone(),
+                executable_path,
+                target.creation_time,
+            )
+            .with_process_guard(process_guard);
+            let allow_guard_exception = control_target.guard_disabled();
             let guarded_key = allow_guard_exception.then(|| cpu_allocation_target_key(&target));
             if let Some(message) = guarded_key
                 .as_ref()
@@ -578,16 +568,6 @@ impl CpuAllocationManager {
                     preserve_custom_affinity,
                 },
             };
-            let mut control_target = ProcessControlTarget::automatic(
-                target.process_id,
-                target.process_name.clone(),
-                executable_path,
-                target.creation_time,
-            );
-            if allow_guard_exception {
-                control_target = control_target
-                    .with_process_guard_exception(ProcessGuardOperation::ProcessorAffinityHard);
-            }
             let claim = CpuAllocationClaim {
                 target: control_target,
                 owner,
@@ -1366,11 +1346,6 @@ fn process_name_may_match(
     }
 }
 
-fn allows_process_guard_exception(guard: &ProcessGuardSettings, path: &Path) -> bool {
-    is_process_guard_override_path(path)
-        && path.to_str().is_some_and(|path| !guard.is_enabled(path))
-}
-
 fn matching_rule<'a>(
     rules: &'a [CpuAllocationRule],
     executable_path: &Path,
@@ -1424,6 +1399,7 @@ fn cpu_allocation_rule_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::foreground::is_builtin_process_excluded;
     use crate::foreground::ProcessInfo;
 
     #[test]

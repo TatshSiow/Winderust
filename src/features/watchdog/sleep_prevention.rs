@@ -10,10 +10,7 @@ use crate::{
     control::sleep_prevention::{
         SleepPreventionController, SleepPreventionMode, SleepPreventionRequests,
     },
-    foreground::{
-        is_builtin_process_excluded, is_process_guard_override_path, process_session_id,
-        same_executable_path, ProcessInfo,
-    },
+    foreground::{process_session_id, same_executable_path, ProcessInfo},
     runtime::observations::CycleObservations,
 };
 
@@ -238,6 +235,17 @@ impl SleepPreventionManager {
         }
         let current = (enabled, rules.clone(), process_guard.clone());
         if let Some(previous) = self.configuration.take() {
+            self.suppressed
+                .retain(|_, path| previous.2.excludes(path) == current.2.excludes(path));
+            if self.suppress_next_observation {
+                for &name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+                    if previous.2.excludes(name) != current.2.excludes(name) {
+                        if let Some(selector) = ExecutableSelector::from_name(name) {
+                            self.rearmed_targets.push(selector);
+                        }
+                    }
+                }
+            }
             self.rearm_withdrawn(&previous, &current);
             self.rearm_withdrawn(&current, &previous);
         }
@@ -348,6 +356,9 @@ impl SleepPreventionManager {
         settings: &SleepPreventionSettings,
         process_guard: &ProcessGuardSettings,
     ) -> bool {
+        if process_guard.excludes(&process.name) {
+            return false;
+        }
         // Unknown creation time can still belong to an accepted or suppressed app.
         let first = (process.id, process.creation_time.unwrap_or(0));
         let last = (process.id, process.creation_time.unwrap_or(u64::MAX));
@@ -438,7 +449,9 @@ impl SleepPreventionManager {
         allow_cross_session: bool,
     ) {
         self.matches.apps.retain(|_, app| {
-            if !allow_cross_session && !app.in_current_session {
+            if process_guard.excludes(&app.path)
+                || (!allow_cross_session && !app.in_current_session)
+            {
                 return false;
             }
             let mut rules = settings.rules.iter().filter(|rule| {
@@ -608,10 +621,7 @@ fn matchable_target(selector: &ExecutableSelector, process_guard: &ProcessGuardS
             let path = Path::new(executable.trim_start());
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    !is_builtin_process_excluded(name)
-                        || (!process_guard.is_enabled(name) && is_process_guard_override_path(path))
-                })
+                .is_some_and(|name| !process_guard.excludes(name))
         })
 }
 
@@ -640,8 +650,7 @@ fn match_rules(
                 || process.id == own_pid
                 || !rule.selector.basename_may_match(&process.name)
                 || crate::backend::is_helper_process(process.id)
-                || (is_builtin_process_excluded(&process.name)
-                    && process_guard.is_enabled(&process.name))
+                || process_guard.excludes(&process.name)
                 || process.is_critical == Some(true)
                 || process.is_service_account == Some(true)
                 || process.session_id == Some(0)
@@ -658,9 +667,10 @@ fn match_rules(
                 continue;
             };
             if !rule.selector.matches_path(actual_path)
-                || (is_builtin_process_excluded(&process.name)
-                    && (rule.selector.exact_path().is_none()
-                        || !is_process_guard_override_path(actual_path)))
+                || !crate::foreground::process_list::path_has_executable_name(
+                    actual_path,
+                    &process.name,
+                )
             {
                 continue;
             }

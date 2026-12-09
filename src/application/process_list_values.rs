@@ -9,8 +9,9 @@ use rust_i18n::t;
 use crate::{
     application::priority_control::{Kind, Value},
     config::{
-        ProcessDynamicPriorityBoostSetting, ProcessGpuPrioritySetting, ProcessIoPrioritySetting,
-        ProcessMemoryPrioritySetting, ProcessPrioritySetting, ProcessThreadPrioritySetting,
+        ProcessDynamicPriorityBoostSetting, ProcessGpuPrioritySetting, ProcessGuardSettings,
+        ProcessIoPrioritySetting, ProcessMemoryPrioritySetting, ProcessPrioritySetting,
+        ProcessThreadPrioritySetting,
     },
     foreground::{
         self, ProcessActionTarget, ProcessActionTargetError, ProcessInfo, ProcessResourceSample,
@@ -32,8 +33,16 @@ pub(crate) struct Population {
 
 pub(crate) fn snapshot_target(
     p: &ProcessInfo,
+    guard: &ProcessGuardSettings,
 ) -> Result<ProcessActionTarget, ProcessActionTargetError> {
-    let (path, creation_time) = process_target_identity(p)?;
+    if protected(p, guard) || p.id == std::process::id() {
+        return Err(ProcessActionTargetError::ProtectedProcess);
+    }
+    property_target(p)
+}
+
+fn property_target(p: &ProcessInfo) -> Result<ProcessActionTarget, ProcessActionTargetError> {
+    let (path, creation_time) = observed_identity(p)?;
     Ok(ProcessActionTarget {
         id: p.id,
         name: p.name.clone(),
@@ -43,20 +52,15 @@ pub(crate) fn snapshot_target(
         is_service_account: p.is_service_account,
     })
 }
-pub(crate) fn process_target_identity(
-    p: &ProcessInfo,
-) -> Result<(&Path, u64), ProcessActionTargetError> {
-    if protected(p) || p.id == std::process::id() {
-        return Err(ProcessActionTargetError::ProtectedProcess);
-    }
+fn observed_identity(p: &ProcessInfo) -> Result<(&Path, u64), ProcessActionTargetError> {
     p.image_path
         .as_deref()
         .filter(|p| p.is_absolute())
         .zip(p.creation_time)
         .ok_or(ProcessActionTargetError::IdentityUnavailable)
 }
-pub(crate) fn protected(p: &ProcessInfo) -> bool {
-    p.is_critical == Some(true) || foreground::is_builtin_process_excluded(&p.name)
+pub(crate) fn protected(p: &ProcessInfo, guard: &ProcessGuardSettings) -> bool {
+    p.is_critical == Some(true) || guard.excludes(&p.name)
 }
 pub(crate) fn compare_process_names(left: &str, right: &str) -> std::cmp::Ordering {
     if left.is_ascii() && right.is_ascii() {
@@ -67,16 +71,16 @@ pub(crate) fn compare_process_names(left: &str, right: &str) -> std::cmp::Orderi
         left.to_lowercase().cmp(&right.to_lowercase())
     }
 }
-pub(crate) fn inaccessible(p: &ProcessInfo) -> bool {
+fn inaccessible(p: &ProcessInfo, guard: &ProcessGuardSettings) -> bool {
     p.image_path.is_none()
         || p.id == 0
         || p.id == std::process::id()
         || !p.can_set_information
         || p.is_critical.is_none()
-        || protected(p)
+        || protected(p, guard)
 }
-pub(crate) fn live_action_available(p: &ProcessInfo) -> bool {
-    !inaccessible(p) && process_target_identity(p).is_ok()
+pub(crate) fn live_action_available(p: &ProcessInfo, guard: &ProcessGuardSettings) -> bool {
+    !inaccessible(p, guard) && observed_identity(p).is_ok()
 }
 pub(crate) fn format_memory_usage(bytes: u64, total: Option<u64>, percentage: bool) -> String {
     if percentage {
@@ -173,11 +177,17 @@ fn retain_verified_gpu_samples(
     gpu_memory.retain(|pid, _| samples.contains_key(pid));
 }
 
-pub(crate) type CurrentControls = (Vec<Value>, Option<bool>);
+#[derive(Default)]
+pub(crate) struct CurrentControls {
+    pub(crate) priorities: Vec<Value>,
+    pub(crate) efficiency_mode: Option<bool>,
+    pub(crate) affinity_mask: Option<usize>,
+}
 
 pub(crate) fn read_current(
-    targets: &[Result<ProcessActionTarget, ProcessActionTargetError>],
+    processes: &[ProcessInfo],
     allow: bool,
+    guard: &ProcessGuardSettings,
 ) -> CurrentControls {
     use crate::control::dynamic_priority_boost::{
         current_dynamic_priority_boost_state, DynamicPriorityBoostState,
@@ -191,35 +201,43 @@ pub(crate) fn read_current(
         thread_priority::{current_process_thread_priority, ThreadInventory},
     };
 
+    let observed: Vec<_> = processes.iter().map(property_target).collect();
+    let priority = shared_value(&observed, |target| {
+        current_process_priority(target, allow)
+            .ok()
+            .map(Value::Process)
+    });
+    let efficiency_mode = shared_value(&observed, |target| {
+        current_efficiency_mode(target, allow).ok()
+    });
+    let affinity_mask = shared_value(&observed, |target| {
+        crate::control::cpu_allocation::current_process_affinity(target, allow).ok()
+    });
     let mut threads = ThreadInventory::default();
-    let values = [
-        shared_value(targets, |target| {
-            current_process_priority(target, allow)
-                .ok()
-                .map(Value::Process)
-        }),
-        shared_value(targets, |target| {
+    let priorities = [
+        priority,
+        shared_value(&observed, |target| {
             current_process_thread_priority(target, allow, &mut threads)
                 .ok()
                 .flatten()
                 .map(Value::Thread)
         }),
-        shared_value(targets, |target| {
+        shared_value(&observed, |target| {
             current_process_io_priority(target, allow)
                 .ok()
                 .map(|value| Value::Io(value.into()))
         }),
-        shared_value(targets, |target| {
-            current_process_gpu_priority(target, allow)
+        shared_value(&observed, |target| {
+            current_process_gpu_priority(target, allow, guard)
                 .ok()
                 .map(|value| Value::Gpu(value.into()))
         }),
-        shared_value(targets, |target| {
+        shared_value(&observed, |target| {
             current_process_memory_priority(target, allow)
                 .ok()
                 .map(|value| Value::Memory(value.into()))
         }),
-        shared_value(targets, |target| {
+        shared_value(&observed, |target| {
             current_dynamic_priority_boost_state(target, allow)
                 .ok()
                 .map(|value| {
@@ -237,10 +255,11 @@ pub(crate) fn read_current(
     .into_iter()
     .flatten()
     .collect();
-    let efficiency = shared_value(targets, |target| {
-        current_efficiency_mode(target, allow).ok()
-    });
-    (values, efficiency)
+    CurrentControls {
+        priorities,
+        efficiency_mode,
+        affinity_mask,
+    }
 }
 
 pub(crate) fn shared_value<T: Eq>(
@@ -284,6 +303,40 @@ mod tests {
     use super::*;
     use crate::cpu::ProcessCpuSample;
     use std::time::Instant;
+
+    #[test]
+    fn guarded_audio_process_exposes_only_an_identified_readback_target() {
+        let mut process = ProcessInfo {
+            id: 42,
+            name: "audiodg.exe".into(),
+            image_path: Some(r"C:\Windows\System32\audiodg.exe".into()),
+            creation_time: Some(7),
+            parent_id: None,
+            session_id: Some(0),
+            user_name: None,
+            is_service_account: Some(true),
+            is_critical: None,
+            can_set_information: false,
+        };
+        assert_eq!(property_target(&process).unwrap().creation_time, 7);
+        let mut guard = ProcessGuardSettings::default();
+        assert!(!live_action_available(&process, &guard));
+        assert!(matches!(
+            snapshot_target(&process, &guard),
+            Err(ProcessActionTargetError::ProtectedProcess)
+        ));
+        guard.set_enabled("audiodg.exe", false);
+        assert!(!live_action_available(&process, &guard));
+        process.can_set_information = true;
+        process.is_critical = Some(false);
+        assert!(live_action_available(&process, &guard));
+        assert!(snapshot_target(&process, &guard).is_ok());
+        process.is_critical = Some(true);
+        assert!(!live_action_available(&process, &guard));
+        assert!(snapshot_target(&process, &guard).is_err());
+        process.creation_time = None;
+        assert!(property_target(&process).is_err());
+    }
 
     #[test]
     fn both_gpu_metrics_require_a_verified_catalog_process() {

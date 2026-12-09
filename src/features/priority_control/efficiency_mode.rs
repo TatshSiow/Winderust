@@ -11,14 +11,10 @@ use crate::{
             EfficiencyModeClaim, PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     foreground::{
-        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
-        process_executable_path, process_failure_key,
+        is_foreground_process, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
     },
     rules::{
@@ -53,7 +49,6 @@ struct EfficiencyModeTarget {
     process_name: String,
     executable_path: String,
     creation_time: u64,
-    guarded: bool,
 }
 
 impl EfficiencyModeManager {
@@ -163,23 +158,14 @@ impl EfficiencyModeManager {
                     || process.id == current_process_id
                     || process.is_critical != Some(false)
                     || !process.can_set_information
+                    || process_guard.excludes(&process.name)
                     || (!allow_cross_session_process_control
                         && process_session_id(process.id) != Some(current_session_id))
                 {
                     return None;
                 }
-                let guarded = is_builtin_process_excluded(&process.name);
-                if guarded && process_guard.is_enabled(&process.name) {
-                    return None;
-                }
                 let executable_path = process_executable_path(process)?;
                 let path = executable_path.to_str()?;
-                if guarded
-                    && (process_guard.is_enabled(path)
-                        || !is_process_guard_override_path(&executable_path))
-                {
-                    return None;
-                }
                 let creation_time = process.creation_time?;
                 let focus = is_foreground_process(
                     process.id,
@@ -191,9 +177,7 @@ impl EfficiencyModeManager {
                     && needs_visible_windows
                     && visible_processes.contains(process.id, &executable_path);
                 if (!focus && !visible_window && child_protection.contains(process.id))
-                    || !efficiency_mode_enabled_for(settings, path, focus, guarded, || {
-                        visible_window
-                    })
+                    || !efficiency_mode_enabled_for(settings, path, focus, || visible_window)
                 {
                     return None;
                 }
@@ -202,7 +186,6 @@ impl EfficiencyModeManager {
                     process_name: process.name.clone(),
                     executable_path: path.to_owned(),
                     creation_time,
-                    guarded,
                 })
             })
             .collect::<Vec<_>>();
@@ -247,12 +230,7 @@ impl EfficiencyModeManager {
                 target.creation_time,
             );
             let claim = EfficiencyModeClaim {
-                target: if target.guarded {
-                    control_target
-                        .with_process_guard_exception(ProcessGuardOperation::EfficiencyMode)
-                } else {
-                    control_target
-                },
+                target: control_target.with_process_guard(process_guard),
                 owner: ControlOwner::EfficiencyMode,
                 ignore_timer_resolution: ignore_timer_resolution_allowed(
                     target.process_id,
@@ -575,20 +553,17 @@ fn efficiency_mode_enabled_for(
     settings: &EfficiencyModeSettings,
     executable_path: &str,
     focus: bool,
-    guarded: bool,
     visible_window: impl FnOnce() -> bool,
 ) -> bool {
     let focus = settings.foreground_detection_enabled && focus;
     let visible_window = !focus && settings.visible_window_detection_enabled && visible_window();
-    // A Process Guard exception can only apply an explicitly enabled exact-path rule.
-    let default_enabled = !guarded
-        && if focus {
-            settings.foreground_efficiency_mode
-        } else if visible_window {
-            settings.visible_window_efficiency_mode
-        } else {
-            settings.background_efficiency_mode
-        };
+    let default_enabled = if focus {
+        settings.foreground_efficiency_mode
+    } else if visible_window {
+        settings.visible_window_efficiency_mode
+    } else {
+        settings.background_efficiency_mode
+    };
     settings
         .custom_rule_for(executable_path)
         .map(|rule| rule.efficiency_mode_for(focus, visible_window, default_enabled))
@@ -599,7 +574,7 @@ fn efficiency_mode_enabled_for(
 mod tests {
     use super::*;
     use crate::{
-        config::ProcessRuleMode,
+        config::ProcessRuleMode, foreground::is_builtin_process_excluded,
         rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     };
 
@@ -717,14 +692,12 @@ mod tests {
             &settings,
             "mouse.exe",
             false,
-            false,
             || false
         ));
         settings.custom_rules[0].enabled = true;
         assert!(!efficiency_mode_enabled_for(
             &settings,
             "MOUSE.EXE",
-            false,
             false,
             || false
         ));
@@ -749,7 +722,6 @@ mod tests {
             &settings,
             "APP.EXE",
             true,
-            false,
             || { panic!("Focus already decides which efficiency mode to use") }
         ));
         settings.foreground_detection_enabled = false;
@@ -757,14 +729,12 @@ mod tests {
             &settings,
             "app.exe",
             true,
-            false,
             || true
         ));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "app.exe",
             true,
-            false,
             || false
         ));
     }
@@ -790,60 +760,38 @@ mod tests {
             &settings,
             "app.exe",
             true,
-            false,
             || false
         ));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "app.exe",
             false,
-            false,
             || true
         ));
     }
 
     #[test]
-    fn guarded_efficiency_mode_requires_an_explicit_exact_path_rule_for_the_current_tier() {
+    fn efficiency_mode_uses_the_saved_tier_for_an_eligible_listed_image() {
         let path = r"C:\Windows\System32\audiodg.exe";
         let mut settings = EfficiencyModeSettings {
-            foreground_detection_enabled: true,
             background_efficiency_mode: true,
             ..Default::default()
         };
-        let background_efficiency = |settings: &EfficiencyModeSettings| {
-            efficiency_mode_enabled_for(settings, path, false, true, || false)
-        };
-
-        assert!(!background_efficiency(&settings));
-        settings
-            .custom_rules
-            .push(crate::config::EfficiencyModeRule {
+        assert!(efficiency_mode_enabled_for(&settings, path, false, || {
+            false
+        }));
+        for value in ["AUDIODG.EXE", "audio*.exe"] {
+            settings.custom_rules = vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                selector: "audiodg.exe".to_owned().into(),
-                focus_efficiency_mode: ProcessRuleMode::Enabled,
-                visible_window_efficiency_mode: ProcessRuleMode::Disabled,
-                background_efficiency_mode: ProcessRuleMode::Enabled,
-            });
-        assert!(!background_efficiency(&settings));
-        settings.custom_rules[0].selector = path.into();
-        assert!(background_efficiency(&settings));
-        settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
-        assert!(!background_efficiency(&settings));
-        assert!(efficiency_mode_enabled_for(
-            &settings,
-            path,
-            true,
-            true,
-            || false
-        ));
-        settings.custom_rules[0].enabled = false;
-        assert!(!efficiency_mode_enabled_for(
-            &settings,
-            path,
-            true,
-            true,
-            || false
-        ));
+                selector: crate::config::ExecutableSelector::from_name(value).unwrap(),
+                background_efficiency_mode: ProcessRuleMode::Disabled,
+                focus_efficiency_mode: ProcessRuleMode::Default,
+                visible_window_efficiency_mode: ProcessRuleMode::Default,
+            }];
+            assert!(!efficiency_mode_enabled_for(&settings, path, false, || {
+                false
+            }));
+        }
     }
 
     #[test]

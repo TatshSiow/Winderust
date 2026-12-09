@@ -15,7 +15,7 @@ use crate::{
     },
     config::{
         AdaptiveEngineExclusionRule, EfficiencyModeRule, ProcessDynamicPriorityBoostSetting,
-        ProcessRuleMode,
+        ProcessGuardSettings, ProcessRuleMode,
     },
     control::dynamic_priority_boost::DynamicPriorityBoostState,
     foreground::{self, ProcessInfo},
@@ -26,7 +26,7 @@ use super::{
     super::{
         job::Job,
         notifications,
-        widgets::{dialog_footer, settings_heading, stateful_dialog, tab_bar},
+        widgets::{dialog_footer, setting_row, settings_heading, stateful_dialog, tab_bar},
     },
     menu::{MenuItem, Submenu},
     rulesets::Controls,
@@ -71,20 +71,30 @@ impl Selection {
             .filter(|path| !path.as_os_str().is_empty())
     }
 
-    fn current(&self, population: &[ProcessInfo]) -> bool {
-        self.processes.iter().all(|selected| {
-            population.iter().any(|current| {
+    fn refresh(&mut self, population: &[ProcessInfo]) -> bool {
+        self.processes.iter_mut().all(|selected| {
+            let Some(current) = population.iter().find(|current| {
                 current.id == selected.id && current.creation_time == selected.creation_time
-            })
+            }) else {
+                return false;
+            };
+            selected.clone_from(current);
+            true
         })
     }
 
-    fn can_stop(&self) -> bool {
-        self.processes.iter().any(live_action_available)
+    fn can_act(&self, guard: &ProcessGuardSettings) -> bool {
+        self.processes
+            .iter()
+            .any(|p| live_action_available(p, guard))
+    }
+
+    fn can_stop(&self, guard: &ProcessGuardSettings) -> bool {
+        self.can_act(guard)
             && self
                 .processes
                 .iter()
-                .all(|process| snapshot_target(process).is_ok())
+                .all(|process| snapshot_target(process, guard).is_ok())
     }
 
     fn has_tree(&self, population: &[ProcessInfo]) -> bool {
@@ -146,14 +156,15 @@ impl Readback {
         }
         if !self.started {
             self.started = true;
-            let targets: Vec<_> = selection.processes.iter().map(snapshot_target).collect();
+            let processes = selection.processes.clone();
+            let guard = settings.persisted().advanced.process_guard.clone();
             let allow = settings
                 .persisted()
                 .general
                 .allow_cross_session_process_control;
             if let Err(error) = self
                 .job
-                .start(ui, move || Ok(read_current(&targets, allow)))
+                .start(ui, move || Ok(read_current(&processes, allow, &guard)))
             {
                 notifications::error(ui, error);
             }
@@ -186,6 +197,7 @@ impl Panel {
         runtime: &Arc<RuntimeHandle>,
         selection: Selection,
         action: Action,
+        guard: &ProcessGuardSettings,
     ) {
         match action {
             Action::Details => self.open(ui, selection, Tab::Actions),
@@ -195,9 +207,10 @@ impl Panel {
                     ui.copy_text(path);
                 }
             }
-            Action::Stop(tree) => self.confirm_stop(ui, selection, tree),
+            Action::Stop(tree) => self.confirm_stop(ui, selection, tree, guard),
             action if !self.job.pending() => {
-                if let Err(error) = Self::act(&mut self.job, ui, runtime, &selection, action) {
+                if let Err(error) = Self::act(&mut self.job, ui, runtime, &selection, action, guard)
+                {
                     notifications::error(ui, error);
                 }
             }
@@ -205,8 +218,14 @@ impl Panel {
         }
     }
 
-    fn confirm_stop(&mut self, ui: &mut Ui<'_>, selection: Selection, tree: bool) {
-        if selection.can_stop() && !self.job.pending() {
+    fn confirm_stop(
+        &mut self,
+        ui: &mut Ui<'_>,
+        selection: Selection,
+        tree: bool,
+        guard: &ProcessGuardSettings,
+    ) {
+        if selection.can_stop(guard) && !self.job.pending() {
             self.stop_label = Some((selection.name.clone(), tree));
             self.stopping = Some((selection, tree));
             ui.close_dialog(DETAILS);
@@ -216,15 +235,16 @@ impl Panel {
 
     pub(super) fn menu_items(
         &self,
-        selection: &Selection,
+        selection: &mut Selection,
         status: &RuntimeFeatureStatus,
         processes: &[ProcessInfo],
+        guard: &ProcessGuardSettings,
     ) -> Vec<MenuItem> {
-        let idle = selection.current(processes) && !self.job.pending();
-        let eligible = idle && selection.processes.iter().any(live_action_available);
-        let can_stop = idle && selection.can_stop();
+        let idle = selection.refresh(processes) && !self.job.pending();
+        let eligible = idle && selection.can_act(guard);
+        let can_stop = idle && selection.can_stop(guard);
         let path = selection.path();
-        let (resume, can_suspend) = suspend_options(selection, status, eligible);
+        let (resume, can_suspend) = suspend_options(selection, status, eligible, guard);
         let mut items = vec![
             MenuItem::branch(
                 t!("process_list.efficiency_mode"),
@@ -312,10 +332,12 @@ impl Panel {
         settings: &mut SettingsEditor,
         processes: &[ProcessInfo],
     ) {
-        if let Some(selection) = &self.selection {
-            let current = selection.current(processes);
-            let eligible = current && selection.processes.iter().any(live_action_available);
-            if eligible && self.tab == Tab::Actions && ui.is_dialog_open(DETAILS) {
+        if let Some(selection) = &mut self.selection {
+            let current = selection.refresh(processes);
+            let eligible =
+                current && selection.can_act(&settings.persisted().advanced.process_guard);
+            let unavailable = CurrentControls::default();
+            if current && self.tab == Tab::Actions && ui.is_dialog_open(DETAILS) {
                 self.readback.update(ui, selection, settings);
             }
             let tabs = [
@@ -359,12 +381,16 @@ impl Panel {
                                 settings,
                                 processes,
                                 eligible && !self.job.pending(),
-                                &self.readback.current,
+                                if current {
+                                    &self.readback.current
+                                } else {
+                                    &unavailable
+                                },
                             ),
                             Tab::Rulesets => {
                                 let path = selection.path().and_then(Path::to_str);
                                 if let Some(path) =
-                                    path.filter(|path| eligible && Path::new(path).is_absolute())
+                                    path.filter(|path| current && Path::new(path).is_absolute())
                                 {
                                     ui.column().w_fill().disabled(!open).children(|ui| {
                                         super::rulesets::select_profile(ui, settings);
@@ -372,10 +398,10 @@ impl Panel {
                                         self.rules.view(ui, settings, path, open);
                                     });
                                 } else {
-                                    ui.text(t!(if path.is_none() {
+                                    ui.text(t!(if current {
                                         "process_list.rulesets_unsupported_path"
                                     } else {
-                                        "process_list.status_access_denied"
+                                        "common.unavailable"
                                     }))
                                     .muted();
                                 }
@@ -393,12 +419,23 @@ impl Panel {
                 match action {
                     Action::Stop(tree) => {
                         if let Some(selection) = self.selection.take() {
-                            self.confirm_stop(ui, selection, tree);
+                            self.confirm_stop(
+                                ui,
+                                selection,
+                                tree,
+                                &settings.persisted().advanced.process_guard,
+                            );
                         }
                     }
                     action if !self.job.pending() => {
-                        if let Err(error) = Self::act(&mut self.job, ui, runtime, selection, action)
-                        {
+                        if let Err(error) = Self::act(
+                            &mut self.job,
+                            ui,
+                            runtime,
+                            selection,
+                            action,
+                            &settings.persisted().advanced.process_guard,
+                        ) {
                             notifications::error(ui, error);
                         }
                     }
@@ -431,7 +468,13 @@ impl Panel {
                 .confirmed()
             {
                 if let Some((selection, tree)) = self.stopping.take() {
-                    self.stop(ui, runtime, selection, tree);
+                    self.stop(
+                        ui,
+                        runtime,
+                        selection,
+                        tree,
+                        &settings.persisted().advanced.process_guard,
+                    );
                 }
             }
         }
@@ -446,10 +489,12 @@ impl Panel {
         runtime: &Arc<RuntimeHandle>,
         selection: &Selection,
         action: Action,
+        guard: &ProcessGuardSettings,
     ) -> Result<(), String> {
         let processes = selection.processes.clone();
         let name = selection.name.clone();
         let runtime = Arc::clone(runtime);
+        let guard = guard.clone();
         job.start(ui, move || {
             match action {
                 Action::Location | Action::Properties => {
@@ -463,7 +508,7 @@ impl Panel {
                         foreground::open_process_properties(path)?;
                     }
                 }
-                action => request(&runtime, action, &processes)?
+                action => request(&runtime, action, &processes, &guard)?
                     .recv()
                     .map_err(|error| error.to_string())?
                     .map_err(|error| error.to_string())?
@@ -479,13 +524,15 @@ impl Panel {
         runtime: &Arc<RuntimeHandle>,
         selection: Selection,
         tree: bool,
+        guard: &ProcessGuardSettings,
     ) {
         let runtime = Arc::clone(runtime);
+        let guard = guard.clone();
         if let Err(error) = self.job.start(ui, move || {
             let mut targets = selection
                 .processes
                 .iter()
-                .map(snapshot_target)
+                .map(|p| snapshot_target(p, &guard))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| error.to_string())?;
             if tree {
@@ -531,6 +578,7 @@ fn immediate(
     current: &CurrentControls,
 ) -> Option<Action> {
     let mut action = None;
+    let guard = &settings.persisted().advanced.process_guard;
     ui.row().gap(8).children(|ui| {
         if ui
             .button(t!("process_list.trim_memory"))
@@ -539,7 +587,7 @@ fn immediate(
         {
             action = Some(Action::Trim);
         }
-        let (resume, suspend) = suspend_options(selection, status, eligible);
+        let (resume, suspend) = suspend_options(selection, status, eligible, guard);
         if ui
             .button(suspend_label(resume))
             .disabled(!suspend)
@@ -562,7 +610,7 @@ fn immediate(
         });
     }
     ui.row().gap(8).children(|ui| {
-        let stop = eligible && selection.can_stop();
+        let stop = eligible && selection.can_stop(guard);
         if ui
             .button(t!("process_list.stop_process"))
             .danger()
@@ -580,12 +628,35 @@ fn immediate(
             action = Some(Action::Stop(true));
         }
     });
+    let unknown = t!("common.unknown");
+    let affinity = current.affinity_mask.map(|mask| format!("{mask:#X}"));
+    setting_row(ui, &t!("nav.processor_affinity_hard"), None, |ui| {
+        ui.text(affinity.as_deref().unwrap_or(&unknown));
+    });
     if !eligible {
+        let priority = current
+            .priorities
+            .iter()
+            .find(|v| matches!(v, Value::Process(_)))
+            .map(ToString::to_string);
+        setting_row(ui, &t!("nav.process_priority"), None, |ui| {
+            ui.text(priority.as_deref().unwrap_or(&unknown));
+        });
+        setting_row(ui, &t!("process_list.efficiency_mode"), None, |ui| {
+            ui.text(match current.efficiency_mode {
+                Some(true) => t!("common.enabled"),
+                Some(false) => t!("common.disabled"),
+                None => unknown,
+            });
+        });
+        if guard.excludes(&selection.name) {
+            ui.text(t!("process_list.built_in_exclusion_help")).muted();
+        }
         return action;
     }
 
     let label = t!("process_list.efficiency_mode");
-    let mut selected = current.1;
+    let mut selected = current.efficiency_mode;
     let options = [
         (None, t!("common.unknown")),
         (Some(true), t!("common.enabled")),
@@ -612,7 +683,7 @@ fn immediate(
             )
             .collect();
         let mut chosen = current
-            .0
+            .priorities
             .iter()
             .copied()
             .find(|&value| value_kind(value) == kind);
@@ -636,12 +707,13 @@ fn suspend_options(
     selection: &Selection,
     status: &RuntimeFeatureStatus,
     eligible: bool,
+    guard: &ProcessGuardSettings,
 ) -> (bool, bool) {
     let resume = selection.processes.iter().any(|p| suspended(p, status));
     let allowed = eligible
         && (resume
             || selection.processes.iter().any(|p| {
-                live_action_available(p)
+                live_action_available(p, guard)
                     && p.session_id.is_some_and(|session| session != 0)
                     && p.is_service_account == Some(false)
             }));
@@ -671,8 +743,14 @@ fn request(
     runtime: &RuntimeHandle,
     action: Action,
     processes: &[ProcessInfo],
+    guard: &ProcessGuardSettings,
 ) -> Result<ProcessControlActionReceiver, String> {
-    let targets = || processes.iter().map(snapshot_target).collect();
+    let targets = || {
+        processes
+            .iter()
+            .map(|p| snapshot_target(p, guard))
+            .collect()
+    };
     let unsupported = || t!("process_list.no_action_targets").into_owned();
     match action {
         Action::Efficiency(value) => runtime.request_efficiency_mode_action(targets(), value),
@@ -680,8 +758,8 @@ fn request(
         Action::Trim => runtime.request_process_memory_trim(
             processes
                 .iter()
-                .filter(|p| live_action_available(p))
-                .map(snapshot_target)
+                .filter(|p| live_action_available(p, guard))
+                .map(|p| snapshot_target(p, guard))
                 .collect(),
         ),
         Action::Priority(value) => match value {
@@ -714,6 +792,15 @@ fn request(
 }
 
 fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
+    let guarded = settings.global().advanced.process_guard.excludes(path);
+    if guarded {
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(path);
+        ui.text(t!("settings.process_guard_rule_blocked", name = name))
+            .muted();
+    }
     let excluded_by_name = Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -738,6 +825,11 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
         .into_iter()
         .all(|mode| mode == ProcessRuleMode::Disabled)
     };
+    let efficiency_exists = settings
+        .efficiency_mode
+        .custom_rules
+        .iter()
+        .any(|rule| selector_path_matches(&rule.selector, path));
     let mut efficiency = !settings
         .efficiency_mode
         .custom_rule_for(path)
@@ -756,6 +848,7 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
         }
         if ui
             .switch(&mut efficiency, t!("nav.efficiency_mode"))
+            .disabled(guarded && !efficiency_exists)
             .changed()
         {
             let rules = &mut settings.efficiency_mode.custom_rules;
@@ -804,7 +897,12 @@ fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
                     let mut value = kind.rule_value(&draft, tier);
                     let label = t!(tier.label_key());
                     ui.text(&label);
-                    if ui.select(&mut value, &options).aria_label(&label).changed() {
+                    if ui
+                        .select(&mut value, &options)
+                        .aria_label(&label)
+                        .disabled(guarded && existing.is_none())
+                        .changed()
+                    {
                         value.set_rule(&mut draft, tier);
                         changed = true;
                     }
@@ -977,11 +1075,11 @@ mod tests {
     #[test]
     fn selection_does_not_follow_a_reused_pid() {
         let mut current = worker();
-        let selected =
+        let mut selected =
             Selection::new(vec![current.clone()], false).expect("select fixture process");
-        assert!(selected.current(std::slice::from_ref(&current)));
+        assert!(selected.refresh(std::slice::from_ref(&current)));
         current.creation_time = Some(200);
-        assert!(!selected.current(std::slice::from_ref(&current)));
-        assert!(!selected.current(&[]));
+        assert!(!selected.refresh(std::slice::from_ref(&current)));
+        assert!(!selected.refresh(&[]));
     }
 }

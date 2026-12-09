@@ -761,6 +761,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -838,6 +839,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -940,6 +942,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1014,6 +1017,7 @@ mod tests {
             observations.sources.enrich_process_path = |_| {};
             let status = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1067,6 +1071,7 @@ mod tests {
             };
             let status = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1117,6 +1122,7 @@ mod tests {
             };
             let snapshot = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1390,6 +1396,7 @@ mod tests {
                 background_priority: crate::config::ProcessThreadPrioritySetting::Idle,
                 ..Default::default()
             },
+            &Default::default(),
             true,
             true,
             Some(42),
@@ -1822,6 +1829,7 @@ mod tests {
         let snapshot = manager.update(
             &mut controller,
             &settings,
+            &Default::default(),
             true,
             true,
             Some(7),

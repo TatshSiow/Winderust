@@ -8,7 +8,7 @@ use crate::{
     backend::crash_recovery::{
         forget_gpu_priority_change, record_process_change, ProcessValue, RecoveryIntent,
     },
-    config::ProcessGpuPriority,
+    config::{ProcessGpuPriority, ProcessGuardSettings},
     foreground::ProcessActionTarget,
     platform::windows::gpu_priority::{self as windows_gpu_priority, GpuPriorityError},
     win_util::WinHandle,
@@ -186,10 +186,11 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessGpuPriority,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<GpuPriorityApplyOutcome, ProcessControlError> {
         self.apply_claim(
             GpuPriorityClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 priority,
                 preservation: GpuPriorityPreservation::Exact,
@@ -299,6 +300,18 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
                     self.managed.insert(identity, managed);
                 }
                 Err(failure.error)
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name) {
+                self.pending_releases.insert(identity.clone());
+                self.next_release_retry = Some(Instant::now());
             }
         }
     }
@@ -615,13 +628,16 @@ fn gpu_priority_from_raw(priority: u32) -> Option<ProcessGpuPriority> {
 pub(crate) fn current_process_gpu_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
+    guard: &ProcessGuardSettings,
 ) -> Result<ProcessGpuPriority, String> {
+    // Windows requires a set-information handle even for the WDDM query.
+    if guard.excludes(&target.name) {
+        return Err(crate::foreground::ProcessActionTargetError::ProtectedProcess.to_string());
+    }
     let mut platform = WindowsGpuPriorityPlatform;
+    let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
     let (_, process) = platform
-        .open(
-            &ProcessControlTarget::from_action_target(target),
-            allow_cross_session_process_control,
-        )
+        .open(&target, allow_cross_session_process_control)
         .map_err(|error| error.to_string())?;
     let raw = platform
         .query(&process)

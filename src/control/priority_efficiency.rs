@@ -20,9 +20,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_cpu_rule, open_process_for_set_information, transition_failure_error,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-    ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,13 +298,7 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        match target.process_guard_operation() {
-            Some(
-                operation @ (ProcessGuardOperation::EfficiencyMode
-                | ProcessGuardOperation::ProcessPriority),
-            ) => open_process_for_cpu_rule(target, allow_cross_session_process_control, operation),
-            _ => open_process_for_set_information(target, allow_cross_session_process_control),
-        }
+        open_process_for_set_information(target, allow_cross_session_process_control)
     }
 
     fn query_priority(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
@@ -600,18 +593,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
         validate_priority_owner(claim.owner)?;
         let owner = claim.owner;
-        if claim
-            .target
-            .process_guard_operation()
-            .is_some_and(|operation| {
-                owner != ControlOwner::ProcessPriority
-                    || operation != ProcessGuardOperation::ProcessPriority
-            })
-        {
-            return Err(ProcessControlError::Failed(
-                "Process Guard requires an exact Process Priority rule.".to_owned(),
-            ));
-        }
         let key = claim.target.key();
         let previous = self
             .priority_claims
@@ -641,15 +622,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if claim.owner != ControlOwner::EfficiencyMode {
             return Err(ProcessControlError::Failed(
                 "Only Efficiency Mode can submit an automatic Efficiency Mode claim.".to_owned(),
-            ));
-        }
-        if claim
-            .target
-            .process_guard_operation()
-            .is_some_and(|operation| operation != ProcessGuardOperation::EfficiencyMode)
-        {
-            return Err(ProcessControlError::Failed(
-                "Process Guard requires an exact Efficiency Mode rule.".to_owned(),
             ));
         }
         let key = claim.target.key();
@@ -721,6 +693,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         target: &ProcessActionTarget,
         priority: ProcessPrioritySetting,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
         let priority = PriorityClassValue::from_setting(priority).filter(|priority| {
             matches!(
@@ -736,7 +709,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 "This priority is not available as a Process List action.".to_owned(),
             )
         })?;
-        let target = ProcessControlTarget::from_action_target(target);
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
         let key = target.key();
         let outcome = self.apply_effective_priority(
             PriorityClassClaim {
@@ -756,8 +729,10 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         target: &ProcessActionTarget,
         enabled: bool,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
-        let control_target = ProcessControlTarget::from_action_target(target);
+        let control_target =
+            ProcessControlTarget::from_action_target(target).with_process_guard(guard);
         let (identity, process) = self
             .platform
             .open(&control_target, allow_cross_session_process_control)?;
@@ -814,11 +789,12 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             ControlOwner::ProcessList,
         )?;
         let key = control_target.key();
-        if self
-            .pending_power_releases
-            .get(&key)
-            .is_some_and(|entry| entry.owner == ControlOwner::AdaptiveEngine)
-        {
+        if self.pending_power_releases.get(&key).is_some_and(|entry| {
+            matches!(
+                entry.owner,
+                ControlOwner::AdaptiveEngine | ControlOwner::ProcessList
+            )
+        }) {
             self.pending_power_releases.remove(&key);
         }
         self.note_manual_priority(key);
@@ -826,6 +802,13 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
     }
 
     fn note_manual_priority(&mut self, key: ProcessTargetKey) {
+        if self
+            .pending_priority_releases
+            .get(&key)
+            .is_some_and(|entry| entry.owner == ControlOwner::ProcessList)
+        {
+            self.pending_priority_releases.remove(&key);
+        }
         if self
             .priority_claims
             .get(&ControlOwner::AdaptiveEngine)
@@ -1303,6 +1286,44 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         Ok(())
     }
 
+    pub(crate) fn release_guarded_process_list(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> PriorityEfficiencyReleaseSummary {
+        let priority_keys = self
+            .managed_priorities
+            .iter()
+            .filter(|(identity, managed)| {
+                managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name)
+            })
+            .map(|(identity, _)| identity.key())
+            .collect::<Vec<_>>();
+        let power_keys = self
+            .managed_power
+            .iter()
+            .filter(|(identity, managed)| {
+                managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name)
+            })
+            .map(|(identity, _)| identity.key())
+            .collect::<Vec<_>>();
+        let mut summary = PriorityEfficiencyReleaseSummary::default();
+        for key in priority_keys {
+            self.priority_claims.retain(|_, claims| {
+                claims.remove(&key);
+                !claims.is_empty()
+            });
+            self.reconcile_priority_key(ControlOwner::ProcessList, &key, &mut summary);
+        }
+        for key in power_keys {
+            self.power_claims.retain(|_, claims| {
+                claims.remove(&key);
+                !claims.is_empty()
+            });
+            self.reconcile_power_key(ControlOwner::ProcessList, &key, &mut summary);
+        }
+        summary
+    }
+
     pub(crate) fn release_priority_policy_except(
         &mut self,
         owner: ControlOwner,
@@ -1494,6 +1515,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 .get(identity)
                 .is_some_and(|managed| managed.owner == releasing_owner)
         });
+        if releasing_owner == ControlOwner::ProcessList && !was_owned {
+            return;
+        }
         if let Some(claim) = self.effective_priority_claim(key).cloned() {
             match self.apply_effective_priority(claim.clone(), true) {
                 Ok(_) => summary.restored_processes += usize::from(was_owned),
@@ -1514,7 +1538,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if self
             .managed_priorities
             .get(identity)
-            .is_some_and(|managed| !managed.owner.is_automatic())
+            .is_some_and(|managed| {
+                !managed.owner.is_automatic() && releasing_owner != ControlOwner::ProcessList
+            })
         {
             return;
         }
@@ -1580,6 +1606,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 .get(identity)
                 .is_some_and(|managed| managed.owner == releasing_owner)
         });
+        if releasing_owner == ControlOwner::ProcessList && !was_owned {
+            return;
+        }
         let fallback_claim = if releasing_owner == ControlOwner::AdaptiveEngine {
             if !was_owned {
                 return;
@@ -1605,11 +1634,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let Some(identity) = identity else {
             return;
         };
-        if self
-            .managed_power
-            .get(&identity)
-            .is_some_and(|managed| !managed.owner.is_automatic())
-        {
+        if self.managed_power.get(&identity).is_some_and(|managed| {
+            !managed.owner.is_automatic() && releasing_owner != ControlOwner::ProcessList
+        }) {
             return;
         }
         match self.release_power_identity(&identity) {
@@ -2397,10 +2424,7 @@ pub(crate) fn current_process_priority(
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessPrioritySetting, ProcessControlError> {
     let mut platform = WindowsPriorityEfficiencyPlatform;
-    let (_, process) = platform.open(
-        &ProcessControlTarget::from_action_target(target),
-        allow_cross_session_process_control,
-    )?;
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
     let raw = platform.query_priority(&process)?;
     PriorityClassValue::from_raw(raw)
         .map(PriorityClassValue::setting)
@@ -2416,10 +2440,7 @@ pub(crate) fn current_efficiency_mode(
     allow_cross_session_process_control: bool,
 ) -> Result<bool, ProcessControlError> {
     let mut platform = WindowsPriorityEfficiencyPlatform;
-    let (_, process) = platform.open(
-        &ProcessControlTarget::from_action_target(target),
-        allow_cross_session_process_control,
-    )?;
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
     let priority = platform.query_priority(&process)?;
     let power = platform.query_power(&process)?;
     Ok(power.execution_speed_enabled() && priority == windows_priority_efficiency::PRIORITY_IDLE)

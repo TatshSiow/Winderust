@@ -35,7 +35,8 @@ fn disabled_cleanup_survives_failed_replacement_and_respects_accepted_owner() {
                 .apply_process_list_action(
                     &action_target(),
                     DynamicPriorityBoostState::Enabled,
-                    true
+                    true,
+                    &Default::default()
                 )
                 .is_err());
             assert_eq!(controller.pending_releases.len(), 1);
@@ -66,6 +67,7 @@ fn disabled_cleanup_survives_failed_replacement_and_respects_accepted_owner() {
                     &action_target(),
                     DynamicPriorityBoostState::Enabled,
                     true,
+                    &Default::default(),
                 )
                 .unwrap();
         }
@@ -102,7 +104,12 @@ fn unacknowledged_replacement_keeps_cleanup_pending() {
     assert_eq!(controller.release_all_policy().failures.len(), 1);
     controller.platform.fail_next(FakeFailure::Commit);
     assert!(controller
-        .apply_process_list_action(&action_target(), DynamicPriorityBoostState::Enabled, true)
+        .apply_process_list_action(
+            &action_target(),
+            DynamicPriorityBoostState::Enabled,
+            true,
+            &Default::default()
+        )
         .is_err());
     assert_eq!(controller.pending_releases.len(), 1);
     assert!(controller
@@ -360,7 +367,12 @@ fn manual_action_is_superseded_by_the_next_automatic_claim() {
     };
 
     controller
-        .apply_process_list_action(&target, DynamicPriorityBoostState::Disabled, true)
+        .apply_process_list_action(
+            &target,
+            DynamicPriorityBoostState::Disabled,
+            true,
+            &Default::default(),
+        )
         .unwrap();
     controller
         .apply_policy_claim(
@@ -908,7 +920,7 @@ fn dynamic_priority_boost_live_apply_and_clean_release() -> Result<(), String> {
     let mut controller = DynamicPriorityBoostController::default();
 
     controller
-        .apply_process_list_action(&target, expected, true)
+        .apply_process_list_action(&target, expected, true, &Default::default())
         .map_err(|error| error.to_string())?;
     assert_eq!(
         current_dynamic_priority_boost_state(&target, true)?,

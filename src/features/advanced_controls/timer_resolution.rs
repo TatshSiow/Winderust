@@ -36,6 +36,7 @@ impl TimerResolutionManager {
         &mut self,
         controller: &mut TimerResolutionController,
         settings: &TimerResolutionSettings,
+        guard: &crate::config::ProcessGuardSettings,
         automation_enabled: bool,
         foreground_executable_path: Option<&str>,
         action_log: &mut ActionLog,
@@ -85,7 +86,7 @@ impl TimerResolutionManager {
         };
 
         let Some((rule_process_name, requested_100ns)) =
-            settings.desired_resolution_for_foreground(foreground_executable_path)
+            settings.desired_resolution_for_foreground(foreground_executable_path, guard)
         else {
             return self.release_inactive(
                 controller,

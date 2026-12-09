@@ -10,7 +10,7 @@ use std::{
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     backend::tray,
-    config::{KeepRunningRule, KeepRunningSettings},
+    config::{KeepRunningRule, KeepRunningSettings, ProcessGuardSettings},
     control::process::ProcessTargetKey,
     features::watchdog::keep_running::{
         CleanupAcknowledgment, CleanupOutcome, CommitDisposition, DesktopBindingKey, FailureKind,
@@ -52,11 +52,15 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
                 .rules
                 .iter()
                 .filter(|rule| {
-                    !settings
-                        .keep_running
-                        .rules
-                        .iter()
-                        .any(|current| current.same_policy(rule))
+                    settings
+                        .advanced
+                        .process_guard
+                        .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
+                        || !settings
+                            .keep_running
+                            .rules
+                            .iter()
+                            .any(|current| current.same_policy(rule))
                 })
                 .map(|rule| rule.launch_executable().to_owned()),
         );
@@ -82,23 +86,29 @@ pub(super) trait Platform: Send + 'static {
     type Launch: Send;
     fn context() -> Result<Self::Context, Failure>;
     fn binding(context: &Self::Context) -> String;
-    fn identity(rule: &KeepRunningRule) -> Result<Self::Identity, Failure>;
+    fn identity(
+        rule: &KeepRunningRule,
+        guard: &ProcessGuardSettings,
+    ) -> Result<Self::Identity, Failure>;
     fn action_identity(
         target: &ProcessActionTarget,
         context: &Self::Context,
+        guard: &ProcessGuardSettings,
     ) -> Result<Self::Identity, Failure>;
     fn scan(
         rule: &KeepRunningRule,
         context: &Self::Context,
         exclude: Option<&ProcessTargetKey>,
         catalog: Option<&Self::Catalog>,
+        guard: &ProcessGuardSettings,
     ) -> Result<Vec<Self::Member>, Failure>;
     fn scan_fresh(
         rule: &KeepRunningRule,
         context: &Self::Context,
         exclude: Option<&ProcessTargetKey>,
+        guard: &ProcessGuardSettings,
     ) -> Result<Vec<Self::Member>, Failure> {
-        Self::scan(rule, context, exclude, None)
+        Self::scan(rule, context, exclude, None, guard)
     }
     fn key(member: &Self::Member) -> ProcessTargetKey;
     fn exited(member: &Self::Member) -> Result<bool, Failure>;
@@ -106,6 +116,7 @@ pub(super) trait Platform: Send + 'static {
         rule: &KeepRunningRule,
         binding: &str,
         identity: &Self::Identity,
+        guard: &ProcessGuardSettings,
     ) -> Result<Self::Launch, PrepareFailure<Self::Launch>>;
     fn launch_key(launch: &Self::Launch) -> Option<ProcessTargetKey>;
     fn commit(launch: &mut Self::Launch) -> Result<(), Failure>;
@@ -115,7 +126,7 @@ pub(super) trait Platform: Send + 'static {
 }
 
 enum Work<P: Platform> {
-    Prepare(KeepRunningRule, String, P::Identity),
+    Prepare(KeepRunningRule, String, P::Identity, ProcessGuardSettings),
     Commit(P::Launch),
     Dispose(P::Launch),
 }
@@ -139,8 +150,8 @@ impl<P: Platform> Worker<P> {
             .spawn(move || {
                 while let Ok(work) = incoming.recv() {
                     let completion = match work {
-                        Work::Prepare(rule, binding, identity) => {
-                            Completion::Prepared(P::prepare(&rule, &binding, &identity))
+                        Work::Prepare(rule, binding, identity, guard) => {
+                            Completion::Prepared(P::prepare(&rule, &binding, &identity, &guard))
                         }
                         Work::Commit(mut launch) => {
                             let result = P::commit(&mut launch);
@@ -254,6 +265,7 @@ fn lexical_path_bytes(path: &str) -> impl Iterator<Item = u8> + '_ {
 }
 
 pub(super) struct Coordinator<P: Platform> {
+    pub(super) process_guard: ProcessGuardSettings,
     owners: Vec<Owner<P>>,
     worker: Option<Worker<P>>,
     flight: Option<InFlight<P::Launch>>,
@@ -262,6 +274,7 @@ pub(super) struct Coordinator<P: Platform> {
 impl<P: Platform> Default for Coordinator<P> {
     fn default() -> Self {
         Self {
+            process_guard: ProcessGuardSettings::default(),
             owners: Vec::new(),
             worker: None,
             flight: None,
@@ -281,7 +294,10 @@ impl<P: Platform> Coordinator<P> {
                 .all(|(owner, rule)| {
                     owner.active
                         && owner.rule.as_ref() == rule
-                        && if enabled && rule.enabled {
+                        && if enabled
+                            && rule.enabled
+                            && !self.process_guard.excludes(rule.launch_executable())
+                        {
                             owner.policy.state() != KeepRunningState::Disabled
                         } else {
                             // Accepted launches can still publish a member after disable.
@@ -346,7 +362,7 @@ impl<P: Platform> Coordinator<P> {
             if owner.rule.as_ref() != rule {
                 owner.rule = Arc::new(rule.clone());
             }
-            if enabled && rule.enabled {
+            if enabled && rule.enabled && !self.process_guard.excludes(rule.launch_executable()) {
                 owner.policy.enable();
             } else {
                 owner.policy.disable();
@@ -388,13 +404,26 @@ impl<P: Platform> Coordinator<P> {
         }
     }
 
-    pub(super) fn pause_targets(&mut self, targets: &[ProcessActionTarget], reason: PauseReason) {
-        if targets.is_empty() {
+    pub(super) fn pause_targets(
+        &mut self,
+        targets: &[ProcessActionTarget],
+        reason: PauseReason,
+        guard: &ProcessGuardSettings,
+    ) {
+        let targets = targets.iter().filter(|target| {
+            !guard.excludes(&target.name)
+                && target
+                    .executable_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_none_or(|name| !guard.excludes(name))
+        });
+        if targets.clone().next().is_none() {
             return;
         }
         let mut unmatched = Vec::new();
         for owner in &mut self.owners {
-            if targets.iter().any(|target| {
+            if targets.clone().any(|target| {
                 owner.members.contains_key(&ProcessTargetKey::new(
                     target.id,
                     target.creation_time,
@@ -420,7 +449,7 @@ impl<P: Platform> Coordinator<P> {
             return;
         };
         for target in targets {
-            let Ok(identity) = P::action_identity(target, &context) else {
+            let Ok(identity) = P::action_identity(target, &context, guard) else {
                 continue;
             };
             unmatched.retain_mut(|(pinned, policy)| {
@@ -764,7 +793,7 @@ impl<P: Platform> Coordinator<P> {
                     known = false;
                     continue;
                 }
-                match P::identity(&owner.rule) {
+                match P::identity(&owner.rule, &self.process_guard) {
                     Ok(identity) if owner.identity.as_ref().is_none_or(|old| old == &identity) => {
                         owner.identity.get_or_insert(identity);
                         owner.replacement_identity = None;
@@ -795,7 +824,13 @@ impl<P: Platform> Coordinator<P> {
                         Phase::Ready(launch) => P::launch_key(launch),
                         _ => None,
                     });
-                let scan = P::scan(&owner.rule, &context, exclude.as_ref(), catalog.as_ref());
+                let scan = P::scan(
+                    &owner.rule,
+                    &context,
+                    exclude.as_ref(),
+                    catalog.as_ref(),
+                    &self.process_guard,
+                );
                 let now = clock();
                 match scan {
                     Ok(members) if exits_known => {
@@ -880,7 +915,12 @@ impl<P: Platform> Coordinator<P> {
                         // Re-enumerate immediately before the shared intake reservation, never use the cycle cache.
                         let owner = &mut self.owners[index];
                         let exclude = P::launch_key(&launch);
-                        let fresh = P::scan_fresh(&owner.rule, &context, exclude.as_ref());
+                        let fresh = P::scan_fresh(
+                            &owner.rule,
+                            &context,
+                            exclude.as_ref(),
+                            &self.process_guard,
+                        );
                         let now = clock();
                         let disposition = match fresh {
                             Ok(members) => {
@@ -950,7 +990,12 @@ impl<P: Platform> Coordinator<P> {
                     {
                         continue;
                     }
-                    let members = match P::scan_fresh(&self.owners[index].rule, &context, None) {
+                    let members = match P::scan_fresh(
+                        &self.owners[index].rule,
+                        &context,
+                        None,
+                        &self.process_guard,
+                    ) {
                         Ok(members) => members,
                         Err(error) => {
                             let owner = &mut self.owners[index];
@@ -994,25 +1039,29 @@ impl<P: Platform> Coordinator<P> {
                                 .cleanup_ack(&ticket, CleanupOutcome::NoChildCreated);
                             continue;
                         };
-                        let phase =
-                            match self.send(Work::Prepare(rule, P::binding(&context), identity)) {
-                                Ok(()) => Phase::Preparing,
-                                Err((error, _)) => {
-                                    self.owners[index].launch_failed(
-                                        now,
-                                        &ticket,
-                                        Failure {
-                                            message: error,
-                                            kind: FailureKind::Retryable,
-                                        },
-                                        log,
-                                    );
-                                    self.owners[index]
-                                        .policy
-                                        .cleanup_ack(&ticket, CleanupOutcome::NoChildCreated);
-                                    continue;
-                                }
-                            };
+                        let phase = match self.send(Work::Prepare(
+                            rule,
+                            P::binding(&context),
+                            identity,
+                            self.process_guard.clone(),
+                        )) {
+                            Ok(()) => Phase::Preparing,
+                            Err((error, _)) => {
+                                self.owners[index].launch_failed(
+                                    now,
+                                    &ticket,
+                                    Failure {
+                                        message: error,
+                                        kind: FailureKind::Retryable,
+                                    },
+                                    log,
+                                );
+                                self.owners[index]
+                                    .policy
+                                    .cleanup_ack(&ticket, CleanupOutcome::NoChildCreated);
+                                continue;
+                            }
+                        };
                         self.flight = Some(InFlight {
                             owner,
                             ticket,

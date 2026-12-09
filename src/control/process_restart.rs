@@ -32,9 +32,9 @@ trait RestartPlatform {
     fn launch(&mut self, launch: Self::Launch) -> Result<(), String>;
 }
 
-struct WindowsRestartPlatform;
+struct WindowsRestartPlatform<'a>(&'a crate::config::ProcessGuardSettings);
 
-impl RestartPlatform for WindowsRestartPlatform {
+impl RestartPlatform for WindowsRestartPlatform<'_> {
     type Process = WinHandle;
     type Launch = process_restart::RestartLaunch;
 
@@ -44,7 +44,7 @@ impl RestartPlatform for WindowsRestartPlatform {
         allow_cross_session: bool,
     ) -> Result<WinHandle, String> {
         open_process_for_restart(
-            &ProcessControlTarget::from_action_target(target),
+            &ProcessControlTarget::from_action_target(target).with_process_guard(self.0),
             allow_cross_session,
         )
         .map(|(_, process)| process)
@@ -73,9 +73,10 @@ pub(crate) fn restart_app(
     targets: Vec<ProcessActionTarget>,
     allow_cross_session: bool,
     before_prepare: impl FnOnce(&ProcessActionTarget) -> Result<(), String>,
+    guard: &crate::config::ProcessGuardSettings,
 ) -> RestartResult {
     restart_with_platform(
-        &mut WindowsRestartPlatform,
+        &mut WindowsRestartPlatform(guard),
         targets,
         allow_cross_session,
         before_prepare,

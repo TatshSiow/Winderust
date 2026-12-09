@@ -107,6 +107,7 @@ pub(crate) fn scan_members(
     context: &DesktopContext,
     exclude: Option<&ProcessTargetKey>,
     catalog: Option<&ProcessCatalog>,
+    guard: &crate::config::ProcessGuardSettings,
 ) -> Result<Vec<Member>, KeepRunningError> {
     let (identity, candidates) = native::matching_processes(&spec.0, catalog)?;
     retain_observed(
@@ -115,6 +116,7 @@ pub(crate) fn scan_members(
             .map(|candidate| (candidate, &identity)),
         context,
         exclude,
+        guard,
     )
 }
 
@@ -123,15 +125,18 @@ pub(crate) fn scan_named_members(
     context: &DesktopContext,
     exclude: Option<&ProcessTargetKey>,
     catalog: Option<&ProcessCatalog>,
+    guard: &crate::config::ProcessGuardSettings,
 ) -> Result<Vec<Member>, KeepRunningError> {
-    let candidates = native::matching_named_processes(selector, catalog)?;
-    retain_observed(candidates, context, exclude)
+    let candidates =
+        native::matching_named_processes(selector, catalog, |name| guard.excludes(name))?;
+    retain_observed(candidates, context, exclude, guard)
 }
 
 fn retain_observed<I: std::borrow::Borrow<ExecutableIdentity>>(
     candidates: impl IntoIterator<Item = (native::ObservedProcess, I)>,
     context: &DesktopContext,
     exclude: Option<&ProcessTargetKey>,
+    guard: &crate::config::ProcessGuardSettings,
 ) -> Result<Vec<Member>, KeepRunningError> {
     let mut members = Vec::new();
     for (candidate, identity) in candidates {
@@ -140,7 +145,8 @@ fn retain_observed<I: std::borrow::Borrow<ExecutableIdentity>>(
             candidate.name,
             candidate.path,
             candidate.creation_time,
-        );
+        )
+        .with_process_guard(guard);
         if exclude.is_some_and(|key| *key == target.key()) {
             continue;
         }

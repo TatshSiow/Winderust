@@ -244,7 +244,7 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         if let Some(target) = self
             .path
-            .add_rule_dialog(ui, add_rule, true, Some(guard), |target| {
+            .add_rule_dialog(ui, add_rule, true, guard, |target| {
                 can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
             })
         {

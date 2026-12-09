@@ -12,10 +12,7 @@ use crate::{
             PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     foreground::{
         is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
@@ -154,7 +151,7 @@ impl ProcessPriorityManager {
                 || process.id == current_process_id
                 || process.is_critical != Some(false)
                 || (!process.can_set_information && !guarded)
-                || (guarded && process_guard.is_enabled(&process.name))
+                || process_guard.excludes(&process.name)
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
             {
@@ -165,12 +162,7 @@ impl ProcessPriorityManager {
             else {
                 continue;
             };
-            if guarded
-                && (!is_process_guard_override_path(&executable_path)
-                    || executable_path
-                        .to_str()
-                        .is_none_or(|path| process_guard.is_enabled(path)))
-            {
+            if guarded && !process_guard.allows_listed_path(&executable_path) {
                 continue;
             }
             let foreground = is_foreground_process(
@@ -263,12 +255,7 @@ impl ProcessPriorityManager {
                 target.creation_time,
             );
             let claim = PriorityClassClaim {
-                target: if target.guarded {
-                    control_target
-                        .with_process_guard_exception(ProcessGuardOperation::ProcessPriority)
-                } else {
-                    control_target
-                },
+                target: control_target.with_process_guard(process_guard),
                 owner: ControlOwner::ProcessPriority,
                 priority: target.priority,
                 preservation: target.preservation,
@@ -580,14 +567,16 @@ fn priority_policy(
     tier: PriorityProcessTier,
     guarded: bool,
 ) -> Option<(PriorityClassValue, PriorityClassPreservation)> {
-    let custom_priority = settings.override_for(
-        executable_path,
-        tier == PriorityProcessTier::Foreground,
-        tier == PriorityProcessTier::VisibleWindow,
-    );
-    let priority = match custom_priority {
+    let foreground = tier == PriorityProcessTier::Foreground;
+    let visible_window = tier == PriorityProcessTier::VisibleWindow;
+    let priority = match settings.override_for(executable_path, foreground, visible_window) {
+        Some(Some(priority)) if guarded => {
+            return Some((
+                PriorityClassValue::from_setting(priority)?,
+                PriorityClassPreservation::Exact,
+            ));
+        }
         Some(priority) => priority?,
-        None if guarded => return None,
         None => tier.select(
             settings.foreground_priority,
             settings.visible_window_priority,
@@ -595,16 +584,12 @@ fn priority_policy(
         ),
     };
     let priority = PriorityClassValue::from_setting(priority)?;
-    let preservation = if guarded {
-        PriorityClassPreservation::Exact
-    } else {
-        priority_preservation(
-            tier,
-            settings.preserve_foreground_priority,
-            settings.preserve_visible_window_priority,
-            settings.preserve_background_priority,
-        )
-    };
+    let preservation = priority_preservation(
+        tier,
+        settings.preserve_foreground_priority,
+        settings.preserve_visible_window_priority,
+        settings.preserve_background_priority,
+    );
     Some((priority, preservation))
 }
 
@@ -637,35 +622,38 @@ mod tests {
     };
 
     #[test]
-    fn guarded_priority_requires_an_explicit_exact_path_override() {
-        let audiodg = r"C:\Windows\System32\audiodg.exe";
+    fn eligible_listed_priority_uses_defaults_and_applies_explicit_rules_exactly() {
+        let path = r"C:\Windows\System32\audiodg.exe";
         let mut settings = ProcessPrioritySettings {
             background_priority: ProcessPrioritySetting::AboveNormal,
+            preserve_background_priority: true,
             ..Default::default()
         };
-        let tier = PriorityProcessTier::Background;
-        assert!(priority_policy(&settings, audiodg, tier, false).is_some());
-        assert_eq!(priority_policy(&settings, audiodg, tier, true), None);
-
-        settings.exclusions.push(ProcessExclusionRule {
-            selector: audiodg.to_owned().into(),
-            process_background_priority: Some(ProcessPrioritySetting::High),
-            ..Default::default()
-        });
+        let policy = |settings: &ProcessPrioritySettings| {
+            priority_policy(settings, path, PriorityProcessTier::Background, true)
+        };
         assert_eq!(
-            priority_policy(&settings, audiodg, tier, true)
-                .map(|(priority, preservation)| (priority.setting(), preservation)),
+            policy(&settings),
             Some((
-                ProcessPrioritySetting::High,
-                PriorityClassPreservation::Exact,
-            )),
+                PriorityClassValue::AboveNormal,
+                PriorityClassPreservation::PreserveLower
+            ))
         );
-        assert_eq!(
-            priority_policy(&settings, r"C:\Apps\audiodg.exe", tier, true),
-            None,
-        );
-        settings.exclusions[0].enabled = false;
-        assert_eq!(priority_policy(&settings, audiodg, tier, true), None);
+        for selector in [
+            crate::config::ExecutableSelector::from(path),
+            crate::config::ExecutableSelector::from_name("AUDIODG.EXE").unwrap(),
+            crate::config::ExecutableSelector::from_name("audio*.exe").unwrap(),
+        ] {
+            settings.exclusions = vec![ProcessExclusionRule {
+                selector,
+                process_background_priority: Some(ProcessPrioritySetting::High),
+                ..Default::default()
+            }];
+            assert_eq!(
+                policy(&settings),
+                Some((PriorityClassValue::High, PriorityClassPreservation::Exact))
+            );
+        }
     }
 
     #[test]

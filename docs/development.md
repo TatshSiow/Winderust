@@ -206,6 +206,28 @@ deadline does not cancel blocking Windows calls. Test recovery transport does no
 establish watchdog acknowledgement or crash recovery; direct ticks do not prove
 outer scheduler timing, actual thread residency or performance benefits.
 
+## Process Guard and At launch priority checks
+
+The native Process Guard tests start disposable copies of `ping.exe` named
+`audiodg.exe`. They read back hard affinity, priority and Efficiency Mode
+before and after each guard change, and verify that guarded Memory Trim and
+Stop requests are rejected. Run them sequentially.
+
+```powershell
+cargo test --locked -- --ignored --nocapture --test-threads=1 native_guarded_ saved_guard_controls_trim_and_termination
+```
+
+The At launch registry fixture uses a disposable current-user key to check
+ownership, conflicts and updates. The process-creation fixture requires an
+administrator token and uses uniquely named disposable executables. It reads
+back the actual launch class for the selected path and a same-name control,
+then confirms the original behavior after removing its registry rule.
+
+```powershell
+cargo test --locked registry_reconciles_owned_rules_and_preserves_foreign_policies -- --ignored --nocapture
+cargo test --locked windows_applies_saved_priorities_only_to_the_selected_paths -- --ignored --nocapture
+```
+
 ## CPU Allocation checks
 
 The ignored native check applies CPU Sets (Soft) to a bounded, disposable

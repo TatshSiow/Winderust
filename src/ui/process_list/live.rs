@@ -21,7 +21,10 @@ use crate::{
         },
         SettingsEditor,
     },
-    config::{ProcessListColumn as Column, ProcessListSettings, ProcessListStatus as Status},
+    config::{
+        ProcessGuardSettings, ProcessListColumn as Column, ProcessListSettings,
+        ProcessListStatus as Status,
+    },
     cpu::process_cpu_usage_batch,
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
@@ -242,6 +245,7 @@ pub(super) struct List {
     projection: RowProjection,
     search: String,
     preferences: ProcessListSettings,
+    guard: ProcessGuardSettings,
     column_widths: [f32; 11],
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
@@ -260,6 +264,7 @@ impl Default for List {
             projection: RowProjection::default(),
             search: String::new(),
             preferences: ProcessListSettings::default(),
+            guard: ProcessGuardSettings::default(),
             column_widths: [-1.0; 11],
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
@@ -319,6 +324,11 @@ impl List {
         }
         if self.tools(ui, settings) {
             runtime.replace_settings(&settings.runtime_settings_snapshot());
+        }
+        let guard = &settings.persisted().advanced.process_guard;
+        if &self.guard != guard {
+            self.guard.clone_from(guard);
+            self.projection.sort = None;
         }
         self.refresh_rows(status);
         if let Some(snapshot) = &self.snapshot {
@@ -480,7 +490,7 @@ impl List {
                                     });
                             });
                         } else if column == Column::Status {
-                            let key = row.status(snapshot, status);
+                            let key = row.status(snapshot, status, &self.guard);
                             let icon = ui_row.cell(|ui| status_cell(ui, key));
                             note_child_click(icon, index);
                         } else {
@@ -550,7 +560,13 @@ impl List {
                                             RowAction::Details => actions::Action::Details,
                                             _ => actions::Action::Stop(false),
                                         };
-                                        self.actions.apply(ui, runtime, selection, action);
+                                        self.actions.apply(
+                                            ui,
+                                            runtime,
+                                            selection,
+                                            action,
+                                            &self.guard,
+                                        );
                                     }
                                 }
                                 RowAction::ExpandGroup => {
@@ -569,20 +585,25 @@ impl List {
                         if let RowKey::Group(key) = &rows[index].key {
                             expand = Some(key.clone());
                         } else if let Some(selection) = selection(index) {
-                            self.actions
-                                .apply(ui, runtime, selection, actions::Action::Details);
+                            self.actions.apply(
+                                ui,
+                                runtime,
+                                selection,
+                                actions::Action::Details,
+                                &self.guard,
+                            );
                         }
                     }
                 }
             }
             let menu_opacity = reveal_progress(ui, CONTEXT_MENU_REVEAL, self.context.is_some());
             if let Some(mut context) = self.context.take() {
+                let items =
+                    self.actions
+                        .menu_items(&mut context.selection, status, processes, &self.guard);
                 if context.menu.needs_readback() {
                     context.readback.update(ui, &context.selection, settings);
                 }
-                let items = self
-                    .actions
-                    .menu_items(&context.selection, status, processes);
                 match context.menu.view(
                     ui,
                     &items,
@@ -594,7 +615,8 @@ impl List {
                     menu::Outcome::Dismiss => ui.focus(&table),
                     menu::Outcome::Run(action) => {
                         ui.focus(&table);
-                        self.actions.apply(ui, runtime, context.selection, action);
+                        self.actions
+                            .apply(ui, runtime, context.selection, action, &self.guard);
                     }
                 }
                 if self.context.is_none() {
@@ -822,7 +844,7 @@ impl List {
             let row = Row::process(index, process);
             if !hidden.is_empty()
                 && row
-                    .access_status(snapshot)
+                    .access_status(snapshot, &self.guard)
                     .or_else(|| filter_activity.then(|| row.activity_status(snapshot, status)))
                     .is_some_and(|status| hidden.contains(&status))
             {
@@ -866,7 +888,7 @@ impl List {
                 sort_rows_by_key(
                     &mut rows,
                     descending,
-                    |row| row.status(snapshot, status),
+                    |row| row.status(snapshot, status, &self.guard),
                     pid,
                 );
             }
@@ -970,17 +992,25 @@ impl Row {
             .map(|&index| &snapshot.population.processes[index])
     }
 
-    fn status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Status {
-        self.access_status(snapshot)
+    fn status(
+        &self,
+        snapshot: &Snapshot,
+        status: &RuntimeFeatureStatus,
+        guard: &ProcessGuardSettings,
+    ) -> Status {
+        self.access_status(snapshot, guard)
             .unwrap_or_else(|| self.activity_status(snapshot, status))
     }
 
-    fn access_status(&self, snapshot: &Snapshot) -> Option<Status> {
-        if self.processes(snapshot).all(protected) {
+    fn access_status(&self, snapshot: &Snapshot, guard: &ProcessGuardSettings) -> Option<Status> {
+        if self.processes(snapshot).all(|p| protected(p, guard)) {
             Some(Status::SystemProtected)
         } else if self.processes(snapshot).all(|p| !p.can_set_information) {
             Some(Status::AccessDenied)
-        } else if self.processes(snapshot).all(|p| !live_action_available(p)) {
+        } else if self
+            .processes(snapshot)
+            .all(|p| !live_action_available(p, guard))
+        {
             Some(Status::Unavailable)
         } else {
             None
@@ -2090,6 +2120,67 @@ mod interaction_tests {
         test.context.input.pressed = true;
         test.frame();
         assert!(test.fixture.list.context.is_none());
+        test.stop();
+    }
+
+    #[test]
+    fn open_audio_menu_refreshes_permissions_for_the_same_process() {
+        let mut test = Harness::new(560.0, 470.0);
+        test.fixture.settings.edit_global(|settings| {
+            settings.process_list.hidden_statuses.clear();
+            settings
+                .advanced
+                .process_guard
+                .set_enabled("audiodg.exe", false);
+        });
+        test.fixture.settings.save().expect("save disabled guard");
+
+        let audio = |can_set_information, creation_time| {
+            let mut snapshot = grouped_fixture().expect("process snapshot fixture");
+            snapshot.population.processes.truncate(1);
+            let process = &mut snapshot.population.processes[0];
+            process.name = "audiodg.exe".into();
+            process.image_path = Some(PathBuf::from(r"C:\Windows\System32\audiodg.exe"));
+            process.creation_time = Some(creation_time);
+            process.session_id = Some(0);
+            process.is_service_account = Some(true);
+            process.can_set_information = can_set_information;
+            Ok(snapshot)
+        };
+        let disabled = |test: &Harness, label: &str| {
+            test.context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::MenuItem && node.label() == Some(label))
+                .expect("context menu item")
+                .1
+                .is_disabled()
+        };
+        let priority = t!("nav.priority_control");
+        let efficiency = t!("process_list.efficiency_mode");
+        let suspend = t!("process_list.suspend_process");
+        test.fixture.list.record(audio(false, 1));
+        test.frame();
+        test.move_to(Role::Label, "audiodg.exe");
+        test.context.input.secondary = true;
+        test.frame();
+        assert!(disabled(&test, &priority));
+        assert!(disabled(&test, &efficiency));
+
+        test.fixture.list.record(audio(true, 1));
+        test.frame();
+        assert!(!disabled(&test, &priority));
+        assert!(!disabled(&test, &efficiency));
+        assert!(disabled(&test, &suspend));
+
+        test.fixture.list.record(audio(false, 1));
+        test.frame();
+        assert!(disabled(&test, &priority));
+
+        test.fixture.list.record(audio(true, 2));
+        test.frame();
+        assert!(disabled(&test, &priority));
         test.stop();
     }
 

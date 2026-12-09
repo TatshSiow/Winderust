@@ -104,6 +104,9 @@ pub(crate) fn addable_by_focus_path<'a>(settings: &Settings, path: &'a str) -> O
 }
 
 pub(crate) fn can_add_by_focus_target(settings: &Settings, selector: &ExecutableSelector) -> bool {
+    if settings.advanced.process_guard.excludes(selector.value()) {
+        return false;
+    }
     match selector.exact_path() {
         Some(path) => addable_by_focus_path(settings, path).is_some(),
         None => !settings
@@ -159,7 +162,7 @@ pub(crate) fn can_add_by_running_app_target(
     match selector.exact_path() {
         Some(path) => addable_by_running_app_path(settings, path).is_some(),
         None => {
-            !crate::foreground::is_builtin_process_excluded(selector.value())
+            !settings.advanced.process_guard.excludes(selector.value())
                 && !settings
                     .by_running_app
                     .rules
@@ -242,12 +245,11 @@ pub(crate) fn new_timer_resolution_rule(
 #[test]
 fn memory_trim_add_rejects_enabled_and_disabled_equivalent_exclusions() {
     let mut settings = crate::config::MemoryTrimSettings::default();
-    let process_guard = ProcessGuardSettings::default();
     let can_add = |settings: &crate::config::MemoryTrimSettings, path: &str| {
         can_add_process_target(
             &path.into(),
             settings.exclusions.iter().map(|rule| &rule.selector),
-            |name| process_guard.excludes(name),
+            |_| false,
         )
     };
     assert!(can_add(&settings, "C:/Apps/example.exe"));
@@ -272,18 +274,15 @@ fn custom_rule_eligibility_tracks_the_shared_process_guard() {
             can_add_cpu_limiter_target(&settings.cpu_limiter, guard, &path.into()),
             allowed
         );
-        assert_eq!(
-            can_add_process_target(
-                &path.into(),
-                settings
-                    .memory_trim
-                    .exclusions
-                    .iter()
-                    .map(|rule| &rule.selector),
-                |name| guard.excludes(name),
-            ),
-            allowed
-        );
+        assert!(can_add_process_target(
+            &path.into(),
+            settings
+                .memory_trim
+                .exclusions
+                .iter()
+                .map(|rule| &rule.selector),
+            |_| false,
+        ));
         assert_eq!(
             can_add_process_target(
                 &path.into(),
@@ -301,7 +300,8 @@ fn custom_rule_eligibility_tracks_the_shared_process_guard() {
             allowed.then_some(path)
         );
         let selector = ExecutableSelector::from_name(name).unwrap();
-        assert!(!can_add_by_running_app_target(&settings, &selector));
+        assert_eq!(can_add_by_running_app_target(&settings, &selector), allowed);
+        assert_eq!(can_add_by_focus_target(&settings, &selector), allowed);
     }
 }
 

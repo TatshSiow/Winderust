@@ -15,13 +15,27 @@ fn failure(error: control::KeepRunningError) -> Failure {
     }
 }
 
-fn spec(rule: &KeepRunningRule) -> Result<control::LaunchSpec, Failure> {
+fn spec(
+    rule: &KeepRunningRule,
+    guard: &ProcessGuardSettings,
+) -> Result<control::LaunchSpec, Failure> {
     rule.validate().map_err(|message| Failure {
         message,
         kind: FailureKind::UnsupportedContext,
     })?;
     let spec = control::LaunchSpec::new(Path::new(rule.launch_executable()), &rule.arguments)
         .map_err(failure)?;
+    if spec
+        .executable()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| guard.excludes(name))
+    {
+        return Err(Failure {
+            message: "Process Guard excludes the resolved Keep Running executable.".into(),
+            kind: FailureKind::UnsupportedContext,
+        });
+    }
     if rule.selector.exact_path().is_none() && !rule.selector.matches_path(spec.executable()) {
         return Err(Failure {
             message:
@@ -46,14 +60,19 @@ impl Platform for Windows {
     fn binding(context: &Self::Context) -> String {
         context.binding_key()
     }
-    fn identity(rule: &KeepRunningRule) -> Result<Self::Identity, Failure> {
-        spec(rule)?.identity().map_err(failure)
+    fn identity(
+        rule: &KeepRunningRule,
+        guard: &ProcessGuardSettings,
+    ) -> Result<Self::Identity, Failure> {
+        spec(rule, guard)?.identity().map_err(failure)
     }
     fn action_identity(
         target: &ProcessActionTarget,
         context: &Self::Context,
+        guard: &ProcessGuardSettings,
     ) -> Result<Self::Identity, Failure> {
-        let target = crate::control::process::ProcessControlTarget::from_action_target(target);
+        let target = crate::control::process::ProcessControlTarget::from_action_target(target)
+            .with_process_guard(guard);
         control::retain_member(&target, context)
             .map(|member| member.executable_identity().clone())
             .map_err(failure)
@@ -63,11 +82,14 @@ impl Platform for Windows {
         context: &Self::Context,
         exclude: Option<&ProcessTargetKey>,
         catalog: Option<&Self::Catalog>,
+        guard: &ProcessGuardSettings,
     ) -> Result<Vec<Self::Member>, Failure> {
         if rule.selector.exact_path().is_some() {
-            control::scan_members(&spec(rule)?, context, exclude, catalog).map_err(failure)
+            control::scan_members(&spec(rule, guard)?, context, exclude, catalog, guard)
+                .map_err(failure)
         } else {
-            control::scan_named_members(&rule.selector, context, exclude, catalog).map_err(failure)
+            control::scan_named_members(&rule.selector, context, exclude, catalog, guard)
+                .map_err(failure)
         }
     }
     fn key(member: &Self::Member) -> ProcessTargetKey {
@@ -80,8 +102,9 @@ impl Platform for Windows {
         rule: &KeepRunningRule,
         binding: &str,
         identity: &Self::Identity,
+        guard: &ProcessGuardSettings,
     ) -> Result<Self::Launch, PrepareFailure<Self::Launch>> {
-        let spec = spec(rule).map_err(|error| PrepareFailure {
+        let spec = spec(rule, guard).map_err(|error| PrepareFailure {
             error,
             cleanup: None,
         })?;

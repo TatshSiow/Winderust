@@ -118,7 +118,7 @@ impl Editor {
             self.reset_preview();
             ui.open_dialog(PREVIEW);
         }
-        let guard = (!focus).then(|| &settings.global().advanced.process_guard);
+        let guard = &settings.global().advanced.process_guard;
         let selector = self
             .executable
             .add_rule_dialog(ui, add_rule, true, guard, |selector| {
@@ -160,8 +160,13 @@ impl Editor {
                 }
                 ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                     if focus {
-                        self.focus_preview
-                            .view(ui, &settings.by_focus, &self.plans, open);
+                        self.focus_preview.view(
+                            ui,
+                            &settings.by_focus,
+                            &settings.global().advanced.process_guard,
+                            &self.plans,
+                            open,
+                        );
                     } else {
                         if open && self.running_preview.is_none() && !self.preview_start_failed {
                             match RunningPreview::start(
@@ -218,6 +223,7 @@ impl FocusPreview {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &ByFocusSettings,
+        guard: &ProcessGuardSettings,
         plans: &[PowerPlan],
         open: bool,
     ) {
@@ -243,6 +249,7 @@ impl FocusPreview {
             let (send, read) = mpsc::channel();
             let checked = path.to_path_buf();
             let candidate = checked.clone();
+            let guard = guard.clone();
             let settings = settings.clone();
             let wake = ui.waker();
             self.checked_path = Some(checked);
@@ -250,7 +257,7 @@ impl FocusPreview {
             match thread::Builder::new()
                 .name("winderust-focus-preview".into())
                 .spawn(move || {
-                    let matches = matching_by_focus_rules(&settings, &candidate)
+                    let matches = matching_by_focus_rules(&settings, &guard, &candidate)
                         .map(|(index, rule, plan)| FocusMatch {
                             index,
                             rule: rule.selector.value().to_owned(),

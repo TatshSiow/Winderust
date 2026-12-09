@@ -73,6 +73,11 @@ pub struct Settings {
     pub adaptive_engine_process: AdaptiveEngineProcessSettings,
     #[serde(default)]
     pub process_priority: ProcessPrioritySettings,
+    #[serde(
+        default,
+        skip_serializing_if = "super::ProcessPriorityAtLaunchSettings::is_empty"
+    )]
+    pub process_priority_at_launch: super::ProcessPriorityAtLaunchSettings,
     #[serde(default)]
     pub thread_priority: ThreadPrioritySettings,
     #[serde(default)]
@@ -151,6 +156,7 @@ impl Settings {
         battery.general = self.general.clone();
         battery.advanced = self.advanced.clone();
         battery.process_list = super::ProcessListSettings::default();
+        battery.process_priority_at_launch = super::ProcessPriorityAtLaunchSettings::default();
         battery.resource_thresholds = self.resource_thresholds.clone();
         battery.keep_running = self.keep_running.clone();
         battery.instance_limits = self.instance_limits.clone();
@@ -211,6 +217,21 @@ pub struct ProcessGuardSettings {
 }
 
 impl ProcessGuardSettings {
+    pub(crate) fn allows_listed_path(&self, path: &std::path::Path) -> bool {
+        crate::foreground::is_process_guard_override_path(path)
+            && path.to_str().is_some_and(|path| !self.is_enabled(path))
+    }
+
+    pub(crate) fn changed_for_selector(
+        &self,
+        previous: &Self,
+        selector: &crate::config::ExecutableSelector,
+    ) -> bool {
+        self.disabled_executables
+            .symmetric_difference(&previous.disabled_executables)
+            .any(|name| selector.basename_may_match(name))
+    }
+
     pub(crate) fn excludes(&self, process: &str) -> bool {
         crate::foreground::builtin_process_name(process)
             .is_some_and(|name| !self.disabled_executables.contains(name))
@@ -2340,6 +2361,7 @@ impl Default for Settings {
             by_running_app: ByRunningAppSettings::default(),
             adaptive_engine_process: AdaptiveEngineProcessSettings::default(),
             process_priority: ProcessPrioritySettings::default(),
+            process_priority_at_launch: super::ProcessPriorityAtLaunchSettings::default(),
             thread_priority: ThreadPrioritySettings::default(),
             dynamic_priority_boost: DynamicPriorityBoostSettings::default(),
             io_priority: IoPrioritySettings::default(),
@@ -3030,7 +3052,14 @@ where
 }
 
 impl TimerResolutionSettings {
-    pub fn desired_resolution_for_foreground(&self, process_name: &str) -> Option<(&str, u32)> {
+    pub fn desired_resolution_for_foreground(
+        &self,
+        process_name: &str,
+        guard: &ProcessGuardSettings,
+    ) -> Option<(&str, u32)> {
+        if guard.excludes(process_name) || !Path::new(process_name).is_absolute() {
+            return None;
+        }
         self.rules
             .iter()
             .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))

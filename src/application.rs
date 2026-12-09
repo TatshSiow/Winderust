@@ -14,6 +14,7 @@ pub(crate) mod navigation;
 pub(crate) mod power_plan_tuning_editor;
 pub(crate) mod priority_control;
 pub(crate) mod process_list_values;
+pub(crate) mod process_priority_at_launch;
 pub(crate) mod process_rules;
 pub mod settings;
 pub(crate) mod timer_resolution_values;

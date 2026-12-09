@@ -637,17 +637,55 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
     };
 
     assert_eq!(
-        settings.desired_resolution_for_foreground("c:/games/GAME.exe"),
+        settings.desired_resolution_for_foreground(
+            "c:/games/GAME.exe",
+            &ProcessGuardSettings::default()
+        ),
         Some(("C:\\Games\\game.exe", 20_000))
     );
     assert_eq!(
-        settings.desired_resolution_for_foreground("C:\\Other\\game.exe"),
+        settings.desired_resolution_for_foreground(
+            "C:\\Other\\game.exe",
+            &ProcessGuardSettings::default()
+        ),
         Some(("game*.exe", 30_000))
     );
     assert_eq!(
-        settings.desired_resolution_for_foreground("C:\\Apps\\disabled.exe"),
+        settings.desired_resolution_for_foreground(
+            "C:\\Apps\\disabled.exe",
+            &ProcessGuardSettings::default()
+        ),
         None
     );
+}
+
+#[test]
+fn timer_resolution_requires_guard_off_and_a_verified_foreground_path() {
+    let settings = TimerResolutionSettings {
+        rules: vec![TimerResolutionRule {
+            enabled: true,
+            selector: ExecutableSelector::from_name("search*.exe").unwrap(),
+            desired_100ns: 20_000,
+        }],
+        ..Default::default()
+    };
+    let path = r"C:\Apps\SearchHost.exe";
+    let mut guard = ProcessGuardSettings::default();
+    assert!(settings
+        .desired_resolution_for_foreground(path, &guard)
+        .is_none());
+    guard.set_enabled("searchhost.exe", false);
+    assert_eq!(
+        settings.desired_resolution_for_foreground(path, &guard),
+        Some(("search*.exe", 20_000))
+    );
+    assert!(settings
+        .desired_resolution_for_foreground("SearchHost.exe", &guard)
+        .is_none());
+    guard.set_enabled("searchhost.exe", true);
+    assert!(settings
+        .desired_resolution_for_foreground(path, &guard)
+        .is_none());
 }
 
 #[test]

@@ -25,7 +25,7 @@ use crate::{
     win_util::last_error,
 };
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 const MB: u64 = 1_000_000;
 const CPU_IDLE_THRESHOLD_PERCENT: f32 = 1.0;
@@ -144,17 +144,16 @@ impl MemoryTrimManager {
     pub fn update(
         &mut self,
         controller: &mut MemoryTrimController,
-        settings: &MemoryTrimSettings,
-        automation_enabled: bool,
-        allow_cross_session_process_control: bool,
+        settings: &crate::config::Settings,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> MemoryTrimSnapshot {
         self.update_with_mode(
             controller,
-            settings,
-            automation_enabled,
-            allow_cross_session_process_control,
+            &settings.memory_trim,
+            &settings.advanced.process_guard,
+            settings.general.enabled,
+            settings.general.allow_cross_session_process_control,
             MemoryTrimMode::Automatic,
             observations,
             action_log,
@@ -165,17 +164,16 @@ impl MemoryTrimManager {
     pub fn trim_now(
         &mut self,
         controller: &mut MemoryTrimController,
-        settings: &MemoryTrimSettings,
-        automation_enabled: bool,
-        allow_cross_session_process_control: bool,
+        settings: &crate::config::Settings,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> MemoryTrimSnapshot {
         self.update_with_mode(
             controller,
-            settings,
-            automation_enabled,
-            allow_cross_session_process_control,
+            &settings.memory_trim,
+            &settings.advanced.process_guard,
+            settings.general.enabled,
+            settings.general.allow_cross_session_process_control,
             MemoryTrimMode::Manual,
             observations,
             action_log,
@@ -191,6 +189,7 @@ impl MemoryTrimManager {
         &mut self,
         controller: &mut MemoryTrimController<P>,
         settings: &MemoryTrimSettings,
+        guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         mode: MemoryTrimMode,
@@ -319,7 +318,7 @@ impl MemoryTrimManager {
             if process.id == 0
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
-                || is_builtin_process_excluded(&process.name)
+                || guard.excludes(&process.name)
             {
                 continue;
             }
@@ -357,7 +356,8 @@ impl MemoryTrimManager {
                     process.name.clone(),
                     executable_path,
                     creation_time,
-                ),
+                )
+                .with_process_guard(guard),
             );
         }
 

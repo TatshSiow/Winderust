@@ -119,21 +119,21 @@ impl Editor {
         }
         remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
-        if let Some(selector) =
-            self.path
-                .add_rule_dialog(ui, add_rule, true, Some(guard), |target| {
-                    topology.is_some()
-                        && can_add_process_target(
-                            target,
-                            settings
-                                .cpu_sets_soft
-                                .rules
-                                .iter()
-                                .chain(&settings.processor_affinity_hard.rules)
-                                .map(|rule| &rule.selector),
-                            |name| guard.excludes(name),
-                        )
-                })
+        if let Some(selector) = self
+            .path
+            .add_rule_dialog(ui, add_rule, true, guard, |target| {
+                topology.is_some()
+                    && can_add_process_target(
+                        target,
+                        settings
+                            .cpu_sets_soft
+                            .rules
+                            .iter()
+                            .chain(&settings.processor_affinity_hard.rules)
+                            .map(|rule| &rule.selector),
+                        |name| guard.excludes(name),
+                    )
+            })
         {
             if let Some(selection) = topology.and_then(|topology| all_processors(topology, hard)) {
                 self.allocation_edit = Some(AllocationEdit {

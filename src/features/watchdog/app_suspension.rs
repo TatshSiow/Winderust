@@ -42,6 +42,7 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
+#[cfg(test)]
 use crate::foreground::is_builtin_process_excluded;
 
 const NETWORK_DETECTION_FAILURE_KEY: &str = "network-detection";
@@ -275,10 +276,12 @@ impl AppSuspensionManager {
         target: &ProcessActionTarget,
         suspend: bool,
         allow_cross_session: bool,
+        guard: &crate::config::ProcessGuardSettings,
         action_log: &mut ActionLog,
     ) -> Result<(), String> {
         if suspend {
-            let suspension_target = SuspensionTarget::from_action_target(target);
+            let suspension_target =
+                SuspensionTarget::from_action_target(target).with_process_guard(guard);
             let result = if self.job_freeze_unsupported {
                 Err(SuspensionError::Unsupported)
             } else {
@@ -314,7 +317,8 @@ impl AppSuspensionManager {
             );
             result.map(|_| ()).map_err(|error| error.to_string())
         } else {
-            let suspension_target = SuspensionTarget::from_action_target(target);
+            let suspension_target =
+                SuspensionTarget::from_action_target(target).with_process_guard(guard);
             let result = if controller.matches_target(&suspension_target) {
                 let result = controller.thaw_keep_target(&suspension_target).map(|_| ());
                 if result.is_ok() || !controller.is_frozen_process(target.id) {
@@ -440,6 +444,7 @@ impl AppSuspensionManager {
         &mut self,
         controller: &mut SuspensionController,
         settings: &AppSuspensionSettings,
+        guard: &crate::config::ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -464,37 +469,47 @@ impl AppSuspensionManager {
             controller.is_frozen_target(&key)
         });
 
+        let guarded: Vec<_> = self
+            .suspended
+            .iter()
+            .filter_map(|(&id, process)| {
+                (process.manual && guard.excludes(&process.process_name)).then_some(id)
+            })
+            .collect();
+        let mut failed_actions =
+            self.release_processes(controller, &guarded, action_log, "Process Guard enabled");
         if !automation_enabled {
-            let failed = self.clear_automatic(controller, action_log, "automation disabled");
+            failed_actions += self.clear_automatic(controller, action_log, "automation disabled");
             self.failure_suppression.clear();
             self.action_failure_suppression.clear();
             return self.snapshot(
                 false,
                 self.job_freeze_unsupported,
                 0,
-                failed,
+                failed_actions,
                 AppSuspensionStatus::AutomationDisabled,
                 None,
             );
         }
 
         if !settings.enabled {
-            let failed = self.clear_automatic(controller, action_log, "App Suspension disabled");
+            failed_actions +=
+                self.clear_automatic(controller, action_log, "App Suspension disabled");
             self.failure_suppression.clear();
             self.action_failure_suppression.clear();
             return self.snapshot(
                 false,
                 self.job_freeze_unsupported,
                 0,
-                failed,
+                failed_actions,
                 AppSuspensionStatus::Disabled,
                 None,
             );
         }
 
-        let rules = enabled_rules(settings);
+        let rules = enabled_rules(settings, guard);
         if rules.clone().next().is_none() {
-            let failed = self.clear_automatic(
+            failed_actions += self.clear_automatic(
                 controller,
                 action_log,
                 "no App Suspension rules are enabled",
@@ -505,13 +520,12 @@ impl AppSuspensionManager {
                 true,
                 self.job_freeze_unsupported,
                 0,
-                failed,
+                failed_actions,
                 AppSuspensionStatus::NoRulesConfigured,
                 None,
             );
         }
 
-        let mut failed_actions = 0;
         if self.job_freeze_unsupported {
             failed_actions +=
                 self.clear_automatic(controller, action_log, "Job Object freeze unsupported");
@@ -598,7 +612,7 @@ impl AppSuspensionManager {
         for process in processes.iter() {
             if process.id == 0
                 || process.id == current_process_id
-                || is_builtin_process_excluded(&process.name)
+                || guard.excludes(&process.name)
                 || process.is_critical == Some(true)
                 || process.session_id == Some(0)
                 || process.is_service_account == Some(true)
@@ -915,7 +929,9 @@ impl AppSuspensionManager {
 
             match self.suspend_process(
                 controller,
-                &process.suspension_target(process_id),
+                &process
+                    .suspension_target(process_id)
+                    .with_process_guard(guard),
                 SuspendedProcess {
                     process_name: process_name.clone(),
                     executable_path: process.executable_path.clone().into(),
@@ -2021,21 +2037,25 @@ impl AppSuspensionManager {
     }
 }
 
-fn enabled_rules(
-    settings: &AppSuspensionSettings,
-) -> impl Iterator<Item = &AppSuspensionRule> + Clone {
-    settings.suspendable_apps.iter().filter(|rule| {
+fn enabled_rules<'a>(
+    settings: &'a AppSuspensionSettings,
+    guard: &'a crate::config::ProcessGuardSettings,
+) -> impl Iterator<Item = &'a AppSuspensionRule> + Clone {
+    settings.suspendable_apps.iter().filter(move |rule| {
         rule.enabled
             && rule.selector.is_configured()
             && rule.selector.exact_path().is_none_or(|path| {
                 let path = path.trim_start();
-                Path::new(path).file_name().is_some() && !is_builtin_process_excluded(path)
+                Path::new(path).file_name().is_some() && !guard.excludes(path)
             })
     })
 }
 
-pub(crate) fn has_enabled_rules(settings: &AppSuspensionSettings) -> bool {
-    enabled_rules(settings).next().is_some()
+pub(crate) fn has_enabled_rules(
+    settings: &AppSuspensionSettings,
+    guard: &crate::config::ProcessGuardSettings,
+) -> bool {
+    enabled_rules(settings, guard).next().is_some()
 }
 
 fn scheduled_thaw(settings: &AppSuspensionSettings) -> Option<(Duration, Duration)> {
@@ -2226,6 +2246,7 @@ mod tests {
         let status = manager.update(
             &mut controller,
             &AppSuspensionSettings::default(),
+            &Default::default(),
             true,
             false,
             None,
@@ -2259,6 +2280,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 &settings,
+                &Default::default(),
                 true,
                 false,
                 None,
@@ -2277,15 +2299,19 @@ mod tests {
         let mut controller = SuspensionController::default();
         let mut log = ActionLog::new(8);
         let now = Instant::now();
-        for (process_id, manual) in [(7, true), (8, false)] {
-            let name = format!("{process_id}.exe");
-            let path = format!("C:/Apps/{process_id}.exe");
+        for (process_id, manual) in [(7, true), (8, false), (9, true)] {
+            let name = if process_id == 9 {
+                "audiodg.exe".to_owned()
+            } else {
+                format!("{process_id}.exe")
+            };
+            let path = format!("C:/Apps/{name}");
             insert_inert(&mut controller, process_id, &name, &path, true);
             manager.suspended.insert(
                 process_id,
                 SuspendedProcess {
-                    process_name: format!("{process_id}.exe"),
-                    executable_path: format!("C:/Apps/{process_id}.exe").into(),
+                    process_name: name,
+                    executable_path: path.into(),
                     creation_time: u64::from(process_id) + 1,
                     suspended_since: now,
                     manual,
@@ -2297,6 +2323,7 @@ mod tests {
         let status = manager.update(
             &mut controller,
             &AppSuspensionSettings::default(),
+            &Default::default(),
             false,
             false,
             None,
@@ -2310,6 +2337,7 @@ mod tests {
         assert!(!manager.suspended.contains_key(&8));
         assert!(controller.contains_process(7));
         assert!(!controller.contains_process(8));
+        assert!(!controller.contains_process(9));
     }
 
     #[test]
@@ -2342,6 +2370,7 @@ mod tests {
         let status = manager.update(
             &mut controller,
             &settings,
+            &Default::default(),
             true,
             false,
             None,
@@ -2445,6 +2474,7 @@ mod tests {
         let status = AppSuspensionManager::default().update(
             &mut SuspensionController::default(),
             &settings,
+            &Default::default(),
             true,
             true,
             Some(FOREGROUND),
@@ -2586,6 +2616,7 @@ mod tests {
             let status = manager.update(
                 &mut controller,
                 &settings,
+                &Default::default(),
                 true,
                 true,
                 Some(process_id),
@@ -3161,6 +3192,7 @@ mod tests {
         let status = manager.update(
             &mut controller,
             &settings,
+            &Default::default(),
             true,
             false,
             Some(u32::MAX),

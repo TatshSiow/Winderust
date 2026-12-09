@@ -10,7 +10,7 @@ use crate::{
             has_default_tuning, set_enabled, BuiltInAdaptiveEnginePreset,
         },
         navigation::Page,
-        process_rules::can_add_exact_process_candidate,
+        process_rules::can_add_process_target,
         SettingsEditor,
     },
     config::{
@@ -22,7 +22,6 @@ use crate::{
         ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
     },
     cpu_topology::{CpuSelection, CpuTopology},
-    foreground::is_builtin_process_excluded,
 };
 
 use super::{
@@ -30,6 +29,7 @@ use super::{
     LimitDrafts, Tab,
 };
 use crate::ui::{
+    rule_picker::RuleCandidates,
     table::{
         app_rule_table, preset_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width,
         PresetAction, TableRows, TableSortKey,
@@ -175,23 +175,16 @@ impl Editor {
             query.matches(rule.selector.value())
         });
         exclusion_table(ui, &mut rules, rows);
-        let guard = &settings.global().advanced.process_guard;
-        if let Some(selector) =
-            self.path
-                .add_rule_dialog(ui, add_rule, false, Some(guard), |selector| {
-                    if rules.iter().any(|rule| rule.selector.same_target(selector)) {
-                        return false;
-                    }
-                    match selector.exact_path() {
-                        Some(path) => can_add_exact_process_candidate(
-                            path,
-                            |_| false,
-                            |name| guard.excludes(name),
-                        ),
-                        None => !is_builtin_process_excluded(selector.value()),
-                    }
-                })
-        {
+        self.path.candidates_for = RuleCandidates::Exclusion;
+        if let Some(selector) = self.path.add_rule_dialog(
+            ui,
+            add_rule,
+            false,
+            &settings.global().advanced.process_guard,
+            |target| {
+                can_add_process_target(target, rules.iter().map(|rule| &rule.selector), |_| false)
+            },
+        ) {
             rules.push(AdaptiveEngineExclusionRule {
                 enabled: true,
                 selector,

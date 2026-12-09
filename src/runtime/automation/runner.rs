@@ -5,7 +5,10 @@ use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
     adaptive_engine_process::{focus_and_launch_profile_eligible, focus_process_priority_eligible},
-    config::{AdaptiveEngineSettings, AdaptiveRestraintIoPriority, ProcessIoPriority},
+    config::{
+        AdaptiveEngineSettings, AdaptiveRestraintIoPriority, ProcessGuardSettings,
+        ProcessIoPriority,
+    },
     control::{
         io_priority::{
             IoPriorityApplyOutcome, IoPriorityClaim, IoPriorityPreservation,
@@ -178,7 +181,7 @@ pub(super) struct RuntimeCore {
     memory_priority_controller: MemoryPriorityController,
     memory_trim_manager: MemoryTrimManager,
     memory_trim_controller: MemoryTrimController,
-    resource_thresholds_manager: ResourceThresholdsManager,
+    pub(super) resource_thresholds_manager: ResourceThresholdsManager,
     resource_thresholds_restart_cooldowns: Vec<(PathBuf, Instant)>,
     resource_thresholds_trim_cooldowns: Vec<(PathBuf, Instant)>,
     process_termination_controller: ProcessTerminationController,
@@ -321,6 +324,7 @@ impl RuntimeCore {
         use rust_i18n::t;
         let (mut snapshot, mut events) = self.resource_thresholds_manager.update(
             &settings.resource_thresholds,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             observations,
         );
@@ -352,7 +356,9 @@ impl RuntimeCore {
                 threshold = event.response.threshold
             )
             .into_owned();
-            let Some(current) = current_resource_thresholds_settings(shared, settings, None) else {
+            let Some(current) =
+                current_resource_thresholds_settings(shared, settings, None, &event.name)
+            else {
                 continue;
             };
             let mut action_detail = t!("resource_thresholds.alert").into_owned();
@@ -380,11 +386,12 @@ impl RuntimeCore {
                                     .app_suspension_blocks_restart(
                                         &event.targets,
                                         settings.general.allow_cross_session_process_control,
+                                        &current.advanced.process_guard,
                                     )
                             },
                             || {
                                 self.keep_running
-                                    .pause_targets(&event.targets, PauseReason::ResourceThresholds);
+                                    .pause_targets(&event.targets, PauseReason::ResourceThresholds, &current.advanced.process_guard);
                                 crate::control::process_restart::restart_app(
                                     event.targets.clone(),
                                     settings.general.allow_cross_session_process_control,
@@ -405,6 +412,7 @@ impl RuntimeCore {
                                         }
                                         Ok(())
                                     },
+                                    &current.advanced.process_guard,
                                 )
                             },
                         )
@@ -432,8 +440,11 @@ impl RuntimeCore {
                 } else if let Some(reason) = actions.skipped_termination_reason(&event.targets) {
                     Ok((ActionLogResult::Skipped, t!(reason)))
                 } else {
-                    self.keep_running
-                        .pause_targets(&event.targets, PauseReason::ResourceThresholds);
+                    self.keep_running.pause_targets(
+                        &event.targets,
+                        PauseReason::ResourceThresholds,
+                        &current.advanced.process_guard,
+                    );
                     let targets = event
                         .targets
                         .iter()
@@ -447,6 +458,7 @@ impl RuntimeCore {
                     let batch = self.process_termination_controller.terminate_batch(
                         targets,
                         settings.general.allow_cross_session_process_control,
+                        &current.advanced.process_guard,
                     );
                     for result in &batch.results {
                         if result.outcome == crate::control::process_termination::ProcessTerminationOutcome::Requested {
@@ -490,8 +502,13 @@ impl RuntimeCore {
                 );
             }
             if event.notify
-                && current_resource_thresholds_settings(shared, settings, Some(event.rule_index))
-                    .is_some()
+                && current_resource_thresholds_settings(
+                    shared,
+                    settings,
+                    Some(event.rule_index),
+                    &event.name,
+                )
+                .is_some()
             {
                 let result = tray::show_notification(
                     &format!("Winderust {} · {level}", t!("nav.resource_thresholds")),
@@ -598,7 +615,8 @@ impl RuntimeCore {
         let mut first_error = None;
         for target in std::iter::once(first).chain(targets) {
             match self.memory_trim_controller.trim(
-                &ProcessControlTarget::from_action_target(target),
+                &ProcessControlTarget::from_action_target(target)
+                    .with_process_guard(&settings.advanced.process_guard),
                 settings.general.allow_cross_session_process_control,
                 0,
             ) {
@@ -836,6 +854,13 @@ impl RuntimeCore {
         let previous_settings = self.last_settings.as_ref().map(ObservedSettings::effective);
         let changed = previous_settings
             .is_none_or(|previous| !std::ptr::eq(previous, settings) && previous != settings);
+        if changed
+            && previous_settings.is_some_and(|previous| {
+                previous.advanced.process_guard != settings.advanced.process_guard
+            })
+        {
+            self.release_guarded_process_list(&settings.advanced.process_guard);
+        }
         let cpu_usage_resumed = changed
             && self.last_settings.as_ref().is_some_and(|previous| {
                 !cpu_usage_required(&previous.configured, previous.plugged_in)
@@ -977,6 +1002,7 @@ impl RuntimeCore {
             let status = manager.update(
                 controller,
                 &settings.app_suspension,
+                &settings.advanced.process_guard,
                 settings.general.enabled,
                 settings.general.allow_cross_session_process_control,
                 foreground_process_id,
@@ -1172,6 +1198,7 @@ impl RuntimeCore {
         let empty = BTreeSet::new();
         self.affinity_limiter.update(
             AffinityLimiterCycle {
+                process_guard: &settings.advanced.process_guard,
                 settings: &settings.cpu_limiter,
                 enabled,
                 allow_cross_session_process_control: settings
@@ -1241,6 +1268,7 @@ impl RuntimeCore {
         self.cpu_limiter_manager.update(
             controller,
             DutyLimiterCycle {
+                process_guard: &settings.advanced.process_guard,
                 settings: &settings.cpu_limiter,
                 automation_enabled: settings.general.enabled,
                 allow_cross_session_process_control: settings
@@ -1337,6 +1365,7 @@ impl RuntimeCore {
             .flatten();
         self.adaptive_engine_process_manager.update(
             AdaptiveEngineProcessUpdate {
+                process_guard: &settings.advanced.process_guard,
                 settings: policy,
                 automation_enabled,
                 allow_cross_session_process_control: settings
@@ -1492,7 +1521,11 @@ impl RuntimeCore {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .filter(|row| row.state == AdaptiveRestraintState::Verified);
+            .filter(|row| {
+                row.state == AdaptiveRestraintState::Verified
+                    && settings
+                        .is_none_or(|s| !s.advanced.process_guard.excludes(&row.process.name))
+            });
         let owner = ControlOwner::AdaptiveEngine;
         if track_io {
             let episodes = verified.clone().map(|row| row.process.key()).collect();
@@ -1514,14 +1547,7 @@ impl RuntimeCore {
         if io_priority.is_some() || energy_efficient_scheduling {
             for row in verified {
                 let process = &row.process;
-                let target = || {
-                    ProcessControlTarget::automatic(
-                        process.id,
-                        process.name.clone(),
-                        process.executable_path.clone(),
-                        process.creation_time,
-                    )
-                };
+                let target = || process.target();
                 if let Some(priority) = io_priority {
                     let claim = IoPriorityClaim {
                         target: target(),
@@ -1621,8 +1647,8 @@ impl RuntimeCore {
     ) {
         let result = if adaptive_power_plan_required(settings) && settings.general.enabled {
             self.refresh_cpu_usage();
-            let (focus_or_launch, foreground_cpu_percent) =
-                self.sample_adaptive_power_foreground(observations);
+            let (focus_or_launch, foreground_cpu_percent) = self
+                .sample_adaptive_power_foreground(&settings.advanced.process_guard, observations);
             let minimum_percent_class0 = settings.adaptive_engine.restraint_core_parking_min;
             let configured_class1 = settings.adaptive_engine.restraint_core_parking_min_class1;
             let restraint_core_parking = restraint_source
@@ -1704,6 +1730,7 @@ impl RuntimeCore {
 
     fn sample_adaptive_power_foreground(
         &mut self,
+        process_guard: &ProcessGuardSettings,
         observations: &mut CycleObservations,
     ) -> (bool, Option<f32>) {
         let Some(id) = observations.foreground_process_id() else {
@@ -1729,7 +1756,9 @@ impl RuntimeCore {
             processes
                 .iter()
                 .find(|process| process.id == id)
-                .is_some_and(|process| adaptive_power_launch_eligible(process, creation))
+                .is_some_and(|process| {
+                    adaptive_power_launch_eligible(process, creation, process_guard)
+                })
         });
         (changed || launch, foreground_cpu_percent)
     }
@@ -1813,6 +1842,7 @@ impl RuntimeCore {
         self.io_priority_manager.update(
             &mut self.io_priority_controller,
             &settings.io_priority,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),
@@ -1860,6 +1890,7 @@ impl RuntimeCore {
         self.thread_priority_manager.update(
             &mut self.thread_priority_controller,
             &settings.thread_priority,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),
@@ -1883,6 +1914,7 @@ impl RuntimeCore {
         self.dynamic_priority_boost_manager.update(
             &mut self.dynamic_priority_boost_controller,
             &settings.dynamic_priority_boost,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),
@@ -1893,12 +1925,15 @@ impl RuntimeCore {
 
     pub(super) fn run_process_control_commands(
         &mut self,
-        settings: &Settings,
+        shared: &SharedAutomationState,
         commands: VecDeque<ProcessControlCommand>,
         observations: &mut CycleObservations,
     ) -> ProcessControlCommandStatuses {
         let mut statuses = ProcessControlCommandStatuses::default();
         for command in commands {
+            // A guard may have been saved while this command waited behind other work.
+            let current = Arc::clone(&lock_unpoisoned(&shared.state).settings);
+            let settings = current.as_ref();
             match command {
                 ProcessControlCommand::ProcessPriority {
                     targets,
@@ -1914,6 +1949,7 @@ impl RuntimeCore {
                                     &target,
                                     priority,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -1935,6 +1971,7 @@ impl RuntimeCore {
                                     &target,
                                     enabled,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -1956,6 +1993,7 @@ impl RuntimeCore {
                                     &target,
                                     state,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -1977,6 +2015,7 @@ impl RuntimeCore {
                                     &target,
                                     priority,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -1998,6 +2037,7 @@ impl RuntimeCore {
                                     &target,
                                     priority,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -2019,6 +2059,7 @@ impl RuntimeCore {
                                     &target,
                                     priority,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -2040,6 +2081,7 @@ impl RuntimeCore {
                                     &target,
                                     priority,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                 )
                                 .map(|_| ())
                                 .map_err(|error| error.to_string())
@@ -2062,6 +2104,7 @@ impl RuntimeCore {
                                     &target,
                                     suspend,
                                     settings.general.allow_cross_session_process_control,
+                                    &settings.advanced.process_guard,
                                     action_log,
                                 )
                             })
@@ -2146,10 +2189,7 @@ impl RuntimeCore {
                         .into_iter()
                         .map(|target| {
                             let target = target.map_err(|error| error.to_string())?;
-                            self.run_process_memory_trim(
-                                &target,
-                                settings.general.allow_cross_session_process_control,
-                            )
+                            self.run_process_memory_trim(&target, settings)
                         })
                         .collect();
                     let _ = result.try_send(Ok(ProcessControlBatchResult { results }));
@@ -2158,17 +2198,24 @@ impl RuntimeCore {
                     statuses.temporary_sleep_prevention.push(command)
                 }
                 ProcessControlCommand::StopProcesses { targets, result } => {
-                    self.keep_running
-                        .pause_targets(&targets, PauseReason::IntentionalStop);
+                    self.keep_running.pause_targets(
+                        &targets,
+                        PauseReason::IntentionalStop,
+                        &settings.advanced.process_guard,
+                    );
                     let outcome = self.process_termination_controller.terminate_batch(
                         targets,
                         settings.general.allow_cross_session_process_control,
+                        &settings.advanced.process_guard,
                     );
                     let _ = result.try_send(Ok(outcome));
                 }
                 ProcessControlCommand::StopTreeIntent { roots } => {
-                    self.keep_running
-                        .pause_targets(&roots, PauseReason::IntentionalStop);
+                    self.keep_running.pause_targets(
+                        &roots,
+                        PauseReason::IntentionalStop,
+                        &settings.advanced.process_guard,
+                    );
                 }
                 ProcessControlCommand::KeepRunningResume { executable_path } => {
                     self.keep_running.resume(&executable_path);
@@ -2179,6 +2226,47 @@ impl RuntimeCore {
             }
         }
         statuses
+    }
+
+    fn release_guarded_process_list(&mut self, guard: &ProcessGuardSettings) {
+        self.dynamic_priority_boost_controller
+            .queue_guarded_process_list_releases(guard);
+        self.gpu_priority_controller
+            .queue_guarded_process_list_releases(guard);
+        self.thread_priority_controller
+            .queue_guarded_process_list_releases(guard);
+        self.memory_priority_controller
+            .queue_guarded_process_list_releases(guard);
+        for failure in self
+            .priority_efficiency_controller
+            .release_guarded_process_list(guard)
+            .failures
+        {
+            self.action_log.record(
+                if failure.property == "Process Priority" {
+                    ActionLogFeature::ProcessPriority
+                } else {
+                    ActionLogFeature::EfficiencyMode
+                },
+                Some(failure.process_id),
+                failure.process_name,
+                ActionLogResult::Failed,
+                failure.error.to_string(),
+            );
+        }
+        for failure in self
+            .io_priority_controller
+            .release_guarded_process_list(guard)
+            .failures
+        {
+            self.action_log.record(
+                ActionLogFeature::IoPriority,
+                Some(failure.process_id),
+                failure.process_name,
+                ActionLogResult::Failed,
+                failure.error.to_string(),
+            );
+        }
     }
 
     pub(super) fn retry_control_releases(
@@ -2462,6 +2550,7 @@ impl RuntimeCore {
         self.gpu_priority_manager.update(
             &mut self.gpu_priority_controller,
             &settings.gpu_priority,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),
@@ -2485,6 +2574,7 @@ impl RuntimeCore {
         self.memory_priority_manager.update_rules(
             &mut self.memory_priority_controller,
             &settings.memory_priority,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations.foreground_process_id(),
@@ -2500,9 +2590,7 @@ impl RuntimeCore {
     ) -> MemoryTrimSnapshot {
         self.memory_trim_manager.update(
             &mut self.memory_trim_controller,
-            &settings.memory_trim,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
+            settings,
             observations,
             &mut self.action_log,
         )
@@ -2515,9 +2603,7 @@ impl RuntimeCore {
     ) -> MemoryTrimSnapshot {
         self.memory_trim_manager.trim_now(
             &mut self.memory_trim_controller,
-            &settings.memory_trim,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
+            settings,
             observations,
             &mut self.action_log,
         )
@@ -2526,14 +2612,15 @@ impl RuntimeCore {
     fn run_process_memory_trim(
         &mut self,
         target: &ProcessActionTarget,
-        allow_cross_session_process_control: bool,
+        settings: &Settings,
     ) -> Result<(), String> {
         use crate::control::memory_trim::MemoryTrimOutcome;
         use crate::memory_trim::size_label;
 
         let result = self.memory_trim_controller.trim(
-            &ProcessControlTarget::from_action_target(target),
-            allow_cross_session_process_control,
+            &ProcessControlTarget::from_action_target(target)
+                .with_process_guard(&settings.advanced.process_guard),
+            settings.general.allow_cross_session_process_control,
             1,
         );
         let (outcome, reason) = match &result {
@@ -2629,6 +2716,7 @@ impl RuntimeCore {
         self.timer_resolution_manager.update(
             &mut self.timer_resolution_controller,
             &settings.timer_resolution,
+            &settings.advanced.process_guard,
             settings.general.enabled,
             foreground_process
                 .as_ref()
@@ -2689,14 +2777,20 @@ impl RuntimeCore {
                             .cached_foreground_executable_path()
                             .is_some_and(|path| {
                                 !settings.by_focus.enabled
-                                    || !matching_by_focus_rules(&settings.by_focus, path)
-                                        .next()
-                                        .is_some_and(|(index, _, plan)| {
+                                    || !matching_by_focus_rules(
+                                        &settings.by_focus,
+                                        &settings.advanced.process_guard,
+                                        path,
+                                    )
+                                    .next()
+                                    .is_some_and(
+                                        |(index, _, plan)| {
                                             status.rule_index == Some(index)
                                                 && status.target_guid.as_deref().is_some_and(
                                                     |target| target.eq_ignore_ascii_case(plan),
                                                 )
-                                        })
+                                        },
+                                    )
                             });
                     activity_conflicts_with_choice
                         || focus_conflicts_with_choice
@@ -2873,8 +2967,8 @@ impl RuntimeCore {
         }
         let now = Instant::now();
         // Finish Adaptive Processor Power cleanup when the current policy allows it.
-        if !(settings.general.enabled && adaptive_power_plan_required(settings))
-            && !self.adaptive_power_plan_waiting_for_source()
+        let adaptive_active = settings.general.enabled && adaptive_power_plan_required(settings);
+        if !(adaptive_active || self.adaptive_power_plan_waiting_for_source())
             && self.power_plan_controller.has_pending_cleanup()
         {
             self.power_plan_controller
@@ -2984,12 +3078,16 @@ impl RuntimeCore {
     }
 }
 
-fn adaptive_power_launch_eligible(process: &ProcessInfo, creation: u64) -> bool {
+fn adaptive_power_launch_eligible(
+    process: &ProcessInfo,
+    creation: u64,
+    process_guard: &ProcessGuardSettings,
+) -> bool {
     let self_id = std::process::id();
     let Some(session) = process_session_id(self_id) else {
         return false;
     };
-    focus_process_priority_eligible(process.id, &process.name, self_id, session)
+    focus_process_priority_eligible(process_guard, process.id, &process.name, self_id, session)
         && focus_and_launch_profile_eligible(process.id, creation)
 }
 
@@ -3036,8 +3134,20 @@ fn indexed_power_plan_rule_matches(
         };
     }
     match status.decision_state {
-        Some(DecisionState::ByFocus) => same_rule!(by_focus),
-        Some(DecisionState::ByRunningApp) => same_rule!(by_running_app),
+        Some(DecisionState::ByFocus) => {
+            same_rule!(by_focus)
+                && !current.advanced.process_guard.changed_for_selector(
+                    &previous.advanced.process_guard,
+                    &current.by_focus.rules[index].selector,
+                )
+        }
+        Some(DecisionState::ByRunningApp) => {
+            same_rule!(by_running_app)
+                && !current.advanced.process_guard.changed_for_selector(
+                    &previous.advanced.process_guard,
+                    &current.by_running_app.rules[index].selector,
+                )
+        }
         Some(DecisionState::ByCpuLoad) => same_rule!(by_cpu_load),
         Some(DecisionState::ByTime) => same_rule!(by_time),
         _ => false,
@@ -3265,20 +3375,30 @@ mod settings_tests {
         };
         let work = 1_000_000_000_000;
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut sample(0, 1, Some(0))),
+            runner
+                .sample_adaptive_power_foreground(&Default::default(), &mut sample(0, 1, Some(0))),
             (true, None)
         );
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut sample(1, 1, Some(work))),
+            runner.sample_adaptive_power_foreground(
+                &Default::default(),
+                &mut sample(1, 1, Some(work))
+            ),
             (false, Some(100.0))
         );
         assert!(runner.note_settings(&settings, AutomationWakeEvents::default(), Some(false)));
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut sample(2, 1, Some(work * 2))),
+            runner.sample_adaptive_power_foreground(
+                &Default::default(),
+                &mut sample(2, 1, Some(work * 2))
+            ),
             (false, None)
         );
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut sample(3, 1, Some(work * 3))),
+            runner.sample_adaptive_power_foreground(
+                &Default::default(),
+                &mut sample(3, 1, Some(work * 3))
+            ),
             (false, Some(100.0))
         );
         for (second, generation, counter, expected) in [
@@ -3287,17 +3407,23 @@ mod settings_tests {
             (6, 2, Some(0), (true, None)),
         ] {
             assert_eq!(
-                runner.sample_adaptive_power_foreground(&mut sample(second, generation, counter)),
+                runner.sample_adaptive_power_foreground(
+                    &Default::default(),
+                    &mut sample(second, generation, counter)
+                ),
                 expected
             );
         }
         let mut missing_root = CycleObservations::with_adaptive_cpu_sample(vec![], Some(id), None);
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut missing_root),
+            runner.sample_adaptive_power_foreground(&Default::default(), &mut missing_root),
             (false, None)
         );
         assert_eq!(
-            runner.sample_adaptive_power_foreground(&mut sample(7, 2, Some(work))),
+            runner.sample_adaptive_power_foreground(
+                &Default::default(),
+                &mut sample(7, 2, Some(work))
+            ),
             (false, None)
         );
     }

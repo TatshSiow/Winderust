@@ -287,7 +287,6 @@ pub struct ProcessActionTarget {
 pub(crate) enum ProcessActionAccess {
     SafetyOnly,
     SetInformation,
-    ProcessGuardCpuRule,
     TrimWorkingSet,
     Terminate,
     AssignToJob,
@@ -297,7 +296,7 @@ impl ProcessActionAccess {
     fn desired_access(self) -> u32 {
         match self {
             Self::SafetyOnly => 0,
-            Self::SetInformation | Self::ProcessGuardCpuRule => PROCESS_SET_INFORMATION,
+            Self::SetInformation => PROCESS_SET_INFORMATION,
             Self::TrimWorkingSet => PROCESS_SET_QUOTA,
             Self::Terminate => PROCESS_TERMINATE,
             Self::AssignToJob => PROCESS_SET_QUOTA | PROCESS_TERMINATE,
@@ -540,12 +539,12 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
     target: &ProcessActionTarget,
     access: ProcessActionAccess,
     process: &WinHandle,
+    guard_disabled: bool,
 ) -> Result<(), String> {
-    let process_guard_cpu_rule = access == ProcessActionAccess::ProcessGuardCpuRule;
-    if process_guard_cpu_rule && !is_process_guard_override_path(&target.executable_path) {
+    if guard_disabled && !is_process_guard_override_path(&target.executable_path) {
         return Err("Process Guard requires an exact path to a listed executable.".to_owned());
     }
-    ensure_process_action_target_safety_on_handle(target, process, process_guard_cpu_rule)?;
+    ensure_process_action_target_safety_on_handle(target, process, guard_disabled)?;
     let desired_access = access.desired_access();
     if desired_access != 0 && process_handle_has_access(process, desired_access) != Some(true) {
         return Err("Windows denied process control access.".to_owned());
@@ -556,10 +555,10 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
 fn ensure_process_action_target_safety_on_handle(
     target: &ProcessActionTarget,
     process: &WinHandle,
-    process_guard_cpu_rule: bool,
+    guard_disabled: bool,
 ) -> Result<(), String> {
-    if is_builtin_process_excluded(&target.name) && !process_guard_cpu_rule {
-        return Err("Built-in Windows processes cannot be modified.".to_owned());
+    if is_builtin_process_excluded(&target.name) && !guard_disabled {
+        return Err("Process Guard protects this process.".to_owned());
     }
     if process_critical_from_handle(process) != Some(false) {
         return Err("Critical or unverifiable processes cannot be modified.".to_owned());
@@ -629,7 +628,7 @@ fn windows_explorer_path() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not locate Windows Explorer (Win32 error {error})."))
 }
 
-fn system_windows_directory() -> Result<PathBuf, u32> {
+pub(crate) fn system_windows_directory() -> Result<PathBuf, u32> {
     let mut buffer = vec![0u16; WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN];
     loop {
         // SAFETY: buffer is writable for its declared length and GetSystemWindowsDirectoryW

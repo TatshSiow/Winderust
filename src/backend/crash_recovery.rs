@@ -440,9 +440,9 @@ fn with_named_watchdog_handoff<T>(
 }
 
 pub(crate) fn run_watchdog_if_requested() -> bool {
-    if !std::env::args_os()
+    if std::env::args_os()
         .nth(1)
-        .is_some_and(|argument| argument == WATCHDOG_ARGUMENT)
+        .is_none_or(|argument| argument != WATCHDOG_ARGUMENT)
     {
         return false;
     }

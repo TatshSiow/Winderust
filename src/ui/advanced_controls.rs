@@ -154,9 +154,13 @@ impl Editor {
             }
         });
         remove_rule(&mut draft.rules, remove);
-        if let Some(target) = self.path.add_rule_dialog(ui, add, false, None, |target| {
-            can_add_timer_resolution_process(&draft, target)
-        }) {
+        if let Some(target) = self.path.add_rule_dialog(
+            ui,
+            add,
+            false,
+            &settings.global().advanced.process_guard,
+            |target| can_add_timer_resolution_process(&draft, target),
+        ) {
             draft
                 .rules
                 .push(new_timer_resolution_rule(target, draft.desired_100ns));

@@ -410,7 +410,7 @@ pub(super) fn rule_toolbar_with_action<T, A>(
     })
 }
 
-fn table_search<T>(
+pub(super) fn table_search<T>(
     ui: &mut Ui<'_>,
     label: &str,
     rules: &[T],
@@ -517,7 +517,7 @@ pub(super) fn rule_table<'a>(
     viewport_table(ui, columns, rows, row_height, &empty, render);
 }
 
-fn viewport_table<'a>(
+pub(super) fn viewport_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: TableRows,

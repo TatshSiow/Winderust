@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_thread_control, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_thread_control, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[cfg(test)]
@@ -326,11 +326,12 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessThreadPrioritySetting,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<ThreadPriorityApplyOutcome, ProcessControlError> {
         self.apply_process_claim(
             &mut ThreadInventory::default(),
             ThreadPriorityClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 priority,
                 preservation: ThreadPriorityPreservation::Exact,
@@ -613,6 +614,19 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             self.pending_releases.remove(&identity);
         }
         Ok(())
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.process.name)
+            {
+                self.pending_releases.insert(identity.clone());
+                self.next_release_retry = Some(Instant::now());
+            }
+        }
     }
 
     pub(crate) fn release_policy_except(
@@ -939,22 +953,20 @@ pub(crate) fn current_process_thread_priority(
     inventory: &mut ThreadInventory,
 ) -> Result<Option<ProcessThreadPrioritySetting>, String> {
     let mut platform = WindowsThreadPriorityPlatform;
-    let target = ProcessControlTarget::from_action_target(target);
-    let (identity, process) = platform
-        .open_process(&target, allow_cross_session_process_control)
+    // Hold the verified process object throughout the inventory read so its PID cannot be reused.
+    let _process = open_process_for_property_query(target, allow_cross_session_process_control)
         .map_err(|error| error.to_string())?;
     let thread_ids = inventory
-        .ids(&mut platform, identity.id)
+        .ids(&mut platform, target.id)
         .map_err(|error| error.to_string())?;
     if thread_ids.is_empty() {
         return Err(ProcessControlError::ProcessExited.to_string());
     }
     let mut current = None;
     for &thread_id in thread_ids {
-        let (_, thread) = platform
-            .open_thread(&process, &identity, thread_id)
+        let priority = windows_thread_priority::query_thread_for_process(thread_id, target.id)
+            .map_err(map_thread_priority_error)
             .map_err(|error| error.to_string())?;
-        let priority = platform.query(&thread).map_err(|error| error.to_string())?;
         if current.is_some_and(|existing| existing != priority) {
             return Ok(None);
         }
@@ -1039,7 +1051,6 @@ mod tests {
     use std::{
         collections::VecDeque,
         path::PathBuf,
-        process::{Child, Command},
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
@@ -1353,7 +1364,8 @@ mod tests {
                 .apply_process_list_action(
                     &action_target(),
                     ProcessThreadPrioritySetting::AboveNormal,
-                    true
+                    true,
+                    &Default::default()
                 )
                 .is_err());
             assert_eq!(controller.pending_releases.len(), 2);
@@ -1372,7 +1384,8 @@ mod tests {
             .apply_process_list_action(
                 &action_target(),
                 ProcessThreadPrioritySetting::AboveNormal,
-                true
+                true,
+                &Default::default()
             )
             .is_err());
         assert_eq!(
@@ -1579,6 +1592,7 @@ mod tests {
                 &action_target(),
                 ProcessThreadPrioritySetting::BelowNormal,
                 true,
+                &Default::default(),
             )
             .unwrap();
         controller
@@ -1701,6 +1715,7 @@ mod tests {
                 &action_target(),
                 ProcessThreadPrioritySetting::AboveNormal,
                 true,
+                &Default::default(),
             )
             .unwrap();
         assert_eq!(result.applied_threads, 2);
@@ -1762,6 +1777,7 @@ mod tests {
                 &action_target(),
                 ProcessThreadPrioritySetting::AboveNormal,
                 true,
+                &Default::default(),
             )
             .unwrap();
         controller
@@ -2460,66 +2476,7 @@ mod tests {
             vec!["apply:101:0".to_owned(), "apply:100:0".to_owned()]
         );
     }
-
-    #[test]
-    #[ignore = "modifies and restores threads in a disposable Windows process; run in explicit integration QA"]
-    fn thread_priority_live_apply_and_clean_release() -> Result<(), String> {
-        struct DisposableProcess(Child);
-
-        impl Drop for DisposableProcess {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
-        let mut executable_path = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .ok_or_else(|| "SystemRoot is unavailable.".to_owned())?;
-        executable_path.push(r"System32\PING.EXE");
-        let child = Command::new(&executable_path)
-            .args(["-t", "127.0.0.1"])
-            .spawn()
-            .map_err(|error| format!("Could not start disposable process: {error}"))?;
-        let child = DisposableProcess(child);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let target = loop {
-            match crate::foreground::capture_process_action_target(
-                child.0.id(),
-                &executable_path,
-                true,
-            ) {
-                Ok(target) => break target,
-                Err(_) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        };
-        let baseline =
-            current_process_thread_priority(&target, true, &mut ThreadInventory::default())?
-                .ok_or_else(|| {
-                    "Disposable process started with mixed thread priorities.".to_owned()
-                })?;
-        let expected = if baseline == ProcessThreadPrioritySetting::BelowNormal {
-            ProcessThreadPrioritySetting::AboveNormal
-        } else {
-            ProcessThreadPrioritySetting::BelowNormal
-        };
-        let mut controller = ThreadPriorityController::default();
-
-        controller
-            .apply_process_list_action(&target, expected, true)
-            .map_err(|error| error.to_string())?;
-        assert_eq!(
-            current_process_thread_priority(&target, true, &mut ThreadInventory::default())?,
-            Some(expected)
-        );
-        controller.shutdown()?;
-        assert_eq!(
-            current_process_thread_priority(&target, true, &mut ThreadInventory::default())?,
-            Some(baseline)
-        );
-        Ok(())
-    }
 }
+
+#[cfg(test)]
+mod native_tests;

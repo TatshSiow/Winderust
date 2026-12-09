@@ -138,7 +138,7 @@ impl Menu {
                 .into_iter()
                 .map(|(value, key)| {
                     let mut item = MenuItem::action(t!(key), Action::Efficiency(value), enabled);
-                    item.current = current.1.map(|observed| observed == value);
+                    item.current = current.efficiency_mode.map(|observed| observed == value);
                     item
                 })
                 .collect(),
@@ -161,7 +161,7 @@ impl Menu {
                         Action::Priority(value),
                         enabled,
                     );
-                    item.current = Some(current.0.contains(&value));
+                    item.current = Some(current.priorities.contains(&value));
                     item
                 })
                 .collect(),
@@ -562,7 +562,10 @@ mod tests {
                     MenuItem::action(suspend.clone(), Action::Suspend(true), true)
                         .icon(IconName::Pause),
                 ],
-                current: (Vec::new(), Some(true)),
+                current: CurrentControls {
+                    efficiency_mode: Some(true),
+                    ..Default::default()
+                },
                 suspend_width: 0.0,
             };
             context.frame(&mut surface, &mut app);
@@ -619,7 +622,7 @@ mod tests {
             }));
 
             let before = surface.snapshot().pixels.clone();
-            app.current.1 = Some(false);
+            app.current.efficiency_mode = Some(false);
             context.frame(&mut surface, &mut app);
             let after = surface.snapshot();
             let mut marker_changed = false;

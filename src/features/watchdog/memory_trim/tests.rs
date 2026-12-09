@@ -146,6 +146,7 @@ fn run_observed_batch_pass(
             process_idle_seconds: 0,
             ..Default::default()
         },
+        &Default::default(),
         true,
         true,
         mode,
@@ -157,7 +158,9 @@ fn run_observed_batch_pass(
 
 #[test]
 fn manual_trim_runs_with_both_switches_off_and_honors_exclusions() {
-    let processes = batch_processes(2);
+    let mut processes = batch_processes(2);
+    processes[1].name = "audiodg.exe".into();
+    processes[1].image_path = Some(r"C:\Apps\audiodg.exe".into());
     let settings = MemoryTrimSettings {
         enabled: false,
         process_working_set_threshold_mb: 1,
@@ -173,10 +176,12 @@ fn manual_trim_runs_with_both_switches_off_and_honors_exclusions() {
     let mut controller =
         MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0));
     let mut log = ActionLog::new(16);
-    let mut run = |mode| {
+    let mut guard = ProcessGuardSettings::default();
+    let mut run = |mode, guard: &ProcessGuardSettings| {
         manager.update_with_mode(
             &mut controller,
             &settings,
+            guard,
             false,
             false,
             mode,
@@ -186,11 +191,13 @@ fn manual_trim_runs_with_both_switches_off_and_honors_exclusions() {
         )
     };
 
-    let automatic = run(MemoryTrimMode::Automatic);
+    let automatic = run(MemoryTrimMode::Automatic, &guard);
     assert_eq!(automatic.status, MemoryTrimStatus::AutomationDisabled);
     assert_eq!(automatic.trimmed_processes, 0);
 
-    let manual = run(MemoryTrimMode::Manual);
+    assert_eq!(run(MemoryTrimMode::Manual, &guard).trimmed_processes, 0);
+    guard.set_enabled("audiodg.exe", false);
+    let manual = run(MemoryTrimMode::Manual, &guard);
     assert_eq!(manual.status, MemoryTrimStatus::ManualCompleted);
     assert!(!manual.enabled);
     assert_eq!(manual.trimmed_processes, 1);
@@ -360,6 +367,7 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
                         0,
                     )),
                     &settings,
+                    &Default::default(),
                     true,
                     true,
                     mode,
@@ -393,6 +401,7 @@ fn missing_visible_windows_pause_trim_only_when_exclusion_is_enabled() {
         manager.update_with_mode(
             &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
             settings,
+            &Default::default(),
             true,
             true,
             MemoryTrimMode::Manual,
@@ -435,6 +444,7 @@ fn temporary_visible_window_exclusion_preserves_trim_failures() {
         manager.update_with_mode(
             &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
             &settings,
+            &Default::default(),
             true,
             true,
             MemoryTrimMode::Manual,
@@ -737,6 +747,7 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
                 fail_before_pid,
             )),
             settings,
+            &Default::default(),
             true,
             false,
             MemoryTrimMode::Manual,
@@ -861,9 +872,10 @@ fn successful_trim_clears_failures_after_deferred_sibling_is_attempted() {
 
 #[test]
 fn builtin_exclusions_cover_sensitive_windows_processes() {
-    assert!(is_builtin_process_excluded("csrss.exe"));
-    assert!(is_builtin_process_excluded("winlogon.exe"));
-    assert!(!is_builtin_process_excluded("worker.exe"));
+    let guard = ProcessGuardSettings::default();
+    assert!(guard.excludes("csrss.exe"));
+    assert!(guard.excludes("winlogon.exe"));
+    assert!(!guard.excludes("worker.exe"));
 }
 
 #[test]

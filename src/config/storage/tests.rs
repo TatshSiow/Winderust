@@ -1558,6 +1558,13 @@ fn toml_round_trip_preserves_settings() {
         crate::config::PowerSourceProfile::OnBattery,
     );
     let mut settings = Settings {
+        process_priority_at_launch: crate::config::ProcessPriorityAtLaunchSettings {
+            rules: vec![crate::config::ProcessPriorityAtLaunchRule {
+                executable_path: r"C:\Apps\Music.exe".into(),
+                priority: ProcessPrioritySetting::High,
+                enabled: true,
+            }],
+        },
         process_list: crate::config::ProcessListSettings {
             grouped: false,
             memory_percentage: true,

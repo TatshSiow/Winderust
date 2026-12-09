@@ -214,9 +214,20 @@ pub(crate) fn group_matches<'a>(
 }
 
 impl ResourceThresholdsManager {
+    pub(crate) fn withdraw_guarded(&mut self, names: &BTreeSet<&str>) {
+        if !names.is_empty() {
+            self.states.retain(|(_, path), _| {
+                path.to_str()
+                    .and_then(crate::foreground::builtin_process_name)
+                    .is_none_or(|name| !names.contains(name))
+            });
+        }
+    }
+
     pub(crate) fn update(
         &mut self,
         settings: &ResourceThresholdsSettings,
+        guard: &crate::config::ProcessGuardSettings,
         enabled: bool,
         observations: &mut CycleObservations,
     ) -> (ResourceThresholdsSnapshot, Vec<ResourceThresholdsEvent>) {
@@ -234,13 +245,16 @@ impl ResourceThresholdsManager {
                 Vec::new(),
             );
         }
+        self.states
+            .retain(|(_, path), _| path.to_str().is_none_or(|path| !guard.excludes(path)));
         let prior_members = self
             .states
             .values()
             .flat_map(|state| state.members.keys().copied())
             .collect();
         let processes = match observations.processes_for_path_matching(|process| {
-            needs_path_observation(process, settings, &prior_members)
+            !guard.excludes(&process.name)
+                && needs_path_observation(process, settings, &prior_members)
         }) {
             Ok(processes) => processes,
             Err(error) => {
@@ -260,6 +274,9 @@ impl ResourceThresholdsManager {
         let mut path_gaps = BTreeMap::new();
         let matched: Vec<_> = processes
             .iter()
+            .filter(|process| {
+                !guard.excludes(&process.name) && !crate::backend::is_helper_process(process.id)
+            })
             .filter(|process| {
                 let path = settings
                     .rules
@@ -1010,14 +1027,15 @@ mod tests {
         settings.rules[0].memory.warning.action = ResourceThresholdsAction::None;
         assert!(tick(&mut manager, &settings, &process, start, 23, Some(950)).is_empty());
         let mut observations = CycleObservations::default();
-        let (status, events) = manager.update(&settings, false, &mut observations);
+        let (status, events) =
+            manager.update(&settings, &Default::default(), false, &mut observations);
         assert_eq!(status, ResourceThresholdsSnapshot::default());
         assert!(events.is_empty());
         assert!(manager.states.is_empty());
         assert!(tick(&mut manager, &settings, &process, start, 25, Some(950)).is_empty());
         settings.enabled = false;
         assert!(manager
-            .update(&settings, true, &mut observations)
+            .update(&settings, &Default::default(), true, &mut observations)
             .1
             .is_empty());
         assert!(manager.states.is_empty());
@@ -1724,7 +1742,7 @@ mod tests {
             .iter()
             .all(|target| children.iter().any(|child| target.id == child.0.id())));
         crate::control::process_termination::ProcessTerminationController::default()
-            .terminate_batch(event.targets, false)
+            .terminate_batch(event.targets, false, &Default::default())
             .into_termination_result()
             .unwrap();
         for child in &mut children {

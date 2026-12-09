@@ -703,7 +703,7 @@ fn manual_memory_trim_uses_shared_settings_with_or_without_a_known_source() {
         let (result, receiver) = sync_channel(1);
         let mut observations = CycleObservations::with_adaptive_cpu_sample(Vec::new(), None, None);
         runner.run_process_control_commands(
-            &configured,
+            &shared_automation_state((*configured).clone()),
             VecDeque::from([ProcessControlCommand::MemoryTrim { result }]),
             &mut observations,
         );
@@ -3188,6 +3188,7 @@ fn shared_automation_state(settings: Settings) -> SharedAutomationState {
             idle_action_log: Some(ActionLog::default()),
             action_log_clear_requested: false,
             pending_events: AutomationWakeEvents::default(),
+            pending_guarded_thresholds: Default::default(),
             pending_keep_running_resets: Default::default(),
             pending_instance_limits_resets: instance_limits::PendingResets::default(),
             pending_instance_balancing_resets: instance_balancing::PendingResets::default(),
@@ -3488,7 +3489,7 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
             r"C:\Apps\test.exe".into(),
         ));
     let shared = shared_automation_state(settings.clone());
-    assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
+    assert!(current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_some());
 
     {
         let mut state = lock_unpoisoned(&shared.state);
@@ -3499,9 +3500,29 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
         let current = Arc::make_mut(&mut state.settings);
         current.memory_trim.enabled = !current.memory_trim.enabled;
     }
-    let current = current_resource_thresholds_settings(&shared, &settings, None)
+    let current = current_resource_thresholds_settings(&shared, &settings, None, "test.exe")
         .expect("unrelated changes retain the qualified response");
     assert_ne!(current.memory_trim.enabled, settings.memory_trim.enabled);
+
+    let mut guard_off = settings.clone();
+    guard_off
+        .advanced
+        .process_guard
+        .set_enabled("searchhost.exe", false);
+    let saved = shared_automation_state(guard_off.clone());
+    assert!(
+        current_resource_thresholds_settings(&saved, &guard_off, None, "SearchHost.exe").is_some()
+    );
+    lock_unpoisoned(&saved.state)
+        .pending_guarded_thresholds
+        .insert("searchhost.exe");
+    assert!(
+        current_resource_thresholds_settings(&saved, &guard_off, None, "SearchHost.exe").is_none()
+    );
+    assert!(current_resource_thresholds_settings(&saved, &guard_off, None, "other.exe").is_some());
+    assert!(
+        current_resource_thresholds_settings(&shared, &guard_off, None, "SearchHost.exe").is_none()
+    );
 
     type Change<T> = (&'static str, fn(&mut T));
     let settings_changes: [Change<Settings>; 4] = [
@@ -3522,7 +3543,7 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
         change(&mut current);
         let shared = shared_automation_state(current);
         assert!(
-            current_resource_thresholds_settings(&shared, &settings, None).is_none(),
+            current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_none(),
             "{name}"
         );
     }
@@ -3540,7 +3561,7 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
         let shared = shared_automation_state(settings.clone());
         queue(&mut lock_unpoisoned(&shared.state));
         assert!(
-            current_resource_thresholds_settings(&shared, &settings, None).is_none(),
+            current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_none(),
             "{name}"
         );
     }
@@ -3559,21 +3580,29 @@ fn resource_thresholds_notification_rechecks_saved_flags_without_blocking_action
         .map(|path| ResourceThresholdsRule::new(path.into()))
         .collect();
     let shared = shared_automation_state(settings.clone());
-    assert!(current_resource_thresholds_settings(&shared, &settings, Some(0)).is_some());
+    assert!(
+        current_resource_thresholds_settings(&shared, &settings, Some(0), "test.exe").is_some()
+    );
 
     Arc::make_mut(&mut lock_unpoisoned(&shared.state).settings)
         .resource_thresholds
         .rules[0]
         .notify = false;
-    assert!(current_resource_thresholds_settings(&shared, &settings, Some(0)).is_none());
-    assert!(current_resource_thresholds_settings(&shared, &settings, Some(1)).is_some());
-    assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
+    assert!(
+        current_resource_thresholds_settings(&shared, &settings, Some(0), "test.exe").is_none()
+    );
+    assert!(
+        current_resource_thresholds_settings(&shared, &settings, Some(1), "test.exe").is_some()
+    );
+    assert!(current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_some());
 
     Arc::make_mut(&mut lock_unpoisoned(&shared.state).settings)
         .resource_thresholds
         .notify = false;
-    assert!(current_resource_thresholds_settings(&shared, &settings, Some(1)).is_none());
-    assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
+    assert!(
+        current_resource_thresholds_settings(&shared, &settings, Some(1), "test.exe").is_none()
+    );
+    assert!(current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_some());
 
     {
         let mut state = lock_unpoisoned(&shared.state);
@@ -3581,8 +3610,10 @@ fn resource_thresholds_notification_rechecks_saved_flags_without_blocking_action
         current.resource_thresholds.notify = true;
         current.general.windows_notifications = false;
     }
-    assert!(current_resource_thresholds_settings(&shared, &settings, Some(1)).is_none());
-    assert!(current_resource_thresholds_settings(&shared, &settings, None).is_some());
+    assert!(
+        current_resource_thresholds_settings(&shared, &settings, Some(1), "test.exe").is_none()
+    );
+    assert!(current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_some());
 }
 
 #[test]

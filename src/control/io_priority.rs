@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,8 +233,9 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessIoPriority,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<IoPriorityApplyOutcome, ProcessControlError> {
-        let target = ProcessControlTarget::from_action_target(target);
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
         let key = target.key();
         let outcome = self.apply_claim(
             IoPriorityClaim {
@@ -377,6 +378,21 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                 Err(failure.error)
             }
         }
+    }
+
+    pub(crate) fn release_guarded_process_list(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> IoPriorityReleaseSummary {
+        let identities = self
+            .managed
+            .iter()
+            .filter(|(identity, managed)| {
+                managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name)
+            })
+            .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
+            .collect();
+        self.release_identities(identities, Some(ControlOwner::IoPriority))
     }
 
     pub(crate) fn release_policy_except(
@@ -802,11 +818,7 @@ pub(crate) fn current_process_io_priority(
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessIoPriority, String> {
     let mut platform = WindowsIoPriorityPlatform;
-    let (_, process) = platform
-        .open(
-            &ProcessControlTarget::from_action_target(target),
-            allow_cross_session_process_control,
-        )
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)
         .map_err(|error| error.to_string())?;
     let raw = platform
         .query(&process)
@@ -1150,7 +1162,12 @@ mod tests {
             ] {
                 controller.platform.fail_next(failure);
                 assert!(controller
-                    .apply_process_list_action(&action_target(), ProcessIoPriority::Low, true)
+                    .apply_process_list_action(
+                        &action_target(),
+                        ProcessIoPriority::Low,
+                        true,
+                        &Default::default()
+                    )
                     .is_err());
                 assert_eq!(controller.pending_releases.len(), 1);
             }
@@ -1188,7 +1205,12 @@ mod tests {
             );
             if replace {
                 controller
-                    .apply_process_list_action(&action_target(), ProcessIoPriority::Low, true)
+                    .apply_process_list_action(
+                        &action_target(),
+                        ProcessIoPriority::Low,
+                        true,
+                        &Default::default(),
+                    )
                     .unwrap();
             }
             assert_eq!(
@@ -1248,7 +1270,12 @@ mod tests {
         let platform = FakePlatform::new(2);
         let mut controller = IoPriorityController::with_platform(platform);
         controller
-            .apply_process_list_action(&action_target(), ProcessIoPriority::Low, true)
+            .apply_process_list_action(
+                &action_target(),
+                ProcessIoPriority::Low,
+                true,
+                &Default::default(),
+            )
             .unwrap();
         controller
             .apply_policy_claim(
@@ -1768,7 +1795,7 @@ mod tests {
 
         if baseline == ProcessIoPriority::VeryLow {
             controller
-                .apply_process_list_action(&target, expected, true)
+                .apply_process_list_action(&target, expected, true, &Default::default())
                 .map_err(|error| error.to_string())?;
         } else {
             let control_target = ProcessControlTarget::from_action_target(&target);
@@ -1788,7 +1815,7 @@ mod tests {
             assert_eq!(outcome, IoPriorityApplyOutcome::Applied);
             assert_eq!(current_process_io_priority(&target, true)?, expected);
             let outcome = controller
-                .apply_process_list_action(&target, expected, true)
+                .apply_process_list_action(&target, expected, true, &Default::default())
                 .map_err(|error| error.to_string())?;
             assert_eq!(outcome, IoPriorityApplyOutcome::Unchanged);
             let release = controller.release_all_policy(ControlOwner::AdaptiveEngine);

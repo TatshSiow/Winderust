@@ -17,7 +17,7 @@ use super::{
     inputs::{restrict, restrict_unsigned, slider_stepper, stepper, InputFormat},
     job::Job,
     notifications::{self, Observed},
-    rule_picker::{MatchPreview, PathField},
+    rule_picker::{MatchPreview, PathField, RuleCandidates},
     table::{
         app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
         rule_notify, rule_remove, rule_target, rule_toolbar, table_fill_width, TableSortKey,
@@ -400,11 +400,12 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.exclusions, remove);
-            let selector = field.add_rule_dialog(ui, add, false, Some(guard), |selector| {
+            field.candidates_for = RuleCandidates::Exclusion;
+            let selector = field.add_rule_dialog(ui, add, false, guard, |selector| {
                 process_rules::can_add_process_target(
                     selector,
                     draft.exclusions.iter().map(|rule| &rule.selector),
-                    |target| guard.excludes(target),
+                    |_| false,
                 )
             });
             if let Some(selector) = selector {
@@ -588,7 +589,7 @@ impl Editor {
                 }
             });
             remove_rule(&mut draft.rules, remove);
-            let selector = field.add_rule_dialog(ui, add, false, Some(guard), |selector| {
+            let selector = field.add_rule_dialog(ui, add, false, guard, |selector| {
                 selector
                     .exact_path()
                     .is_none_or(|path| validate_path(path).is_ok())
@@ -810,16 +811,22 @@ impl Editor {
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
-        let selector = field.add_rule_dialog(ui, add, true, None, |selector| {
-            process_rules::can_add_process_target(
-                selector,
-                draft.rules.iter().map(|rule| &rule.selector),
-                |name| name.eq_ignore_ascii_case("winderust.exe"),
-            ) && (selector.exact_path().is_none()
-                || KeepRunningRule::with_selector(selector.clone())
-                    .validate()
-                    .is_ok())
-        });
+        let selector = field.add_rule_dialog(
+            ui,
+            add,
+            true,
+            &settings.global().advanced.process_guard,
+            |selector| {
+                process_rules::can_add_process_target(
+                    selector,
+                    draft.rules.iter().map(|rule| &rule.selector),
+                    |name| name.eq_ignore_ascii_case("winderust.exe"),
+                ) && (selector.exact_path().is_none()
+                    || KeepRunningRule::with_selector(selector.clone())
+                        .validate()
+                        .is_ok())
+            },
+        );
         if let Some(selector) = selector {
             self.keep_rule = Some(KeepRunningEdit {
                 index: None,
@@ -876,7 +883,24 @@ impl Editor {
                     ui.text(t!("keep_running.launch_help")).muted();
                     let valid = if open {
                         let path = rule.launch_executable();
+                        let guarded = settings.global().advanced.process_guard.excludes(path)
+                            && !index.and_then(|index| draft.rules.get(index)).is_some_and(
+                                |previous| {
+                                    same_executable_path(
+                                        Path::new(previous.launch_executable()),
+                                        Path::new(path),
+                                    )
+                                },
+                            );
+                        if guarded {
+                            ui.text(t!(
+                                "settings.process_guard_rule_blocked",
+                                name = file_name(path)
+                            ))
+                            .muted();
+                        }
                         rule.validate().is_ok()
+                            && !guarded
                             && !file_name(path).eq_ignore_ascii_case("winderust.exe")
                             && !draft.rules.iter().enumerate().any(|(other, candidate)| {
                                 Some(other) != *index
@@ -1022,7 +1046,7 @@ impl Editor {
             ui.open_dialog(dialog);
         }
         remove_rule(&mut draft.rules, remove);
-        let selector = field.add_rule_dialog(ui, add, true, Some(guard), |selector| {
+        let selector = field.add_rule_dialog(ui, add, true, guard, |selector| {
             selector
                 .exact_path()
                 .is_none_or(|path| !guard.excludes(path))

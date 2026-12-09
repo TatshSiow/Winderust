@@ -104,9 +104,10 @@ impl Editor {
             rules.remove(index);
             self.instance_edit = None;
         }
+        let guard = &settings.global().advanced.process_guard;
         if let Some(selector) = self
             .path
-            .add_rule_dialog(ui, add_rule, false, None, |target| {
+            .add_rule_dialog(ui, add_rule, false, guard, |target| {
                 valid_balancing_target(&rules, target, None)
             })
         {
@@ -118,7 +119,7 @@ impl Editor {
         if let Some((index, input)) = &mut self.instance_edit {
             let (selector, finished) =
                 stateful_dialog(ui, INSTANCE_EDIT, t!("common.edit_rule"), |ui, open| {
-                    input.target_editor(ui, INSTANCE_EDIT, open, "common.save", None, |target| {
+                    input.target_editor(ui, INSTANCE_EDIT, open, "common.save", guard, |target| {
                         valid_balancing_target(&rules, target, Some(*index))
                     })
                 });

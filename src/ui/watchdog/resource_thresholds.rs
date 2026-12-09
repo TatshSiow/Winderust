@@ -4,8 +4,8 @@ use rust_i18n::t;
 use crate::{
     application::SettingsEditor,
     config::{
-        ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit, ResourceThresholdsMetric,
-        ResourceThresholdsResource as Resource, ResourceThresholdsRule,
+        ProcessGuardSettings, ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit,
+        ResourceThresholdsMetric, ResourceThresholdsResource as Resource, ResourceThresholdsRule,
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
@@ -94,7 +94,7 @@ impl Editor {
         let mut draft = settings.global().resource_thresholds.clone();
         match tab {
             Tab::Setup => self.setup(ui, &mut draft),
-            Tab::Rules => self.rules(ui, &mut draft),
+            Tab::Rules => self.rules(ui, &mut draft, &settings.global().advanced.process_guard),
         }
         if draft != settings.global().resource_thresholds {
             settings.edit_global(|settings| settings.resource_thresholds = draft);
@@ -124,7 +124,12 @@ impl Editor {
         });
     }
 
-    fn rules(&mut self, ui: &mut Ui<'_>, draft: &mut ResourceThresholdsSettings) {
+    fn rules(
+        &mut self,
+        ui: &mut Ui<'_>,
+        draft: &mut ResourceThresholdsSettings,
+        guard: &ProcessGuardSettings,
+    ) {
         let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
             query.matches(rule.selector.value())
         });
@@ -246,7 +251,7 @@ impl Editor {
 
         let new_rule = self
             .path
-            .add_rule_dialog(ui, add, true, None, |selector| {
+            .add_rule_dialog(ui, add, true, guard, |selector| {
                 !match selector {
                     Selector::ExactName { executable_name } => {
                         executable_name.eq_ignore_ascii_case("winderust.exe")
@@ -801,7 +806,8 @@ mod tests {
 
         impl App for RulesPage {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.editor.rules(ui, &mut self.settings);
+                self.editor
+                    .rules(ui, &mut self.settings, &ProcessGuardSettings::default());
             }
         }
 

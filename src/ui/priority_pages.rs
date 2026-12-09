@@ -1,3 +1,5 @@
+mod at_launch;
+
 use super::rule_picker::PathField;
 use super::table::{
     app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove,
@@ -21,6 +23,7 @@ enum Tab {
     #[default]
     Setup,
     Rules,
+    AtLaunch,
 }
 
 #[derive(Default)]
@@ -35,16 +38,22 @@ impl Editor {
         self.tabs.get(&page).copied().unwrap_or_default()
     }
 
+    pub(super) fn at_launch(&self, page: Page) -> bool {
+        page == Page::ProcessPriority && self.tab(page) == Tab::AtLaunch
+    }
+
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
-        super::widgets::editor_tabs(
-            ui,
-            self.tabs.entry(page).or_default(),
-            &[
-                (Tab::Setup, t!("common.setup")),
-                (Tab::Rules, t!("common.rules")),
-            ],
-            compact,
-        );
+        let tabs = [
+            (Tab::Setup, t!("common.setup")),
+            (Tab::Rules, t!("common.rules")),
+            (Tab::AtLaunch, t!("process_priority.at_launch")),
+        ];
+        let tabs = if page == Page::ProcessPriority {
+            &tabs[..]
+        } else {
+            &tabs[..2]
+        };
+        super::widgets::editor_tabs(ui, self.tabs.entry(page).or_default(), tabs, compact);
     }
 
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, page: Page, settings: &mut SettingsEditor) {
@@ -53,6 +62,11 @@ impl Editor {
             self.reset_drafts();
         }
         let tab = self.tab(page);
+        self.path.candidates_for = if self.at_launch(page) {
+            super::rule_picker::RuleCandidates::AtLaunch
+        } else {
+            super::rule_picker::RuleCandidates::Standard
+        };
         let kind = match page {
             Page::ProcessPriority => Kind::Process,
             Page::ThreadPriority => Kind::Thread,
@@ -69,6 +83,9 @@ impl Editor {
         match tab {
             Tab::Setup => Self::priority_setup(ui, kind, settings),
             Tab::Rules => self.priority_rules(ui, kind, settings),
+            Tab::AtLaunch => ui.key("process-priority-at-launch", |ui| {
+                self.at_launch_rules(ui, settings)
+            }),
         }
     }
 
@@ -172,7 +189,7 @@ impl Editor {
                 if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
-                        tier,
+                        tier.label_key(),
                         (current, &priority_label(current)),
                         &choices,
                         &rule.selector,
@@ -197,7 +214,7 @@ impl Editor {
             ui,
             add,
             false,
-            Some(&settings.advanced.process_guard),
+            &settings.global().advanced.process_guard,
             |target| kind.can_add(settings, target),
         ) {
             priority_control::update(settings, kind, Message::Add(target));
@@ -303,7 +320,7 @@ impl Editor {
                 if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
-                        tier,
+                        tier.label_key(),
                         (current, &choices[current as usize].1),
                         &choices,
                         &rule.selector,
@@ -324,7 +341,7 @@ impl Editor {
             ui,
             add,
             false,
-            Some(&settings.advanced.process_guard),
+            &settings.global().advanced.process_guard,
             |target| efficiency_mode::can_add(settings, target),
         ) {
             efficiency_mode::update(settings, Message::Add(target));
@@ -379,14 +396,14 @@ fn policy_table<'a>(
 
 fn rule_select<V: Copy + PartialEq + 'static, L: std::fmt::Display>(
     ui: &mut Ui<'_>,
-    tier: Tier,
+    label_key: &'static str,
     (current, reading): (V, &str),
     choices: &[(V, L)],
     target: &ExecutableSelector,
     default_help: &str,
 ) -> Option<V> {
-    let label = tier.label();
-    ui.key((target, tier.label_key()), |ui| {
+    let label = t!(label_key);
+    ui.key((target, label_key), |ui| {
         let trigger = quick_edit_trigger(ui, &label, target.value(), reading);
         quick_edit_popover(ui, &trigger, |ui| {
             let mut value = ui.local("value", || current);
@@ -434,9 +451,285 @@ mod tests {
     use super::*;
     use crate::{application::process_rules::new_process_exclusion_rule, config::Settings};
     use cpui::{
-        accesskit::{Action, ActionRequest, Role, TreeId},
+        accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId},
         App, Context, Key, Offscreen, Theme,
     };
+
+    fn control(context: &Context, role: Role, label: &str) -> (NodeId, Node) {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {role:?} {label}"))
+    }
+
+    fn click(context: &mut Context, role: Role, label: &str) {
+        let (target_node, _) = control(context, role, label);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+    }
+
+    #[test]
+    fn process_priority_at_launch_edits_exact_path_rules_in_the_global_draft() {
+        use crate::config::PowerSourceProfile;
+        use cpui::accesskit::ActionData;
+
+        const APP: &str = r"C:\Apps\Wave Mixer.exe";
+        const AUDIO: &str = r"C:\Windows\System32\audiodg.exe";
+        struct Fixture(Editor, SettingsEditor);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let page = Page::ProcessPriority;
+                ui.column().w_fill().h_fill().children(|ui| {
+                    self.0.tabs(ui, page, ui.window_size().0 < 720.0);
+                    self.0.view(ui, page, &mut self.1);
+                });
+            }
+        }
+        crate::ui::test_both_languages(|language| {
+            for (width, mut theme) in [(560.0, Theme::light()), (1400.0, Theme::dark())] {
+                let mut app = Fixture(
+                    Editor::default(),
+                    SettingsEditor::with_launch_priority_error(
+                        Settings::default(),
+                        "Test conflict",
+                    ),
+                );
+                app.1.select_power_source(PowerSourceProfile::OnBattery);
+                app.1
+                    .edit_global(|s| s.general.allow_cross_session_process_control = false);
+                theme.motion = 0.0;
+                let mut context = Context::new(theme);
+                context.set_locale(crate::ui::locale(language));
+                let mut surface = Offscreen::new(width, 470.0, 1.0).expect("launch rules surface");
+                let mut frame = |context: &mut Context, app: &mut Fixture| {
+                    context.frame(&mut surface, app);
+                    context.frame(&mut surface, app);
+                };
+                let set_text = |context: &mut Context, label: &str, text: &str| {
+                    assert!(context.accessibility_action(ActionRequest {
+                        action: Action::SetValue,
+                        target_tree: TreeId::ROOT,
+                        target_node: control(context, Role::TextInput, label).0,
+                        data: Some(ActionData::Value(text.into())),
+                    }));
+                };
+                let has_text = |context: &Context, text: &str| {
+                    context
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.value() == Some(text) || n.label() == Some(text))
+                };
+                frame(&mut context, &mut app);
+                let tab_role = if width < 720.0 {
+                    click(&mut context, Role::ComboBox, &t!("nav.feature_view"));
+                    frame(&mut context, &mut app);
+                    Role::ListBoxOption
+                } else {
+                    Role::Tab
+                };
+                click(&mut context, tab_role, &t!("process_priority.at_launch"));
+                frame(&mut context, &mut app);
+                assert!(app.0.at_launch(Page::ProcessPriority));
+                assert!(has_text(&context, &t!("common.no_custom_rules")));
+                let warning = t!(
+                    "process_priority.at_launch_reconcile_failed",
+                    error = "Test conflict"
+                );
+                let retry = t!("process_priority.at_launch_retry");
+                assert!(has_text(&context, &warning));
+                assert!(control(&context, Role::Button, &retry).1.is_disabled());
+                app.1.cancel();
+                frame(&mut context, &mut app);
+                assert!(!control(&context, Role::Button, &retry).1.is_disabled());
+                click(&mut context, Role::Button, &retry);
+                frame(&mut context, &mut app);
+                assert!(!has_text(&context, &warning));
+                assert!(app.1.launch_priority_error().is_none());
+                app.1
+                    .edit_global(|s| s.general.allow_cross_session_process_control = false);
+                frame(&mut context, &mut app);
+                assert!(has_text(
+                    &context,
+                    &t!("process_priority.at_launch_session")
+                ));
+                let add = t!("common.add_rule");
+                let path = t!("common.executable_path");
+                click(&mut context, Role::Button, &add);
+                frame(&mut context, &mut app);
+                control(
+                    &context,
+                    Role::Button,
+                    &t!("common.browse_local_executable"),
+                );
+                assert!(!has_text(&context, &t!("common.executable_name")));
+                let own_executable = std::env::current_exe().unwrap();
+                for denied in [
+                    AUDIO,
+                    "wave.exe",
+                    r"C:\Apps\*.exe",
+                    own_executable.to_str().unwrap(),
+                ] {
+                    set_text(&mut context, &path, denied);
+                    frame(&mut context, &mut app);
+                    assert!(
+                        control(&context, Role::Button, &add).1.is_disabled(),
+                        "{denied}"
+                    );
+                }
+                assert!(has_text(&context, &t!("process_priority.at_launch_self")));
+                set_text(&mut context, &path, APP);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::Button, &add);
+                frame(&mut context, &mut app);
+                let normal = ProcessPrioritySetting::Normal;
+                let toggle_app = format!("{} · {APP}", t!("common.enable"));
+                assert!(!app.1.global().process_priority_at_launch.rules[0].enabled);
+                assert!(control(&context, Role::CheckBox, &toggle_app)
+                    .1
+                    .is_disabled());
+                app.1
+                    .edit_global(|s| s.general.allow_cross_session_process_control = true);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::CheckBox, &toggle_app);
+                frame(&mut context, &mut app);
+                let above = ProcessPrioritySetting::AboveNormal;
+                let priority = t!("process_priority.at_launch_priority");
+                let reading = format!(
+                    "{priority} · {APP} · {}",
+                    priority_label(Value::Process(normal))
+                );
+                click(&mut context, Role::Button, &reading);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::ComboBox, &priority);
+                frame(&mut context, &mut app);
+                assert!(!has_text(
+                    &context,
+                    &priority_label(Value::Process(ProcessPrioritySetting::High))
+                ));
+                click(
+                    &mut context,
+                    Role::ListBoxOption,
+                    &priority_label(Value::Process(above)),
+                );
+                frame(&mut context, &mut app);
+                click(&mut context, Role::Button, &t!("common.done"));
+                frame(&mut context, &mut app);
+                let first = &app.1.global().process_priority_at_launch.rules[0];
+                assert_eq!((&*first.executable_path, first.priority), (APP, above));
+                assert!(first.enabled);
+                assert!(app
+                    .1
+                    .persisted()
+                    .process_priority_at_launch
+                    .rules
+                    .is_empty());
+
+                app.1.edit_global(|global| {
+                    global
+                        .advanced
+                        .process_guard
+                        .set_enabled("audiodg.exe", false);
+                    global.advanced.expose_all_priority_values = true;
+                });
+                click(&mut context, Role::Button, &add);
+                frame(&mut context, &mut app);
+                set_text(&mut context, &path, APP);
+                frame(&mut context, &mut app);
+                assert!(control(&context, Role::Button, &add).1.is_disabled());
+                set_text(&mut context, &path, AUDIO);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::Button, &add);
+                frame(&mut context, &mut app);
+                let audio_reading = format!(
+                    "{priority} · {AUDIO} · {}",
+                    priority_label(Value::Process(normal))
+                );
+                click(&mut context, Role::Button, &audio_reading);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::ComboBox, &priority);
+                frame(&mut context, &mut app);
+                assert!(!has_text(
+                    &context,
+                    &priority_label(Value::Process(ProcessPrioritySetting::Realtime))
+                ));
+                let high = priority_label(Value::Process(ProcessPrioritySetting::High));
+                click(&mut context, Role::ListBoxOption, &high);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::Button, &t!("common.done"));
+                frame(&mut context, &mut app);
+                app.1.edit_global(|global| {
+                    global
+                        .advanced
+                        .process_guard
+                        .set_enabled("audiodg.exe", true)
+                });
+                frame(&mut context, &mut app);
+                assert!(has_text(
+                    &context,
+                    &t!("process_priority.at_launch_guarded")
+                ));
+                let (_, label) = context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.role() == Role::Label && n.value() == Some(APP))
+                    .expect("visible executable path");
+                let bounds = label.bounds().unwrap();
+                assert!(bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width));
+                let header = control(&context, Role::ColumnHeader, &priority)
+                    .1
+                    .bounds()
+                    .unwrap();
+                for first in [APP, AUDIO] {
+                    context.input.pointer = Some((
+                        ((header.x0 + header.x1) / 2.0) as f32,
+                        ((header.y0 + header.y1) / 2.0) as f32,
+                    ));
+                    context.input.pressed = true;
+                    context.input.down = true;
+                    frame(&mut context, &mut app);
+                    context.input.released = true;
+                    context.input.down = false;
+                    frame(&mut context, &mut app);
+                    assert_eq!(
+                        context
+                            .accessibility()
+                            .nodes
+                            .iter()
+                            .filter_map(|(_, n)| n.value())
+                            .find(|v| [APP, AUDIO].contains(v)),
+                        Some(first)
+                    );
+                }
+                let search = t!("common.search_rules");
+                set_text(&mut context, &search, "aUdIo");
+                frame(&mut context, &mut app);
+                assert!(!has_text(&context, APP));
+                let toggle = format!("{} · {AUDIO}", t!("common.enable"));
+                click(&mut context, Role::CheckBox, &toggle);
+                frame(&mut context, &mut app);
+                assert!(!app.1.global().process_priority_at_launch.rules[1].enabled);
+                assert!(control(&context, Role::CheckBox, &toggle).1.is_disabled());
+                click(&mut context, Role::Button, &t!("common.remove"));
+                frame(&mut context, &mut app);
+                assert!(has_text(&context, &t!("common.no_matching_rules")));
+                assert_eq!(app.1.global().process_priority_at_launch.rules.len(), 1);
+                assert!(app
+                    .1
+                    .persisted()
+                    .process_priority_at_launch
+                    .rules
+                    .is_empty());
+            }
+        });
+    }
 
     #[test]
     fn priority_rule_remove_is_reachable_at_compact_and_wide_sizes() {
@@ -489,20 +782,6 @@ mod tests {
             let updated = Value::Process(ProcessPrioritySetting::BelowNormal);
             let focus = Tier::Focus.label();
             let reading = format!("{focus} · {PATH} · {}", priority_label(initial));
-            let click = |context: &mut Context, role, label: &str| {
-                let (target_node, _) = context
-                    .accessibility()
-                    .nodes
-                    .into_iter()
-                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
-                    .unwrap_or_else(|| panic!("visible {label}"));
-                assert!(context.accessibility_action(ActionRequest {
-                    action: Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node,
-                    data: None,
-                }));
-            };
             for confirm in [false, true] {
                 click(&mut context, Role::Button, &reading);
                 context.frame(&mut surface, &mut fixture);

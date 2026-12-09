@@ -411,7 +411,11 @@ impl From<&str> for CandidateError {
     }
 }
 
-fn relevant_rules(row: &Row, rules: &[Option<Rule<'_>>]) -> Result<Vec<usize>> {
+fn relevant_rules(
+    row: &Row,
+    rules: &[Option<Rule<'_>>],
+    exclude_name: &impl Fn(&str) -> bool,
+) -> Result<Vec<usize>> {
     let mut name_utf8 = None;
     rules
         .iter()
@@ -425,7 +429,7 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule<'_>>]) -> Result<Vec<usize>> {
                     Target::Name(selector) => Ok(name_utf8
                         .get_or_insert_with(|| String::from_utf16(name).ok())
                         .as_deref()
-                        .is_none_or(|name| selector.matches_name(name))),
+                        .is_none_or(|name| !exclude_name(name) && selector.matches_name(name))),
                 } {
                     Ok(true) => Some(Ok(index)),
                     Ok(false) => None,
@@ -439,6 +443,7 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule<'_>>]) -> Result<Vec<usize>> {
 /// The callback applies shared process safety checks using the same retained handle.
 pub(crate) fn collect(
     selectors: &[&ExecutableSelector],
+    exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Vec<MembershipObservation> {
     let mut results = Vec::with_capacity(selectors.len());
@@ -459,7 +464,7 @@ pub(crate) fn collect(
             }
         }
     }
-    let outcome = collect_pass(&mut rules, &mut results, safety);
+    let outcome = collect_pass(&mut rules, &mut results, exclude_name, safety);
     match outcome {
         Err(reason) => {
             for (index, rule) in rules.iter().enumerate() {
@@ -488,6 +493,7 @@ pub(crate) fn collect(
 fn collect_pass(
     rules: &mut [Option<Rule<'_>>],
     results: &mut [MembershipObservation],
+    exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Result<()> {
     let mut conflicts = BTreeSet::new();
@@ -534,7 +540,7 @@ fn collect_pass(
     let started = filetime_to_u64(started);
     let rows = catalog()?;
     for row in rows {
-        let mut relevant = relevant_rules(&row, rules)?;
+        let mut relevant = relevant_rules(&row, rules, exclude_name)?;
         if relevant.is_empty() {
             continue;
         }
@@ -586,6 +592,7 @@ fn collect_pass(
                     .ok_or("Instance Limits lost an active rule during collection.")?;
                 let candidate_specificity = match rule.target {
                     Target::Path { .. } => 0,
+                    Target::Name(_) if exclude_name(basename) => continue,
                     Target::Name(selector) => selector.specificity(),
                 };
                 if candidate_specificity < specificity && rule.target.matches(&image, basename)? {
@@ -731,7 +738,7 @@ mod tests {
             issue: None,
         })];
         assert_eq!(
-            relevant_rules(&Row { id: 1, name: None }, &rules).unwrap(),
+            relevant_rules(&Row { id: 1, name: None }, &rules, &|_| false).unwrap(),
             [0]
         );
         assert!(relevant_rules(
@@ -739,10 +746,39 @@ mod tests {
                 id: 1,
                 name: Some("other.exe".encode_utf16().collect())
             },
-            &rules
+            &rules,
+            &|_| false
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn guarded_name_does_not_block_other_members_of_a_pattern() {
+        let selector = ExecutableSelector::from_name("search*.exe").unwrap();
+        let rules = [Some(Rule {
+            target: Target::Name(&selector),
+            members: BTreeMap::new(),
+            issue: None,
+        })];
+        let exclude_search = |name: &str| name.eq_ignore_ascii_case("searchhost.exe");
+        let row = |name: &str| Row {
+            id: 1234,
+            name: Some(name.encode_utf16().collect()),
+        };
+        assert!(
+            relevant_rules(&row("SearchHost.exe"), &rules, &exclude_search)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            relevant_rules(&row("searchother.exe"), &rules, &exclude_search).unwrap(),
+            [0]
+        );
+        assert_eq!(
+            relevant_rules(&row("SearchHost.exe"), &rules, &|_| false).unwrap(),
+            [0]
+        );
     }
 
     #[test]
@@ -750,6 +786,7 @@ mod tests {
         assert_eq!(
             collect(
                 &[&"C:/Apps/app.exe".into(), &"c:\\apps\\APP.exe".into()],
+                &|_| false,
                 |_, _, _, _| panic!("conflicts cannot acquire targets")
             )
             .iter()

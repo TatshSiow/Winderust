@@ -12,6 +12,7 @@ use std::collections::HashSet;
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_power_source_profiles()?;
+        self.process_priority_at_launch.validate()?;
         self.validate_resource_thresholds()?;
         self.validate_keep_running()?;
         self.validate_instance_limits()?;

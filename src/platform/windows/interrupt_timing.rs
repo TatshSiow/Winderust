@@ -248,9 +248,9 @@ fn recover(
 }
 
 pub(crate) fn run_worker_if_requested() -> bool {
-    if !std::env::args_os()
+    if std::env::args_os()
         .nth(1)
-        .is_some_and(|argument| argument == WORKER_ARGUMENT)
+        .is_none_or(|argument| argument != WORKER_ARGUMENT)
     {
         return false;
     }

@@ -219,14 +219,15 @@ impl ExecutableNamePattern {
                     retry = Some((pattern, remaining));
                     continue;
                 }
-                Some(expected) if expected.is_ascii() && actual.is_ascii() => {
-                    if expected == b'?' || expected.eq_ignore_ascii_case(&actual) {
-                        pattern = &pattern[1..];
-                        remaining = &remaining[1..];
-                        continue;
-                    }
+                Some(expected)
+                    if actual.is_ascii()
+                        && (expected == b'?' || expected.eq_ignore_ascii_case(&actual)) =>
+                {
+                    pattern = &pattern[1..];
+                    remaining = &remaining[1..];
+                    continue;
                 }
-                Some(_) => {
+                Some(expected) if !expected.is_ascii() || !actual.is_ascii() => {
                     let (Some(expected), Some(actual)) =
                         (pattern.chars().next(), remaining.chars().next())
                     else {
@@ -242,7 +243,7 @@ impl ExecutableNamePattern {
                         continue;
                     }
                 }
-                None => {}
+                _ => {}
             }
             let Some((suffix, rest)) = retry else {
                 return false;
