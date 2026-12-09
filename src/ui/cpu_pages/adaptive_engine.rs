@@ -132,6 +132,7 @@ impl Editor {
                 number_errors(ui, &self.adaptive_numbers[source]);
             }
             Tab::Rules => self.adaptive_rules(ui, settings),
+            Tab::Presets | Tab::Status => unreachable!("workspace renders this tab"),
         }
     }
 

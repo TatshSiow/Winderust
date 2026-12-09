@@ -57,12 +57,13 @@ pub(super) fn preset_panel<'a>(
     ui.column().w_fill().h_fill().gap(8).children(|ui| {
         ui.scroll().w_fill().h_fill().gap(8).children(list);
         ui.separator();
-        ui.button(t!("common.add_preset"))
-            .primary()
-            .icon(IconName::Plus)
-            .w_fill()
-            .disabled(!can_add)
-            .clicked()
+        dialog_footer(ui, |ui| {
+            ui.button(t!("common.add_preset"))
+                .primary()
+                .icon(IconName::Plus)
+                .disabled(!can_add)
+                .clicked()
+        })
     })
 }
 

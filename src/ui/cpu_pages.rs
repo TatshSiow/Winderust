@@ -2,6 +2,7 @@ mod adaptive_engine;
 mod cpu_allocation;
 mod cpu_limiter;
 mod instance_balancing;
+mod processor_grid;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -14,15 +15,13 @@ use rust_i18n::t;
 
 use crate::{
     application::{
-        cpu_placement_presets::{
-            core_presets, processor_kind_label, saved_selection_error, selection_text,
-        },
+        cpu_placement_presets::{core_presets, saved_selection_error, selection_text},
         navigation::Page,
         SettingsEditor,
     },
     config::{AdaptiveEnginePreset, CpuAllocationPreset, PowerSourceProfile},
     cpu_topology::{CpuSelection, CpuTopology, SavedSelectionError},
-    runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot},
+    runtime::automation::RuntimeStatusSnapshot,
 };
 
 use super::{
@@ -51,11 +50,13 @@ pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
         .any(|key| ui.is_dialog_open(key))
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) enum Tab {
     #[default]
     Setup,
     Rules,
+    Presets,
+    Status,
 }
 
 type LimitDrafts = BTreeMap<&'static str, InvalidNumber>;
@@ -125,10 +126,22 @@ impl Editor {
             Page::AdaptiveEngine => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Rules, t!("common.exclusions")),
+                (Tab::Presets, t!("common.presets")),
+                (Tab::Status, t!("common.status")),
             ][..],
+            Page::CpuSetsSoft | Page::ProcessorAffinityHard => &[
+                (Tab::Setup, t!("common.setup")),
+                (Tab::Presets, t!("common.presets")),
+                (Tab::Status, t!("common.status")),
+            ],
             Page::CpuLimiter => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Rules, t!("common.rules")),
+                (Tab::Status, t!("common.status")),
+            ],
+            Page::InstanceBalancing => &[
+                (Tab::Setup, t!("common.setup")),
+                (Tab::Status, t!("common.status")),
             ],
             _ => return,
         };
@@ -145,8 +158,20 @@ impl Editor {
         );
     }
 
-    fn tab(&self, page: Page) -> Tab {
+    pub(super) fn tab(&self, page: Page) -> Tab {
         self.tabs.get(&page).copied().unwrap_or_default()
+    }
+
+    pub(super) fn prepare_page(&mut self, page: Page) {
+        if self.page == Some(page) {
+            return;
+        }
+        let adaptive_numbers = std::mem::take(&mut self.adaptive_numbers);
+        let limiter_numbers = std::mem::take(&mut self.limiter_numbers);
+        self.reset();
+        self.page = Some(page);
+        self.adaptive_numbers = adaptive_numbers;
+        self.limiter_numbers = limiter_numbers;
     }
 
     pub(super) fn view(
@@ -154,38 +179,13 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        _runtime: &RuntimeHandle,
         status: &RuntimeStatusSnapshot,
     ) {
-        if self.page != Some(page) {
-            let adaptive_numbers = std::mem::take(&mut self.adaptive_numbers);
-            let limiter_numbers = std::mem::take(&mut self.limiter_numbers);
-            self.reset();
-            self.page = Some(page);
-            self.adaptive_numbers = adaptive_numbers;
-            self.limiter_numbers = limiter_numbers;
-        }
         let features = &status.feature_status;
         let invalid = self.invalid_profiles(page);
         match page {
-            Page::AdaptiveEngine => {
-                self.adaptive_error.update(
-                    ui,
-                    "adaptive-engine-runtime",
-                    features.adaptive_engine_process.last_error.as_deref(),
-                    Tone::Danger,
-                );
-                self.adaptive(ui, settings);
-            }
-            Page::CpuLimiter => {
-                self.limiter_error.update(
-                    ui,
-                    "cpu-limiter-runtime",
-                    features.cpu_limiter.last_error.as_deref(),
-                    Tone::Danger,
-                );
-                self.limiter(ui, settings, &features.cpu_limiter);
-            }
+            Page::AdaptiveEngine => self.adaptive(ui, settings),
+            Page::CpuLimiter => self.limiter(ui, settings, &features.cpu_limiter),
             Page::CpuSetsSoft | Page::ProcessorAffinityHard => {
                 let hard = page == Page::ProcessorAffinityHard;
                 let status = if hard {
@@ -196,12 +196,6 @@ impl Editor {
                 self.allocation(ui, settings, hard, status);
             }
             Page::InstanceBalancing => {
-                self.instance_error.update(
-                    ui,
-                    "instance-balancing-runtime",
-                    features.instance_balancing.last_error.as_deref(),
-                    Tone::Danger,
-                );
                 self.instance_balancing(ui, settings, &features.instance_balancing);
             }
             _ => {}
@@ -209,6 +203,34 @@ impl Editor {
         if self.invalid_profiles(page) != invalid {
             ui.request_repaint();
         }
+    }
+
+    pub(super) fn observe_runtime(
+        &mut self,
+        ui: &mut Ui<'_>,
+        page: Page,
+        status: &RuntimeStatusSnapshot,
+    ) {
+        let features = &status.feature_status;
+        let (observer, key, error) = match page {
+            Page::AdaptiveEngine => (
+                &mut self.adaptive_error,
+                "adaptive-engine-runtime",
+                &features.adaptive_engine_process.last_error,
+            ),
+            Page::CpuLimiter => (
+                &mut self.limiter_error,
+                "cpu-limiter-runtime",
+                &features.cpu_limiter.last_error,
+            ),
+            Page::InstanceBalancing => (
+                &mut self.instance_error,
+                "instance-balancing-runtime",
+                &features.instance_balancing.last_error,
+            ),
+            _ => return,
+        };
+        observer.update(ui, key, error.as_deref(), Tone::Danger);
     }
 
     fn load_topology(&mut self, ui: &mut Ui<'_>) {
@@ -423,26 +445,7 @@ fn processor_picker_view(
             ))
             .muted();
         }
-        let mut edited = false;
-        let columns = (ui.available_width() / 85.0).floor().clamp(1.0, 6.0) as usize;
-        for row in visible.chunks(columns) {
-            let last = (members.len() == 1).then(|| members[0]);
-            edited |= ui
-                .multi_toggle_group(&mut members)
-                .small()
-                .children(|group| {
-                    for (id, cpu) in row {
-                        let label = format!("G{}:CPU {}", id.group, id.number);
-                        let core = format!("{} {}", processor_kind_label(cpu.kind), cpu.core_index);
-                        group
-                            .item(*id, &label)
-                            .aria_label(format!("{label} ({core})"))
-                            .tooltip(core)
-                            .disabled(!valid || last == Some(*id));
-                    }
-                });
-        }
-        if edited && !members.is_empty() {
+        if processor_grid::processor_grid(ui, &visible, &mut members, valid) {
             if let Ok(bound) = CpuSelection::bind(topology, members) {
                 *selection = bound;
                 changed = true;

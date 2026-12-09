@@ -712,7 +712,10 @@ impl Workspace {
             power_profile_control(ui, &mut self.advanced_power_plan.profile, false, invalid);
             return;
         }
-        if !self.page.supports_power_source_profiles() {
+        if !self.page.supports_power_source_profiles()
+            || (self.page.section_landing_page() == Page::CpuControl
+                && self.cpu.tab(self.page) == cpu_pages::Tab::Status)
+        {
             return;
         }
         let mut profile = self.settings.selected_power_source();
@@ -747,6 +750,23 @@ impl Workspace {
             Page::ActionLog => {
                 let action = self.action_log.view(ui, &self.status, &mut self.settings);
                 self.handle_log_action(ui, action);
+            }
+            page if page.section_landing_page() == Page::CpuControl && page != Page::CpuControl => {
+                self.cpu.prepare_page(page);
+                self.cpu.observe_runtime(ui, page, &self.status);
+                let tab = self.cpu.tab(page);
+                ui.key(tab, |ui| match tab {
+                    cpu_pages::Tab::Presets => self.cpu.presets(ui, page, &mut self.settings),
+                    cpu_pages::Tab::Status => {
+                        ui.scroll()
+                            .w_fill()
+                            .h_fill()
+                            .pr(SCROLLBAR_GUTTER)
+                            .gap(12)
+                            .children(|ui| self.feature_status(ui));
+                    }
+                    _ => self.editor_content(ui),
+                });
             }
             _ => self.editor_content(ui),
         }
@@ -814,13 +834,10 @@ impl Workspace {
                             }
                         }
                     },
-                    Page::CpuControl if self.page != Page::CpuControl => self.cpu.view(
-                        ui,
-                        self.page,
-                        &mut self.settings,
-                        &self.runtime,
-                        &self.status,
-                    ),
+                    Page::CpuControl if self.page != Page::CpuControl => {
+                        self.cpu
+                            .view(ui, self.page, &mut self.settings, &self.status);
+                    }
                     Page::AdvancedControls if self.page != Page::AdvancedControls => {
                         self.advanced_controls.view(
                             ui,
@@ -928,7 +945,8 @@ impl Workspace {
 
     fn has_side_panel(&self) -> bool {
         self.page == Page::AdvancedPowerPlanTuning
-            || crate::application::feature_status::supports(self.page)
+            || (self.page.section_landing_page() != Page::CpuControl
+                && crate::application::feature_status::supports(self.page))
     }
 
     fn dock_width(&self, ui: &Ui<'_>) -> Option<i32> {
@@ -996,7 +1014,7 @@ impl Workspace {
                     Page::AdvancedPowerPlanTuning => {
                         settings_heading(ui, &t!("common.presets"));
                     }
-                    page if has_presets(page) => {
+                    Page::AdaptiveProcessorPower => {
                         tab_bar(
                             ui,
                             &mut self.panel_tab,
@@ -1018,15 +1036,6 @@ impl Workspace {
             ui.close_dialog(SIDE_PANEL);
         }
         ui.key((self.page, self.panel_tab), |ui| {
-            if self.panel_tab == PanelTab::Presets
-                && matches!(
-                    self.page,
-                    Page::AdaptiveEngine | Page::CpuSetsSoft | Page::ProcessorAffinityHard
-                )
-            {
-                self.cpu.presets(ui, self.page, &mut self.settings);
-                return;
-            }
             ui.scroll()
                 .w_fill()
                 .h_fill()
@@ -1089,7 +1098,9 @@ impl Workspace {
                 Page::Dashboard => self.processes.overlay_open(ui),
                 Page::ActionLog => action_log::modal_open(ui),
                 Page::ExperimentalFeatures => interrupt_timing::modal_open(ui),
-                Page::AdaptiveEngine | Page::InstanceBalancing => cpu_pages::modal_open(ui),
+                page if page.section_landing_page() == Page::CpuControl => {
+                    cpu_pages::modal_open(ui)
+                }
                 Page::AdaptiveProcessorPower => adaptive_processor_power::modal_open(ui),
                 page if page.section_landing_page() == Page::Watchdog => watchdog::modal_open(ui),
                 page if page.section_landing_page() == Page::PowerPlanControl => {
@@ -1665,16 +1676,6 @@ fn power_profile_options(
             super::widgets::tab_label(format_args!("{label}{indicator}"), invalid[index]),
         )
     })
-}
-
-fn has_presets(page: Page) -> bool {
-    matches!(
-        page,
-        Page::AdaptiveEngine
-            | Page::AdaptiveProcessorPower
-            | Page::CpuSetsSoft
-            | Page::ProcessorAffinityHard
-    )
 }
 
 fn close_caption_button(ui: &mut Ui<'_>, label: &str) -> Response {
@@ -2721,7 +2722,9 @@ mod tests {
     }
 
     #[test]
-    fn cpu_preset_add_stays_visible_and_opens_from_both_panel_layouts() {
+    fn cpu_presets_and_status_use_page_tabs_at_both_widths() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
         struct Content(Workspace);
 
         impl App for Content {
@@ -2756,10 +2759,41 @@ mod tests {
             ));
             app.0.navigate(Page::AdaptiveEngine);
             app.0.panel_open = true;
-            app.0.panel_tab = PanelTab::Presets;
             let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
             let mut context = cpui::Context::new(theme);
             context.frame(&mut surface, &mut app);
+            assert!(!app.0.has_side_panel());
+            let mut select_tab = |context: &mut cpui::Context, app: &mut Content, label: &str| {
+                let mut click = |role, label: &str| {
+                    let target_node = context
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                        .unwrap_or_else(|| panic!("{label} at {width}px"))
+                        .0;
+                    assert!(context.accessibility_action(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    }));
+                    context.frame(&mut surface, app);
+                };
+                if width == 560.0 {
+                    click(Role::ComboBox, &t!("nav.feature_view"));
+                    click(Role::ListBoxOption, label);
+                } else {
+                    click(Role::Tab, label);
+                }
+            };
+            select_tab(&mut context, &mut app, &t!("common.status"));
+            assert!(app.0.cpu.tab(Page::AdaptiveEngine) == cpu_pages::Tab::Status);
+            let activity = t!("common.process_activity");
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.label() == Some(&activity) || node.value() == Some(&activity)
+            }));
+            select_tab(&mut context, &mut app, &t!("common.presets"));
             let button = |context: &cpui::Context| {
                 context
                     .accessibility()
@@ -2774,7 +2808,7 @@ mod tests {
             let bounds = button(&context);
             assert!(bounds.y1 <= 470.0 && bounds.y0 > 300.0, "{bounds:?}");
             let x = bounds.x0.midpoint(bounds.x1) as f32;
-            context.input.pointer = Some((x, bounds.y0 as f32 - 100.0));
+            context.input.pointer = Some((x - 100.0, bounds.y0 as f32 - 100.0));
             context.input.scroll = 320.0;
             context.frame(&mut surface, &mut app);
             assert_eq!(button(&context), bounds);

@@ -324,7 +324,7 @@ hover/press; background shading supplies feedback.
   contains Exclude service hosts and per-app exclusions. In short workspaces the
   enable switch and preset picker scroll with the tuning cards. In taller
   workspaces they stay visible above the cards.
-- The Status and Presets rail tabs share the preset library across power sources.
+- Open the shared preset library and live status from the Presets and Status page tabs.
   Built-in previews show the same brief explanation as Setup. Add preset copies
   the selected source's tuning into a separate draft. Focus the name field and
   keep optional tuning under Adjust CPU tuning, including Exclude service hosts.
@@ -416,20 +416,23 @@ hover/press; background shading supplies feedback.
   winner shows its selected plan using the same rule number and name as its card.
   Lower-priority matching cards show their selected plans. Power Plan Control
   decides the active Windows plan.
-- CPU Sets (Soft) and Processor Affinity (Hard) use Status and Presets tabs in the
-  shared docked panel.
+- CPU Sets (Soft) and Processor Affinity (Hard) use Setup, Presets, and Status page tabs.
 - Instance Balancing lives under CPU Control and shares one configuration across
   power sources. Use the shared app target form and rule table with activation, edit,
   and delete actions. Keep configuration editable while disabled. The table shows
   each saved rule's latest live result, with details on hover. Its Status
-  panel shows the overall scheduling preference assignment or waiting reason.
-  When several cohorts are waiting, the rail prioritizes insufficient core capacity,
+  tab shows the overall scheduling preference assignment or waiting reason.
+  When several cohorts are waiting, Status prioritizes insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
 - CPU Sets (Soft) and Processor Affinity (Hard) label their built-in section Core Presets. A preview
   shows the saved selection and its topology validation. Keep topology status, selection errors,
   and the review action above the processor grid. Keep duplicate-name feedback beside the name.
   Preset creation starts with a freshly verified selection. Show the name, Core
   presets, selected count, and processor grid together in the editor.
+- Show logical processors as square, keyboard-selectable tiles ordered by CPU number.
+  Use eight tiles per row where space allows, wrap at narrower widths, and keep
+  processor groups separate. Identify performance and efficiency cores with a
+  lightning bolt and a leaf, with a visible legend and accessible core labels.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.
@@ -465,8 +468,9 @@ hover/press; background shading supplies feedback.
   limit for the selected power profile and app state. No Time Cap turns off the cap for
   that state. Select a Custom percentage to edit that tier's cap with the 1% to
   100% Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap.
-  Setup shows the Enable CPU Limiter card followed by the selected profile's
-  three default limit cards under CPU time. Inactive rules retain their selections.
+  CPU Limiter uses Setup, Rules, and Status page tabs. Setup shows the Enable CPU Limiter
+  card followed by the selected profile's three default limit cards under CPU time.
+  Inactive rules retain their selections.
   Explain both methods beside the selector. The Load-triggered affinity form
   shows the CPU trigger, sustained duration, and selected processor count.
   Open those settings from the Load-triggered affinity cell in the Method column.
