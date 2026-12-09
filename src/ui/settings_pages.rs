@@ -157,6 +157,18 @@ impl Editor {
         self.show_update_notice
     }
 
+    pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
+        self.release.as_ref()?.available_update.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_update() -> Self {
+        Self {
+            release: Some(test_release()),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn update_notice(&mut self, ui: &mut Ui<'_>) {
         let Some(release) = self.release.as_ref() else {
             return;
@@ -836,11 +848,7 @@ impl Editor {
                 t!("about.checking")
             } else if self.update_failed {
                 t!("about.update_check_failed")
-            } else if self
-                .release
-                .as_ref()
-                .is_some_and(|check| check.available_update.is_some())
-            {
+            } else if self.available_update().is_some() {
                 t!("about.update_available")
             } else if self.release.is_some() {
                 t!("about.up_to_date")
@@ -870,11 +878,7 @@ impl Editor {
                 settings.edit_global(|draft| draft.general.check_for_updates = startup);
             }
         });
-        if let Some(update) = self
-            .release
-            .as_ref()
-            .and_then(|r| r.available_update.as_ref())
-        {
+        if let Some(update) = self.available_update() {
             if ui
                 .button(t!("about.open_release_page"))
                 .icon(IconName::ExternalLink)
@@ -1471,6 +1475,16 @@ fn visible_accent_palette_and_hex_field_share_the_draft() {
     assert!(fixture.1.custom_colors.contains(&0x123456));
 }
 
+#[cfg(test)]
+fn test_release() -> ReleaseCheck {
+    ReleaseCheck {
+        latest_version: "v9.0.0".into(),
+        available_update: Some(update_checker::AvailableUpdate {
+            url: "https://example.invalid/release".into(),
+        }),
+    }
+}
+
 #[test]
 fn startup_update_remains_available_after_dismissing_the_notice() {
     use cpui::accesskit::{Action, ActionRequest, TreeId};
@@ -1486,13 +1500,8 @@ fn startup_update_remains_available_after_dismissing_the_notice() {
     }
 
     let (send, result) = mpsc::channel();
-    send.send(Ok(ReleaseCheck {
-        latest_version: "v9.0.0".into(),
-        available_update: Some(update_checker::AvailableUpdate {
-            url: "https://example.invalid/release".into(),
-        }),
-    }))
-    .expect("deliver release check");
+    send.send(Ok(test_release()))
+        .expect("deliver release check");
     let mut fixture = Notice(Editor {
         pending_check: Some(PendingCheck {
             result,
@@ -1521,5 +1530,5 @@ fn startup_update_remains_available_after_dismissing_the_notice() {
     }));
     context.frame(&mut surface, &mut fixture);
     assert!(!fixture.0.has_update_notice());
-    assert!(fixture.0.release.unwrap().available_update.is_some());
+    assert!(fixture.0.available_update().is_some());
 }

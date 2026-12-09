@@ -24,8 +24,9 @@ use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
-    App, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome, IconName,
-    Key, KeyCode, Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
+    App, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome, Font,
+    IconName, Key, KeyCode, Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui,
+    Window,
 };
 use rust_i18n::t;
 use std::{
@@ -41,7 +42,10 @@ const PAGE_LIST_WIDTH: i32 = 232;
 const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
 const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
+const TITLE_LOGO_SPACE: f32 = 38.0;
+const TITLE_NAME_GAP: f32 = 16.0;
 const SEARCH_CAPTION_GAP: f32 = 16.0;
+const UPDATE_BADGE_GAP: f32 = 8.0;
 const DESTINATION_CARD_HEIGHT: i32 = 72;
 const PAGE_HEADER_HEIGHT: i32 = 48;
 
@@ -247,18 +251,56 @@ impl App for Workspace {
 impl Workspace {
     fn workspace(&mut self, ui: &mut Ui<'_>, custom_title_bar: bool) {
         let title_height = ui.theme().control_height_lg;
+        let window_width = ui.window_size().0;
         let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
-        let search_width =
-            (ui.window_size().0 - 2.0 * side_space).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
+        let panel_width = (window_width - 2.0 * side_space).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
+        let update = (custom_title_bar && self.settings_pages.available_update().is_some())
+            .then(|| t!("about.update_available"));
+        let (search_left, search_width) = if let Some(label) = &update {
+            let font_size = ui.theme().font_size_sm;
+            let font = Font::ui(font_size);
+            let measure = |label: &str| ui.font_system().measure(font, label).ceil();
+            // CPUI's badge has 8 px side padding, a 4 px gap, and a font-sized icon.
+            let badge_width = measure(label) + 20.0 + font_size + 1.0;
+            let right_edge = window_width
+                - 3.0 * title_height
+                - UPDATE_BADGE_GAP
+                - badge_width
+                - SEARCH_CAPTION_GAP;
+            let brand_width = TITLE_LOGO_SPACE + TITLE_NAME_GAP + measure(&t!("app.name"));
+            let left_inset = if right_edge - brand_width >= 96.0 {
+                brand_width
+            } else {
+                TITLE_LOGO_SPACE
+            };
+            let width = (right_edge - left_inset).clamp(0.0, panel_width);
+            (
+                ((window_width - width) / 2.0).min(right_edge - width),
+                width,
+            )
+        } else {
+            ((window_width - panel_width) / 2.0, panel_width)
+        };
         let input = ui.column().w_fill().h_fill().children(|ui| {
-            let input = self.title_bar(ui, title_height, search_width, custom_title_bar);
+            let input = self.title_bar(
+                ui,
+                title_height,
+                search_left,
+                search_width,
+                custom_title_bar,
+                update.as_deref(),
+            );
             self.workspace_body(ui, title_height);
             input
         });
+        let results_width =
+            panel_width.max((12.0 * ui.theme().font_size).min(TITLE_SEARCH_MAX_WIDTH));
+        let results_left = search_left.min(window_width - results_width - 16.0);
         if let Some(page) = self.search.panel(
             ui,
             &input,
-            search_width,
+            results_left,
+            results_width,
             title_height,
             self.settings.global().advanced.show_advanced_controls,
         ) {
@@ -270,11 +312,14 @@ impl Workspace {
         &mut self,
         ui: &mut Ui<'_>,
         height: f32,
+        search_left: f32,
         search_width: f32,
         custom: bool,
+        update: Option<&str>,
     ) -> Response {
         let search_available = self.title_search_available(ui);
-        let side_width = (ui.window_size().0 - search_width) / 2.0;
+        let right_width = ui.window_size().0 - search_left - search_width;
+        let show_name = search_left > TITLE_LOGO_SPACE;
         let ((input, field), title) = ui
             .row()
             .w_fill()
@@ -284,25 +329,32 @@ impl Workspace {
             .when(custom, |row| row.drag_window())
             .children_with_response(|ui| {
                 ui.row()
-                    .w(side_width)
+                    .w(search_left)
                     .pl(12)
-                    .pr(16)
+                    .when(show_name, |row| row.pr(TITLE_NAME_GAP))
                     .gap(8)
                     .items_center()
                     .children(|ui| {
                         if let Some(logo) = APP_LOGO.as_ref() {
                             ui.image(logo).size(18, 18);
                         }
-                        ui.text(t!("app.name")).text_sm();
+                        if show_name {
+                            ui.text(t!("app.name")).text_sm().w_fill().truncate();
+                        }
                     });
                 let search = self.search.field(ui, search_width, search_available);
                 ui.row()
-                    .w(side_width)
+                    .w(right_width)
                     .pl(SEARCH_CAPTION_GAP)
                     .justify_end()
                     .items_center()
                     .children(|ui| {
                         if custom {
+                            if let Some(label) = update {
+                                ui.row().pr(UPDATE_BADGE_GAP).children(|ui| {
+                                    ui.badge(label).icon(IconName::Download).primary();
+                                });
+                            }
                             self.caption_controls(ui, search_available);
                         }
                     });
@@ -1620,7 +1672,7 @@ mod tests {
     use crate::ui::widgets::tab_bar;
 
     #[test]
-    fn windows_text_scaling_keeps_search_and_caption_controls_reachable() {
+    fn title_bar_keeps_search_update_badge_and_caption_controls_reachable() {
         struct Fixture(Workspace);
 
         impl App for Fixture {
@@ -1640,38 +1692,93 @@ mod tests {
             vec![],
             None,
         ));
-        let mut window = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("compact surface");
-        let mut theme = cpui::Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        for scale in [1.5, 2.25] {
-            context.set_system_text_scale(scale);
-            window.invalidate();
-            context.frame(&mut window, &mut app);
-            let tree = context.accessibility();
-            let bounds = |role, label: &str| {
-                tree.nodes
-                    .iter()
-                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
-                    .and_then(|(_, node)| node.bounds())
-                    .expect("visible title bar control")
-            };
-            let search = bounds(Role::TextInput, &t!("dashboard.search_placeholder"));
-            let scaled_theme = theme.with_text_scale(scale);
-            let icon_and_gap =
-                f64::from(scaled_theme.font_size + 2.0 + scaled_theme.spacing * 0.75);
-            assert!(((search.x0 + search.x1 - icon_and_gap) * 0.5 - 280.0).abs() <= 1.0);
-            let mut left = search.x1;
-            for caption in [
-                t!("window.minimize"),
-                t!("window.maximize"),
-                t!("common.close"),
-            ] {
-                let button = bounds(Role::Button, &caption);
-                assert!(button.x0 >= left && button.x1 <= 560.0, "scale {scale}");
-                left = button.x1;
+        let update_label = t!("about.update_available");
+        for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
+            let mut window = cpui::Offscreen::new(width, 470.0, 1.0).expect("title bar surface");
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            for available in [false, true] {
+                app.0.settings_pages = if available {
+                    settings_pages::Editor::with_test_update()
+                } else {
+                    settings_pages::Editor::default()
+                };
+                for scale in [1.0, 1.5, 2.25] {
+                    context.set_system_text_scale(scale);
+                    window.invalidate();
+                    context.frame(&mut window, &mut app);
+                    let tree = context.accessibility();
+                    let bounds = |role, label: &str| {
+                        tree.nodes
+                            .iter()
+                            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("visible title bar control")
+                    };
+                    let search = bounds(Role::TextInput, &t!("dashboard.search_placeholder"));
+                    assert!(search.x1 > search.x0, "{width}px at {scale}: {search:?}");
+                    let scaled_theme = theme.with_text_scale(scale);
+                    let icon_and_gap =
+                        f64::from(scaled_theme.font_size + 2.0 + scaled_theme.spacing * 0.75);
+                    if !available || width == 1440.0 {
+                        let center = (search.x0 + search.x1 - icon_and_gap) * 0.5;
+                        assert!(
+                            (center - f64::from(width) * 0.5).abs() <= 1.0,
+                            "Search center {center} at {width}px, scale {scale}, update {available}"
+                        );
+                    }
+                    let badge = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::Label
+                                && node.value() == Some(update_label.as_ref())
+                        })
+                        .and_then(|(_, node)| node.bounds());
+                    assert_eq!(badge.is_some(), available);
+                    let minimize = bounds(Role::Button, &t!("window.minimize"));
+                    if let Some(badge) = badge {
+                        assert!(badge.x0 >= search.x1);
+                        assert!(
+                            (minimize.x0 - badge.x1 - f64::from(UPDATE_BADGE_GAP)).abs() <= 1.0
+                        );
+                        assert!(((badge.y0 + badge.y1) - (minimize.y0 + minimize.y1)).abs() <= 1.0);
+                    }
+                    let mut left = search.x1;
+                    for caption in [
+                        t!("window.minimize"),
+                        t!("window.maximize"),
+                        t!("common.close"),
+                    ] {
+                        let button = bounds(Role::Button, &caption);
+                        assert!(button.x0 >= left && button.x1 <= f64::from(width));
+                        left = button.x1;
+                    }
+                    assert_eq!(left, f64::from(width));
+                    if available && width == 560.0 && scale == 2.25 {
+                        app.0.search.open();
+                        window.invalidate();
+                        context.frame(&mut window, &mut app);
+                        context.input.text.push_str("cpu");
+                        context.frame(&mut window, &mut app);
+                        let tree = context.accessibility();
+                        let query = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, node)| {
+                                node.role() == Role::TextInput && node.value() == Some("cpu")
+                            })
+                            .and_then(|(_, node)| node.bounds())
+                            .expect("editable Search query beside the update badge");
+                        assert!(
+                            query.x1 - query.x0 >= 2.25 * f64::from(scaled_theme.font_size),
+                            "{query:?}"
+                        );
+                        context.input.push_key(Key::Escape);
+                        context.frame(&mut window, &mut app);
+                    }
+                }
             }
-            assert_eq!(left, 560.0);
         }
     }
 

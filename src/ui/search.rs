@@ -35,12 +35,13 @@ impl Editor {
     ) -> (Response, Response) {
         let (input, field) = ui.row().w(width).children_with_response(|ui| {
             let label = t!("dashboard.search_placeholder");
+            // Keep room for text when both icons would crowd the field.
+            let show_icons = width >= 5.0 * ui.theme().font_size;
             ui.text_input(&mut self.query)
                 .placeholder(&label)
                 .aria_label(&label)
-                .icon(IconName::Search)
+                .when(show_icons, |input| input.icon(IconName::Search).clearable())
                 .w_fill()
-                .clearable()
                 .disabled(!available)
                 .response()
         });
@@ -64,6 +65,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         input: &Response,
+        left: f32,
         width: f32,
         title_height: f32,
         advanced: bool,
@@ -89,10 +91,7 @@ impl Editor {
         }
         let height = (window_height - title_height - 80.0).clamp(100.0, 288.0);
         let page = ui
-            .overlay(Place::At(
-                (window_width - width) / 2.0,
-                title_height + 4.0 * shown,
-            ))
+            .overlay(Place::At(left, title_height + 4.0 * shown))
             .w(width)
             .p(12)
             .gap(8)
@@ -255,7 +254,8 @@ mod tests {
                 .h(36)
                 .center()
                 .children(|ui| self.editor.field(ui, width, true).0);
-            if let Some(page) = self.editor.panel(ui, &input, width, 36.0, true) {
+            let left = (ui.window_size().0 - width) / 2.0;
+            if let Some(page) = self.editor.panel(ui, &input, left, width, 36.0, true) {
                 self.selected = Some(page);
             }
         }
