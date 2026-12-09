@@ -381,6 +381,7 @@ impl CpuTopology {
             .filter(move |cache| cache.processors.binary_search(&id).is_ok())
     }
 
+    #[cfg(test)]
     pub(crate) fn numa_nodes(&self) -> &[NumaNode] {
         &self.numa_nodes
     }

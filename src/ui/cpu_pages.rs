@@ -384,10 +384,7 @@ fn processor_picker_view(
         }
     }
     let mut choices_and_grid = |ui: &mut Ui<'_>| {
-        let visible = crate::cpu_allocation::logical_processors_for_topology(topology)
-            .into_iter()
-            .filter(|(id, _)| !hard || id.group == 0)
-            .collect::<Vec<_>>();
+        let visible = processor_grid::visible_processors(topology, hard);
         let mut choices = match core_presets(topology, &visible) {
             Ok(choices) => choices,
             Err(error) => {
@@ -437,29 +434,12 @@ fn processor_picker_view(
         }
         let valid = valid_selection(selection, topology, hard);
         let mut members = selection.processors().to_vec();
-        if preset_editor && valid {
-            ui.text(t!(
-                "cpu_allocation.preset_selected_count",
-                count = members.len(),
-                total = visible.len()
-            ))
-            .muted();
-        }
-        let frequencies = if let [group] = topology.groups() {
-            ui.local_mut(
-                ("processor-reported-clocks", group.number, group.active_mask),
-                || crate::cpu::processor_reported_clocks(topology),
-                |frequencies| *frequencies,
-            )
-        } else {
-            None
-        };
-        if processor_grid::processor_grid(
+        if processor_grid::selection_grid(
             ui,
             topology,
-            frequencies.as_ref(),
             &visible,
             &mut members,
+            preset_editor && valid,
             valid,
         ) {
             if let Ok(bound) = CpuSelection::bind(topology, members) {

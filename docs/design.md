@@ -427,9 +427,11 @@ hover/press; background shading supplies feedback.
   tab shows the overall scheduling preference assignment or waiting reason.
   When several cohorts are waiting, Status prioritizes insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
-- CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table. A preview
-  shows the saved selection and its topology validation. Keep topology status, selection errors,
-  and the review action above the processor grid. Keep duplicate-name feedback beside the name.
+- CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table.
+  Preview a verified preset with the editor's processor grid and selected count in read-only mode.
+  Show the saved processor IDs with a warning if the selection cannot be verified.
+  In the editor, keep selection errors and the review action above the grid and
+  duplicate-name feedback beside the name.
   Preset creation starts with a freshly verified selection. Show the name, Core
   presets, selected count, and processor grid together in the editor.
 - Show logical processors as square, keyboard-selectable tiles ordered by CPU number.

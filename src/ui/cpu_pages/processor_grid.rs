@@ -13,13 +13,58 @@ use crate::{
 const TILE_GAP: f32 = 6.0;
 const MAX_COLUMNS: f32 = 8.0;
 
-pub(super) fn processor_grid(
+pub(super) fn visible_processors(
+    topology: &CpuTopology,
+    hard: bool,
+) -> Vec<(ProcessorId, LogicalProcessorInfo)> {
+    crate::cpu_allocation::logical_processors_for_topology(topology)
+        .into_iter()
+        .filter(|(id, _)| !hard || id.group == 0)
+        .collect()
+}
+
+pub(super) fn selection_grid(
+    ui: &mut Ui<'_>,
+    topology: &CpuTopology,
+    visible: &[(ProcessorId, LogicalProcessorInfo)],
+    members: &mut Vec<ProcessorId>,
+    show_count: bool,
+    editable: bool,
+) -> bool {
+    if show_count {
+        ui.text(t!(
+            "cpu_allocation.preset_selected_count",
+            count = members.len(),
+            total = visible.len()
+        ))
+        .muted();
+    }
+    let frequencies = if let [group] = topology.groups() {
+        ui.local_mut(
+            ("processor-reported-clocks", group.number, group.active_mask),
+            || crate::cpu::processor_reported_clocks(topology),
+            |frequencies| *frequencies,
+        )
+    } else {
+        None
+    };
+    processor_grid(
+        ui,
+        topology,
+        frequencies.as_ref(),
+        visible,
+        members,
+        editable,
+    )
+}
+
+fn processor_grid(
     ui: &mut Ui<'_>,
     topology: &CpuTopology,
     frequencies: Option<&[u32; 64]>,
     visible: &[(ProcessorId, LogicalProcessorInfo)],
     members: &mut Vec<ProcessorId>,
-    valid: bool,
+    editable: bool,
 ) -> bool {
     let theme = ui.theme();
     let side = tile_side(theme);
@@ -66,7 +111,7 @@ pub(super) fn processor_grid(
                     for (id, cpu) in group {
                         let index = members.iter().position(|member| member == id);
                         let mut selected = index.is_some();
-                        let disabled = !valid || (selected && members.len() == 1);
+                        let disabled = !editable || (selected && members.len() == 1);
                         if processor_card(
                             ui,
                             *id,
@@ -184,35 +229,44 @@ fn processor_card<'a>(
         id.group, id.number
     );
 
-    ui.stack()
+    let tile = ui
+        .stack()
         .size(side, side)
         .rounded(CARD_RADIUS)
-        .bg_surface()
-        .children(|ui| {
-            let changed = ui.column().w(side).items_stretch().children(|ui| {
-                ui.with_theme(tile_theme, |ui| {
-                    ui.toggle(selected, "")
-                        .small()
-                        .outline()
-                        .aria_label(&label)
-                        .tooltip(&label)
-                        .disabled(disabled)
-                        .changed()
-                })
+        .bg_surface();
+    let content = |ui: &mut Ui<'_>| {
+        let changed = ui.column().w(side).items_stretch().children(|ui| {
+            ui.with_theme(tile_theme, |ui| {
+                ui.toggle(selected, "")
+                    .small()
+                    .outline()
+                    .aria_label(&label)
+                    .when(!disabled, |toggle| toggle.tooltip(&label))
+                    .disabled(disabled)
+                    .changed()
+            })
+        });
+        ui.column()
+            .size(side, side)
+            .items_center()
+            .justify_center()
+            .gap(4)
+            .children(|ui| {
+                ui.icon(core_icon(cpu.kind)).size(theme.font_size);
+                ui.text(format_args!("CPU{}", id.number))
+                    .text_sm()
+                    .font_semibold();
             });
-            ui.column()
-                .size(side, side)
-                .items_center()
-                .justify_center()
-                .gap(4)
-                .children(|ui| {
-                    ui.icon(core_icon(cpu.kind)).size(theme.font_size);
-                    ui.text(format_args!("CPU{}", id.number))
-                        .text_sm()
-                        .font_semibold();
-                });
-            changed
-        })
+        changed
+    };
+    if disabled {
+        // Disabled toggles cannot receive hover, but their details remain useful.
+        let (_, tile) = tile.children_with_response(content);
+        ui.tooltip(&tile, &label);
+        false
+    } else {
+        tile.children(content)
+    }
 }
 
 fn visible_cache(cache: &CacheDomain) -> bool {

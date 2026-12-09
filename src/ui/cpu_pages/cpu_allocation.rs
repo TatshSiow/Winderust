@@ -1,6 +1,4 @@
-use std::collections::BTreeSet;
-
-use cpui::{Align, IconName, TableColumn, Tone, Ui};
+use cpui::{Align, IconName, TableColumn, Theme, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -12,7 +10,6 @@ use crate::{
     config::{
         CpuAllocationPreset, CpuAllocationRule, CpuAllocationSettings, PowerSourceProfile, Settings,
     },
-    cpu_allocation,
     cpu_topology::{CpuSelection, CpuTopology},
     features::cpu_control::cpu_allocation::CpuAllocationSnapshot,
 };
@@ -29,7 +26,7 @@ use super::super::{
     },
 };
 use super::{
-    all_processors, cpu_dialog_body_height, modal_open, processor_picker_view,
+    all_processors, cpu_dialog_body_height, modal_open, processor_grid, processor_picker_view,
     processor_picker_with_open, read_topology, valid_selection, verify_selection, Editor,
     ProcessorPickerLayout,
 };
@@ -186,10 +183,7 @@ fn allocation_rule_table(
     let built_in = topology
         .filter(|_| !rules.is_empty())
         .and_then(|topology| {
-            let processors = cpu_allocation::logical_processors_for_topology(topology)
-                .into_iter()
-                .filter(|(id, _)| !hard || id.group == 0)
-                .collect::<Vec<_>>();
+            let processors = processor_grid::visible_processors(topology, hard);
             core_presets(topology, &processors).ok()
         })
         .unwrap_or_default();
@@ -381,10 +375,7 @@ pub(super) fn allocation_presets(
     let built_in = topology.as_ref().map_or_else(
         |_| Vec::new(),
         |topology| {
-            let processors = cpu_allocation::logical_processors_for_topology(topology)
-                .into_iter()
-                .filter(|(id, _)| !hard || id.group == 0)
-                .collect::<Vec<_>>();
+            let processors = processor_grid::visible_processors(topology, hard);
             core_presets(topology, &processors).unwrap_or_else(|error| {
                 ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
                     .tone(Tone::Warning);
@@ -466,30 +457,36 @@ fn allocation_preset_preview(
     hard: bool,
 ) -> bool {
     let (close, finished) = stateful_dialog(ui, ALLOCATION_PRESET, &preset.name, |ui, _| {
-        ui.scroll().w_fill().max_h(350).gap(8).children(|ui| {
-            settings_heading(ui, &t!("cpu_allocation.selected_logical_cpus"));
+        let height = cpu_dialog_body_height(ui);
+        ui.scroll().w_fill().max_h(height).gap(8).children(|ui| {
             match topology {
-                Ok(topology) => {
-                    let cores = topology
-                        .processors()
-                        .iter()
-                        .map(|processor| processor.core)
-                        .collect::<BTreeSet<_>>();
-                    ui.text(t!(
-                        "cpu_allocation.topology_summary",
-                        processors = topology.processors().len(),
-                        cores = cores.len(),
-                        groups = topology.groups().len(),
-                        numa_nodes = topology.numa_nodes().len()
-                    ))
-                    .muted()
-                    .w_fill();
-                    if let Err(error) = verify_selection(&preset.selection, topology, hard) {
+                Ok(topology) => match verify_selection(&preset.selection, topology, hard) {
+                    Ok(()) => {
+                        let visible = processor_grid::visible_processors(topology, hard);
+                        let mut members = preset.selection.processors().to_vec();
+                        let theme = Theme {
+                            disabled_opacity: 1.0,
+                            ..ui.theme()
+                        };
+                        ui.with_theme(theme, |ui| {
+                            processor_grid::selection_grid(
+                                ui,
+                                topology,
+                                &visible,
+                                &mut members,
+                                true,
+                                false,
+                            );
+                        });
+                        return;
+                    }
+                    Err(error) => {
                         ui.alert(saved_selection_error(error)).tone(Tone::Warning);
                     }
-                }
-                Err(_) => {
-                    ui.text(t!("common.unavailable")).muted();
+                },
+                Err(error) => {
+                    ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
+                        .tone(Tone::Warning);
                 }
             }
             ui.text(selection_text(&preset.selection)).w_fill();
@@ -609,7 +606,10 @@ fn allocation_preset_editor(
 mod tests {
     use super::*;
     use crate::application::navigation::Page;
-    use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
+    use cpui::{
+        accesskit::{Role, Toggled},
+        App, Context, Offscreen, Theme,
+    };
 
     use super::super::tests::{compact_dialog_geometry, invoke};
 
@@ -843,8 +843,12 @@ mod tests {
             name: "My CPU selection".to_owned(),
             selection: crate::cpu_topology::test_selection(1),
         };
+        let stale = CpuAllocationPreset {
+            name: "Unverified selection".to_owned(),
+            selection: CpuSelection::new(custom.selection.processors().to_vec(), None).unwrap(),
+        };
         let settings = Settings {
-            cpu_allocation_presets: vec![custom.clone()],
+            cpu_allocation_presets: vec![custom.clone(), stale.clone()],
             ..Settings::default()
         };
         let topology = crate::cpu_topology::test_topology();
@@ -878,32 +882,75 @@ mod tests {
                 context.frame(surface, fixture);
                 (context.input.released, context.input.down) = (true, false);
                 context.frame(surface, fixture);
+                // Keep the rendered preview independent of the host's topology refresh.
+                fixture.0.topology = Some(Ok(crate::cpu_topology::test_topology()));
                 surface.invalidate();
                 context.frame(surface, fixture);
             };
         context.frame(&mut surface, &mut fixture);
-        for (name, selection) in [
-            (t!("cpu_allocation.all"), built_in),
-            (
-                std::borrow::Cow::Borrowed(custom.name.as_str()),
-                custom.selection.clone(),
-            ),
+        for (name, selection, verified) in [
+            (t!("cpu_allocation.all").as_ref(), &built_in, true),
+            (custom.name.as_str(), &custom.selection, true),
+            (stale.name.as_str(), &stale.selection, false),
         ] {
-            click(&mut context, &mut surface, &mut fixture, &name);
+            click(&mut context, &mut surface, &mut fixture, name);
             let editor = fixture.0.allocation_preset.as_ref().expect("preview open");
             let AllocationPresetDialog::Preview(preset) = editor else {
                 panic!("opened a writable preset editor");
             };
-            assert_eq!(preset.selection, selection);
-            let text = selection_text(&selection);
+            assert_eq!(&preset.selection, selection);
             let tree = context.accessibility();
-            assert!(tree.nodes.iter().any(
-                |(_, node)| node.role() == Role::Dialog && node.label() == Some(name.as_ref())
-            ));
             assert!(tree
                 .nodes
                 .iter()
-                .any(|(_, node)| node.value() == Some(text.as_str())));
+                .any(|(_, node)| node.role() == Role::Dialog && node.label() == Some(name)));
+            let tiles = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let label = node.label()?.strip_prefix("G0:CPU ")?;
+                    (node.role() == Role::Button).then_some((label, node))
+                })
+                .collect::<Vec<_>>();
+            if verified {
+                let count = t!(
+                    "cpu_allocation.preset_selected_count",
+                    count = selection.processors().len(),
+                    total = built_in.processors().len()
+                );
+                assert!(tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(count.as_ref())));
+                assert_eq!(tiles.len(), built_in.processors().len());
+                for (label, node) in tiles {
+                    let number: u8 = label.split_once(' ').unwrap().0.parse().unwrap();
+                    let selected = selection.processors().iter().any(|id| id.number == number);
+                    assert_eq!(
+                        node.toggled(),
+                        Some(if selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                    );
+                    assert!(node.is_disabled());
+                }
+            } else {
+                assert!(tiles.is_empty());
+                let error = saved_selection_error(
+                    verify_selection(selection, &crate::cpu_topology::test_topology(), false)
+                        .unwrap_err(),
+                );
+                let text = selection_text(selection);
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(error.as_str()) || node.value() == Some(error.as_str())
+                }));
+                assert!(tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(text.as_str())));
+            }
             assert!(!tree
                 .nodes
                 .iter()
@@ -916,11 +963,11 @@ mod tests {
                 &t!("common.close"),
             );
             assert!(fixture.0.allocation_preset.is_none());
-            fixture.0.topology = Some(Ok(crate::cpu_topology::test_topology()));
-            surface.invalidate();
-            context.frame(&mut surface, &mut fixture);
         }
-        assert_eq!(fixture.1.global().cpu_allocation_presets, vec![custom]);
+        assert_eq!(
+            fixture.1.global().cpu_allocation_presets,
+            vec![custom, stale]
+        );
         assert!(!fixture.1.has_unsaved_changes());
     }
 }
