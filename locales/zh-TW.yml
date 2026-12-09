@@ -718,7 +718,6 @@ adaptive_processor_power:
   preset_preview: "預覽預設"
   preset_name: "預設名稱"
   duplicate_preset_name: "已有相同名稱的預設。"
-  preset_creator_help: "複製所選電源來源目前的調校設定。此預設可用於任一電源來源。"
   use_current_settings: "使用目前設定"
   base_processor_policy: "基礎處理器策略"
   base_processor_policy_help: "設定閒置時的實際數值，以及較高需求設定檔會保留的最低百分比；效能提升模式僅用於閒置設定檔。"

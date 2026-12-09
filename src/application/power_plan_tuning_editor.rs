@@ -120,8 +120,9 @@ pub(crate) struct PresetEditor {
 }
 
 impl PresetEditor {
-    fn has_inverted_range(&self) -> bool {
-        self.values.processor.performance_max < self.values.processor.performance_min
+    pub(crate) fn invalid_processor_settings(&self) -> bool {
+        self.invalid_percentages.any()
+            || self.values.processor.performance_max < self.values.processor.performance_min
     }
 
     pub(crate) fn can_save(
@@ -129,9 +130,7 @@ impl PresetEditor {
         presets: &[AdvancedPowerPlanTuningPreset],
         index: Option<usize>,
     ) -> bool {
-        valid_name(presets, index, &self.name)
-            && !self.invalid_percentages.any()
-            && !self.has_inverted_range()
+        valid_name(presets, index, &self.name) && !self.invalid_processor_settings()
     }
 }
 

@@ -350,8 +350,10 @@ hover/press; background shading supplies feedback.
   editors each have an enable switch, off by default, with a Preset dropdown below it. The
   dropdown stages tuning for the selected source. The Presets tab shows the shared library
   and opens a read-only preview of each preset's base policy and demand values. Use preset
-  stages the preview, and closing it preserves existing edits. Add preset names a copy of
-  the selected source's tuning. List edits and tuning use the shared Save and Discard flow.
+  stages the preview, and closing it preserves existing edits. Add preset opens an
+  editable copy of the selected source's tuning. Add and Edit use Base Processor Policy
+  and Demand Profiles tabs with a shared name field and fixed footer. List edits and
+  tuning use the shared Save and Discard flow.
   Configuration remains editable while the feature is off.
 - The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab explains automatic profile selection and shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
 - The source profile selected for Adaptive Processor Power can differ from the live
@@ -500,7 +502,7 @@ hover/press; background shading supplies feedback.
 
 ### Advanced Power Plan Tuning
 
-- Offer saved Windows plans in the target selector and identify a different
+- Offer saved Windows plans in the Setup target selector and identify a different
   active plan when the target is inactive.
   If the temporary Winderust Adaptive plan is active, show it as the active plan
   while the selected saved plan remains editable.
@@ -514,8 +516,10 @@ hover/press; background shading supplies feedback.
   Give processor minimum and maximum separate rows and report invalid ranges
   beneath them. Require a valid range before opening the apply review.
 - Built-in presets keep current scheduling policies; custom presets can capture
-  choices or keep current. Re-read after every Apply attempt, including partial
-  failure. Adaptive Engine does not own these persistent writes.
+  choices or keep current. The Presets tab contains the library. Add, Edit, and
+  Preview share Processor settings and Thread scheduling tabs with a fixed footer.
+  Add starts from the selected source's tuning. Re-read after every Apply attempt,
+  including partial failure. Adaptive Engine does not own these persistent writes.
 - Save opens the review for pending tuning edits. Show the target plan, any
   Windows power mode override warning, and only changed values, grouped by
   Plugged In and On Battery. Identify a known active plan when it differs from
@@ -526,7 +530,7 @@ hover/press; background shading supplies feedback.
 - Refresh the saved-plan catalog and clean tuning values while the page is open.
   After an external change, rebase pending edits onto the current values and
   require a fresh review before applying them. Put Restore previous tuning
-  values in the Presets tab when the selected plan can be restored.
+  values with the target selector in Setup when the selected plan can be restored.
   Restore requires a clean editor and confirmation in the current session.
 
 ### Watchdog

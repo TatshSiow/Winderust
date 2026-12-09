@@ -9,11 +9,11 @@ use crate::{
 };
 
 use super::{
-    inputs::percentage_number_input,
+    inputs::bounded_number_input,
     table::{preset_table, PresetAction},
     widgets::{
-        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
-        settings_section, stateful_dialog, toggle_card,
+        dialog_footer, preset_select, rule_editor_tabs, setting_row, settings_card,
+        settings_heading, settings_section, stateful_dialog, toggle_card,
     },
 };
 
@@ -41,8 +41,99 @@ enum Preset {
 struct PresetEdit {
     index: Option<usize>,
     name: String,
-    use_current: bool,
+    source: PowerSourceProfile,
+    tab: Tab,
+    values: AdaptiveEngineSettings,
     duplicate: bool,
+}
+
+impl PresetEdit {
+    fn new(index: Option<usize>, settings: &SettingsEditor) -> Self {
+        let source = settings.selected_power_source();
+        let mut values = settings.adaptive_engine.clone();
+        let name = index.map_or_else(String::new, |index| {
+            let preset = &settings.global().adaptive_processor_power_presets[index];
+            preset.apply(&mut values, source);
+            preset.name.clone()
+        });
+        Self {
+            index,
+            name,
+            source,
+            tab: Tab::BasePolicy,
+            values,
+            duplicate: false,
+        }
+    }
+
+    fn view(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> (Option<bool>, bool) {
+        let title = t!(if self.index.is_some() {
+            "common.edit_preset"
+        } else {
+            "common.add_preset"
+        });
+        // Reserve the fixed header and footer before sizing the scrolling tab body.
+        let capture_height = if self.index.is_some() { 48.0 } else { 0.0 };
+        let chrome_height = 228.0 + 64.0 * ui.theme().text_scale + capture_height;
+        let body_height = (ui.window_size().1 - chrome_height).clamp(100.0, 400.0);
+        let tabs = tuning_tabs();
+        stateful_dialog(ui, EDIT, title, |ui, open| {
+            let label = t!("adaptive_processor_power.preset_name");
+            ui.field(&label).required().children(|ui| {
+                ui.text_input(&mut self.name)
+                    .w_fill()
+                    .aria_label(&label)
+                    .autofocus();
+            });
+            if open {
+                let name = self.name.trim().to_lowercase();
+                let presets = &settings.global().adaptive_processor_power_presets;
+                self.duplicate = presets.iter().enumerate().any(|(index, preset)| {
+                    self.index != Some(index) && preset.name.trim().to_lowercase() == name
+                });
+            }
+            if self.index.is_some()
+                && ui
+                    .button(t!("adaptive_processor_power.use_current_settings"))
+                    .outline()
+                    .clicked()
+            {
+                self.values = match self.source {
+                    PowerSourceProfile::PluggedIn => &settings.global().adaptive_engine,
+                    PowerSourceProfile::OnBattery => {
+                        &settings.global().battery_profile().adaptive_engine
+                    }
+                }
+                .clone();
+            }
+            rule_editor_tabs(
+                ui,
+                &mut self.tab,
+                &tabs,
+                body_height,
+                |_| false,
+                |ui, tab| {
+                    if self.duplicate {
+                        ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
+                            .warning();
+                    }
+                    tuning(ui, tab, &mut self.values, self.source);
+                },
+            );
+            dialog_footer(ui, |ui| {
+                let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                let save = ui
+                    .button(t!("common.save"))
+                    .primary()
+                    .disabled(self.name.trim().is_empty() || self.duplicate)
+                    .clicked();
+                if open && (cancel || save) {
+                    ui.close_dialog(EDIT);
+                }
+                save
+            })
+        })
+    }
 }
 
 #[derive(Default)]
@@ -59,20 +150,11 @@ impl Editor {
     }
 
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        let [base, demand] = tuning_tabs();
         super::widgets::editor_tabs(
             ui,
             &mut self.tab,
-            &[
-                (
-                    Tab::BasePolicy,
-                    t!("adaptive_processor_power.base_processor_policy"),
-                ),
-                (
-                    Tab::DemandProfiles,
-                    t!("adaptive_processor_power.demand_profiles"),
-                ),
-                (Tab::Presets, t!("common.presets")),
-            ],
+            &[base, demand, (Tab::Presets, t!("common.presets"))],
             compact,
         );
     }
@@ -129,26 +211,7 @@ impl Editor {
             });
         });
 
-        match self.tab {
-            Tab::BasePolicy => base_policy(ui, &mut draft),
-            Tab::DemandProfiles => {
-                ui.text(t!("adaptive_processor_power.demand_profiles_help"))
-                    .muted();
-                boost_profile(
-                    ui,
-                    "adaptive_processor_power.background_pressure_profile",
-                    &mut draft.background_pressure_profile,
-                    source,
-                );
-                boost_profile(
-                    ui,
-                    "adaptive_processor_power.focus_and_launch_profile",
-                    &mut draft.focus_and_launch_profile,
-                    source,
-                );
-            }
-            Tab::Presets => unreachable!("preset library renders before the settings editor"),
-        }
+        tuning(ui, self.tab, &mut draft, source);
         if draft != settings.adaptive_engine {
             settings.adaptive_engine = draft;
         }
@@ -171,21 +234,11 @@ impl Editor {
                 ui.open_dialog(PREVIEW);
             }
             Some(PresetAction::Edit(index)) => {
-                self.editing = Some(PresetEdit {
-                    index: Some(index),
-                    name: presets[index].name.clone(),
-                    duplicate: false,
-                    use_current: false,
-                });
+                self.editing = Some(PresetEdit::new(Some(index), settings));
                 ui.open_dialog(EDIT);
             }
             Some(PresetAction::Add) => {
-                self.editing = Some(PresetEdit {
-                    index: None,
-                    name: String::new(),
-                    duplicate: false,
-                    use_current: true,
-                });
+                self.editing = Some(PresetEdit::new(None, settings));
                 ui.open_dialog(EDIT);
             }
             Some(PresetAction::Remove(index)) => {
@@ -234,76 +287,22 @@ impl Editor {
             }
         }
         if let Some(draft) = &mut self.editing {
-            let title = t!(if draft.index.is_some() {
-                "common.edit_preset"
-            } else {
-                "common.add_preset"
-            });
-            let (save, finished) = stateful_dialog(ui, EDIT, title, |ui, open| {
-                ui.scroll().w_fill().h(160).gap(8).children(|ui| {
-                    ui.field(t!("adaptive_processor_power.preset_name"))
-                        .children(|ui| {
-                            ui.text_input(&mut draft.name);
-                        });
-                    if draft.index.is_some() {
-                        ui.switch(
-                            &mut draft.use_current,
-                            t!("adaptive_processor_power.use_current_settings"),
-                        );
-                    } else {
-                        ui.text(t!("adaptive_processor_power.preset_creator_help"))
-                            .muted();
-                    }
-                    if open {
-                        let name = draft.name.trim();
-                        let presets = &settings.global().adaptive_processor_power_presets;
-                        draft.duplicate = presets.iter().enumerate().any(|(index, preset)| {
-                            draft.index != Some(index)
-                                && preset.name.trim().to_lowercase() == name.to_lowercase()
-                        });
-                    }
-                    if draft.duplicate {
-                        ui.alert(t!("adaptive_processor_power.duplicate_preset_name"))
-                            .warning();
-                    }
-                });
-                dialog_footer(ui, |ui| {
-                    let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                    let save = ui
-                        .button(t!("common.save"))
-                        .primary()
-                        .disabled(draft.name.trim().is_empty() || draft.duplicate)
-                        .clicked();
-                    if open && (cancel || save) {
-                        ui.close_dialog(EDIT);
-                    }
-                    save
-                })
-            });
+            let (save, finished) = draft.view(ui, settings);
             if save == Some(true) {
-                let name = draft.name.trim().to_owned();
-                let captured = draft.use_current.then(|| {
-                    AdaptiveProcessorPowerPreset::capture(
-                        name.clone(),
-                        &settings.adaptive_engine,
-                        source,
-                    )
-                });
+                let preset = AdaptiveProcessorPowerPreset::capture(
+                    draft.name.trim().to_owned(),
+                    &draft.values,
+                    draft.source,
+                );
                 settings.edit_global(|settings| {
                     let presets = &mut settings.adaptive_processor_power_presets;
-                    match (draft.index, captured) {
-                        (Some(index), Some(preset)) => {
+                    match draft.index {
+                        Some(index) => {
                             if let Some(existing) = presets.get_mut(index) {
                                 *existing = preset;
                             }
                         }
-                        (Some(index), None) => {
-                            if let Some(existing) = presets.get_mut(index) {
-                                existing.name = name;
-                            }
-                        }
-                        (None, Some(preset)) => presets.push(preset),
-                        (None, None) => {}
+                        None => presets.push(preset),
                     }
                 });
             }
@@ -311,6 +310,47 @@ impl Editor {
                 self.editing = None;
             }
         }
+    }
+}
+
+fn tuning_tabs() -> [(Tab, std::borrow::Cow<'static, str>); 2] {
+    [
+        (
+            Tab::BasePolicy,
+            t!("adaptive_processor_power.base_processor_policy"),
+        ),
+        (
+            Tab::DemandProfiles,
+            t!("adaptive_processor_power.demand_profiles"),
+        ),
+    ]
+}
+
+fn tuning(
+    ui: &mut Ui<'_>,
+    tab: Tab,
+    values: &mut AdaptiveEngineSettings,
+    source: PowerSourceProfile,
+) {
+    match tab {
+        Tab::BasePolicy => base_policy(ui, values),
+        Tab::DemandProfiles => {
+            ui.text(t!("adaptive_processor_power.demand_profiles_help"))
+                .muted();
+            boost_profile(
+                ui,
+                "adaptive_processor_power.background_pressure_profile",
+                &mut values.background_pressure_profile,
+                source,
+            );
+            boost_profile(
+                ui,
+                "adaptive_processor_power.focus_and_launch_profile",
+                &mut values.focus_and_launch_profile,
+                source,
+            );
+        }
+        Tab::Presets => unreachable!("preset library renders before the settings editor"),
     }
 }
 
@@ -583,7 +623,7 @@ fn percent(
             .items_center()
             .children(|ui| {
                 ui.slider(&mut edited, range.clone()).aria_label(&label);
-                percentage_number_input(ui, &mut edited, &range, &label);
+                bounded_number_input(ui, &mut edited, &range, &label, 64, true);
             });
     });
     if edited != effective {
@@ -639,7 +679,7 @@ mod tests {
         }
     }
 
-    fn invoke(context: &mut Context, role: Role, label: &str, value: Option<f64>) {
+    fn invoke(context: &mut Context, role: Role, label: &str, data: Option<ActionData>) {
         let tree = context.accessibility();
         let (id, _) = tree
             .nodes
@@ -647,14 +687,14 @@ mod tests {
             .find(|(_, node)| node.role() == role && node.label() == Some(label))
             .unwrap_or_else(|| panic!("missing {role:?} for {label}"));
         assert!(context.accessibility_action(ActionRequest {
-            action: if value.is_some() {
+            action: if data.is_some() {
                 Action::SetValue
             } else {
                 Action::Click
             },
             target_tree: TreeId::ROOT,
             target_node: *id,
-            data: value.map(ActionData::NumericValue),
+            data,
         }));
     }
 
@@ -738,7 +778,12 @@ mod tests {
             assert_eq!(fixture.settings.adaptive_engine, expected);
             assert!(!fixture.settings.has_unsaved_changes());
 
-            invoke(&mut context, Role::SpinButton, &boost_label, Some(73.0));
+            invoke(
+                &mut context,
+                Role::SpinButton,
+                &boost_label,
+                Some(ActionData::NumericValue(73.0)),
+            );
             context.frame(&mut surface, &mut fixture);
             match source {
                 PowerSourceProfile::PluggedIn => {
@@ -752,7 +797,12 @@ mod tests {
 
             fixture.editor.tab = Tab::BasePolicy;
             context.frame(&mut surface, &mut fixture);
-            invoke(&mut context, Role::SpinButton, &maximum_label, Some(95.0));
+            invoke(
+                &mut context,
+                Role::SpinButton,
+                &maximum_label,
+                Some(ActionData::NumericValue(95.0)),
+            );
             context.frame(&mut surface, &mut fixture);
             expected.base_processor_policy.performance_min = minimum;
             expected.base_processor_policy.performance_max = 95;
@@ -803,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_name_warning_keeps_save_in_place() {
+    fn adding_a_preset_edits_a_copy_of_the_selected_source_and_stages_only_the_preset() {
         let mut saved = Settings::default();
         saved
             .adaptive_processor_power_presets
@@ -812,7 +862,12 @@ mod tests {
                 &saved.adaptive_engine,
                 PowerSourceProfile::PluggedIn,
             ));
-        let mut fixture = Fixture::new(saved, PowerSourceProfile::PluggedIn);
+        let source = PowerSourceProfile::OnBattery;
+        let battery = &mut saved.battery_profile_mut().adaptive_engine;
+        battery.base_processor_policy.performance_min = 29;
+        battery.background_pressure_profile.battery_policy = 44;
+        let original = battery.clone();
+        let mut fixture = Fixture::new(saved, source);
         fixture.editor.tab = Tab::Presets;
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preset editor surface");
         let mut theme = Theme::dark();
@@ -820,6 +875,7 @@ mod tests {
         let mut context = Context::new(theme);
         context.frame(&mut surface, &mut fixture);
         invoke(&mut context, Role::Button, &t!("common.add_preset"), None);
+        context.frame(&mut surface, &mut fixture);
 
         let footer = |context: &Context| {
             context
@@ -837,16 +893,58 @@ mod tests {
                 })
                 .expect("Save button")
         };
-        let mut initial = None;
-        for (name, duplicate) in [("New preset", false), ("Existing preset", true)] {
+        let (save_bounds, disabled) = footer(&context);
+        assert!(disabled);
+        assert!(save_bounds.y1 <= 454.0, "{save_bounds:?}");
+
+        for (name, duplicate) in [(" existing preset ", true), ("New preset", false)] {
+            invoke(
+                &mut context,
+                Role::TextInput,
+                &t!("adaptive_processor_power.preset_name"),
+                Some(ActionData::Value(name.into())),
+            );
             context.frame(&mut surface, &mut fixture);
-            fixture.editor.editing.as_mut().expect("preset draft").name = name.into();
-            surface.invalidate();
-            context.frame(&mut surface, &mut fixture);
-            let (bounds, disabled) = footer(&context);
-            assert_eq!(disabled, duplicate);
-            assert_eq!(bounds, *initial.get_or_insert(bounds));
+            assert_eq!(footer(&context), (save_bounds, duplicate));
         }
+
+        invoke(
+            &mut context,
+            Role::SpinButton,
+            &format!("{} (%)", t!("processor_power.core_parking_min")),
+            Some(ActionData::NumericValue(61.0)),
+        );
+        context.frame(&mut surface, &mut fixture);
+        invoke(
+            &mut context,
+            Role::Tab,
+            &t!("adaptive_processor_power.demand_profiles"),
+            None,
+        );
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(footer(&context), (save_bounds, false));
+        invoke(
+            &mut context,
+            Role::SpinButton,
+            &format!("{} (%)", t!("processor_power.boost_policy")),
+            Some(ActionData::NumericValue(67.0)),
+        );
+        context.frame(&mut surface, &mut fixture);
+        assert!(!fixture.settings.has_unsaved_changes());
+        invoke(&mut context, Role::Button, &t!("common.save"), None);
+        context.frame(&mut surface, &mut fixture);
+
+        assert!(fixture.settings.has_unsaved_changes());
+        assert_eq!(fixture.settings.adaptive_engine, original);
+        let presets = &fixture.settings.global().adaptive_processor_power_presets;
+        assert_eq!(presets.len(), 2);
+        let mut expected = original.clone();
+        expected.base_processor_policy.core_parking_min = 61;
+        expected.background_pressure_profile.battery_policy = 67;
+        assert_eq!(
+            presets[1],
+            AdaptiveProcessorPowerPreset::capture("New preset".into(), &expected, source)
+        );
     }
 
     #[test]

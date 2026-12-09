@@ -26,8 +26,8 @@ use super::{
     notifications,
     table::{preset_table, PresetAction},
     widgets::{
-        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
-        settings_section, stateful_dialog,
+        dialog_footer, preset_select, rule_editor_body_height, rule_editor_tabs, setting_row,
+        settings_card, settings_heading, settings_section, stateful_dialog,
     },
 };
 
@@ -61,10 +61,18 @@ enum Tab {
     Presets,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PresetTab {
+    #[default]
+    Processor,
+    Scheduling,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) profile: PowerSourceProfile,
     tab: Tab,
+    preset_tab: PresetTab,
     model: tuning::Editor,
     plans: Vec<PowerPlan>,
     next_refresh: Option<Instant>,
@@ -138,21 +146,18 @@ impl Editor {
             ui.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if self.presets_selected() {
-            ui.column().w_fill().h_fill().gap(12).children(|ui| {
-                let selection = self.target_plan(ui);
-                let preset = self.presets(ui, settings);
-                if let Some(message) = selection.or(preset) {
-                    self.preset_action(ui, settings, message);
-                }
-            });
+            if let Some(message) = self.presets(ui, settings) {
+                self.dialog_action(ui, settings, message);
+            }
         } else {
             let selection = self.target_plan(ui);
             let edits = self.setup(ui, settings);
             if let Some(message) = selection.or(edits) {
-                let selecting_plan = matches!(message, Message::Plan(_));
-                self.model.update(settings, &self.plans, message);
-                if selecting_plan {
-                    self.report_model_error(ui);
+                match message {
+                    Message::ReviewRestore | Message::Plan(_) => {
+                        self.dialog_action(ui, settings, message);
+                    }
+                    _ => self.model.update(settings, &self.plans, message),
                 }
             }
         }
@@ -165,12 +170,13 @@ impl Editor {
         [Source::Ac, Source::Battery].map(|source| self.model.invalid_profile(source))
     }
 
-    fn preset_action(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, message: Message) {
+    fn dialog_action(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, message: Message) {
         self.model.update(settings, &self.plans, message);
         if self.model.review.is_some() {
             self.closing_review = None;
             ui.open_dialog(REVIEW);
         } else if self.model.preset.is_some() {
+            self.preset_tab = PresetTab::default();
             self.closing_preset = None;
             ui.open_dialog(PRESET);
         } else {
@@ -276,14 +282,21 @@ impl Editor {
                     .collect();
                 let mut guid = target.map_or_else(String::new, |plan| plan.guid.clone());
                 let label = t!("processor_power.target_plan");
-                setting_row(ui, &label, None, |ui| {
+                let selection = setting_row(ui, &label, None, |ui| {
                     ui.select(&mut guid, &choices)
                         .w(216)
                         .aria_label(&label)
                         .disabled(self.has_pending_changes() || choices.is_empty())
                         .changed()
                         .then_some(Message::Plan(guid))
-                })
+                });
+                let restore = self.model.can_restore(&self.plans)
+                    && ui.row().w_fill().justify_end().children(|ui| {
+                        ui.button(t!("processor_power.restore_previous"))
+                            .outline()
+                            .clicked()
+                    });
+                selection.or(restore.then_some(Message::ReviewRestore))
             })
         })
     }
@@ -407,11 +420,6 @@ impl Editor {
     }
 
     fn presets(&self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
-        let restore = self.model.can_restore(&self.plans)
-            && ui
-                .button(t!("processor_power.restore_previous"))
-                .outline()
-                .clicked();
         let names = BUILT_INS.map(preset_label);
         let built_in = names.each_ref().map(|name| (name.as_str(), None));
         let custom: Vec<_> = settings
@@ -420,14 +428,12 @@ impl Editor {
             .iter()
             .map(|preset| preset.name.as_str())
             .collect();
-        let action = preset_table(ui, &built_in, &custom, true);
-        let target = match action {
-            Some(PresetAction::Add) => PresetTarget::Custom(None),
-            Some(PresetAction::PreviewBuiltIn(index)) => PresetTarget::BuiltIn(BUILT_INS[index]),
-            Some(PresetAction::PreviewCustom(index)) => PresetTarget::CustomPreview(index),
-            Some(PresetAction::Edit(index)) => PresetTarget::Custom(Some(index)),
-            Some(PresetAction::Remove(index)) => return Some(Message::Remove(index)),
-            None => return restore.then_some(Message::ReviewRestore),
+        let target = match preset_table(ui, &built_in, &custom, true)? {
+            PresetAction::Add => PresetTarget::Custom(None),
+            PresetAction::PreviewBuiltIn(index) => PresetTarget::BuiltIn(BUILT_INS[index]),
+            PresetAction::PreviewCustom(index) => PresetTarget::CustomPreview(index),
+            PresetAction::Edit(index) => PresetTarget::Custom(Some(index)),
+            PresetAction::Remove(index) => return Some(Message::Remove(index)),
         };
         let source = match self.profile {
             PowerSourceProfile::PluggedIn => Source::Ac,
@@ -567,91 +573,51 @@ impl Editor {
             },
             |closing| (closing.duplicate_name, closing.can_save),
         );
-        let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 320.0);
+        let body_height = rule_editor_body_height(ui).min(360.0);
         let (message, finished) = stateful_dialog(ui, PRESET, title, |ui, _| {
             let mut message = None;
-            if !editable {
-                settings_heading(ui, &preset.name);
-            }
-            ui.scroll()
-                .w_fill()
-                .when(editable, |body| body.h(body_height))
-                .when(!editable, |body| body.max_h(body_height.min(270.0)))
-                .gap(8)
-                .children(|ui| {
-                    if editable {
-                        let mut name = preset.name.clone();
-                        let mut field = ui.field(t!("processor_power.preset_name"));
-                        if duplicate_name {
-                            field = field.error(t!("processor_power.duplicate_preset_name"));
-                        }
-                        field.children(|ui| {
-                            if ui.text_input(&mut name).changed() {
-                                message = Some(Message::PresetName(name));
-                            }
-                        });
-                    }
-                    let values = preset.values;
-                    if let Some((field, value)) =
-                        percentages(ui, values, &preset.invalid_percentages, editable)
+            if editable {
+                let mut name = preset.name.clone();
+                let label = t!("processor_power.preset_name");
+                let mut field = ui.field(&label).required();
+                if duplicate_name {
+                    field = field.error(t!("processor_power.duplicate_preset_name"));
+                }
+                field.children(|ui| {
+                    if ui
+                        .text_input(&mut name)
+                        .aria_label(&label)
+                        .autofocus()
+                        .changed()
                     {
-                        message = Some(Message::PresetValueText(field, value));
-                    }
-                    if !editable && values.energy_performance_preference.is_none() {
-                        ui.separator();
-                        setting_row(ui, &t!(ENERGY_PREFERENCE_LABEL), None, |ui| {
-                            ui.text(t!("processor_power.keep_plan_value"));
-                        });
-                    } else if editable && values.energy_performance_preference.is_none() {
-                        ui.field(t!(ENERGY_PREFERENCE_LABEL))
-                            .description(t!("processor_power.blank_keeps_plan_value"))
-                            .children(|ui| {
-                                let mut value = preset
-                                    .invalid_percentages
-                                    .draft(Field::EnergyPreference)
-                                    .unwrap_or_default()
-                                    .to_owned();
-                                if percentage_input(
-                                    ui,
-                                    &mut value,
-                                    &t!(ENERGY_PREFERENCE_LABEL),
-                                    120,
-                                    100,
-                                ) {
-                                    message = Some(Message::PresetValueText(
-                                        Field::EnergyPreference,
-                                        value,
-                                    ));
-                                }
-                            });
-                    }
-                    ui.field(t!("processor_power.boost_mode")).children(|ui| {
-                        let mut mode = values.processor.boost_mode;
-                        if editable && ui.select(&mut mode, &boost_choices()).changed() {
-                            message = Some(Message::PresetBoost(mode));
-                        } else if !editable {
-                            ui.text(BoostChoice(mode));
-                        }
-                    });
-                    for (field, label, mut policy) in scheduling_fields(values) {
-                        ui.field(t!(label)).children(|ui| {
-                            if editable {
-                                let choices: Vec<_> =
-                                    std::iter::once((None, SchedulingChoice(None)))
-                                        .chain(
-                                            ProcessorSchedulingPolicy::ALL
-                                                .map(|p| (Some(p), SchedulingChoice(Some(p)))),
-                                        )
-                                        .collect();
-                                if ui.select(&mut policy, &choices).changed() {
-                                    message = Some(Message::PresetScheduling(field, policy));
-                                }
-                            } else {
-                                ui.text(SchedulingChoice(policy));
-                            }
-                        });
+                        message = Some(Message::PresetName(name));
                     }
                 });
+            } else {
+                settings_heading(ui, &preset.name);
+            }
+            let tabs = [
+                (
+                    PresetTab::Processor,
+                    t!("processor_power.processor_settings"),
+                ),
+                (
+                    PresetTab::Scheduling,
+                    t!("processor_power.scheduling_section"),
+                ),
+            ];
+            let tuning = rule_editor_tabs(
+                ui,
+                &mut self.preset_tab,
+                &tabs,
+                body_height,
+                |tab| *tab == PresetTab::Processor && preset.invalid_processor_settings(),
+                |ui, tab| match tab {
+                    PresetTab::Processor => preset_processor(ui, preset, editable),
+                    PresetTab::Scheduling => preset_scheduling(ui, preset.values, editable),
+                },
+            );
+            message = message.or(tuning);
             dialog_footer(ui, |ui| {
                 if ui
                     .button(t!(if editable {
@@ -709,6 +675,88 @@ impl Editor {
             self.closing_preset = None;
         }
     }
+}
+
+fn preset_processor(
+    ui: &mut Ui<'_>,
+    preset: &tuning::PresetEditor,
+    editable: bool,
+) -> Option<Message> {
+    let values = preset.values;
+    let mut message = percentages(ui, values, &preset.invalid_percentages, editable)
+        .map(|(field, value)| Message::PresetValueText(field, value));
+    if values.energy_performance_preference.is_none() {
+        ui.separator();
+        let label = t!(ENERGY_PREFERENCE_LABEL);
+        let help = t!("processor_power.blank_keeps_plan_value");
+        setting_row(ui, &label, editable.then_some(help.as_ref()), |ui| {
+            if editable {
+                let mut value = preset
+                    .invalid_percentages
+                    .draft(Field::EnergyPreference)
+                    .unwrap_or_default()
+                    .to_owned();
+                if percentage_input(ui, &mut value, &label, 120, 100) {
+                    message = Some(Message::PresetValueText(Field::EnergyPreference, value));
+                }
+            } else {
+                ui.text(t!("processor_power.keep_plan_value"));
+            }
+        });
+    }
+    ui.separator();
+    let label = t!("processor_power.boost_mode");
+    setting_row(ui, &label, None, |ui| {
+        let mut mode = values.processor.boost_mode;
+        if editable {
+            if ui
+                .select(&mut mode, &boost_choices())
+                .w(216)
+                .aria_label(&label)
+                .changed()
+            {
+                message = Some(Message::PresetBoost(mode));
+            }
+        } else {
+            ui.text(BoostChoice(mode));
+        }
+    });
+    message
+}
+
+fn preset_scheduling(
+    ui: &mut Ui<'_>,
+    values: AdvancedPowerPlanTuningValues,
+    editable: bool,
+) -> Option<Message> {
+    let mut message = None;
+    let choices: Vec<_> = std::iter::once((None, SchedulingChoice(None)))
+        .chain(
+            ProcessorSchedulingPolicy::ALL
+                .map(|policy| (Some(policy), SchedulingChoice(Some(policy)))),
+        )
+        .collect();
+    for (index, (field, key, mut policy)) in scheduling_fields(values).into_iter().enumerate() {
+        if index > 0 {
+            ui.separator();
+        }
+        let label = t!(key);
+        setting_row(ui, &label, None, |ui| {
+            if editable {
+                if ui
+                    .select(&mut policy, &choices)
+                    .w(216)
+                    .aria_label(&label)
+                    .changed()
+                {
+                    message = Some(Message::PresetScheduling(field, policy));
+                }
+            } else {
+                ui.text(SchedulingChoice(policy));
+            }
+        });
+    }
+    message
 }
 
 fn plan_label(plan: &PowerPlan) -> String {
@@ -929,7 +977,7 @@ mod tests {
 
     #[test]
     fn selected_power_source_renders_its_own_settings() {
-        use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+        use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 
         struct Fixture(Editor, SettingsEditor);
 
@@ -944,7 +992,9 @@ mod tests {
         let editor = Editor::with_pending_fixture(&mut settings);
         let mut fixture = Fixture(editor, settings);
         let mut surface = cpui::Offscreen::new(640.0, 1800.0, 1.0).expect("tuning layout surface");
-        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
         let assert_profile = |context: &cpui::Context, active, inactive, maximum| {
             let tree = context.accessibility();
             let has_preset = |key| {
@@ -969,9 +1019,37 @@ mod tests {
         };
         let ac = "processor_power.ac_preset";
         let battery = "processor_power.battery_preset";
+        let selected_plan = plan_label(&fixture.0.plans[0]);
+        let target_label = t!("processor_power.target_plan");
+        let target_combo = |node: &cpui::accesskit::Node| {
+            node.role() == Role::ComboBox && node.label() == Some(&target_label)
+        };
+        let control = |context: &cpui::Context, role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {role:?} {label}"))
+        };
+        let invoke = |context: &mut cpui::Context, role, label: &str, value: Option<&str>| {
+            assert!(context.accessibility_action(ActionRequest {
+                action: if value.is_some() {
+                    Action::SetValue
+                } else {
+                    Action::Click
+                },
+                target_tree: TreeId::ROOT,
+                target_node: control(context, role, label).0,
+                data: value.map(|value| ActionData::Value(value.into())),
+            }));
+        };
 
         context.frame(&mut surface, &mut fixture);
         assert_profile(&context, ac, battery, 80.0);
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            target_combo(node) && node.value() == Some(&selected_plan) && node.is_disabled()
+        }));
 
         fixture.0.profile = PowerSourceProfile::OnBattery;
         context.frame(&mut surface, &mut fixture);
@@ -979,37 +1057,70 @@ mod tests {
 
         fixture.0.tab = Tab::Presets;
         context.frame(&mut surface, &mut fixture);
-        let selected_plan = plan_label(&fixture.0.plans[0]);
-        let target_label = t!("processor_power.target_plan");
         let tree = context.accessibility();
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.role() == Role::ComboBox
-                && node.label() == Some(&target_label)
-                && node.value() == Some(&selected_plan)
-                && node.is_disabled()
-        }));
+        assert!(!tree.nodes.iter().any(|(_, node)| target_combo(node)));
         assert!(tree
             .nodes
             .iter()
             .any(|(_, node)| node.role() == Role::Table));
         let add_label = t!("common.add_preset");
-        let (add, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&add_label))
-            .expect("Add preset action");
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: *add,
-            data: None,
-        }));
+        invoke(&mut context, Role::Button, &add_label, None);
         context.frame(&mut surface, &mut fixture);
         let preset = fixture.0.model.preset.as_ref().expect("new preset");
         assert_eq!(preset.values.processor.performance_max, 100);
+        let scheduling_label = t!(scheduling_fields(preset.values)[0].1);
+        let save = t!("common.save");
+        let save_button = control(&context, Role::Button, &save).1;
+        assert!(save_button.is_disabled());
+        let processor = t!("processor_power.processor_settings");
+        let scheduling = t!("processor_power.scheduling_section");
+        assert_eq!(
+            control(&context, Role::Tab, &processor).1.is_selected(),
+            Some(true)
+        );
+        invoke(&mut context, Role::Tab, &scheduling, None);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(
+            control(&context, Role::Tab, &scheduling).1.is_selected(),
+            Some(true)
+        );
+        assert_eq!(
+            control(&context, Role::Button, &save).1.bounds(),
+            save_button.bounds()
+        );
+        assert!(!control(&context, Role::ComboBox, &scheduling_label)
+            .1
+            .is_disabled());
         context.input.push_key(cpui::Key::Escape);
         context.frame(&mut surface, &mut fixture);
         assert!(fixture.0.model.preset.is_none());
+
+        invoke(&mut context, Role::Button, &add_label, None);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(
+            control(&context, Role::Tab, &processor).1.is_selected(),
+            Some(true)
+        );
+        invoke(
+            &mut context,
+            Role::TextInput,
+            &t!("processor_power.preset_name"),
+            Some("Travel"),
+        );
+        context.frame(&mut surface, &mut fixture);
+        context.frame(&mut surface, &mut fixture);
+        invoke(&mut context, Role::Button, &save, None);
+        context.frame(&mut surface, &mut fixture);
+        let [preset] = fixture
+            .1
+            .global()
+            .advanced_power_plan_tuning_presets
+            .as_slice()
+        else {
+            panic!("expected one staged preset");
+        };
+        assert_eq!(preset.name, "Travel");
+        assert_eq!(preset.values.processor.performance_max, 100);
 
         fixture.0.tab = Tab::Setup;
         context.frame(&mut surface, &mut fixture);

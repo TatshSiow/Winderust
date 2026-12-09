@@ -716,7 +716,6 @@ adaptive_processor_power:
   preset_preview: "Preset preview"
   preset_name: "Preset name"
   duplicate_preset_name: "A preset with this name already exists."
-  preset_creator_help: "Copies the current tuning from the selected power source. You can use the preset on either power source."
   use_current_settings: "Use current settings"
   base_processor_policy: "Base Processor Policy"
   base_processor_policy_help: "Sets the exact Idle values and the minimum percentages kept by higher-demand profiles. Boost mode is Idle-only."
