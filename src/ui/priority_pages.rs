@@ -1,7 +1,7 @@
 use super::rule_picker::PathField;
 use super::table::{
-    app_rule_table, rule_enabled, rule_remove, rule_toolbar, ExecutableIcons, TableRows,
-    TableSortKey,
+    app_rule_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width, ExecutableIcons,
+    TableRows, TableSortKey,
 };
 use super::widgets::{setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
@@ -366,13 +366,15 @@ fn policy_table<'a>(
             .sortable()
             .w(64)
             .align(Align::Center),
-        TableColumn::new(&app).sortable(),
+        TableColumn::new(&app)
+            .sortable()
+            .w(table_fill_width(ui, 884.0, 174.0)),
         TableColumn::new(&focus).sortable().w(160),
         TableColumn::new(&window).sortable().w(160),
         TableColumn::new(&background).sortable().w(160),
         TableColumn::new(&actions).w(80).align(Align::Center),
     ];
-    app_rule_table(ui, &columns, rows, 884, 50, render);
+    app_rule_table(ui, &columns, rows, 50, render);
 }
 
 fn rule_select<V: Clone + PartialEq, L: std::fmt::Display>(

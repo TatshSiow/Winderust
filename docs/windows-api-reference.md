@@ -322,7 +322,7 @@ behavior.
 | API | Used for | Reference |
 | --- | --- | --- |
 | `Shell_NotifyIconW` | Adds and removes the icon, enables version-4 callbacks, and returns focus to the notification area after tracking. | https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw |
-| `ShowWindow` | Hides the window with `SW_HIDE` and shows it with `SW_RESTORE` only when `IsIconic` confirms it is minimized; otherwise `SW_SHOW` preserves its current size and maximized state. Background or minimized `WM_CLOSE` requests route to the quit prompt; foreground closes retain hide-to-tray behavior. This uses window state, not a guaranteed taskbar-origin identifier. See https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic and https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow |
+| `GetForegroundWindow`, `IsIconic` | Route background or minimized close requests to the quit prompt and foreground close requests through Hide to tray. The decision uses the current window state. | [GetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow), [IsIconic](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) |
 
 ## External Web Links
 
@@ -1442,35 +1442,21 @@ the first application window opens and while the workspace is in the tray.
 
 `src/backend/tray.rs` wakes the workspace on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
 
-`src/ui/lifecycle.rs` uses [EnumThreadWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumthreadwindows)
-on CPUI's UI thread to acquire its own top-level window by exact title. It keeps
-the stock CPUI surface alive while hidden to the tray. Tray and duplicate-launch restore requests
-set a mailbox bit and wake CPUI. The workspace consumes the request once it owns its window
-and publishes visibility after preparing the corresponding native window styles.
-[SetWindowLongPtrW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)
-sets a transparent, nonactivating [tool-window style](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles),
-and [SetLayeredWindowAttributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes)
-sets zero opacity. The shell updates its taskbar entry while
-[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)
-briefly hides the window during each style change. `SW_SHOWNA` reveals the
-transparent window at its current size and position without activating it or
-resetting its maximized state. Start minimized waits for
-[IsWindowVisible](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible)
-to confirm CPUI has finished its initial show. Restore reapplies the captured
-extended styles. CPUI can receive tray redraws while the window is transparent.
-Minimized CPUI windows skip frames, so the owner-thread
-[subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
-restores a natively minimized window when a tray command is queued. The subclass
-handles a private [PostMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
-wake and removes itself on native window destruction.
+`src/ui/lifecycle.rs` gets the window's HWND from CPUI's `Ui::window_handle`.
+Tray and duplicate-launch restore requests signal CPUI's waker. The CPUI update
+callback drains the requests while the workspace window is hidden or minimized.
+[`AppControl`](https://docs.rs/cpui/0.2.0/cpui/struct.AppControl.html) hides the native
+window and restores and focuses the same window. Start minimized verifies the
+tray registration before leaving the window hidden.
 
-The same subclass reads [WM_XBUTTONUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-xbuttonup)
-for Back and Forward and [WM_KEYUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup)
+CPUI delivers Back and Forward input. The owner-thread
+[subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+handles [WM_KEYUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup)
 with [VK_APPS](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
-for the focused Process List menu. It accepts these messages only while its
-window is [foreground](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow),
-wakes CPUI, and forwards them through
-[DefSubclassProc](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-defsubclassproc).
+for the focused Process List menu when the window is in the foreground. It wakes
+CPUI, forwards the message through
+[DefSubclassProc](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-defsubclassproc),
+and removes itself on native window destruction.
 
 While Dashboard is visible, `src/backend/dashboard_metrics.rs` uses
 `src/backend/power_source.rs` to read `ACLineStatus` for the Enabled Features
@@ -1579,61 +1565,36 @@ and recovery ownership. Missing-PID classification stays at the separate
 
 ## Mixed-DPI window geometry
 
-`src/platform/windows/window_dpi.rs::install` installs a UI-thread [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) callback when `src/ui/lifecycle.rs` acquires its native window. During [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged), it forwards the message through DefSubclassProc so Winit still updates its DPI and emits events. For restored windows, a thread-local, window-specific scope retains Windows' suggested outer rectangle. Nested [WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging) messages that both move and resize use that rectangle. The CPUI title bar retains its separate handling for maximized windows and the taskbar work area. The DPI scope restores its predecessor after forwarding and WM_NCDESTROY removes the callback.
+`src/platform/windows/window_dpi.rs::install` installs a UI-thread
+[SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+callback when `src/ui/lifecycle.rs` acquires its native window. During
+[WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged),
+it forwards the message through DefSubclassProc so Winit updates its DPI and
+emits events. For a restored window, nested
+[WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging)
+messages use the suggested outer dimensions for same-window resizes, including
+CPUI's frame adjustment. A resize that also moves the window uses the suggested
+position. CPUI handles maximized windows and the taskbar work area. The DPI scope
+restores its predecessor after forwarding and WM_NCDESTROY removes the callback.
 
 This application workaround addresses [Winit 0.30.13 mixed-DPI growth issue #4600](https://github.com/rust-windowing/winit/issues/4600). It relies on that version's synchronous SetWindowPos call during DPI processing, including WM_WINDOWPOSCHANGING delivery; it does not access Winit internals or change upstream sources. Reassess the workaround when upgrading Winit. All native APIs are documented; no undocumented Windows contract is introduced.
 
 
 ## Themed window chrome
 
-`src/ui/lifecycle.rs` clears `WS_CAPTION` with
-[SetWindowLongPtrW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)
-and applies the style with `SWP_FRAMECHANGED` through
-[SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos).
-The window retains the native sizing, minimize, maximize, and system-menu
-style bits. For restored windows,
-[WM_NCCALCSIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize)
-extends the client area to the top edge after Windows calculates the other
-insets. The subclass records the original top inset in physical pixels and
-returns `HTTOP` there when Windows would report `HTCLIENT`. Native side and
-corner resize targets take precedence. When maximized, the subclass uses
-[WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging)
-to fit the outer frame to the destination monitor's work area, after forwarding
-the message to Windows. This keeps the frame out of the taskbar even when
-Windows proposes full-monitor bounds for the captionless window.
-`WM_NCCALCSIZE` uses the same work area for the client rectangle. Both select the
-monitor from the proposed window rectangle with
-[MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect)
-and reads `rcWork` through
-[GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
-The subclass uses the current position or size for values omitted by
-`WINDOWPOS` flags. A failed monitor lookup preserves Windows' proposal.
-The existing subclass handles
-[WM_STYLECHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-stylechanging)
-because Winit 0.30.13 rebuilds regular style bits. It removes `WS_CAPTION` from the
-proposed `GWL_STYLE` value. Winderust uses this Windows frame integration for
-Snap Layouts and monitor work-area bounds. CPUI 0.1.4 also supports
-[frameless windows](https://github.com/DEEIX-AI/cpui/releases/tag/v0.1.4).
-For the non-minimized custom frame, the subclass forwards
-[WM_NCACTIVATE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-ncactivate)
-with the original activation state and `lParam = -1`, which preserves Winit focus
-events and skips the default non-client repaint. Minimized windows use the
-original message parameters.
-CPUI routes dragging and caption double-click through Winit. Minimize and
-Maximize or Restore queue native system commands. Close queues
-[WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close)
-so CPUI's normal tray and exit handling receives the request.
+`src/ui/workspace.rs` uses CPUI 0.2's `Options::decorations(false)` for the
+custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/frame.rs)
+handles the native resize border and uses the current monitor's work area when
+maximized. Winderust retains its separate restored-window DPI workaround above.
 
-For [Windows 11 Snap Layouts](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu),
-the CPUI subclass returns `HTMAXBUTTON` from
-[WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest)
-inside the rendered Maximize or Restore button while preserving native resize borders.
-It maps signed screen coordinates with
-[ScreenToClient](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-screentoclient)
-and invalidates the stored physical bounds on resize or DPI changes.
-[TrackMouseEvent](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackmouseevent)
-and forwarded client mouse messages keep CPUI's hover, click, and capture behavior
-while Windows receives the native hover hit test. No undocumented Windows contract.
+Winderust uses CPUI's `Ui::maximize_button` for the Windows 11
+[Snap Layouts hit target](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu).
+[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/caption.rs)
+returns `HTMAXBUTTON` during
+[WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest).
+The caption's Close button calls `Ui::request_close`, which routes through
+CPUI's close callback and Winderust's tray or exit handling. No undocumented
+Windows contract.
 
 ## Sleep Prevention
 

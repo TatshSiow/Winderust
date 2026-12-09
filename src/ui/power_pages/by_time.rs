@@ -1,4 +1,4 @@
-use cpui::Ui;
+use cpui::{Time, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -7,10 +7,7 @@ use crate::{
     power::PowerPlan,
     rules::DecisionState,
     runtime::automation::RuntimeStatusSnapshot,
-    ui::{
-        inputs::{restrict, InputFormat},
-        widgets::{setting_row, settings_card, settings_section, toggle_card},
-    },
+    ui::widgets::{setting_row, settings_card, settings_section, toggle_card},
 };
 
 use super::{
@@ -81,12 +78,25 @@ fn time_rule(
                 }
             });
             ui.separator();
-            time_field(ui, "by_time.start", &mut rule.start_time, &mut inputs.start);
+            time_field(
+                ui,
+                "by_time.start",
+                &mut rule.start_time,
+                &mut inputs.start_missing,
+            );
             ui.separator();
-            time_field(ui, "by_time.end", &mut rule.end_time, &mut inputs.end);
+            time_field(
+                ui,
+                "by_time.end",
+                &mut rule.end_time,
+                &mut inputs.end_missing,
+            );
             if rule.days.is_empty() {
                 ui.text(t!("by_time.no_days")).muted();
-            } else if rule.start_time == rule.end_time {
+            } else if !inputs.start_missing
+                && !inputs.end_missing
+                && rule.start_time == rule.end_time
+            {
                 ui.text(t!("by_time.equal_times")).muted();
             }
         });
@@ -103,26 +113,30 @@ fn time_rule(
             );
         });
     });
-    if inputs.start.is_some() || inputs.end.is_some() {
+    if inputs.start_missing || inputs.end_missing {
         return Err(t!("by_time.invalid_time").into_owned());
     }
     Ok(())
 }
 
-fn time_field(ui: &mut Ui<'_>, key: &str, time: &mut RuleTime, invalid: &mut Option<String>) {
+fn time_field(ui: &mut Ui<'_>, key: &str, time: &mut RuleTime, missing: &mut bool) {
     let label = t!(key);
     setting_row(ui, &label, None, |ui| {
-        let mut raw = invalid.take().unwrap_or_else(|| time.to_string());
-        restrict(ui, &mut raw, InputFormat::ClockTime, |ui, text| {
-            ui.text_input(text)
-                .aria_label(&label)
-                .placeholder("HH:MM")
-                .w(120)
-                .response()
-        });
-        match raw.parse() {
-            Ok(valid) => *time = valid,
-            Err(_) => *invalid = Some(raw),
+        let current = time.as_time();
+        let mut value = if *missing {
+            None
+        } else {
+            Time::new(
+                current.hour().cast_unsigned(),
+                current.minute().cast_unsigned(),
+            )
+        };
+        ui.time_input(&mut value).aria_label(&label).response();
+        *missing = value.is_none();
+        if let Some(valid) =
+            value.and_then(|time| RuleTime::from_hm(time.hour().into(), time.minute().into()))
+        {
+            *time = valid;
         }
     });
 }

@@ -14,7 +14,7 @@ use crate::backend::interrupt_timing::{
 };
 use crate::ui::{
     notifications,
-    table::{fitted_table, TableRows, TableSortKey},
+    table::{fitted_table, table_fill_width, TableRows, TableSortKey},
     widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
 
@@ -331,10 +331,11 @@ fn render_report(ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool)
                     let cpu = t!("interrupt_timing.logical_cpu");
                     let dpc = t!("interrupt_timing.dpc_ms");
                     let isr = t!("interrupt_timing.isr_ms");
+                    let width = table_fill_width(ui, 320.0, 90.0);
                     let columns = [
-                        TableColumn::new(&cpu).sortable(),
-                        TableColumn::new(&dpc).sortable().align(Align::End),
-                        TableColumn::new(&isr).sortable().align(Align::End),
+                        TableColumn::new(&cpu).sortable().w(width),
+                        TableColumn::new(&dpc).sortable().w(width).align(Align::End),
+                        TableColumn::new(&isr).sortable().w(width).align(Align::End),
                     ];
                     let rows = TableRows::all(processors.len()).sorted(ui, |index, column| {
                         let value = &processors[index];
@@ -345,7 +346,7 @@ fn render_report(ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool)
                             _ => TableSortKey::Empty,
                         }
                     });
-                    fitted_table(ui, &columns, rows, 320, REPORT_ROW_HEIGHT, |row, index| {
+                    fitted_table(ui, &columns, rows, REPORT_ROW_HEIGHT, |row, index| {
                         let value = &processors[index];
                         row.text(value.cpu);
                         row.text(format_args!("{:.3}", value.dpc_ms));
@@ -376,7 +377,9 @@ fn module_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
     let longest = t!("interrupt_timing.longest");
     let total = t!("interrupt_timing.total");
     let columns = [
-        TableColumn::new(&module).sortable(),
+        TableColumn::new(&module)
+            .sortable()
+            .w(table_fill_width(ui, 520.0, 104.0)),
         TableColumn::new(&kind).sortable().w(112),
         TableColumn::new(&count).sortable().w(64).align(Align::End),
         TableColumn::new(&longest)
@@ -402,7 +405,7 @@ fn module_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
             _ => TableSortKey::Empty,
         }
     });
-    fitted_table(ui, &columns, rows, 520, REPORT_ROW_HEIGHT, |row, index| {
+    fitted_table(ui, &columns, rows, REPORT_ROW_HEIGHT, |row, index| {
         let timing = &report.modules[index];
         let module = timing.module.as_deref().unwrap_or(&unknown);
         row.text(module).truncate().tooltip(module);
@@ -425,10 +428,11 @@ fn timeline_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
     let dpc = t!("interrupt_timing.dpc_ms");
     let isr = t!("interrupt_timing.isr_ms");
     let threaded = t!("interrupt_timing.threaded_dpc_ms");
+    let width = table_fill_width(ui, 460.0, 86.0);
     let columns = [
-        TableColumn::new(&elapsed).sortable(),
-        TableColumn::new(&dpc).sortable().align(Align::End),
-        TableColumn::new(&isr).sortable().align(Align::End),
+        TableColumn::new(&elapsed).sortable().w(width),
+        TableColumn::new(&dpc).sortable().w(width).align(Align::End),
+        TableColumn::new(&isr).sortable().w(width).align(Align::End),
         TableColumn::new(&threaded)
             .sortable()
             .w(140)
@@ -444,7 +448,7 @@ fn timeline_table(ui: &mut Ui<'_>, report: &InterruptTimingReport) {
             _ => TableSortKey::Empty,
         }
     });
-    fitted_table(ui, &columns, rows, 460, REPORT_ROW_HEIGHT, |row, second| {
+    fitted_table(ui, &columns, rows, REPORT_ROW_HEIGHT, |row, second| {
         let timing = &report.timeline[second];
         row.text(t!(
             "interrupt_timing.second_range",
@@ -643,13 +647,31 @@ mod tests {
             .collect();
         assert_eq!(tables.len(), 3);
         for id in tables {
+            let tree = context.accessibility();
+            let table = tree
+                .nodes
+                .iter()
+                .find_map(|(node_id, node)| (node_id == &id).then(|| node.bounds()).flatten())
+                .expect("report table bounds");
+            let (header, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::ColumnHeader
+                        && node
+                            .bounds()
+                            .is_some_and(|bounds| bounds.y0 >= table.y0 && bounds.y1 <= table.y1)
+                })
+                .expect("report table header");
             let bounds = |context: &Context| {
                 context
                     .accessibility()
                     .nodes
                     .into_iter()
-                    .find_map(|(node_id, node)| (node_id == id).then(|| node.bounds()).flatten())
-                    .expect("report table bounds")
+                    .find_map(|(node_id, node)| {
+                        (node_id == *header).then(|| node.bounds()).flatten()
+                    })
+                    .expect("report header bounds")
             };
             request(&mut context, Action::Focus, id);
             context.frame(&mut surface, &mut editor);

@@ -14,7 +14,7 @@ use crate::{
         rule_picker::{MatchPreview, PathField},
         table::{
             app_rule_table, rule_actions, rule_enabled, rule_notify, rule_target, rule_toolbar,
-            TableSortKey,
+            table_fill_width, TableSortKey,
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
@@ -145,7 +145,9 @@ impl Editor {
                 .sortable()
                 .w(64)
                 .align(Align::Center),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, 680.0, 130.0)),
             TableColumn::new(&cpu).sortable().w(100),
             TableColumn::new(&memory).sortable().w(148),
             TableColumn::new(&actions).w(88).align(Align::Center),
@@ -174,7 +176,7 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(ui, &columns, rows, 680, 50, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));

@@ -20,7 +20,9 @@ use crate::{
 use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
-    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableSortKey},
+    table::{
+        app_rule_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width, TableSortKey,
+    },
     watchdog::remove_rule,
     widgets::{setting_row, settings_card, settings_heading, toggle_card},
 };
@@ -99,7 +101,9 @@ impl Editor {
                 .sortable()
                 .w(64)
                 .align(Align::Center),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, 520.0, 146.0)),
             TableColumn::new(&requested).sortable().w(168),
             TableColumn::new(&actions).w(80).align(Align::Center),
         ];
@@ -113,7 +117,7 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             let target = &rule.selector;
             row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));

@@ -2,8 +2,10 @@ use super::*;
 
 #[test]
 fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
-    use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
     use cpui::{App, Context, Key, Offscreen, Theme};
+
+    use crate::config::AppLanguage;
 
     struct Rules(Editor, SettingsEditor, Page);
 
@@ -41,6 +43,8 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         theme.motion = 0.0;
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("schedule editor surface");
         let mut context = Context::new(theme);
+        let locale = crate::ui::locale(AppLanguage::English);
+        context.set_locale(locale);
         let click = |context: &mut Context, label: &str| {
             let tree = context.accessibility();
             let (id, node) = tree
@@ -71,7 +75,6 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
 
         click(&mut context, &t!("common.add_rule"));
         context.frame(&mut surface, &mut app);
-        let tree = context.accessibility();
         let add = t!("common.add_rule");
         let dialog_bounds = |context: &Context, title: &str| {
             context
@@ -82,12 +85,21 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 .and_then(|(_, node)| node.bounds())
                 .expect("schedule rule dialog bounds")
         };
+        let button_disabled = |context: &Context, label: &str| {
+            context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(label) && node.is_disabled()
+            })
+        };
         let opened = dialog_bounds(&context, &add);
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.role() == Role::Button
-                && node.label() == Some(&t!("common.add_rule"))
-                && node.is_disabled()
-        }));
+        assert!(button_disabled(&context, &add));
+        let set_value = |context: &mut Context, id: NodeId, text: &str| {
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::Value(text.into())),
+            }));
+        };
         let enter_text = |context: &mut Context, label: &str, text: &str| {
             let tree = context.accessibility();
             let (id, _) = tree
@@ -95,58 +107,88 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 .iter()
                 .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
                 .unwrap_or_else(|| panic!("missing {label} field"));
+            set_value(context, *id, text);
+        };
+        let segment = |context: &Context, field: &str, label: &str| {
+            let tree = context.accessibility();
+            let (_, group) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Group && node.label() == Some(field))
+                .unwrap_or_else(|| panic!("missing time field {field}"));
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(id, node)| {
+                    group.children().contains(id)
+                        && node.role() == Role::SpinButton
+                        && node.label() == Some(label)
+                })
+                .unwrap_or_else(|| panic!("missing time segment {label} in {field}"));
+            (*id, node.value().unwrap_or_default().to_owned())
+        };
+        let focus = |context: &mut Context, id: NodeId| {
             assert!(context.accessibility_action(ActionRequest {
-                action: Action::SetValue,
+                action: Action::Focus,
                 target_tree: TreeId::ROOT,
-                target_node: *id,
-                data: Some(ActionData::Value(text.into())),
+                target_node: id,
+                data: None,
             }));
         };
         enter_text(&mut context, &t!("common.rule_name"), "Power schedule");
         context.frame(&mut surface, &mut app);
-        let (label, invalid, valid) = if page == Page::ByTime {
-            let label = t!("by_time.start").into_owned();
-            let clock_value = |context: &Context| {
-                context
-                    .accessibility()
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| {
-                        node.role() == Role::TextInput && node.label() == Some(&label)
-                    })
-                    .and_then(|(_, node)| node.value())
-                    .expect("start time value")
-                    .to_owned()
-            };
-            let original = clock_value(&context);
-            for rejected in ["24:01", "12:60"] {
-                enter_text(&mut context, &label, rejected);
+        let threshold = format!("{} (%)", t!("by_cpu_load.threshold"));
+        let start = t!("by_time.start");
+        let end = t!("by_time.end");
+        if page == Page::ByTime {
+            for (part, original, rejected) in
+                [(locale.hour, "22", "24"), (locale.minute, "00", "60")]
+            {
+                let (id, value) = segment(&context, &start, part);
+                assert_eq!(value, original);
+                set_value(&mut context, id, rejected);
                 context.frame(&mut surface, &mut app);
-                context.frame(&mut surface, &mut app);
-                assert_eq!(clock_value(&context), original);
+                assert_eq!(segment(&context, &start, part).1, original);
             }
-            (label, "09:", "09:15")
+            let (minute, _) = segment(&context, &start, locale.minute);
+            focus(&mut context, minute);
+            context.frame(&mut surface, &mut app);
+            context.input.push_key(Key::Backspace);
         } else {
-            (format!("{} (%)", t!("by_cpu_load.threshold")), "", "60")
-        };
-        enter_text(&mut context, &label, invalid);
+            enter_text(&mut context, &threshold, "");
+        }
         context.frame(&mut surface, &mut app);
         assert_eq!(dialog_bounds(&context, &add), opened);
-        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-            node.role() == Role::Button
-                && node.label() == Some(&t!("common.add_rule"))
-                && node.is_disabled()
-        }));
-        enter_text(&mut context, &label, valid);
+        assert!(button_disabled(&context, &add));
+        if page == Page::ByTime {
+            context.input.text.push_str("15");
+        } else {
+            enter_text(&mut context, &threshold, "60");
+        }
         context.frame(&mut surface, &mut app);
         assert_eq!(dialog_bounds(&context, &add), opened);
         click(&mut context, &t!("common.add_rule"));
         context.frame(&mut surface, &mut app);
         assert_eq!(rule_count(&app), 1);
+        if page == Page::ByTime {
+            assert_eq!(app.1.by_time.rules[0].start_time.to_string(), "22:15");
+        }
 
         click(&mut context, &t!("common.edit"));
         context.frame(&mut surface, &mut app);
         assert_eq!(dialog_bounds(&context, &t!("common.edit_rule")), opened);
+        if page == Page::ByTime {
+            let (hour, _) = segment(&context, &end, locale.hour);
+            focus(&mut context, hour);
+            context.frame(&mut surface, &mut app);
+            context.input.push_key(Key::Delete);
+            context.frame(&mut surface, &mut app);
+            let (minute, _) = segment(&context, &start, locale.minute);
+            focus(&mut context, minute);
+            context.frame(&mut surface, &mut app);
+            assert!(button_disabled(&context, &t!("common.save")));
+            assert_eq!(app.1.by_time.rules[0].end_time.to_string(), "08:00");
+        }
         context.input.push_key(Key::Escape);
         context.frame(&mut surface, &mut app);
         assert_eq!(rule_count(&app), 1);

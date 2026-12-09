@@ -289,7 +289,7 @@ the change. Run the required repository checks as well.
 - Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance. Raster timings exclude layout and event handling.
 - Documentation-only changes need link/path, whitespace, and legacy-name checks. Run the Rust checks above after code or dependency changes.
 
-CPUI retains a transparent tool window while hidden. Use a release build to
+CPUI retains its native window while hidden. Use a release build to
 measure working set, private commit, and CPU time in each visibility state.
 Use the interactive build to verify tray restore, Start minimized, and the
 Show Winderust shortcut. The read-only Dashboard is available for telemetry

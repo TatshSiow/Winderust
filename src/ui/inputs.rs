@@ -9,7 +9,6 @@ pub(super) enum InputFormat {
     Unsigned,
     Decimal,
     TimerResolution,
-    ClockTime,
     HexColor,
     ExecutableName,
     ExecutablePath,
@@ -28,18 +27,6 @@ impl InputFormat {
                     .unwrap_or(text);
                 decimal_draft(number.trim_end())
                     && (number == text || number.bytes().any(|byte| byte.is_ascii_digit()))
-            }
-            Self::ClockTime => {
-                let part = |text: &str, maximum: u8| {
-                    let text = text.trim_start();
-                    text.len() <= 2
-                        && digits(text)
-                        && (text.is_empty() || text.parse::<u8>().is_ok_and(|n| n <= maximum))
-                };
-                text.split_once(':').map_or_else(
-                    || part(text, 23),
-                    |(hour, minute)| part(hour, 23) && part(minute, 59),
-                )
             }
             Self::HexColor => {
                 let text = text.trim();
@@ -296,9 +283,6 @@ mod tests {
             (Decimal, ".1e-", "1.2.3"),
             (Decimal, "-0", "1 MB"),
             (TimerResolution, "1e-1 MS", "1 MHz"),
-            (ClockTime, " 9: 5", "12:30:00"),
-            (ClockTime, "23:59", "24:59"),
-            (ClockTime, "09:", "09:60"),
             (HexColor, "#99ab", "99#abc"),
             (HexColor, "#F5A201", "#1234567"),
             (ExecutableName, "範例*?.exe", r"Apps\sample.exe"),

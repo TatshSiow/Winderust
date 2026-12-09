@@ -31,8 +31,8 @@ use super::{
 };
 use crate::ui::{
     table::{
-        app_rule_table, preset_table, rule_enabled, rule_remove, rule_toolbar, PresetAction,
-        TableRows, TableSortKey,
+        app_rule_table, preset_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width,
+        PresetAction, TableRows, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -214,7 +214,9 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
             .sortable()
             .w(64)
             .align(Align::Center),
-        TableColumn::new(&app).sortable(),
+        TableColumn::new(&app)
+            .sortable()
+            .w(table_fill_width(ui, 600.0, 400.0)),
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
     let rows = rows.sorted(ui, |index, column| {
@@ -225,7 +227,7 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
             _ => TableSortKey::Empty,
         }
     });
-    app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
+    app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
         let rule = &mut rules[index];
         row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
         row.cell(|ui| icons.target(ui, &rule.selector));

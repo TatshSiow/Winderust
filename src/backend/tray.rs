@@ -30,11 +30,11 @@ use windows_sys::Win32::{
             DefWindowProcW, DestroyMenu, DestroyWindow, EndMenu, GetCursorPos, GetForegroundWindow,
             IsIconic, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
             RegisterWindowMessageW, SendMessageW, SendNotifyMessageW, SetForegroundWindow,
-            ShowWindow, TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE,
-            LR_SHARED, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
-            PBT_APMPOWERSTATUSCHANGE, SW_RESTORE, SW_SHOW, TPMPARAMS, TPM_RETURNCMD,
-            TPM_RIGHTBUTTON, TPM_VERTICAL, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY,
-            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_SETICON, WNDCLASSW,
+            TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
+            MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
+            PBT_APMPOWERSTATUSCHANGE, TPMPARAMS, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_VERTICAL,
+            WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+            WM_POWERBROADCAST, WM_SETICON, WNDCLASSW,
         },
     },
 };
@@ -406,15 +406,6 @@ pub fn take_restore_requested() -> bool {
     take_requested(&RESTORE_REQUESTED)
 }
 
-pub(crate) fn window_action_pending() -> bool {
-    RESTORE_REQUESTED.load(Ordering::Relaxed)
-        || EXIT_REQUESTED.load(Ordering::Relaxed)
-        || !MENU_ACTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-}
-
 fn take_requested(requested: &AtomicBool) -> bool {
     requested.swap(false, Ordering::Relaxed)
 }
@@ -764,22 +755,6 @@ pub(crate) fn request_restore() {
     wake_ui();
 }
 
-pub(crate) fn show_window(hwnd: HWND) {
-    set_hidden_to_tray(false);
-    // SAFETY: hwnd is the current live application window supplied by the UI.
-    unsafe {
-        ShowWindow(
-            hwnd,
-            if IsIconic(hwnd) != 0 {
-                SW_RESTORE
-            } else {
-                SW_SHOW
-            },
-        );
-        SetForegroundWindow(hwnd);
-    }
-}
-
 pub(crate) fn close_needs_prompt(hwnd: HWND) -> bool {
     // SAFETY: hwnd is the current live GUI window; these calls only query its state.
     let (minimized, foreground) = unsafe { (IsIconic(hwnd) != 0, GetForegroundWindow() == hwnd) };
@@ -1044,10 +1019,17 @@ mod tests {
     #[test]
     #[ignore = "Exercises the restore mailbox on a private tray window without installing a shell icon"]
     fn tray_keyboard_activation_requests_restore_on_native_owner() {
+        use std::sync::atomic::AtomicUsize;
+
         let mut window = start_tray_window().expect("start independent tray host");
         let hwnd = window.hwnd;
         take_restore_requested();
         let previous_visibility = HIDDEN_TO_TRAY.swap(true, Ordering::Relaxed);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let callback_wakes = Arc::clone(&wakes);
+        set_ui_wake(Some(Arc::new(move || {
+            callback_wakes.fetch_add(1, Ordering::Relaxed);
+        })));
         let activate = |icon| {
             // SAFETY: hwnd is this test's live hidden window, and the callback is pointer-free.
             unsafe {
@@ -1063,9 +1045,11 @@ mod tests {
         let wrong_icon = activate(TRAY_UID + 1);
         let correct_icon = activate(TRAY_UID);
         let duplicate_restore = take_restore_requested();
+        set_ui_wake(None);
         let visibility_stayed_hidden = HIDDEN_TO_TRAY.swap(previous_visibility, Ordering::Relaxed);
         window.stop().expect("stop private tray owner");
         assert!(!wrong_icon && correct_icon && !duplicate_restore);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
         assert!(visibility_stayed_hidden);
     }
 

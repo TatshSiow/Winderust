@@ -135,7 +135,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Escape discards By Time and By CPU Load rule drafts, including while a text
   field has focus. If a picker is open, Escape closes the picker first.
 - Use shared 10px surface and 6px control corner radii consistently. Do not introduce large rounded marketing panels.
-- Use the shared scroll helpers and scrollbar settings for both axes. Keep a permanent gutter for page, tab, and table scrolling, including when the thumb is hidden, so page/tab changes cannot shift content; never paint tracks over cards, controls, or table cells. Use a transparent track and a slim rounded neutral thumb, with stronger hover/drag contrast and no accent-colored strip.
+- Use the shared scroll settings for both axes. CPUI tables own their
+  scrollbars and reserve their gutters. Keep gutters for page and tab scrolling
+  even when the thumb is hidden so content stays in place. Use a transparent
+  track and a slim rounded neutral thumb with stronger hover and drag contrast.
 - Floating menus and hover popups use balanced surface padding. Reserve scrollbar
   space only when popup content overflows, and group each floating surface's repaint
   region so hover changes redraw its background, outline, and contents together.
@@ -618,11 +621,10 @@ hover/press; background shading supplies feedback.
 - When a startup or manual check finds an update, show a five-second toast with
   the latest version and keep the title bar badge visible. Place Open release
   page in About's Update Status row when a release is available.
-- Accent palettes wrap to the available width. Time and color pickers use the
-  shared application surface, border, accent colors, and labeled Cancel / OK
-  actions. By Time keeps editable `HH:MM` fields alongside a 24-hour analog picker.
-  Show separate Hour / Minute dials with numeric entry, advance to minutes after
-  choosing an hour, and keep the rule dialog centered when the popup opens.
+- By Time uses CPUI's inline 24-hour time input. Type or step the hour and
+  minute segments. An incomplete time keeps the rule from being saved.
+- Accent palettes wrap to the available width. Color pickers use the shared
+  application surface, border, accent colors, and labeled Cancel / OK actions.
   Color selection offers a gradient square, a hue slider, saturation and
   brightness percentage controls, and hex entry with an opaque preview. Picker
   changes apply only on submit. Cancel, Escape, focus loss, and navigation

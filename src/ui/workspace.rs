@@ -1,6 +1,5 @@
 //! CPUI composition root for the interactive Windows application.
 
-use super::table::SCROLLBAR_GUTTER;
 use super::widgets::{dialog_footer, reveal_progress_with_exit, tab_theme, CARD_RADIUS};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -17,13 +16,13 @@ use crate::application::navigation::{
 use crate::application::SettingsEditor;
 use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
 use crate::backend::tray::{FeatureScope, MenuAction};
-use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
+use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
 use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
-    App, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome, Font,
-    IconName, Key, KeyCode, Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui,
+    App, AppControl, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome,
+    Font, IconName, Key, KeyCode, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui,
     Window,
 };
 use rust_i18n::t;
@@ -80,7 +79,9 @@ pub(crate) fn run_workspace(
     let options = Options::new(&title)
         .size(1120, 760)
         .min_size(560, 470)
-        .locale(locale(general.language))
+        .decorations(false)
+        .visible(!general.start_minimized)
+        .locale(super::locale(general.language))
         .appearance(appearance(general.theme_mode));
     if let Err(error) = restore_event.and_then(SingleInstanceRestoreEvent::listen) {
         let warning = t!("status.restore_listener_failed", error = error).into_owned();
@@ -89,26 +90,18 @@ pub(crate) fn run_workspace(
     }
     cpui::run(
         options,
-        Workspace::new(
-            title,
-            settings,
-            runtime,
-            startup_warnings,
-            Some(recovery_client),
-        ),
+        Workspace::new(settings, runtime, startup_warnings, Some(recovery_client)),
     )
 }
 
 impl Workspace {
     fn new(
-        title: String,
         settings: SettingsEditor,
         runtime: Arc<RuntimeHandle>,
         warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
         Self {
-            title,
             settings,
             runtime,
             pending_toasts: warnings
@@ -148,7 +141,6 @@ impl Workspace {
 }
 
 struct Workspace {
-    title: String,
     settings: SettingsEditor,
     runtime: Arc<RuntimeHandle>,
     pending_toasts: Vec<(Tone, String)>,
@@ -185,8 +177,6 @@ struct Workspace {
 impl App for Workspace {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if let Some(shutdown) = &self.shutdown {
-            self.lifecycle
-                .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
             if shutdown.done.try_recv() == Err(mpsc::TryRecvError::Empty) {
                 self.exit_dialog(ui);
             } else {
@@ -194,13 +184,7 @@ impl App for Workspace {
             }
             return;
         }
-        let present = self.refresh(ui);
-        self.settings_pages.startup_update_check(ui, &self.settings);
-        if !present {
-            self.lifecycle
-                .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
-            return;
-        }
+        self.refresh(ui);
         self.settings_pages.update(ui, &mut self.settings);
         self.power_pages.poll_switch(ui);
         self.interrupt_timing.poll(ui);
@@ -217,7 +201,7 @@ impl App for Workspace {
             }
         }
         self.file_results(ui);
-        self.workspace(ui, self.lifecycle.custom_title_bar());
+        self.workspace(ui);
         self.settings_notice(ui);
         self.exit_dialog(ui);
         self.tuning_review(ui);
@@ -232,11 +216,34 @@ impl App for Workspace {
         }
     }
 
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.shutdown.is_some() {
+            return;
+        }
+        if !self.auto_exclusion_waker_installed {
+            let waker = app.waker();
+            self.runtime
+                .set_auto_exclusion_wake(Arc::new(move || waker.wake()));
+            self.auto_exclusion_waker_installed = true;
+        }
+        self.settings_pages
+            .startup_update_check(app.waker(), &self.settings);
+        let events = self.lifecycle.update(app, &self.settings);
+        self.request_exit |= events.exit;
+        if let Some(error) = events.error {
+            self.pending_toasts.push((Tone::Danger, error));
+        }
+        for action in events.menu_actions {
+            self.tray_action(action);
+        }
+        self.apply_auto_exclusions();
+    }
+
     fn close_requested(&mut self, _window: Window) -> bool {
         if self.shutdown.is_some() {
             return false;
         }
-        if self.settings.global().general.hide_to_tray && self.lifecycle.hide() {
+        if self.settings.global().general.hide_to_tray && self.lifecycle.request_hide() {
             self.park_readings();
             return false;
         }
@@ -247,12 +254,15 @@ impl App for Workspace {
 }
 
 impl Workspace {
-    fn workspace(&mut self, ui: &mut Ui<'_>, custom_title_bar: bool) {
+    fn workspace(&mut self, ui: &mut Ui<'_>) {
         let title_height = ui.theme().control_height_lg;
         let window_width = ui.window_size().0;
         let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
         let panel_width = (window_width - 2.0 * side_space).clamp(0.0, TITLE_SEARCH_MAX_WIDTH);
-        let update = (custom_title_bar && self.settings_pages.available_update().is_some())
+        let update = self
+            .settings_pages
+            .available_update()
+            .is_some()
             .then(|| t!("about.update_available"));
         let (search_left, search_width) = if let Some(label) = &update {
             let font_size = ui.theme().font_size_sm;
@@ -286,7 +296,6 @@ impl Workspace {
                 title_height,
                 search_left,
                 search_width,
-                custom_title_bar,
                 update.as_deref(),
             );
             self.workspace_body(ui, title_height);
@@ -313,7 +322,6 @@ impl Workspace {
         height: f32,
         search_left: f32,
         search_width: f32,
-        custom: bool,
         update: Option<&str>,
     ) -> Response {
         let search_available = self.title_search_available(ui);
@@ -325,7 +333,7 @@ impl Workspace {
             .h(height)
             .items_center()
             .bg_surface()
-            .when(custom, |row| row.drag_window())
+            .drag_window()
             .children_with_response(|ui| {
                 ui.row()
                     .w(search_left)
@@ -348,25 +356,23 @@ impl Workspace {
                     .justify_end()
                     .items_center()
                     .children(|ui| {
-                        if custom {
-                            if let Some(label) = update {
-                                let open_about = ui.row().pr(UPDATE_BADGE_GAP).children(|ui| {
-                                    ui.with_theme(update_badge_theme(ui), |ui| {
-                                        ui.button(label)
-                                            .icon(IconName::Download)
-                                            .outline()
-                                            .small()
-                                            .disabled(!search_available)
-                                            .clicked()
-                                    })
-                                });
-                                if open_about {
-                                    self.search.close(ui);
-                                    self.navigate(Page::About);
-                                }
+                        if let Some(label) = update {
+                            let open_about = ui.row().pr(UPDATE_BADGE_GAP).children(|ui| {
+                                ui.with_theme(update_badge_theme(ui), |ui| {
+                                    ui.button(label)
+                                        .icon(IconName::Download)
+                                        .outline()
+                                        .small()
+                                        .disabled(!search_available)
+                                        .clicked()
+                                })
+                            });
+                            if open_about {
+                                self.search.close(ui);
+                                self.navigate(Page::About);
                             }
-                            self.caption_controls(ui, search_available);
                         }
+                        self.caption_controls(ui, search_available);
                     });
                 search
             });
@@ -377,8 +383,8 @@ impl Workspace {
     }
 
     fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) {
-        let maximized = self.lifecycle.is_maximized();
-        let control = |ui: &mut Ui<'_>, key, icon| {
+        let maximized = ui.window_maximized();
+        let control = |ui: &mut Ui<'_>, key, icon, maximize_button| {
             let label = t!(key);
             ui.button(&label)
                 .ghost()
@@ -386,9 +392,10 @@ impl Workspace {
                 .icon(icon)
                 .icon_only()
                 .tooltip(&label)
+                .when(maximize_button, |button| button.maximize_button())
                 .response()
         };
-        let minimize = control(ui, "window.minimize", IconName::Minus);
+        let minimize = control(ui, "window.minimize", IconName::Minus, false);
         let maximize = control(
             ui,
             if maximized {
@@ -401,30 +408,19 @@ impl Workspace {
             } else {
                 IconName::Expand
             },
+            native_hit_test,
         );
         let close = if self.settings_pages.contrast_theme_active {
-            control(ui, "common.close", IconName::Close)
+            control(ui, "common.close", IconName::Close, false)
         } else {
             close_caption_button(ui, &t!("common.close"))
         };
-        let maximize_target = if native_hit_test {
-            maximize.rect()
-        } else {
-            cpui::Rect::default()
-        };
-        self.lifecycle
-            .set_maximize_button(maximize_target, ui.scale_factor());
-        let outcome = if minimize.clicked() {
-            self.lifecycle.minimize()
+        if minimize.clicked() {
+            ui.minimize_window();
         } else if maximize.clicked() {
-            self.lifecycle.toggle_maximize()
+            ui.set_window_maximized(!maximized);
         } else if close.clicked() {
-            self.lifecycle.request_close()
-        } else {
-            return;
-        };
-        if let Err(error) = outcome {
-            notifications::error(ui, error);
+            ui.request_close();
         }
     }
 
@@ -483,55 +479,23 @@ impl Workspace {
             .preset_dialog(ui, &mut self.settings);
     }
 
-    fn refresh(&mut self, ui: &mut Ui<'_>) -> bool {
-        if !self.auto_exclusion_waker_installed {
-            let waker = ui.waker();
-            self.runtime
-                .set_auto_exclusion_wake(Arc::new(move || waker.wake()));
-            self.auto_exclusion_waker_installed = true;
-        }
-        let events = self.lifecycle.frame(ui, &self.title, &self.settings);
-        let hidden = crate::backend::tray::is_hidden_to_tray();
-        self.request_exit |= events.exit;
-        if let Some(error) = events.error {
+    fn refresh(&mut self, ui: &mut Ui<'_>) {
+        if let Some(error) = self.lifecycle.attach_window(ui) {
             self.pending_toasts.push((Tone::Danger, error));
         }
-        for action in events.menu_actions {
-            self.tray_action(action);
-        }
-        if !hidden && !events.awaiting_tray_start && self.navigation_available(ui) {
-            if let Some(forward) = events.history {
-                self.navigate_history(forward);
+        let context_menu_key = lifecycle::take_context_menu_key();
+        if self.navigation_available(ui) {
+            if ui.input().back {
+                self.navigate_history(false);
+            } else if ui.input().forward {
+                self.navigate_history(true);
             }
-            if events.process_menu && self.page == Page::Dashboard {
+            if context_menu_key && self.page == Page::Dashboard {
                 self.processes.request_context_menu();
             }
         }
-        if let Some(patch) = self
-            .runtime
-            .take_auto_exclusion_patch_since(&mut self.auto_exclusion_generation)
-        {
-            match self.settings.apply_auto_exclusion_patch(&patch) {
-                Ok(changed) => {
-                    self.auto_exclusion_error = None;
-                    if changed {
-                        self.publish_settings();
-                    }
-                }
-                Err(error) => {
-                    self.runtime.requeue_auto_exclusion_patch(patch);
-                    let error = error.to_string();
-                    if self.auto_exclusion_error.as_ref() != Some(&error) {
-                        self.pending_toasts.push((Tone::Danger, error.clone()));
-                        self.auto_exclusion_error = Some(error);
-                    }
-                }
-            }
-        }
-        if !self.request_exit && (hidden || events.awaiting_tray_start) {
-            self.park_readings();
-            return false;
-        }
+
+        self.apply_auto_exclusions();
         if crate::backend::diagnostics::take_write_warning() {
             notifications::warning(ui, t!("status.diagnostic_log_unavailable"));
         }
@@ -560,7 +524,30 @@ impl Workspace {
         {
             self.processes.record_live(processes);
         }
-        true
+    }
+
+    fn apply_auto_exclusions(&mut self) {
+        if let Some(patch) = self
+            .runtime
+            .take_auto_exclusion_patch_since(&mut self.auto_exclusion_generation)
+        {
+            match self.settings.apply_auto_exclusion_patch(&patch) {
+                Ok(changed) => {
+                    self.auto_exclusion_error = None;
+                    if changed {
+                        self.publish_settings();
+                    }
+                }
+                Err(error) => {
+                    self.runtime.requeue_auto_exclusion_patch(patch);
+                    let error = error.to_string();
+                    if self.auto_exclusion_error.as_ref() != Some(&error) {
+                        self.pending_toasts.push((Tone::Danger, error.clone()));
+                        self.auto_exclusion_error = Some(error);
+                    }
+                }
+            }
+        }
     }
 
     fn park_readings(&mut self) {
@@ -802,7 +789,7 @@ impl Workspace {
                             .scroll()
                             .w_fill()
                             .h_fill()
-                            .pr(SCROLLBAR_GUTTER)
+                            .scrollbar_gutter()
                             .gap(12)
                             .children(|ui| {
                                 feature_status::view(
@@ -833,7 +820,7 @@ impl Workspace {
         ui.scroll()
             .w_fill()
             .h_fill()
-            .pr(SCROLLBAR_GUTTER)
+            .scrollbar_gutter()
             .gap(12)
             .children(|ui| {
                 match self.page.section_landing_page() {
@@ -1170,9 +1157,14 @@ impl Workspace {
     }
 
     fn discard(&mut self, ui: &mut Ui<'_>) {
+        let tray_changed = self.settings.global().general.hide_to_tray
+            != self.settings.persisted().general.hide_to_tray;
         self.settings.cancel();
         self.advanced_power_plan.discard(ui);
         self.reset_editors();
+        if tray_changed {
+            ui.waker().wake();
+        }
         ui.request_repaint();
     }
 
@@ -1616,13 +1608,6 @@ fn close_caption_button(ui: &mut Ui<'_>, label: &str) -> Response {
         })
 }
 
-fn locale(language: AppLanguage) -> Locale {
-    match language {
-        AppLanguage::English => Locale::en(),
-        AppLanguage::ZhTw => Locale::zh_tw(),
-    }
-}
-
 fn appearance(theme: AppThemeMode) -> Appearance {
     match theme {
         AppThemeMode::System => Appearance::System,
@@ -1686,7 +1671,7 @@ mod tests {
 
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui, true);
+                self.0.workspace(ui);
             }
         }
 
@@ -1694,13 +1679,7 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Fixture(Workspace::new(
-            "Test".into(),
-            settings,
-            runtime,
-            vec![],
-            None,
-        ));
+        let mut app = Fixture(Workspace::new(settings, runtime, vec![], None));
         let update_label = t!("about.update_available");
         for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
             let mut window = cpui::Offscreen::new(width, 470.0, 1.0).expect("title bar surface");
@@ -1886,13 +1865,7 @@ mod tests {
             .expect("TOML error includes details");
 
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let workspace = Workspace::new(
-            "Test".into(),
-            settings,
-            runtime,
-            vec![warning.clone()],
-            None,
-        );
+        let workspace = Workspace::new(settings, runtime, vec![warning.clone()], None);
         let mut app = Visible(workspace, false);
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -1957,7 +1930,7 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
         let error = "Background automation worker stopped";
         let cleanup_error = "Could not restore the previous plan";
         let failure = RuntimeStatusSnapshot {
@@ -2173,13 +2146,7 @@ mod tests {
         saved.resource_thresholds.enabled = true;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Links(Workspace::new(
-            "Test".into(),
-            settings,
-            runtime,
-            Vec::new(),
-            None,
-        ));
+        let mut app = Links(Workspace::new(settings, runtime, Vec::new(), None));
         app.0.reader = ReaderState::Unavailable;
         app.0.metrics_reader = ReaderState::Unavailable;
         let target = Page::ResourceThresholds;
@@ -2266,10 +2233,7 @@ mod tests {
             saved.general.enabled = false;
             let mut settings = SettingsEditor::with_settings(saved);
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Notice(
-                Workspace::new("Test".into(), settings, runtime, vec![], None),
-                true,
-            );
+            let mut app = Notice(Workspace::new(settings, runtime, vec![], None), true);
             let mut theme = cpui::Theme::dark();
             theme.motion = motion;
             let mut context = cpui::Context::new(theme);
@@ -2427,13 +2391,7 @@ mod tests {
                 settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
             }
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Prompt(Workspace::new(
-                "Test".into(),
-                settings,
-                runtime,
-                Vec::new(),
-                None,
-            ));
+            let mut app = Prompt(Workspace::new(settings, runtime, Vec::new(), None));
             app.0.request_exit = true;
             let mut theme = cpui::Theme::dark();
             theme.motion = 0.0;
@@ -2521,7 +2479,7 @@ mod tests {
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
-        let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
@@ -2600,7 +2558,7 @@ mod tests {
 
         impl App for Content {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui, true);
+                self.0.workspace(ui);
                 if self.0.navigation_available(ui) {
                     self.0.settings_notice(ui);
                 }
@@ -2615,7 +2573,7 @@ mod tests {
             .collect();
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new("Test".into(), editor, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(editor, runtime, Vec::new(), None);
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.navigate(Page::AppSuspension);
@@ -2650,7 +2608,8 @@ mod tests {
         context.frame(&mut surface, &mut app);
         let (table_id, table) = find(&context, Role::Table, None);
         let initial = table.bounds().expect("table bounds");
-        assert_eq!(initial.y1, 774.0, "workspace inset and scrollbar gutter");
+        // The native scrollbar gutter sits inside the table frame.
+        assert_eq!(initial.y1, 784.0, "workspace bottom inset");
 
         const LAST_RULE: &str = "UnsavedFixture.exe";
         app.0.settings.edit_global(|settings| {
@@ -2777,7 +2736,7 @@ mod tests {
 
         impl App for Content {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui, true);
+                self.0.workspace(ui);
             }
         }
 
@@ -2798,13 +2757,7 @@ mod tests {
         for width in [560.0, 1280.0] {
             let mut settings = SettingsEditor::with_settings(saved.clone());
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Content(Workspace::new(
-                "Test".into(),
-                settings,
-                runtime,
-                Vec::new(),
-                None,
-            ));
+            let mut app = Content(Workspace::new(settings, runtime, Vec::new(), None));
             app.0.navigate(Page::AdaptiveEngine);
             let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
             let mut context = cpui::Context::new(theme);
@@ -2929,7 +2882,7 @@ mod tests {
 
         impl App for Content {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui, true);
+                self.0.workspace(ui);
             }
         }
 
@@ -2941,13 +2894,7 @@ mod tests {
         saved.keep_running.enabled = true;
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(
-            "Winderust CPUI render test".into(),
-            editor,
-            runtime.clone(),
-            Vec::new(),
-            None,
-        );
+        let mut workspace = Workspace::new(editor, runtime.clone(), Vec::new(), None);
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         let latest_entry = ActionLogEntry {
@@ -2977,6 +2924,15 @@ mod tests {
             .processes
             .record_live(process_list::grouped_fixture());
         let mut content = Content(workspace);
+        let column_bounds = |context: &cpui::Context, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::ColumnHeader && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .expect("Workspace table column")
+        };
         for (width, height, mut theme) in [
             (560.0, 470.0, cpui::Theme::dark()),
             (1120.0, 680.0, cpui::Theme::light()),
@@ -3232,18 +3188,13 @@ mod tests {
                         }
                         context.input.pointer = None;
                         if width == 560.0 {
+                            let process_name = t!("process_list.process_name");
+                            let before = column_bounds(&context, &process_name);
                             context.input.pointer =
                                 Some((width * 0.5, ((table.y0 + table.y1) * 0.5) as f32));
-                            context.input.scroll_x = 320.0;
+                            context.input.scroll_x = 120.0;
                             assert!(context.frame(&mut surface, &mut content).drawn);
-                            let scrolled_table = context
-                                .accessibility()
-                                .nodes
-                                .into_iter()
-                                .find(|(_, node)| node.role() == Role::Table)
-                                .and_then(|(_, node)| node.bounds())
-                                .expect("Process List table after horizontal scroll");
-                            assert!(scrolled_table.x0 < table.x0);
+                            assert!(column_bounds(&context, &process_name).x0 < before.x0);
                             context.input.pointer = None;
                         }
                     }
@@ -3281,10 +3232,15 @@ mod tests {
                             })
                         );
                         context.frame(&mut surface, &mut content);
-                        let before = table(&context).1.bounds().expect("Focused table bounds");
+                        let header = if page == Page::Dashboard {
+                            t!("process_list.process_name")
+                        } else {
+                            t!("action_log.time")
+                        };
+                        let before = column_bounds(&context, &header);
                         context.input.push_key(Key::Right);
                         context.frame(&mut surface, &mut content);
-                        let after = table(&context).1.bounds().expect("Scrolled table bounds");
+                        let after = column_bounds(&context, &header);
                         assert!(after.x0 < before.x0, "{} at {width}px", page.label());
                     }
                 }

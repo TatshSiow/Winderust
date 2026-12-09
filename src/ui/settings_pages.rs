@@ -6,8 +6,7 @@ use std::{
 #[cfg(test)]
 use cpui::accesskit::Role;
 use cpui::{
-    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Locale, Shortcut, Theme, Tone,
-    Ui,
+    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Shortcut, Theme, Tone, Ui, Waker,
 };
 use rust_i18n::t;
 
@@ -133,13 +132,13 @@ impl Editor {
         self.appearance = None;
     }
 
-    pub(super) fn startup_update_check(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) {
+    pub(super) fn startup_update_check(&mut self, waker: Waker, settings: &SettingsEditor) {
         if std::mem::replace(&mut self.startup_checked, true) {
             return;
         }
         let saved = &settings.persisted().general;
         if saved.check_for_updates {
-            self.begin_check(ui, saved.update_channel, false);
+            self.begin_check(waker, saved.update_channel, false);
         }
     }
 
@@ -301,6 +300,7 @@ impl Editor {
         settings_card(ui).children(|ui| {
             self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
         });
+        let tray_changed = general.hide_to_tray != settings.global().general.hide_to_tray;
         if general != settings.global().general
             || resource_thresholds_notifications != settings.global().resource_thresholds.notify
             || instance_limits_notifications != settings.global().instance_limits.notify
@@ -310,6 +310,9 @@ impl Editor {
                 draft.resource_thresholds.notify = resource_thresholds_notifications;
                 draft.instance_limits.notify = instance_limits_notifications;
             });
+        }
+        if tray_changed {
+            ui.waker().wake();
         }
 
         settings_heading(ui, &t!("settings.settings_files"));
@@ -690,10 +693,7 @@ impl Editor {
         }
         self.appearance = Some(options);
         rust_i18n::set_locale(general.language.locale());
-        ui.set_locale(match general.language {
-            AppLanguage::English => Locale::en(),
-            AppLanguage::ZhTw => Locale::zh_tw(),
-        });
+        ui.set_locale(super::locale(general.language));
         let system = appearance::read().ok();
         let accent = custom_color.or_else(|| system.as_ref().map(|system| system.accent));
         let mut light = Theme::light();
@@ -801,8 +801,8 @@ impl Editor {
                 settings.edit_global(|draft| draft.general.update_channel = channel);
                 ui.request_repaint();
             }
-            if check {
-                self.begin_check(ui, channel, true);
+            if check && !self.begin_check(ui.waker(), channel, true) {
+                notifications::error(ui, t!("about.update_check_failed"));
             }
             let update = self.available_update();
             let status = if self.pending_check.is_some() {
@@ -866,24 +866,24 @@ impl Editor {
         }
     }
 
-    fn begin_check(&mut self, ui: &mut Ui<'_>, channel: UpdateChannel, manual: bool) {
+    fn begin_check(&mut self, waker: Waker, channel: UpdateChannel, manual: bool) -> bool {
         self.set_channel(channel);
         let (send, result) = mpsc::channel();
-        let wake = ui.waker();
         match thread::Builder::new()
             .name("winderust-update-check".into())
             .spawn(move || {
                 if send.send(update_checker::check(channel)).is_ok() {
-                    wake.wake();
+                    waker.wake();
                 }
             }) {
-            Ok(_) => self.pending_check = Some(PendingCheck { result, manual }),
+            Ok(_) => {
+                self.pending_check = Some(PendingCheck { result, manual });
+                true
+            }
             Err(error) => {
                 diagnostics::error("settings.update_worker.start_failed", &error);
                 self.update_failed = true;
-                if manual {
-                    notifications::error(ui, t!("about.update_check_failed"));
-                }
+                false
             }
         }
     }

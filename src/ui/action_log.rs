@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cpui::{IconName, Sizing, TableColumn, Ui};
+use cpui::{IconName, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::action_log::{ActionLogEntry, ActionLogFeature, ActionLogLevel};
@@ -16,7 +16,7 @@ use crate::config::ActionLogMode;
 use crate::runtime::automation::RuntimeStatusSnapshot;
 
 use super::{
-    table::{scroll_table, table_empty_state, TableRows, TableSortKey},
+    table::{table_empty_state, table_fill_width, TableRows, TableSortKey},
     widgets::{
         dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_bulk_heading,
         table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
@@ -26,7 +26,7 @@ use super::{
 const SETTINGS_DIALOG: &str = "action-log-settings";
 const CLEAR_DIALOG: &str = "action-log-clear";
 const AFFECTED_PROCESSES: &str = "action-log-processes";
-const TABLE_WIDTH: i32 = 1024;
+const TABLE_WIDTH: f32 = 1024.0;
 const TABLE_ROW_HEIGHT: f32 = 36.0;
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
@@ -216,7 +216,9 @@ impl Editor {
             TableColumn::new(&level).sortable().w(76),
             TableColumn::new(&result).sortable().w(95),
             TableColumn::new(&process).sortable().w(192),
-            TableColumn::new(&reason).sortable(),
+            TableColumn::new(&reason)
+                .sortable()
+                .w(table_fill_width(ui, TABLE_WIDTH, 281.0)),
         ];
         let rows = TableRows::all(groups.len()).sorted(ui, |index, column| {
             let group = &groups[index];
@@ -238,11 +240,12 @@ impl Editor {
         let mut sort = rows.sort();
         let mut detail = None;
         let theme = ui.theme();
-        let render_table = |ui: &mut Ui<'_>| {
+        let mut render_table = |ui: &mut Ui<'_>| {
             let table = ui
                 .table(&columns, groups.len())
                 .row_height(TABLE_ROW_HEIGHT)
                 .sort(&mut sort)
+                .scrollbar_gutter()
                 .h_fill();
             table.show(|row, visible| {
                 let index = rows.index(visible);
@@ -285,13 +288,7 @@ impl Editor {
         };
         ui.key(self.filter_revision, |ui| {
             ui.stack().w_fill().h_fill().children(|ui| {
-                scroll_table(
-                    ui,
-                    TABLE_WIDTH as f32,
-                    Sizing::FILL,
-                    !modal_open(ui),
-                    render_table,
-                );
+                render_table(ui);
                 if groups.is_empty() {
                     let message = t!(if entries.is_empty() {
                         "action_log.empty"
@@ -684,7 +681,7 @@ mod tests {
         let mut context = Context::new(Theme::dark());
         context.frame(&mut surface, &mut log);
         context.input.pointer = Some((300.0, 80.0));
-        context.input.scroll_x = TABLE_WIDTH as f32;
+        context.input.scroll_x = TABLE_WIDTH;
         context.frame(&mut surface, &mut log);
 
         let tree = context.accessibility();

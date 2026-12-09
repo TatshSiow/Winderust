@@ -28,7 +28,7 @@ use crate::{
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         notifications::{self, Observed},
-        table::{scroll_table, table_empty_state, ExecutableIcons},
+        table::{table_empty_state, table_fill_width, ExecutableIcons},
         widgets::{
             reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
             table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
@@ -148,10 +148,10 @@ impl Column {
         .into_owned()
     }
 
-    fn descriptor(self, label: &str) -> TableColumn<'_> {
+    fn descriptor(self, label: &str, name_width: Sizing) -> TableColumn<'_> {
         let column = TableColumn::new(label).sortable().resizable();
         match self {
-            Self::Name => column,
+            Self::Name => column.w(name_width),
             Self::Status | Self::User => column.w(self.default_width()),
             _ => column.w(self.default_width()).align(Align::End),
         }
@@ -248,8 +248,6 @@ pub(super) struct List {
     selected: Option<RowKey>,
     context: Option<Context>,
     context_requested: bool,
-    table_key: u64,
-    reveal_selection: bool,
     actions: actions::Panel,
 }
 
@@ -268,8 +266,6 @@ impl Default for List {
             selected: None,
             context: None,
             context_requested: false,
-            table_key: 0,
-            reveal_selection: false,
             actions: actions::Panel::default(),
         }
     }
@@ -360,11 +356,6 @@ impl List {
             .filter(|&column| self.preferences.shows_column(column))
             .collect();
         let labels: Vec<_> = columns.iter().map(|column| column.label()).collect();
-        let headings: Vec<_> = columns
-            .iter()
-            .zip(&labels)
-            .map(|(&column, label)| column.descriptor(label))
-            .collect();
         let mut widths: Vec<_> = columns
             .iter()
             .map(|&column| self.column_widths[column as usize])
@@ -392,10 +383,15 @@ impl List {
         let mut expand = None;
         if rows.is_empty() {
             self.context = None;
-            self.reveal_selection = false;
         }
         let table_interactive = !self.overlay_open(ui);
         ui.stack().w_fill().h_fill().children(|ui| {
+            let name_width = table_fill_width(ui, table_width, Column::Name.default_width());
+            let headings: Vec<_> = columns
+                .iter()
+                .zip(&labels)
+                .map(|(&column, label)| column.descriptor(label, name_width))
+                .collect();
             let previous_selection = selected;
             let mut selected_icon = None;
             let mut child_secondary = None;
@@ -409,113 +405,101 @@ impl List {
                 }
             };
             let icons = &mut self.icons;
-            let render_table = |ui: &mut Ui<'_>| {
-                ui.table(&headings, rows.len())
-                    .row_height(ROW_HEIGHT)
-                    .h_fill()
-                    .selected(&mut selected)
-                    .sort(&mut sort)
-                    .column_widths(&mut widths)
-                    .show(|ui_row, index| {
-                        let row = &rows[index];
-                        for &column in &columns {
-                            if column == Column::Name {
-                                ui_row.cell(|ui| {
-                                    let indent = if matches!(row.key, RowKey::Group(_)) {
-                                        0.0
-                                    } else {
-                                        ui.theme().control_height_sm
-                                            + NAME_GAP
-                                            + if row.nested { 22.0 } else { 0.0 }
-                                    };
-                                    ui.row().items_center().gap(NAME_GAP).pl(indent).children(
-                                        |ui| {
-                                            if let RowKey::Group(key) = &row.key {
-                                                let opened = self.expanded.contains(key);
-                                                let label = t!(if opened {
-                                                    "process_list.collapse_group"
-                                                } else {
-                                                    "process_list.expand_group"
-                                                });
-                                                let icon = if opened {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                };
-                                                let trigger = ui
-                                                    .button(&label)
-                                                    .small()
-                                                    .icon(icon)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .aria_label(&label)
-                                                    .tooltip(&label)
-                                                    .response();
-                                                if trigger.clicked() {
-                                                    expand = Some(key.clone());
-                                                }
-                                                note_child_click(trigger, index);
-                                            }
-                                            let process = &processes[row.members()[0]];
-                                            let icon = if let Some(icon) = process
-                                                .image_path
-                                                .as_deref()
-                                                .and_then(|path| icons.get(path))
-                                            {
-                                                ui.image(icon).size(18, 18).response()
+            let result = ui
+                .table(&headings, rows.len())
+                .row_height(ROW_HEIGHT)
+                .h_fill()
+                .selected(&mut selected)
+                .sort(&mut sort)
+                .column_widths(&mut widths)
+                .scrollbar_gutter()
+                .show(|ui_row, index| {
+                    let row = &rows[index];
+                    for &column in &columns {
+                        if column == Column::Name {
+                            ui_row.cell(|ui| {
+                                let indent = if matches!(row.key, RowKey::Group(_)) {
+                                    0.0
+                                } else {
+                                    ui.theme().control_height_sm
+                                        + NAME_GAP
+                                        + if row.nested { 22.0 } else { 0.0 }
+                                };
+                                ui.row()
+                                    .items_center()
+                                    .gap(NAME_GAP)
+                                    .pl(indent)
+                                    .children(|ui| {
+                                        if let RowKey::Group(key) = &row.key {
+                                            let opened = self.expanded.contains(key);
+                                            let label = t!(if opened {
+                                                "process_list.collapse_group"
                                             } else {
-                                                ui.icon(IconName::FloatingWindow)
-                                                    .size(18)
-                                                    .response()
-                                            };
-                                            note_child_click(icon, index);
-                                            if previous_selection == Some(index) {
-                                                selected_icon = Some(icon);
-                                            }
-                                            let members = row.members().len();
-                                            let name = if members > 1 {
-                                                format!("{} ({members})", process.name)
+                                                "process_list.expand_group"
+                                            });
+                                            let icon = if opened {
+                                                IconName::ChevronDown
                                             } else {
-                                                process.name.clone()
+                                                IconName::ChevronRight
                                             };
-                                            ui.text(&name).truncate().tooltip(&name);
-                                        },
-                                    );
-                                });
-                            } else if column == Column::Status {
-                                let key = row.status(snapshot, status);
-                                let icon = ui_row.cell(|ui| status_cell(ui, key));
-                                note_child_click(icon, index);
-                            } else {
-                                ui_row
-                                    .text(row.text(
-                                        column,
-                                        snapshot,
-                                        self.preferences.memory_percentage,
-                                    ))
-                                    .truncate();
-                            }
+                                            let trigger = ui
+                                                .button(&label)
+                                                .small()
+                                                .icon(icon)
+                                                .icon_only()
+                                                .ghost()
+                                                .aria_label(&label)
+                                                .tooltip(&label)
+                                                .response();
+                                            if trigger.clicked() {
+                                                expand = Some(key.clone());
+                                            }
+                                            note_child_click(trigger, index);
+                                        }
+                                        let process = &processes[row.members()[0]];
+                                        let icon = if let Some(icon) = process
+                                            .image_path
+                                            .as_deref()
+                                            .and_then(|path| icons.get(path))
+                                        {
+                                            ui.image(icon).size(18, 18).response()
+                                        } else {
+                                            ui.icon(IconName::FloatingWindow).size(18).response()
+                                        };
+                                        note_child_click(icon, index);
+                                        if previous_selection == Some(index) {
+                                            selected_icon = Some(icon);
+                                        }
+                                        let members = row.members().len();
+                                        let name = if members > 1 {
+                                            format!("{} ({members})", process.name)
+                                        } else {
+                                            process.name.clone()
+                                        };
+                                        ui.text(&name).truncate().tooltip(&name);
+                                    });
+                            });
+                        } else if column == Column::Status {
+                            let key = row.status(snapshot, status);
+                            let icon = ui_row.cell(|ui| status_cell(ui, key));
+                            note_child_click(icon, index);
+                        } else {
+                            ui_row
+                                .text(row.text(
+                                    column,
+                                    snapshot,
+                                    self.preferences.memory_percentage,
+                                ))
+                                .truncate();
                         }
-                    })
-            };
-            let (result, viewport) = ui.key(self.table_key, |ui| {
-                scroll_table(
-                    ui,
-                    table_width,
-                    Sizing::FILL,
-                    table_interactive,
-                    render_table,
-                )
-            });
+                    }
+                });
             if rows.is_empty() {
                 table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
             }
             icons.start_queued(ui);
             let table = result.response();
-            if std::mem::take(&mut self.reveal_selection) {
-                ui.focus(&table);
-                ui.request_repaint();
-            } else if table_interactive {
+            if table_interactive {
                 // Buttons and icons own their clicks instead of forwarding them to the row.
                 let right_clicked = if table.secondary_clicked() {
                     result.hovered()
@@ -547,10 +531,9 @@ impl List {
                         let icon = selected_icon.filter(|_| previous_selection == selected);
                         let visible = icon.map(|icon| icon.rect()).filter(|rect| {
                             let body = table.rect();
-                            let clip = viewport.rect();
                             rect.w > 0.0
-                                && rect.x >= clip.x
-                                && rect.x + rect.w <= clip.x + clip.w
+                                && rect.x >= body.x
+                                && rect.x + rect.w <= body.x + body.w
                                 && rect.y >= body.y + ROW_HEIGHT
                                 && rect.bottom() <= body.bottom()
                         });
@@ -576,13 +559,9 @@ impl List {
                                     }
                                 }
                             }
-                        } else if let Some(icon) = icon {
-                            ui.scroll_into_view(&icon);
                         } else {
-                            // A fresh stock table reveals its bound selection even if its row was culled.
-                            self.table_key = self.table_key.wrapping_add(1);
-                            self.reveal_selection = true;
-                            ui.request_repaint();
+                            ui.set_scroll_offset_x(&table, 0);
+                            ui.scroll_to_row(&table, index);
                         }
                     } else if let Some(index) = activated {
                         selected = Some(index);

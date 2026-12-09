@@ -33,7 +33,9 @@ use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
     rule_table,
-    table::{clear_rule_sort, rule_actions, rule_enabled, rule_toolbar, TableSortKey},
+    table::{
+        clear_rule_sort, rule_actions, rule_enabled, rule_toolbar, table_fill_width, TableSortKey,
+    },
     widgets::{
         rule_editor_buttons, setting_row, settings_card, settings_heading, settings_section,
         stateful_dialog,
@@ -435,8 +437,8 @@ struct RuleDraft<T> {
 
 #[derive(Default)]
 struct RuleInputs {
-    start: Option<String>,
-    end: Option<String>,
+    start_missing: bool,
+    end_missing: bool,
     threshold: Option<String>,
     upper: Option<String>,
     duration: Option<String>,
@@ -570,7 +572,9 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
             .w(64)
             .align(Align::Center),
         TableColumn::new(&state).sortable().w(88),
-        TableColumn::new(&name).sortable(),
+        TableColumn::new(&name)
+            .sortable()
+            .w(table_fill_width(ui, 500.0, 134.0)),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
     let rows = rows.sorted(ui, |index, column| {
@@ -582,7 +586,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
             _ => TableSortKey::Empty,
         }
     });
-    rule_table(ui, &columns, rows, 500, 48, |row, index| {
+    rule_table(ui, &columns, rows, 48, |row, index| {
         let ScheduleRuleFields {
             name,
             enabled,

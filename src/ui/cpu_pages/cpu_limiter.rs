@@ -17,7 +17,10 @@ use crate::{
 };
 
 use super::super::{
-    table::{app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, TableSortKey},
+    table::{
+        app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, table_fill_width,
+        TableSortKey,
+    },
     watchdog::remove_rule,
     widgets::{dialog_footer, settings_card, settings_heading, stateful_dialog, toggle_card},
 };
@@ -121,7 +124,11 @@ impl Editor {
                 .w(64)
                 .align(Align::Center),
             TableColumn::new(&status).sortable().w(192),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app).sortable().w(table_fill_width(
+                ui,
+                LIMITER_RULES_WIDTH as f32,
+                106.0,
+            )),
             TableColumn::new(&method).sortable().w(160),
             TableColumn::new(&focus).sortable().w(160),
             TableColumn::new(&window).sortable().w(160),
@@ -163,78 +170,71 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(
-            ui,
-            &columns,
-            matching_rows,
-            LIMITER_RULES_WIDTH,
-            50,
-            |row, index, icons| {
-                let rule = &mut rules[index];
-                let key = state_key(rule);
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-                row.cell(|ui| status_badge(ui, key, ""));
-                row.cell(|ui| icons.target(ui, &rule.selector));
-                let uses_affinity = rule.affinity_limit.is_some();
-                let mut scope = row
-                    .cell(|ui| {
-                        if uses_affinity {
-                            let label = t!("cpu_limiter.load_triggered_affinity");
-                            ui.button(&label)
+        app_rule_table(ui, &columns, matching_rows, 50, |row, index, icons| {
+            let rule = &mut rules[index];
+            let key = state_key(rule);
+            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            row.cell(|ui| status_badge(ui, key, ""));
+            row.cell(|ui| icons.target(ui, &rule.selector));
+            let uses_affinity = rule.affinity_limit.is_some();
+            let mut scope = row
+                .cell(|ui| {
+                    if uses_affinity {
+                        let label = t!("cpu_limiter.load_triggered_affinity");
+                        ui.button(&label)
+                            .ghost()
+                            .small()
+                            .w_fill()
+                            .aria_label(format_args!("{label} · {}", rule.selector.value()))
+                            .tooltip(&label)
+                            .clicked()
+                    } else {
+                        ui.text(t!("cpu_limiter.cpu_time")).truncate();
+                        false
+                    }
+                })
+                .then_some(LimiterEditScope::Affinity);
+            let (selector, tiers) = limiter_time_tiers(rule);
+            let selector = selector.value();
+            for (tier, (label, (mode, limit))) in [&focus, &window, &background]
+                .into_iter()
+                .zip(tiers)
+                .enumerate()
+            {
+                if row.cell(|ui| {
+                    if uses_affinity {
+                        ui.text("—").muted();
+                        return false;
+                    }
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        ui.select(mode, &modes)
+                            .aria_label(format_args!("{label} · {selector}"))
+                            .w_fill();
+                        *mode == ProcessRuleMode::Enabled
+                            && ui
+                                .button(format_args!("{limit}%"))
                                 .ghost()
                                 .small()
-                                .w_fill()
-                                .aria_label(format_args!("{label} · {}", rule.selector.value()))
-                                .tooltip(&label)
+                                .w(46)
+                                .aria_label(format_args!(
+                                    "{} · {selector} · {limit}%",
+                                    t!(LIMIT_LABELS[tier])
+                                ))
+                                .tooltip(t!(LIMIT_LABELS[tier]))
                                 .clicked()
-                        } else {
-                            ui.text(t!("cpu_limiter.cpu_time")).truncate();
-                            false
-                        }
                     })
-                    .then_some(LimiterEditScope::Affinity);
-                let (selector, tiers) = limiter_time_tiers(rule);
-                let selector = selector.value();
-                for (tier, (label, (mode, limit))) in [&focus, &window, &background]
-                    .into_iter()
-                    .zip(tiers)
-                    .enumerate()
-                {
-                    if row.cell(|ui| {
-                        if uses_affinity {
-                            ui.text("—").muted();
-                            return false;
-                        }
-                        ui.row().w_fill().gap(4).items_center().children(|ui| {
-                            ui.select(mode, &modes)
-                                .aria_label(format_args!("{label} · {selector}"))
-                                .w_fill();
-                            *mode == ProcessRuleMode::Enabled
-                                && ui
-                                    .button(format_args!("{limit}%"))
-                                    .ghost()
-                                    .small()
-                                    .w(46)
-                                    .aria_label(format_args!(
-                                        "{} · {selector} · {limit}%",
-                                        t!(LIMIT_LABELS[tier])
-                                    ))
-                                    .tooltip(t!(LIMIT_LABELS[tier]))
-                                    .clicked()
-                        })
-                    }) {
-                        scope = Some(LimiterEditScope::CpuTime(tier));
-                    }
+                }) {
+                    scope = Some(LimiterEditScope::CpuTime(tier));
                 }
-                let (edit, delete) = row.cell(rule_actions);
-                if let Some(scope) = edit.then_some(LimiterEditScope::Rule).or(scope) {
-                    edit_rule = Some((rule.clone(), scope));
-                }
-                if delete {
-                    remove = Some(index);
-                }
-            },
-        );
+            }
+            let (edit, delete) = row.cell(rule_actions);
+            if let Some(scope) = edit.then_some(LimiterEditScope::Rule).or(scope) {
+                edit_rule = Some((rule.clone(), scope));
+            }
+            if delete {
+                remove = Some(index);
+            }
+        });
         if let Some((rule, scope)) = edit_rule {
             if !matches!(scope, LimiterEditScope::CpuTime(_)) {
                 self.load_topology(ui);

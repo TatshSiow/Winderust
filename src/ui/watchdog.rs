@@ -20,7 +20,7 @@ use super::{
     rule_picker::PathField,
     table::{
         app_rule_table, rule_actions, rule_enabled, rule_notify, rule_remove, rule_target,
-        rule_toolbar, TableSortKey,
+        rule_toolbar, table_fill_width, TableSortKey,
     },
     widgets::{
         editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card, settings_heading,
@@ -319,7 +319,9 @@ impl Editor {
                     .sortable()
                     .w(86)
                     .align(Align::Center),
-                TableColumn::new(&app).sortable(),
+                TableColumn::new(&app)
+                    .sortable()
+                    .w(table_fill_width(ui, 400.0, 182.0)),
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
             let rows = rows.sorted(ui, |index, column| {
@@ -330,7 +332,7 @@ impl Editor {
                     _ => TableSortKey::Empty,
                 }
             });
-            app_rule_table(ui, &columns, rows, 400, 50, |row, index, icons| {
+            app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
                 let rule = &mut draft.exclusions[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
                 row.cell(|ui| icons.target(ui, &rule.selector));
@@ -495,7 +497,9 @@ impl Editor {
                     .sortable()
                     .w(86)
                     .align(Align::Center),
-                TableColumn::new(&app).sortable(),
+                TableColumn::new(&app)
+                    .sortable()
+                    .w(table_fill_width(ui, 520.0, 150.0)),
                 TableColumn::new(&display)
                     .sortable()
                     .w(140)
@@ -511,7 +515,7 @@ impl Editor {
                     _ => TableSortKey::Empty,
                 }
             });
-            app_rule_table(ui, &columns, rows, 520, 50, |row, index, icons| {
+            app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
                 let rule = &mut draft.rules[index];
                 row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
                 row.cell(|ui| icons.target(ui, &rule.selector));
@@ -590,7 +594,9 @@ impl Editor {
                 .w(56)
                 .align(Align::Center),
             TableColumn::new(&state).sortable().w(136),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, 800.0, 172.0)),
             TableColumn::new(&arguments).sortable().w(184),
             TableColumn::new(&actions).w(110).align(Align::End),
         ];
@@ -621,7 +627,7 @@ impl Editor {
         } else {
             84
         };
-        app_rule_table(ui, &columns, rows, 800, row_height, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, row_height, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
@@ -848,7 +854,9 @@ impl Editor {
                 .sortable()
                 .w(68)
                 .align(Align::Center),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, 600.0, 118.0)),
             TableColumn::new(&maximum)
                 .sortable()
                 .w(184)
@@ -866,7 +874,7 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(ui, &columns, rows, 600, 50, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &mut draft.rules[index];
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));

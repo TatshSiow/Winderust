@@ -8,10 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use cpui::{
-    Align, Bitmap, IconName, Key, Response, Sizing, Sort, SortDirection, TableColumn,
-    TableResponse, TableRow, Ui,
-};
+use cpui::{Align, Bitmap, IconName, Sizing, Sort, SortDirection, TableColumn, TableRow, Ui};
 use rust_i18n::t;
 
 use super::{icons::executable_icon, job::Job};
@@ -407,39 +404,13 @@ fn table_search<T>(
     }
 }
 
-pub(super) fn scroll_table<'a>(
-    ui: &mut Ui<'a>,
-    min_width: f32,
-    height: Sizing,
-    keyboard_scroll: bool,
-    render: impl FnOnce(&mut Ui<'a>) -> TableResponse,
-) -> (TableResponse, Response) {
-    let ((result, scroll), viewport) = ui.stack().w_fill().h(height).children_with_response(|ui| {
-        ui.scroll()
-            .flex_row()
-            .w_fill()
-            .h(height)
-            .pb(SCROLLBAR_GUTTER)
-            .children_with_response(|ui| {
-                ui.stack()
-                    .w_fill()
-                    .min_w(min_width)
-                    .h(height)
-                    .children(render)
-            })
-    });
-    let table = result.response();
-    let width = viewport.rect().w;
-    if keyboard_scroll && width > 0.0 && table.rect().w > width {
-        let step = 96.0_f32.min(width * 0.5);
-        let offset = ui.scroll_offset(&scroll);
-        if ui.key_pressed_on(&table, Key::Left) {
-            ui.set_scroll_offset(&scroll, offset - step);
-        } else if ui.key_pressed_on(&table, Key::Right) {
-            ui.set_scroll_offset(&scroll, offset + step);
-        }
+pub(super) fn table_fill_width(ui: &mut Ui<'_>, table_minimum: f32, column_minimum: f32) -> Sizing {
+    // CPUI gives fill columns 40 px when they overflow. Keep wider text columns readable.
+    if ui.available_width() < table_minimum {
+        Sizing::Fixed(column_minimum)
+    } else {
+        Sizing::FILL
     }
-    (result, viewport)
 }
 
 pub(super) fn table_empty_state(ui: &mut Ui<'_>, row_height: f32, message: impl Display) {
@@ -460,17 +431,15 @@ pub(super) fn fitted_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: TableRows,
-    min_width: i32,
     row_height: i32,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
     let mut sort = rows.sort();
-    scroll_table(ui, min_width as f32, Sizing::Fit, true, |ui| {
-        ui.table(columns, rows.count)
-            .row_height(row_height)
-            .sort(&mut sort)
-            .show(|row, index| render(row, rows.index(index)))
-    });
+    ui.table(columns, rows.count)
+        .row_height(row_height)
+        .sort(&mut sort)
+        .scrollbar_gutter()
+        .show(|row, index| render(row, rows.index(index)));
     rows.remember_sort(ui, sort);
 }
 
@@ -478,7 +447,6 @@ pub(super) fn rule_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: TableRows,
-    min_width: i32,
     row_height: i32,
     render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
@@ -487,14 +455,13 @@ pub(super) fn rule_table<'a>(
     } else {
         t!("common.no_custom_rules")
     };
-    viewport_table(ui, columns, rows, min_width, row_height, &empty, render);
+    viewport_table(ui, columns, rows, row_height, &empty, render);
 }
 
 fn viewport_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: TableRows,
-    min_width: i32,
     row_height: i32,
     empty: &str,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
@@ -505,25 +472,20 @@ fn viewport_table<'a>(
 
     // CPUI uses one header row and 3 px for the frame and separator.
     ui.key(search, |ui| {
-        ui.column()
+        ui.stack()
             .w_fill()
             .h_fill()
             .min_h(2 * row_height + 3 + SCROLLBAR_GUTTER)
             .children(|ui| {
-                ui.stack().w_fill().h_fill().children(|ui| {
-                    scroll_table(ui, min_width as f32, Sizing::FILL, true, |ui| {
-                        ui.table(columns, count)
-                            .row_height(row_height)
-                            .h_fill()
-                            .sort(&mut sort)
-                            .show(|row, visible_index| {
-                                render(row, rows.index(visible_index));
-                            })
-                    });
-                    if count == 0 {
-                        table_empty_state(ui, row_height as f32, empty);
-                    }
-                });
+                ui.table(columns, count)
+                    .row_height(row_height)
+                    .h_fill()
+                    .sort(&mut sort)
+                    .scrollbar_gutter()
+                    .show(|row, visible_index| render(row, rows.index(visible_index)));
+                if count == 0 {
+                    table_empty_state(ui, row_height as f32, empty);
+                }
             });
     });
     rows.remember_sort(ui, sort);
@@ -593,7 +555,7 @@ pub(super) fn preset_table(
             t!("common.no_presets")
         };
         let mut action = add.then_some(PresetAction::Add);
-        viewport_table(ui, &columns, rows, 246, 36, &empty, |row, index| {
+        viewport_table(ui, &columns, rows, 36, &empty, |row, index| {
             let name = names[index];
             let builtin = built_in.get(index);
             if row.cell(|ui| {
@@ -635,7 +597,6 @@ pub(super) fn app_rule_table<'a>(
     ui: &mut Ui<'a>,
     columns: &[TableColumn<'_>],
     rows: TableRows,
-    min_width: i32,
     row_height: i32,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize, &mut ExecutableIcons),
 ) {
@@ -644,7 +605,7 @@ pub(super) fn app_rule_table<'a>(
     });
     let mut icons = cache.borrow_mut();
     icons.poll();
-    rule_table(ui, columns, rows, min_width, row_height, |row, index| {
+    rule_table(ui, columns, rows, row_height, |row, index| {
         render(row, index, &mut icons);
     });
     icons.start_queued(ui);
@@ -655,7 +616,7 @@ mod tests {
     use super::*;
     use cpui::{
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-        App, Context, Offscreen, Theme,
+        App, Context, Key, Offscreen, Theme,
     };
 
     #[test]
@@ -741,7 +702,7 @@ mod tests {
                         TableColumn::new("Application").sortable(),
                         TableColumn::new("Enabled").w(128),
                     ];
-                    rule_table(ui, &columns, rows, 400, 40, |row, index| {
+                    rule_table(ui, &columns, rows, 40, |row, index| {
                         let (name, enabled) = &mut self.0[index];
                         row.text(*name);
                         row.cell(|ui| ui.checkbox(enabled, *name).changed());
@@ -867,7 +828,6 @@ mod tests {
                     ui,
                     &[TableColumn::new("Application")],
                     TableRows::all(1),
-                    320,
                     50,
                     |row, _, icons| {
                         icons.by_path.insert(PathBuf::from(PATH), self.icon.clone());
@@ -909,16 +869,9 @@ mod tests {
                 ui.column().w_fill().h_fill().gap(8).children(|ui| {
                     let (rows, _) =
                         rule_toolbar(ui, &APPS[..self.0], |query, app| query.matches(app));
-                    rule_table(
-                        ui,
-                        &[TableColumn::new("App")],
-                        rows,
-                        440,
-                        48,
-                        |row, index| {
-                            row.text(APPS[index]);
-                        },
-                    );
+                    rule_table(ui, &[TableColumn::new("App")], rows, 48, |row, index| {
+                        row.text(APPS[index]);
+                    });
                 });
             }
         }
@@ -1035,16 +988,9 @@ mod tests {
                 ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
                     ui.column().h(80);
                     let columns = [TableColumn::new("Rule")];
-                    rule_table(
-                        ui,
-                        &columns,
-                        TableRows::all(self.0),
-                        440,
-                        48,
-                        |row, index| {
-                            row.text(format!("Rule {}", index + 1));
-                        },
-                    );
+                    rule_table(ui, &columns, TableRows::all(self.0), 48, |row, index| {
+                        row.text(format!("Rule {}", index + 1));
+                    });
                 });
             }
         }
@@ -1088,7 +1034,7 @@ mod tests {
             .and_then(|(_, node)| node.bounds())
             .expect("last rule is visible");
         assert!(last.y0 >= large.y0 && last.y1 <= large.y1);
-        assert_eq!(large.y1, 830.0 - f64::from(SCROLLBAR_GUTTER));
+        assert_eq!(large.y1, 830.0);
 
         app.0 = 1;
         tall.invalidate();
@@ -1105,8 +1051,11 @@ mod tests {
                 ui.scroll().w_fill().h_fill().children(|ui| {
                     ui.text_input(&mut self.0).aria_label("Filter");
                     ui.column().h(120);
-                    let columns = [TableColumn::new("Rule"), TableColumn::new("Actions").w(100)];
-                    fitted_table(ui, &columns, TableRows::all(4), 920, 48, |row, index| {
+                    let columns = [
+                        TableColumn::new("Rule").w(782),
+                        TableColumn::new("Actions").w(100),
+                    ];
+                    fitted_table(ui, &columns, TableRows::all(4), 48, |row, index| {
                         row.text(format!("Rule {}", index + 1));
                         row.cell(|ui| ui.button("Edit").clicked());
                     });
@@ -1161,24 +1110,24 @@ mod tests {
         context.frame(&mut surface, &mut app);
         let initial = bounds(&context, Role::Table);
         assert!(initial.y0 < 0.0 && initial.y1 > 0.0);
-        for _ in 0..5 {
+        for _ in 0..12 {
             context.input.push_key(Key::Right);
             context.frame(&mut surface, &mut app);
         }
-        let panned = bounds(&context, Role::Table);
-        assert!(panned.x0 < initial.x0 && panned.y0 == initial.y0);
-        assert!(bounds(&context, Role::Button).x1 <= 480.0);
+        assert_eq!(bounds(&context, Role::Table), initial);
+        let panned = bounds(&context, Role::Button);
+        assert!(panned.x1 <= 480.0);
 
         context.input.push_key(Key::Left);
         context.frame(&mut surface, &mut app);
-        let left = bounds(&context, Role::Table);
+        let left = bounds(&context, Role::Button);
         assert!(left.x0 > panned.x0 && left.y0 == panned.y0);
 
         focus(&mut context, Role::TextInput);
         context.frame(&mut surface, &mut app);
-        let before = bounds(&context, Role::Table);
+        let before = bounds(&context, Role::Button);
         context.input.push_key(Key::Right);
         context.frame(&mut surface, &mut app);
-        assert_eq!(bounds(&context, Role::Table).x0, before.x0);
+        assert_eq!(bounds(&context, Role::Button).x0, before.x0);
     }
 }

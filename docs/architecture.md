@@ -57,9 +57,9 @@ Windows events / UI intent / persisted settings
 - `RecoveryClient` and the watchdog independently replay externally persistent temporary state
   after an abnormal exit.
 
-Closing CPUI to the tray keeps its window alive as a transparent, nonactivating
-tool window. Restoring returns that window to its original style. Navigation,
-settings drafts, and background owners remain alive. The Dashboard reader and
+Closing to the tray hides the CPUI window. Restoring reveals the same window.
+The CPUI update callback handles tray commands while the window is hidden.
+Navigation, settings drafts, and background owners remain alive. The Dashboard reader and
 Process List snapshot are released while hidden and recreated on restore. The
 tray owns a separate hidden top-level window and message thread for notifications, menu actions,
 Explorer restart recovery, and duplicate-launch restore requests. Explicit

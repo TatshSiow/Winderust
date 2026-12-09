@@ -23,7 +23,9 @@ use crate::{
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
         notifications,
-        table::{app_rule_table, rule_enabled, rule_toolbar_with_action, TableSortKey},
+        table::{
+            app_rule_table, rule_enabled, rule_toolbar_with_action, table_fill_width, TableSortKey,
+        },
         widgets::{dialog_footer, settings_heading, stateful_dialog, toggle_card},
     },
 };
@@ -521,7 +523,9 @@ fn app_rules<T: Clone + PartialEq>(
             .w(56)
             .align(Align::Center),
         TableColumn::new(&state).sortable().w(88),
-        TableColumn::new(&app).sortable(),
+        TableColumn::new(&app)
+            .sortable()
+            .w(table_fill_width(ui, 660.0, 122.0)),
         TableColumn::new(&plan).sortable().w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
@@ -556,7 +560,7 @@ fn app_rules<T: Clone + PartialEq>(
             _ => TableSortKey::Empty,
         }
     });
-    app_rule_table(ui, &columns, rows, 660, 52, |row, index, icons| {
+    app_rule_table(ui, &columns, rows, 52, |row, index, icons| {
         let AppRuleFields {
             name,
             enabled,

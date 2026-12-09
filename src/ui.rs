@@ -31,8 +31,9 @@ pub(super) use workspace::run_workspace;
 use table::rule_table;
 
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
+use crate::config::AppLanguage;
 use crate::runtime::automation::RuntimeHandle;
-use cpui::{Ui, Waker};
+use cpui::{Locale, Ui, Waker};
 use rust_i18n::t;
 use std::{
     io,
@@ -48,6 +49,15 @@ use std::{
 const READ_INTERVAL: Duration = Duration::from_secs(1);
 // A fallback also refreshes system observations that have no runtime generation.
 const STATUS_REFRESH_FALLBACK: Duration = Duration::from_secs(5);
+
+fn locale(language: AppLanguage) -> Locale {
+    let mut locale = match language {
+        AppLanguage::English => Locale::en(),
+        AppLanguage::ZhTw => Locale::zh_tw(),
+    };
+    locale.twelve_hour_clock = false;
+    locale
+}
 
 #[derive(Clone, Copy)]
 enum ReadRequest {

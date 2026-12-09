@@ -10,7 +10,9 @@ use crate::{
 
 use super::super::{
     rule_picker::PathField,
-    table::{app_rule_table, rule_actions, rule_enabled, rule_toolbar, TableSortKey},
+    table::{
+        app_rule_table, rule_actions, rule_enabled, rule_toolbar, table_fill_width, TableSortKey,
+    },
     widgets::{settings_heading, stateful_dialog, toggle_card},
 };
 use super::{modal_open, status_badge, Editor};
@@ -56,7 +58,9 @@ impl Editor {
                 .w(64)
                 .align(Align::Center),
             TableColumn::new(&state).sortable().w(104),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, 430.0, 114.0)),
             TableColumn::new(&actions).w(86).align(Align::Center),
         ];
         let rows = rows.sorted(ui, |index, column| {
@@ -71,7 +75,7 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(ui, &columns, rows, 430, 50, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &mut rules[index];
             let result = status.rule_result(rule);
             let enabled = master_enabled && rule.enabled;

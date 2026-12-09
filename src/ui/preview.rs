@@ -1,7 +1,7 @@
 use super::{dashboard, icons, notifications, process_list, ReadRequest, ReaderState, Reading};
 use crate::application::SettingsEditor;
-use crate::config::{AppLanguage, AppThemeMode, Settings};
-use cpui::{App, Appearance, Locale, Options, Ui};
+use crate::config::{AppThemeMode, Settings};
+use cpui::{App, Appearance, Options, Ui};
 use rust_i18n::t;
 
 struct Preview {
@@ -46,10 +46,6 @@ pub(crate) fn run_preview() -> Result<(), cpui::Error> {
     let settings_unavailable = settings.is_err();
     let settings = settings.unwrap_or_else(|_| Settings::default().general);
     rust_i18n::set_locale(settings.language.locale());
-    let locale = match settings.language {
-        AppLanguage::English => Locale::en(),
-        AppLanguage::ZhTw => Locale::zh_tw(),
-    };
     let appearance = match settings.theme_mode {
         AppThemeMode::System => Appearance::System,
         AppThemeMode::Light => Appearance::Light,
@@ -60,7 +56,7 @@ pub(crate) fn run_preview() -> Result<(), cpui::Error> {
     let mut options = Options::new(title)
         .size(1040, 700)
         .min_size(520, 420)
-        .locale(locale)
+        .locale(super::locale(settings.language))
         .appearance(appearance);
     if let Some(logo) = icons::APP_LOGO.as_ref() {
         options = options.icon(logo.clone());

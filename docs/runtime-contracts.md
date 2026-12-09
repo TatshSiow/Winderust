@@ -31,7 +31,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   catalog/list, dashboard history, update state, and shell navigation remain plain UI read models.
   Process queries, icons, monitors, runtime status subscriptions, tray, dialogs,
   and focus remain at the UI composition boundary.
-- Closing CPUI to the tray keeps a transparent, nonactivating tool window alive
+- Closing to the tray keeps the CPUI window alive and hidden
   alongside settings drafts, Action Log, tray host, and runtime owners. Tray
   restoration and duplicate launches reveal the same window with its previous
   size, position, and maximized state. Explicit Exit completes managed-state

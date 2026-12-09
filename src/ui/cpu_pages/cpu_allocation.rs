@@ -17,7 +17,7 @@ use crate::{
 use super::super::{
     table::{
         app_rule_table, preset_table, rule_actions, rule_enabled, rule_target, rule_toolbar,
-        PresetAction, TableRows, TableSortKey,
+        table_fill_width, PresetAction, TableRows, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -174,7 +174,11 @@ fn allocation_rule_table(
             .w(64)
             .align(Align::Center),
         TableColumn::new(&state).sortable().w(114),
-        TableColumn::new(&app).sortable(),
+        TableColumn::new(&app).sortable().w(table_fill_width(
+            ui,
+            ALLOCATION_RULES_WIDTH as f32,
+            94.0,
+        )),
         TableColumn::new(&focus).sortable().w(142),
         TableColumn::new(&window).sortable().w(142),
         TableColumn::new(&background).sortable().w(160),
@@ -228,61 +232,54 @@ fn allocation_rule_table(
     });
     let mut edit = None;
     let mut remove = None;
-    app_rule_table(
-        ui,
-        &columns,
-        rows,
-        ALLOCATION_RULES_WIDTH,
-        50,
-        |row, index, icons| {
-            let rule = &mut rules[index];
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| {
-                if unavailable(rule) {
-                    ui.text(t!("common.unavailable")).muted();
-                }
-            });
-            row.cell(|ui| icons.target(ui, &rule.selector));
-            for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
-                &rule.focus_selection,
-                &rule.visible_window_selection,
-                &rule.background_selection,
-            ]) {
-                if row.cell(|ui| {
-                    let label = selection_label(selection);
-                    let detail = format!("{label} · {}", selection_text(selection));
-                    ui.row().w_fill().gap(4).items_center().children(|ui| {
-                        ui.text(label).truncate().tooltip(&detail);
-                        ui.button(t!("common.edit"))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Edit)
-                            .icon_only()
-                            .disabled(topology.is_none())
-                            .aria_label(format_args!(
-                                "{} · {} · {detail}",
-                                t!(key),
-                                rule.selector.value()
-                            ))
-                            .tooltip(&detail)
-                            .clicked()
-                    })
-                }) {
-                    edit = Some(AllocationRowEdit {
-                        index,
-                        tier: Some(key),
-                    });
-                }
+    app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
+        let rule = &mut rules[index];
+        row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+        row.cell(|ui| {
+            if unavailable(rule) {
+                ui.text(t!("common.unavailable")).muted();
             }
-            let (edit_clicked, remove_clicked) = row.cell(rule_actions);
-            if edit_clicked {
-                edit = Some(AllocationRowEdit { index, tier: None });
+        });
+        row.cell(|ui| icons.target(ui, &rule.selector));
+        for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
+            &rule.focus_selection,
+            &rule.visible_window_selection,
+            &rule.background_selection,
+        ]) {
+            if row.cell(|ui| {
+                let label = selection_label(selection);
+                let detail = format!("{label} · {}", selection_text(selection));
+                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                    ui.text(label).truncate().tooltip(&detail);
+                    ui.button(t!("common.edit"))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Edit)
+                        .icon_only()
+                        .disabled(topology.is_none())
+                        .aria_label(format_args!(
+                            "{} · {} · {detail}",
+                            t!(key),
+                            rule.selector.value()
+                        ))
+                        .tooltip(&detail)
+                        .clicked()
+                })
+            }) {
+                edit = Some(AllocationRowEdit {
+                    index,
+                    tier: Some(key),
+                });
             }
-            if remove_clicked {
-                remove = Some(index);
-            }
-        },
-    );
+        }
+        let (edit_clicked, remove_clicked) = row.cell(rule_actions);
+        if edit_clicked {
+            edit = Some(AllocationRowEdit { index, tier: None });
+        }
+        if remove_clicked {
+            remove = Some(index);
+        }
+    });
     (edit, remove)
 }
 

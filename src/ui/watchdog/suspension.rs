@@ -19,7 +19,7 @@ use crate::{
 use super::super::{
     job::Job,
     rule_picker::PathField,
-    table::{rule_enabled, rule_remove, rule_toolbar, TableSortKey},
+    table::{rule_enabled, rule_remove, rule_toolbar, table_fill_width, TableSortKey},
     widgets::{settings_card, settings_section, toggle},
 };
 
@@ -221,7 +221,9 @@ impl Editor {
                 .w(62)
                 .align(Align::Center),
             TableColumn::new(&state).sortable().w(146),
-            TableColumn::new(&app).sortable(),
+            TableColumn::new(&app)
+                .sortable()
+                .w(table_fill_width(ui, RULES_WIDTH as f32, 258.0)),
             TableColumn::new(&audio)
                 .sortable()
                 .w(60)
@@ -274,7 +276,7 @@ impl Editor {
                 _ => TableSortKey::Empty,
             }
         });
-        app_rule_table(ui, &columns, rows, RULES_WIDTH, 50, |row, index, icons| {
+        app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &mut draft.suspendable_apps[index];
             let selector = &rule.selector;
             let target = selector.value();

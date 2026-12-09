@@ -24,11 +24,6 @@ pub(crate) fn is_restored(hwnd: HWND) -> bool {
     !hwnd.is_null() && unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 }
 }
 
-pub(crate) fn is_maximized(hwnd: HWND) -> bool {
-    // SAFETY: the UI supplies its live window; this query retains no handles or pointers.
-    !hwnd.is_null() && unsafe { IsZoomed(hwnd) != 0 }
-}
-
 pub(crate) fn ensure_visible(hwnd: HWND) -> Result<(), String> {
     let mut rect = RECT::default();
     // SAFETY: the UI supplies its newly created window on its owner/DPI-aware thread;
@@ -104,7 +99,7 @@ unsafe extern "system" fn window_proc(
         if restored && rect.right > rect.left && rect.bottom > rect.top {
             let previous = DPI_RECT.replace(Some((hwnd, rect)));
             // SAFETY: forward the original message so Winit updates DPI and emits its events.
-            // Nested SetWindowPos messages use the suggested rectangle below, avoiding #4600.
+            // Use the suggested outer rectangle for Winit and CPUI's nested resizes.
             let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
             DPI_RECT.set(previous);
             return result;
@@ -113,9 +108,11 @@ unsafe extern "system" fn window_proc(
         if let Some((owner, rect)) = DPI_RECT.get().filter(|(owner, _)| *owner == hwnd) {
             // SAFETY: Windows supplies a writable WINDOWPOS for this synchronous message.
             let position = unsafe { &mut *(lparam as *mut WINDOWPOS) };
-            if position.hwnd == owner && position.flags & (SWP_NOMOVE | SWP_NOSIZE) == 0 {
-                position.x = rect.left;
-                position.y = rect.top;
+            if position.hwnd == owner && position.flags & SWP_NOSIZE == 0 {
+                if position.flags & SWP_NOMOVE == 0 {
+                    position.x = rect.left;
+                    position.y = rect.top;
+                }
                 position.cx = rect.right.saturating_sub(rect.left);
                 position.cy = rect.bottom.saturating_sub(rect.top);
             }
@@ -223,11 +220,23 @@ mod tests {
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
-                    100,
-                    100,
+                    140,
+                    130,
                     2500,
                     2000,
                     SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            // SAFETY: simulate CPUI's size-only frame expansion on the same owned window.
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    2520,
+                    2010,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 )
             };
             return 0;
@@ -287,7 +296,7 @@ mod tests {
                 );
                 GetWindowRect(hwnd, &mut actual);
             }
-            sizes.push((actual.right - actual.left, actual.bottom - actual.top));
+            sizes.push([actual.left, actual.top, actual.right, actual.bottom]);
         }
         let mut ordinary = RECT::default();
         // SAFETY: resize our live test window, query its rectangle, remove the callback
@@ -313,9 +322,9 @@ mod tests {
             assert_eq!(
                 size,
                 if index % 2 == 0 {
-                    (1200, 840)
+                    [100, 100, 1300, 940]
                 } else {
-                    (960, 672)
+                    [100, 100, 1060, 772]
                 }
             );
         }
