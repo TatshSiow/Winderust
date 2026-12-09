@@ -62,7 +62,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## App Shell
 
-- Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Give Search a distinct field surface, a visible outline, and readable placeholder text in each theme. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
+- Use a compact themed title bar with the app icon/name, a centered Search field using the shared text input style, and Minimize, Maximize/Restore, and Close controls. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
 - The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
 - CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
 - Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
