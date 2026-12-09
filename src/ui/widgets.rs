@@ -13,18 +13,24 @@ pub(super) fn reveal_progress_with_exit(
     visible: bool,
     exit: Motion,
 ) -> f32 {
+    let motion = if visible {
+        Motion::new(0.167).cubic_bezier(0.0, 0.0, 0.0, 1.0)
+    } else {
+        exit
+    };
+    visibility_progress(ui, key, visible, motion)
+}
+
+pub(super) fn visibility_progress(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    visible: bool,
+    motion: Motion,
+) -> f32 {
     if !ui.local_mut(key, || false, |seeded| std::mem::replace(seeded, true)) {
         ui.animate_with(key, 0.0, Motion::new(0.0));
     }
-    if visible {
-        ui.animate_with(
-            key,
-            1.0,
-            Motion::new(0.167).cubic_bezier(0.0, 0.0, 0.0, 1.0),
-        )
-    } else {
-        ui.animate_with(key, 0.0, exit)
-    }
+    ui.animate_with(key, if visible { 1.0 } else { 0.0 }, motion)
 }
 
 /// Returns the dialog action and whether the closed dialog has finished painting.

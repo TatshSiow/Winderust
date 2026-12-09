@@ -1,9 +1,9 @@
 use super::icons::page_icon;
-use super::widgets::reveal_progress;
+use super::widgets::visibility_progress;
 use crate::application::navigation::{
     navigation_search_choices, search_selection, workspace_sections, Page, SearchScope,
 };
-use cpui::{IconName, Key, Place, Response, Side, Ui};
+use cpui::{IconName, Key, Motion, Place, Response, Side, Ui};
 use rust_i18n::t;
 
 const RESULT_HEIGHT: f32 = 36.0;
@@ -61,16 +61,31 @@ impl Editor {
         (input, field)
     }
 
+    pub(super) fn backdrop(&self, ui: &mut Ui<'_>) -> f32 {
+        // Match CPUI's centered dialog timing.
+        let theme = ui.theme();
+        let motion = Motion::new(theme.motion * (5.0 / 3.0));
+        let shown = visibility_progress(ui, "function-search", self.open, motion);
+        if !self.open && shown > 0.0 {
+            // A CPUI overlay takes pointer input even while fading out.
+            ui.column()
+                .fill()
+                .bg(theme.scrim)
+                .opacity(shown)
+                .children(|_| {});
+        }
+        shown
+    }
+
     pub(super) fn panel(
         &mut self,
         ui: &mut Ui<'_>,
         input: &Response,
-        left: f32,
-        width: f32,
+        (left, width): (f32, f32),
         title_height: f32,
+        shown: f32,
         advanced: bool,
     ) -> Option<Page> {
-        let shown = reveal_progress(ui, "function-search", self.open);
         if !self.open {
             return None;
         }
@@ -81,6 +96,7 @@ impl Editor {
             .w(window_width)
             .h((window_height - title_height).max(0.0))
             .bg(scrim)
+            .opacity(shown)
             .children_with_response(|_| {});
         if backdrop.pressed()
             || backdrop.clicked()
@@ -200,18 +216,18 @@ mod tests {
         editor: Editor,
         open: bool,
         selected: Option<Page>,
+        body_clicks: usize,
     }
 
     #[test]
-    fn search_results_enter_below_the_field_without_delaying_focus() {
-        for motion in [0.0, 0.1] {
-            let mut theme = Theme::dark();
+    fn search_backdrop_fades_without_delaying_focus_or_workspace_input() {
+        for (mut theme, motion) in [(Theme::dark(), 0.0), (Theme::light(), 0.1)] {
             theme.motion = motion;
             let mut context = Context::new(theme);
             let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create search surface");
             let mut search = Search::default();
             let start = Instant::now();
-            let mut frame = |search: &mut Search, tick: u64| {
+            let mut frame = |context: &mut Context, search: &mut Search, tick: u64| {
                 context.input.time = Some(start + Duration::from_millis(16 * tick));
                 surface.invalidate();
                 context.frame(&mut surface, search);
@@ -225,20 +241,61 @@ mod tests {
                     *id == tree.focus
                         && node.label() == Some(t!("dashboard.search_placeholder").as_ref())
                 });
-                (filter, focused)
+                let snapshot = surface.snapshot();
+                let title = snapshot.pixels[560 + 1];
+                let body = snapshot.pixels[468 * 560 + 1] & 0xff;
+                (filter, focused, title, body)
             };
-            assert!(frame(&mut search, 0).0.is_none());
+            let (closed, _, title, bright) = frame(&mut context, &mut search, 0);
+            assert!(closed.is_none());
             search.open = true;
-            let (entering, focused) = frame(&mut search, 1);
+            let (entering, focused, title_open, opening) = frame(&mut context, &mut search, 1);
+            assert_eq!(title_open, title);
             assert!(focused, "Search accepts input during its first frame");
             let entering = entering.expect("entering results");
             for tick in 2..16 {
-                frame(&mut search, tick);
+                frame(&mut context, &mut search, tick);
             }
-            let settled = frame(&mut search, 16).0.expect("settled results");
+            let (settled, _, _, dimmed) = frame(&mut context, &mut search, 16);
+            let settled = settled.expect("settled results");
             assert_eq!(entering.x0, settled.x0);
             assert!(entering.y0 >= 36.0);
             assert_eq!(entering.y0 < settled.y0, motion > 0.0);
+            assert!(dimmed < bright);
+            if motion > 0.0 {
+                assert!(dimmed < opening && opening < bright);
+            } else {
+                assert_eq!(opening, dimmed);
+            }
+
+            context.input.pointer = Some((24.0, 52.0));
+            (context.input.pressed, context.input.down) = (true, true);
+            frame(&mut context, &mut search, 17);
+            assert!(!search.editor.is_open(), "outside press closes Search");
+            (context.input.released, context.input.down) = (true, false);
+            let (closed, focused, title_closing, closing) = frame(&mut context, &mut search, 18);
+            assert!(closed.is_none() && !focused);
+            assert_eq!(title_closing, title);
+            assert_eq!(search.body_clicks, 0, "closing press stays on the backdrop");
+            if motion > 0.0 {
+                assert!(dimmed < closing && closing < bright);
+            } else {
+                assert_eq!(closing, bright);
+            }
+
+            (context.input.pressed, context.input.down) = (true, true);
+            frame(&mut context, &mut search, 19);
+            (context.input.released, context.input.down) = (true, false);
+            let (_, _, _, after_click) = frame(&mut context, &mut search, 20);
+            assert_eq!(
+                search.body_clicks, 1,
+                "workspace accepts clicks during fade-out"
+            );
+            assert_eq!(after_click < bright, motion > 0.0);
+            for tick in 21..32 {
+                frame(&mut context, &mut search, tick);
+            }
+            assert_eq!(frame(&mut context, &mut search, 32).3, bright);
         }
     }
 
@@ -248,14 +305,28 @@ mod tests {
                 self.editor.open();
             }
             let width = 280.0;
-            let input = ui
-                .row()
-                .w_fill()
-                .h(36)
-                .center()
-                .children(|ui| self.editor.field(ui, width, true).0);
+            let (input, shown) = ui.column().fill().children(|ui| {
+                let input = ui
+                    .row()
+                    .w_fill()
+                    .h(36)
+                    .center()
+                    .children(|ui| self.editor.field(ui, width, true).0);
+                let shown = ui.stack().fill().children(|ui| {
+                    self.body_clicks += usize::from(
+                        ui.button("Workspace action")
+                            .disabled(self.editor.is_open())
+                            .clicked(),
+                    );
+                    self.editor.backdrop(ui)
+                });
+                (input, shown)
+            });
             let left = (ui.window_size().0 - width) / 2.0;
-            if let Some(page) = self.editor.panel(ui, &input, left, width, 36.0, true) {
+            if let Some(page) = self
+                .editor
+                .panel(ui, &input, (left, width), 36.0, shown, true)
+            {
                 self.selected = Some(page);
             }
         }

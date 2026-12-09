@@ -222,6 +222,8 @@ hover/press; background shading supplies feedback.
   matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
   Keep a closing dialog visible through its fade and return focus immediately.
   With motion off, show and hide the dialog immediately.
+- Fade the Search backdrop in and out using the dialog timing. Keep the title
+  bar clear and allow workspace interaction as soon as Search closes.
 - Use the same fast timing for the entrance of the floating Save / Discard card,
   function search, and the Process List context menu. Keep Search movement short
   and the menu anchored to the pointer. Slide existing toasts up as a floating

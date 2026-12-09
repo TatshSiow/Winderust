@@ -290,7 +290,7 @@ impl Workspace {
         } else {
             ((window_width - panel_width) / 2.0, panel_width)
         };
-        let input = ui.column().w_fill().h_fill().children(|ui| {
+        let (input, search_reveal) = ui.column().fill().children(|ui| {
             let input = self.title_bar(
                 ui,
                 title_height,
@@ -298,8 +298,11 @@ impl Workspace {
                 search_width,
                 update.as_deref(),
             );
-            self.workspace_body(ui, title_height);
-            input
+            let reveal = ui.stack().fill().children(|ui| {
+                self.workspace_body(ui, title_height);
+                self.search.backdrop(ui)
+            });
+            (input, reveal)
         });
         let results_width =
             panel_width.max((12.0 * ui.theme().font_size).min(TITLE_SEARCH_MAX_WIDTH));
@@ -307,9 +310,9 @@ impl Workspace {
         if let Some(page) = self.search.panel(
             ui,
             &input,
-            results_left,
-            results_width,
+            (results_left, results_width),
             title_height,
+            search_reveal,
             self.settings.global().advanced.show_advanced_controls,
         ) {
             self.navigate(page);
