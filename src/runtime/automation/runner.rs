@@ -3620,18 +3620,17 @@ mod settings_tests {
             let mut events = AutomationWakeEvents::default();
             events.insert_windows_event(WindowsAutomationEvent::PowerChanged);
             assert!(!runner.note_settings(&settings, events, Some(true)));
-            let usage = if stability.is_some() { 70.0 } else { 80.0 };
             assert!(!runner
                 .by_cpu_load_scheduler
                 .current_decision_at(
                     &settings.by_cpu_load,
-                    Some(usage),
+                    Some(70.0),
                     start + Duration::from_secs(3),
                 )
                 .unwrap()
                 .is_else());
-            if stability.is_some() {
-                assert!(!runner
+            assert_eq!(
+                runner
                     .by_cpu_load_scheduler
                     .current_decision_at(
                         &settings.by_cpu_load,
@@ -3639,17 +3638,18 @@ mod settings_tests {
                         start + Duration::from_secs(4),
                     )
                     .unwrap()
-                    .is_else());
-                assert!(runner
-                    .by_cpu_load_scheduler
-                    .current_decision_at(
-                        &settings.by_cpu_load,
-                        Some(20.0),
-                        start + Duration::from_secs(32),
-                    )
-                    .unwrap()
-                    .is_else());
-            }
+                    .is_else(),
+                stability.is_none()
+            );
+            assert!(runner
+                .by_cpu_load_scheduler
+                .current_decision_at(
+                    &settings.by_cpu_load,
+                    Some(20.0),
+                    start + Duration::from_secs(32),
+                )
+                .unwrap()
+                .is_else());
         }
     }
 

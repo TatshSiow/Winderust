@@ -163,6 +163,37 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         if page == Page::ByTime {
             context.input.text.push_str("15");
         } else {
+            let stability = t!("by_cpu_load.stability");
+            let release = format!("{} (%)", t!("by_cpu_load.release_above"));
+            let stability_nodes = |context: &Context| {
+                let tree = context.accessibility();
+                let (id, disclosure) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.label() == Some(&stability)
+                    })
+                    .expect("switching stability disclosure");
+                let release = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::TextInput && node.label() == Some(&release)
+                    })
+                    .and_then(|(_, node)| node.value().map(str::to_owned));
+                (*id, disclosure.is_expanded(), release)
+            };
+            let (id, expanded, release) = stability_nodes(&context);
+            assert_eq!((expanded, release), (Some(false), None));
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: None,
+            }));
+            context.frame(&mut surface, &mut app);
+            let (_, expanded, release) = stability_nodes(&context);
+            assert_eq!((expanded, release.as_deref()), (Some(true), Some("25")));
             enter_text(&mut context, &threshold, "60");
         }
         context.frame(&mut surface, &mut app);
@@ -172,6 +203,8 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         assert_eq!(rule_count(&app), 1);
         if page == Page::ByTime {
             assert_eq!(app.1.by_time.rules[0].start_time.to_string(), "22:15");
+        } else {
+            assert!(app.1.by_cpu_load.rules[0].stability.is_none());
         }
 
         click(&mut context, &t!("common.edit"));

@@ -168,11 +168,42 @@ fn cpu_load_ranges_match_inclusive_bounds_without_reordering() {
 }
 
 #[test]
-fn cpu_load_stability_is_opt_in_and_release_bounds_enclose_entry_bounds() {
+fn automatic_cpu_load_stability_widens_only_available_release_ranges() {
     let mut rule = ByCpuLoadRule::default();
     let raw = toml::to_string(&rule).unwrap();
     assert!(!raw.contains("stability"));
     assert_eq!(toml::from_str::<ByCpuLoadRule>(&raw).unwrap(), rule);
+
+    for (comparison, entry, upper, release, release_upper) in [
+        (CpuUsageComparison::AtOrAbove, 75, None, 70, None),
+        (CpuUsageComparison::AtOrAbove, 3, None, 1, None),
+        (CpuUsageComparison::AtOrAbove, 0, None, 0, None),
+        (CpuUsageComparison::AtOrBelow, 25, None, 30, None),
+        (CpuUsageComparison::AtOrBelow, 97, None, 99, None),
+        (CpuUsageComparison::AtOrBelow, 100, None, 100, None),
+        (CpuUsageComparison::Between, 40, Some(60), 35, Some(65)),
+        (CpuUsageComparison::Between, 2, Some(98), 1, Some(99)),
+        (CpuUsageComparison::Between, 0, None, 0, Some(100)),
+    ] {
+        rule.comparison = comparison;
+        rule.threshold_percent = CpuLoadPercent(entry);
+        rule.upper_threshold_percent = upper.map(CpuLoadPercent);
+        let expected = Some(ByCpuLoadStability {
+            exit_threshold_percent: CpuLoadPercent(release),
+            exit_upper_threshold_percent: release_upper.map(CpuLoadPercent),
+            minimum_hold_seconds: 0,
+        });
+        assert_eq!(rule.automatic_stability(), expected);
+        assert_eq!(rule.effective_stability(), expected);
+    }
+    rule.comparison = CpuUsageComparison::Else;
+    assert_eq!(rule.automatic_stability(), None);
+    assert_eq!(rule.effective_stability(), None);
+}
+
+#[test]
+fn custom_cpu_load_release_bounds_must_enclose_entry_bounds() {
+    let mut rule = ByCpuLoadRule::default();
     for (comparison, entry, upper, exit, exit_upper, valid) in [
         (CpuUsageComparison::AtOrAbove, 75, None, 65, None, true),
         (CpuUsageComparison::AtOrAbove, 75, None, 76, None, false),
@@ -219,7 +250,9 @@ fn cpu_load_stability_is_opt_in_and_release_bounds_enclose_entry_bounds() {
         assert_eq!(rule.validate().is_ok(), valid, "{rule:?}");
         let parsed = toml::from_str::<ByCpuLoadRule>(&toml::to_string(&rule).unwrap());
         if valid {
-            assert_eq!(parsed.unwrap(), rule);
+            let parsed = parsed.unwrap();
+            assert_eq!(parsed, rule);
+            assert_eq!(parsed.effective_stability(), rule.stability);
         } else {
             assert!(parsed.is_err());
         }

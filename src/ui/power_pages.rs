@@ -442,6 +442,7 @@ struct RuleInputs {
     threshold: Option<String>,
     upper: Option<String>,
     duration: Option<String>,
+    show_stability: bool,
     release: Option<String>,
     release_upper: Option<String>,
     hold: Option<String>,

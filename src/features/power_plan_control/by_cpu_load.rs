@@ -71,7 +71,7 @@ impl ByCpuLoadScheduler {
     ) {
         let confirmed_index = primary_rule_index.filter(|&index| {
             self.last_rules.get(index).is_some_and(|rule| {
-                rule.stability.is_some()
+                !rule.is_else()
                     && rule
                         .power_plan_guid
                         .as_deref()
@@ -128,8 +128,8 @@ impl ByCpuLoadScheduler {
         self.matched_since.resize(settings.rules.len(), None);
         let retained_match = self.active_rule.as_ref().and_then(|active| {
             let rule = &settings.rules[active.index];
-            let stability = rule.stability.as_ref()?;
-            let selection = if matches_exit_condition(rule.comparison, stability, usage_percent) {
+            let stability = rule.effective_stability()?;
+            let selection = if matches_exit_condition(rule.comparison, &stability, usage_percent) {
                 ByCpuLoadMatch::ReleaseThreshold
             } else if now.saturating_duration_since(active.since).as_secs()
                 < stability.minimum_hold_seconds

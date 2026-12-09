@@ -588,7 +588,7 @@ weekday:
 
 by_cpu_load:
   condition: "CPU 負載條件"
-  if: "如果"
+  when_usage: "當 CPU 使用率"
   enable: "啟用 CPU 負載偵測"
   enable_help: "當整體 CPU 使用率在設定時間內持續符合規則條件時，切換 Windows 電源計畫。"
   threshold: "門檻"
@@ -597,19 +597,18 @@ by_cpu_load:
   invalid_threshold: "請輸入 0% 到 100% 之間的整數門檻。"
   invalid_duration: "請輸入 0 到 %{maximum} 秒之間的整數持續時間。"
   invalid_range: "下限門檻不得超過上限門檻。"
-  duration: "持續時間"
+  duration: "持續符合時間"
   stability: "切換穩定性"
-  stability_help: "啟用此電源計畫後，會維持到負載超出釋放門檻，且最短維持時間已過。排序較前的 CPU 規則、焦點電源計畫、執行中應用程式電源計畫及自適應處理器電源仍可優先接管。"
+  stability_help: "釋放門檻會自動設定。可在此調整規則何時讓出目前的電源計畫。"
   release_below: "低於此值時釋放"
   release_above: "高於此值時釋放"
   minimum_hold: "最短維持時間"
   invalid_stability: "釋放門檻必須介於 0% 與 100% 之間，並涵蓋進入條件。"
-  comparison_at_or_above: ">= 大於或等於"
-  comparison_at_or_below: "<= 小於或等於"
+  comparison_at_or_above: "大於或等於"
+  comparison_at_or_below: "小於或等於"
   comparison_between: "介於"
   target_plan: "目標電源計畫"
   else: "否則"
-  else_help: "沒有 CPU 負載規則符合條件，且沒有規則仍在維持電源計畫時，使用選定的「否則電源計畫」。"
   else_plan: "否則電源計畫"
 
 efficiency_mode:

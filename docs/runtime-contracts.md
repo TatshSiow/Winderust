@@ -503,11 +503,13 @@ Read the relevant section before changing feature policy, ownership, restoration
   usage. Focus changes and other checks can reuse a sample without advancing it.
 - By CPU Load durations range from zero through `i64::MAX` seconds, matching TOML
   integer storage. Larger edits remain invalid drafts and fail persistence preflight.
-- By CPU Load Switching stability is optional and leaves existing rules unchanged
-  when disabled. Entry still requires the configured sustained duration. Once the
-  primary plan is confirmed active, its inclusive release threshold or wider
-  release range retains the rule; a minimum hold can delay release beyond that
-  range. The hold starts at confirmation, including when the plan is already active,
+- By CPU Load applies Switching stability to every threshold rule. Entry requires
+  the configured sustained duration. Once Windows confirms the primary plan is
+  active, the rule uses inclusive release bounds by default up to five percentage
+  points beyond the entry condition. The automatic bounds allow an exit at 0% or
+  100% on sides where entry also allowed an exit. Saved custom release bounds and
+  minimum hold take precedence. The default minimum hold is zero. A configured
+  hold starts at confirmation, including when the plan is already active,
   and repeated checks do not extend it. Earlier qualified CPU rules and higher-priority
   features can preempt it. Else selections never acquire a primary rule's hold.
 - Missing observations, settings/profile changes, pause, Adaptive deferral, and

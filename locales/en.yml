@@ -586,7 +586,7 @@ weekday:
 
 by_cpu_load:
   condition: "CPU load condition"
-  if: "If"
+  when_usage: "When CPU usage is"
   enable: "Enable By CPU Load"
   enable_help: "Switch the Windows power plan when total CPU usage meets a rule for the configured duration."
   threshold: "Threshold"
@@ -595,19 +595,18 @@ by_cpu_load:
   invalid_threshold: "Enter a whole-number threshold from 0% to 100%."
   invalid_duration: "Enter a whole-number duration from 0 to %{maximum} seconds."
   invalid_range: "The lower threshold must not exceed the upper threshold."
-  duration: "Duration"
+  duration: "Sustained for"
   stability: "Switching stability"
-  stability_help: "After activation, keep this plan until load crosses a release threshold and the minimum hold has elapsed. Earlier CPU rules, By Focus, By Running App, and Adaptive Processor Power can still take over."
+  stability_help: "Release thresholds are set automatically. Adjust them to control when this rule yields its active plan."
   release_below: "Release below"
   release_above: "Release above"
   minimum_hold: "Minimum hold"
   invalid_stability: "Release thresholds must be between 0% and 100% and include the entry condition."
-  comparison_at_or_above: ">= greater than or equal to"
-  comparison_at_or_below: "<= less than or equal to"
-  comparison_between: "between"
+  comparison_at_or_above: "At or above"
+  comparison_at_or_below: "At or below"
+  comparison_between: "Between"
   target_plan: "Target plan"
   else: "Else"
-  else_help: "Use the selected Else plan when no CPU rule qualifies or remains held."
   else_plan: "Else plan"
 
 efficiency_mode:

@@ -3254,6 +3254,51 @@ impl WeekdaySetting {
 }
 
 impl ByCpuLoadRule {
+    pub fn automatic_stability(&self) -> Option<ByCpuLoadStability> {
+        const RELEASE_MARGIN_PERCENT: u8 = 5;
+
+        // Preserve an attainable release boundary when entry excludes an endpoint.
+        let widen_down = |threshold: CpuLoadPercent| {
+            let entry = threshold.get();
+            CpuLoadPercent(
+                entry
+                    .saturating_sub(RELEASE_MARGIN_PERCENT)
+                    .max(entry.min(1)),
+            )
+        };
+        let widen_up = |threshold: CpuLoadPercent| {
+            let entry = threshold.get();
+            let last = CpuLoadPercent::MAX.get();
+            CpuLoadPercent((entry + RELEASE_MARGIN_PERCENT).min(entry.max(last - 1)))
+        };
+        let entry = self.threshold_percent;
+        let (exit_threshold_percent, exit_upper_threshold_percent) = match self.comparison {
+            CpuUsageComparison::AtOrAbove => (widen_down(entry), None),
+            CpuUsageComparison::AtOrBelow => (widen_up(entry), None),
+            CpuUsageComparison::Between => (
+                widen_down(entry),
+                Some(widen_up(
+                    self.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX),
+                )),
+            ),
+            CpuUsageComparison::Else => return None,
+        };
+        Some(ByCpuLoadStability {
+            exit_threshold_percent,
+            exit_upper_threshold_percent,
+            minimum_hold_seconds: 0,
+        })
+    }
+
+    pub fn effective_stability(&self) -> Option<ByCpuLoadStability> {
+        if self.is_else() {
+            return None;
+        }
+        self.stability
+            .clone()
+            .or_else(|| self.automatic_stability())
+    }
+
     pub fn matches_usage(&self, cpu_usage_percent: f32) -> bool {
         let threshold = f32::from(self.threshold_percent.get());
         match self.comparison {

@@ -729,14 +729,14 @@ fn interruption_or_settings_invalidation_cannot_reuse_stability() {
 }
 
 #[test]
-fn absent_stability_keeps_existing_entry_duration_and_release_behavior() {
+fn automatic_stability_preserves_entry_duration_and_retains_the_confirmed_plan() {
     let mut settings = stable_settings();
     settings.rules[0].stability = None;
     settings.rules[0].duration_seconds = 5;
     let mut scheduler = ByCpuLoadScheduler::default();
     let start = Instant::now();
     assert!(apply_at(&mut scheduler, &settings, 80.0, start).is_else());
-    // A higher-priority feature's selection does not erase legacy entry qualification.
+    // A higher-priority feature does not erase ongoing entry qualification.
     scheduler.confirm_applied_rule(
         None,
         Some("foreground-plan"),
@@ -749,11 +749,21 @@ fn absent_stability_keeps_existing_entry_duration_and_release_behavior() {
         start + Duration::from_secs(5)
     )
     .is_else());
+    assert_eq!(
+        apply_at(
+            &mut scheduler,
+            &settings,
+            70.0,
+            start + Duration::from_secs(6)
+        )
+        .selection,
+        ByCpuLoadMatch::ReleaseThreshold
+    );
     assert!(apply_at(
         &mut scheduler,
         &settings,
-        74.9,
-        start + Duration::from_secs(6)
+        69.9,
+        start + Duration::from_secs(7)
     )
     .is_else());
 }
