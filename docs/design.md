@@ -65,7 +65,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Use a compact themed title bar with the app icon/name, a centered Search field using the shared text input style, and Minimize, Maximize/Restore, and Close controls. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
 - The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
 - CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
-- A detected release adds an Update available badge with a download icon immediately to the left of Minimize. Search stays centered wherever it fits and yields space to the badge in compact windows.
+- A detected release adds an Update available badge with a download icon immediately to the left of Minimize. The badge opens About. Search stays centered wherever it fits and yields space to the badge in compact windows.
 - Put text-only workspace tabs in one row under the title bar. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
 - The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs and compact workspace selector vertically within that row.
 - Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the full width of the content canvas.
@@ -616,8 +616,8 @@ hover/press; background shading supplies feedback.
   its controls and version rows, with update status immediately below Update channel.
   The result stays visible until another check or a change to the update channel.
 - When a startup or manual check finds an update, show a five-second toast with
-  the latest version and keep the title bar badge visible. About provides the
-  release-page link.
+  the latest version and keep the title bar badge visible. Place Open release
+  page in About's Update Status row when a release is available.
 - Accent palettes wrap to the available width. Time and color pickers use the
   shared application surface, border, accent colors, and labeled Cancel / OK
   actions. By Time keeps editable `HH:MM` fields alongside a 24-hour analog picker.

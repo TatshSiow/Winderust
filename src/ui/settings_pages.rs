@@ -804,19 +804,36 @@ impl Editor {
             if check {
                 self.begin_check(ui, channel, true);
             }
+            let update = self.available_update();
             let status = if self.pending_check.is_some() {
-                t!("about.checking")
+                Some(t!("about.checking"))
             } else if self.update_failed {
-                t!("about.update_check_failed")
-            } else if self.available_update().is_some() {
-                t!("about.update_available")
+                Some(t!("about.update_check_failed"))
+            } else if update.is_some() {
+                None
             } else if self.release.is_some() {
-                t!("about.up_to_date")
+                Some(t!("about.up_to_date"))
             } else {
-                t!("about.not_checked")
+                Some(t!("about.not_checked"))
             };
             ui.separator();
-            readout(ui, "about.update_status", status);
+            setting_row(ui, &t!("about.update_status"), None, |ui| {
+                ui.flow().gap(8).items_center().children(|ui| {
+                    if let Some(status) = status {
+                        ui.text(status);
+                    }
+                    if let Some(update) = update {
+                        if ui
+                            .button(t!("about.open_release_page"))
+                            .icon(IconName::ExternalLink)
+                            .primary()
+                            .clicked()
+                        {
+                            open_link(ui, &update.url);
+                        }
+                    }
+                });
+            });
             ui.separator();
             readout(
                 ui,
@@ -838,16 +855,6 @@ impl Editor {
                 settings.edit_global(|draft| draft.general.check_for_updates = startup);
             }
         });
-        if let Some(update) = self.available_update() {
-            if ui
-                .button(t!("about.open_release_page"))
-                .icon(IconName::ExternalLink)
-                .primary()
-                .clicked()
-            {
-                open_link(ui, &update.url);
-            }
-        }
     }
 
     fn set_channel(&mut self, channel: UpdateChannel) {

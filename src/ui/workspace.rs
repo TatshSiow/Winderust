@@ -258,8 +258,9 @@ impl Workspace {
             let font_size = ui.theme().font_size_sm;
             let font = Font::ui(font_size);
             let measure = |label: &str| ui.font_system().measure(font, label).ceil();
-            // CPUI's badge has 8 px side padding, a 4 px gap, and a font-sized icon.
-            let badge_width = measure(label) + 20.0 + font_size + 1.0;
+            // Match CPUI's small outline button padding, icon gap, and border.
+            let badge_width =
+                measure(label) + 3.25 * update_badge_theme(ui).spacing + font_size + 4.0;
             let right_edge = window_width
                 - 3.0 * title_height
                 - UPDATE_BADGE_GAP
@@ -349,9 +350,20 @@ impl Workspace {
                     .children(|ui| {
                         if custom {
                             if let Some(label) = update {
-                                ui.row().pr(UPDATE_BADGE_GAP).children(|ui| {
-                                    ui.badge(label).icon(IconName::Download).primary();
+                                let open_about = ui.row().pr(UPDATE_BADGE_GAP).children(|ui| {
+                                    ui.with_theme(update_badge_theme(ui), |ui| {
+                                        ui.button(label)
+                                            .icon(IconName::Download)
+                                            .outline()
+                                            .small()
+                                            .disabled(!search_available)
+                                            .clicked()
+                                    })
                                 });
+                                if open_about {
+                                    self.search.close(ui);
+                                    self.navigate(Page::About);
+                                }
                             }
                             self.caption_controls(ui, search_available);
                         }
@@ -1574,6 +1586,14 @@ fn power_profile_options(
     })
 }
 
+fn update_badge_theme(ui: &Ui<'_>) -> cpui::Theme {
+    let theme = ui.theme();
+    cpui::Theme {
+        spacing: theme.compact().spacing,
+        ..theme
+    }
+}
+
 fn close_caption_button(ui: &mut Ui<'_>, label: &str) -> Response {
     let theme = ui.theme();
     let size = theme.control_height_lg;
@@ -1661,7 +1681,7 @@ mod tests {
     use crate::ui::widgets::tab_bar;
 
     #[test]
-    fn title_bar_keeps_search_update_badge_and_caption_controls_reachable() {
+    fn title_bar_update_badge_stays_reachable_and_opens_about() {
         struct Fixture(Workspace);
 
         impl App for Fixture {
@@ -1720,8 +1740,8 @@ mod tests {
                         .nodes
                         .iter()
                         .find(|(_, node)| {
-                            node.role() == Role::Label
-                                && node.value() == Some(update_label.as_ref())
+                            node.role() == Role::Button
+                                && node.label() == Some(update_label.as_ref())
                         })
                         .and_then(|(_, node)| node.bounds());
                     assert_eq!(badge.is_some(), available);
@@ -1768,6 +1788,70 @@ mod tests {
                     }
                 }
             }
+        }
+
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut window = cpui::Offscreen::new(960.0, 680.0, 1.0).expect("update action surface");
+        let mut context = cpui::Context::new(theme);
+        let release_label = t!("about.open_release_page");
+        let status_label = t!("about.update_status");
+        for pointer in [true, false] {
+            app.0.navigate(Page::Dashboard);
+            context.input.pointer = None;
+            window.invalidate();
+            context.frame(&mut window, &mut app);
+            let tree = context.accessibility();
+            let (id, badge) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::Button && node.label() == Some(update_label.as_ref())
+                })
+                .expect("title bar update button");
+            if pointer {
+                let bounds = badge.bounds().expect("update button bounds");
+                context.input.pointer = Some((
+                    bounds.x0.midpoint(bounds.x1) as f32,
+                    bounds.y0.midpoint(bounds.y1) as f32,
+                ));
+                (context.input.pressed, context.input.down) = (true, true);
+                context.frame(&mut window, &mut app);
+                (context.input.released, context.input.down) = (true, false);
+            } else {
+                assert!(
+                    context.accessibility_action(cpui::accesskit::ActionRequest {
+                        action: cpui::accesskit::Action::Click,
+                        target_tree: cpui::accesskit::TreeId::ROOT,
+                        target_node: *id,
+                        data: None,
+                    })
+                );
+            }
+            context.frame(&mut window, &mut app);
+            assert_eq!(app.0.page, Page::About);
+
+            let tree = context.accessibility();
+            let status = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::Label && node.value() == Some(status_label.as_ref())
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("update status row");
+            let mut links = tree.nodes.iter().filter(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(release_label.as_ref())
+            });
+            let link = links
+                .next()
+                .and_then(|(_, node)| node.bounds())
+                .expect("Open release page action");
+            assert!(links.next().is_none());
+            assert!(status.y0 < link.y1 && link.y0 < status.y1);
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::Label && node.value() == Some(update_label.as_ref())
+            }));
         }
     }
 
