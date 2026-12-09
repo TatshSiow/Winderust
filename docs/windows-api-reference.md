@@ -1518,10 +1518,10 @@ inferred multi-group cache or CCD contract. Malformed data is unavailable rather
 than a partial successful discovery.
 
 The processor picker shows cache sizes and sharing from those same validated
-records. `src/cpu.rs::processor_max_frequencies` reuses the read-only
+records. `src/cpu.rs::processor_reported_clocks` reuses the read-only
 `ProcessorInformation` query and snapshots `MaxMhz` once for the picker. This
-field reports the maximum specified frequency from Windows. It may reflect a
-nominal clock and does not establish a hardware boost ceiling. The record carries
+field reports the clock specification Windows exposes. It can match the nominal
+base clock even on processors with higher turbo limits. The record carries
 only a system processor number, so the picker uses it only for a verified single
 group 0 with a complete, unique match to its active processor IDs. Missing or
 zero readings and ambiguous group mappings leave the frequency unavailable.

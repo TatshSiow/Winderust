@@ -1046,7 +1046,7 @@ processor_affinity_hard:
   enable_help: "將只使用處理器群組 0 的應用程式限制在所選的邏輯處理器上。這可能降低效能與回應速度。"
 
 cpu_allocation:
-  maximum_frequency: "Windows 回報的最高頻率 · %{frequency}"
+  reported_clock: "Windows 回報的時脈 · %{frequency}"
   processor_cache: "處理器快取\n%{cache}"
   cache_sharing: "%{cache} · %{count} 個邏輯處理器"
   selected_logical_cpus: "已選取的邏輯處理器"

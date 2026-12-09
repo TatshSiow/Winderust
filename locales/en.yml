@@ -1043,7 +1043,7 @@ processor_affinity_hard:
   enable_help: "Restrict apps that use only processor group 0 to selected logical processors. This can reduce performance and responsiveness."
 
 cpu_allocation:
-  maximum_frequency: "Windows-reported max frequency · %{frequency}"
+  reported_clock: "Windows-reported clock · %{frequency}"
   processor_cache: "Processor cache\n%{cache}"
   cache_sharing: "%{cache} · Logical processors %{count}"
   selected_logical_cpus: "Selected logical processors"

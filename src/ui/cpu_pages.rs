@@ -447,8 +447,8 @@ fn processor_picker_view(
         }
         let frequencies = if let [group] = topology.groups() {
             ui.local_mut(
-                ("processor-max-frequencies", group.number, group.active_mask),
-                || crate::cpu::processor_max_frequencies(topology),
+                ("processor-reported-clocks", group.number, group.active_mask),
+                || crate::cpu::processor_reported_clocks(topology),
                 |frequencies| *frequencies,
             )
         } else {

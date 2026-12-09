@@ -71,7 +71,7 @@ pub(super) fn processor_grid(
                             ui,
                             *id,
                             cpu,
-                            maximum_frequency(*id, frequencies),
+                            reported_clock(*id, frequencies),
                             topology.caches_for_processor(*id),
                             &mut selected,
                             disabled,
@@ -94,7 +94,7 @@ fn tile_side(theme: Theme) -> f32 {
     theme.control_height_lg.max(52.0 * theme.text_scale)
 }
 
-fn maximum_frequency(id: ProcessorId, frequencies: Option<&[u32; 64]>) -> Option<u32> {
+fn reported_clock(id: ProcessorId, frequencies: Option<&[u32; 64]>) -> Option<u32> {
     frequencies
         .filter(|_| id.group == 0)
         .and_then(|values| values.get(usize::from(id.number)))
@@ -110,7 +110,7 @@ fn processor_summary(
     let mut readings = Vec::new();
     let frequencies = group
         .iter()
-        .filter_map(|(id, _)| maximum_frequency(*id, frequencies));
+        .filter_map(|(id, _)| reported_clock(*id, frequencies));
     if let Some(min) = frequencies.clone().min() {
         let max = frequencies.max().unwrap_or(min);
         let frequency = if min == max {
@@ -118,7 +118,7 @@ fn processor_summary(
         } else {
             format!("{min}–{max} MHz")
         };
-        readings.push(t!("cpu_allocation.maximum_frequency", frequency = frequency).into_owned());
+        readings.push(t!("cpu_allocation.reported_clock", frequency = frequency).into_owned());
     }
 
     let mut sizes_by_level = BTreeMap::<u8, (u32, u32)>::new();
@@ -153,7 +153,7 @@ fn processor_card<'a>(
     ui: &mut Ui<'_>,
     id: ProcessorId,
     cpu: &LogicalProcessorInfo,
-    max_mhz: Option<u32>,
+    reported_mhz: Option<u32>,
     caches: impl Iterator<Item = &'a CacheDomain>,
     selected: &mut bool,
     disabled: bool,
@@ -172,9 +172,9 @@ fn processor_card<'a>(
         ..theme
     };
     let unavailable = t!("common.unavailable");
-    let frequency = max_mhz.map(|mhz| format!("{mhz} MHz"));
+    let frequency = reported_mhz.map(|mhz| format!("{mhz} MHz"));
     let frequency_detail = t!(
-        "cpu_allocation.maximum_frequency",
+        "cpu_allocation.reported_clock",
         frequency = frequency.as_deref().unwrap_or(&unavailable)
     );
     let cache_detail = cache_details(caches);
@@ -395,11 +395,13 @@ mod tests {
             assert!(current[0].is_disabled());
             assert_eq!(current[1].toggled(), Some(Toggled::False));
             let first_cpu = current[0].label().expect("CPU0 accessibility label");
-            assert!(first_cpu.contains("4820 MHz"));
+            let clock = t!("cpu_allocation.reported_clock", frequency = "4820 MHz");
+            assert!(first_cpu.contains(clock.as_ref()));
             assert!(first_cpu.contains("L2 1.25 MB") && first_cpu.contains("L3 24 MB"));
+            let clock_range = t!("cpu_allocation.reported_clock", frequency = "3350–4820 MHz");
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.value().is_some_and(|value| {
-                    value.contains("3350–4820 MHz")
+                    value.contains(clock_range.as_ref())
                         && value.contains("L2 1.25 MB–2 MB")
                         && value.contains("L3 24 MB")
                 })

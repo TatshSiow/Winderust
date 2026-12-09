@@ -426,7 +426,7 @@ fn read_processor_power_frequency() -> Option<CpuFrequencySample> {
     average_processor_power_frequency(&read_processor_power_records(logical_processor_count())?)
 }
 
-pub(crate) fn processor_max_frequencies(topology: &CpuTopology) -> Option<[u32; 64]> {
+pub(crate) fn processor_reported_clocks(topology: &CpuTopology) -> Option<[u32; 64]> {
     let [group] = topology.groups() else {
         return None;
     };
@@ -435,10 +435,10 @@ pub(crate) fn processor_max_frequencies(topology: &CpuTopology) -> Option<[u32; 
         return None;
     }
     let records = read_processor_power_records(topology.processors().len())?;
-    processor_max_frequencies_for_mask(&records, group.active_mask)
+    processor_reported_clocks_for_mask(&records, group.active_mask)
 }
 
-fn processor_max_frequencies_for_mask(
+fn processor_reported_clocks_for_mask(
     records: &[PROCESSOR_POWER_INFORMATION],
     active_mask: u64,
 ) -> Option<[u32; 64]> {
@@ -764,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn processor_maxima_match_validated_numbers_and_require_complete_coverage() {
+    fn reported_clocks_match_validated_numbers_and_require_complete_coverage() {
         let records = [
             PROCESSOR_POWER_INFORMATION {
                 Number: 3,
@@ -778,18 +778,18 @@ mod tests {
             },
         ];
         let mask = 0b1010;
-        let maxima = processor_max_frequencies_for_mask(&records, mask).unwrap();
-        assert_eq!(maxima[3], 4200);
-        assert_eq!(maxima[1], 0);
+        let clocks = processor_reported_clocks_for_mask(&records, mask).unwrap();
+        assert_eq!(clocks[3], 4200);
+        assert_eq!(clocks[1], 0);
         assert_eq!(
-            processor_max_frequencies_for_mask(&[records[0]], mask),
+            processor_reported_clocks_for_mask(&[records[0]], mask),
             None
         );
         assert_eq!(
-            processor_max_frequencies_for_mask(&[records[0], records[0]], mask),
+            processor_reported_clocks_for_mask(&[records[0], records[0]], mask),
             None
         );
-        assert_eq!(processor_max_frequencies_for_mask(&records, 0b0110), None);
+        assert_eq!(processor_reported_clocks_for_mask(&records, 0b0110), None);
     }
 
     #[test]
