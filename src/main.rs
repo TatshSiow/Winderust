@@ -13,18 +13,18 @@ mod config;
 mod control;
 mod cpu;
 mod cpu_topology;
-mod cpui_preview;
 mod features;
 mod foreground;
 mod platform;
 mod power;
 mod rules;
 mod runtime;
+mod ui;
 
 use application::SettingsEditor;
 use backend::{
-    audio_activity, automation, crash_recovery, dashboard_metrics, power_source, privilege,
-    process_icon, self_power, tray, win_util, windows_events,
+    audio_activity, crash_recovery, dashboard_metrics, power_source, privilege, process_icon,
+    self_power, tray, win_util, windows_events,
 };
 use features::{
     advanced_controls::timer_resolution,
@@ -54,7 +54,7 @@ fn main() {
         return;
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
-        if let Err(error) = cpui_preview::run() {
+        if let Err(error) = ui::run_preview() {
             show_workspace_start_error(&error);
         }
         return;
@@ -148,9 +148,9 @@ fn main() {
     }
     startup_warnings.extend(crash_recovery::startup_error());
     let runtime_settings = settings.runtime_settings_snapshot();
-    let runtime = std::sync::Arc::new(automation::RuntimeHandle::start(&runtime_settings));
+    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(&runtime_settings));
 
-    let workspace_error = cpui_preview::run_workspace(
+    let workspace_error = ui::run_workspace(
         settings,
         startup_warnings,
         runtime.clone(),
@@ -472,9 +472,7 @@ mod tests {
         let recovery = main_body
             .find("RecoveryClient::start")
             .expect("RecoveryClient startup");
-        let application = main_body
-            .find("cpui_preview::run_workspace(")
-            .expect("CPUI startup");
+        let application = main_body.find("ui::run_workspace(").expect("CPUI startup");
         let runtime = main_body
             .find("RuntimeHandle::start")
             .expect("runtime startup");

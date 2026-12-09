@@ -6,14 +6,14 @@ use rust_i18n::t;
 use crate::{
     app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
-    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
-    cpui_preview::{
+    foreground::is_builtin_process_excluded,
+    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    ui::{
         inputs::{restrict, InputFormat},
         notifications,
         table::app_rule_table,
     },
-    foreground::is_builtin_process_excluded,
 };
 
 use super::super::{

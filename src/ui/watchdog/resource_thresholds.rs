@@ -9,7 +9,7 @@ use crate::{
         ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
         RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
-    cpui_preview::{
+    ui::{
         inputs::{restrict_unsigned, slider_stepper},
         rule_picker::{MatchPreview, PathField},
         table::{
@@ -1005,7 +1005,7 @@ mod tests {
         let warning = t!("resource_thresholds.memory_warning");
         let critical = t!("resource_thresholds.memory_critical");
         let memory = t!("resource_thresholds.memory_tab");
-        let memory_needs_attention = crate::cpui_preview::widgets::tab_label(&memory, true);
+        let memory_needs_attention = crate::ui::widgets::tab_label(&memory, true);
         let save = t!("common.save");
         let check = |context: &Context, expected: Option<&str>, disabled| {
             let tree = context.accessibility();

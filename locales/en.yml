@@ -20,11 +20,9 @@ app:
   name: "Winderust"
   description: "Windows Performance & Power Manager"
 
-cpui_preview:
+read_only_preview:
   label: "Read-only preview"
   settings_unavailable: "Portable settings could not be read. The preview is using defaults."
-  readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."
-  diagnostic_log_unavailable: "Winderust couldn't write its diagnostic log."
 
 tray:
   notification_icon_unavailable: "Windows notification tray icon is unavailable."
@@ -246,6 +244,8 @@ accent:
   invalid_hex: "Enter a six-digit hex color for the custom accent, such as #3366FF."
 
 status:
+  readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."
+  diagnostic_log_unavailable: "Winderust couldn't write its diagnostic log."
   single_instance_failed: "Winderust could not check whether it is already running. %{error}"
   restore_listener_failed: "Winderust could not enable window restoration from a second launch. %{error}"
   workspace_start_failed: "Winderust could not open its window. %{error}"

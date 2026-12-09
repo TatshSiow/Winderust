@@ -29,7 +29,7 @@ use super::{
     numeric_setting, percentage_setting, processor_picker, profile_index, select, Editor,
     LimitDrafts, Tab,
 };
-use crate::cpui_preview::{
+use crate::ui::{
     table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableRows, TableSortKey},
     watchdog::remove_rule,
     widgets::{
@@ -47,7 +47,7 @@ const PROCESSOR_LIMIT: &str = "adaptive_engine_process.processor_limit";
 const PROCESSORS_TO_REMOVE: &str = "adaptive_engine_process.processors_to_remove";
 const RESTRAINT_IDLE_TIMEOUT: &str = "adaptive_engine_process.restraint_idle_timeout";
 
-pub(in crate::cpui_preview) fn modal_open(ui: &Ui<'_>) -> bool {
+pub(in crate::ui) fn modal_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(PRESET_PREVIEW) || ui.is_dialog_open(PRESET_EDIT)
 }
 

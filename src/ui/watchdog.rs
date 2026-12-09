@@ -29,13 +29,13 @@ use super::{
 };
 use crate::{
     application::{navigation::Page, process_rules, SettingsEditor},
-    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{InstanceLimitsRule, KeepRunningRule, ProcessExclusionRule, SleepPreventionRule},
     control::instance_limits::validate_path,
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
     memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
     platform::windows::local_clock::local_time,
+    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
 };
 

@@ -677,7 +677,7 @@ impl RecoveryClient {
 }
 
 pub(crate) fn shutdown_runtime_and_recovery(
-    runtime: &super::automation::RuntimeHandle,
+    runtime: &crate::runtime::automation::RuntimeHandle,
     recovery: Option<&Mutex<RecoveryClient>>,
 ) -> Result<(), String> {
     // The runtime reports its own shutdown failure. The helper can still restore its journal.

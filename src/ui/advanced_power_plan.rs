@@ -13,12 +13,12 @@ use crate::{
         },
         SettingsEditor,
     },
-    backend::automation::RuntimeStatusSnapshot,
     config::PowerSourceProfile,
     power::{
         self, AdvancedPowerPlanTuningValues, EffectivePowerMode, EffectivePowerModeMonitor,
         PowerPlan, PowerPlanPersonality, ProcessorBoostMode, ProcessorSchedulingPolicy,
     },
+    runtime::automation::RuntimeStatusSnapshot,
 };
 
 use super::{

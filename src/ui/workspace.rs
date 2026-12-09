@@ -18,10 +18,10 @@ use crate::application::navigation::{
     History, Page,
 };
 use crate::application::SettingsEditor;
-use crate::backend::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
+use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
@@ -516,7 +516,7 @@ impl Workspace {
             return false;
         }
         if crate::backend::diagnostics::take_write_warning() {
-            notifications::warning(ui, t!("cpui_preview.diagnostic_log_unavailable"));
+            notifications::warning(ui, t!("status.diagnostic_log_unavailable"));
         }
         if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
             self.record_runtime_status(snapshot);

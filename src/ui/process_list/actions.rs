@@ -13,13 +13,13 @@ use crate::{
         process_rules::{new_process_exclusion_rule, selector_path_matches},
         SettingsEditor,
     },
-    backend::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
     config::{
         AdaptiveEngineExclusionRule, EfficiencyModeRule, ProcessDynamicPriorityBoostSetting,
         ProcessRuleMode,
     },
     control::dynamic_priority_boost::DynamicPriorityBoostState,
     foreground::{self, ProcessInfo},
+    runtime::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
 };
 
 use super::{

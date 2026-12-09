@@ -49,7 +49,7 @@ Winderust is a Windows-only Rust application. Install:
 - A Windows SDK with the resource compiler (`rc.exe`)
 
 The desktop UI uses CPUI with software rendering. Page editors live in
-`src/cpui_preview/`. `workspace.rs` composes the editors and dispatches
+`src/ui/`. `workspace.rs` composes the editors and dispatches
 runtime commands. `lifecycle.rs` owns the native window and tray integration.
 Keep Windows mutations in the existing typed services and controllers.
 

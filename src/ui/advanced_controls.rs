@@ -11,10 +11,10 @@ use crate::{
         win32_priority_separation::{format_value, normalize, Win32PriorityField},
         SettingsEditor, Win32PrioritySeparationError, Win32PrioritySeparationService,
     },
-    backend::automation::RuntimeFeatureStatus,
     config::{ExecutableSelector, PowerSourceProfile},
-    cpui_preview::inputs::{restrict, InputFormat},
+    runtime::automation::RuntimeFeatureStatus,
     timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
+    ui::inputs::{restrict, InputFormat},
 };
 
 use super::{

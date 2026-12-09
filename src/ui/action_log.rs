@@ -12,8 +12,8 @@ use crate::application::{
     },
     SettingsEditor,
 };
-use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::config::ActionLogMode;
+use crate::runtime::automation::RuntimeStatusSnapshot;
 
 use super::{
     table::{scroll_table, table_empty_state, TableRows, TableSortKey},

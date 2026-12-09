@@ -3010,7 +3010,7 @@ fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Re
     const ISOLATED: &str = "WINDERUST_TEST_ISOLATED_POWER_PLAN_VISIBILITY";
     const VERIFIED: &str = "Verified power plan checks in both tray visibility states.";
     if std::env::var_os(ISOLATED).is_none() {
-        let test = "backend::automation::tests::native_ordinary_power_plan_checks_run_with_or_without_tray_visibility";
+        let test = "runtime::automation::tests::native_ordinary_power_plan_checks_run_with_or_without_tray_visibility";
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let output = std::process::Command::new(executable)
             .args(["--ignored", "--exact", test, "--nocapture"])

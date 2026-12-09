@@ -309,11 +309,11 @@ pub(crate) fn instance_balancing_status(
     enabled: bool,
     result: Option<(
         crate::action_log::ActionLogResult,
-        &crate::automation::InstanceBalancingDetail,
+        &crate::runtime::automation::InstanceBalancingDetail,
     )>,
 ) -> &'static str {
     use crate::action_log::ActionLogResult;
-    use crate::automation::InstanceBalancingDetail::{
+    use crate::runtime::automation::InstanceBalancingDetail::{
         Assigned, Diagnostic, InsufficientCapacity, WaitingForInstances, WaitingForStableCohort,
     };
 

@@ -12,7 +12,7 @@ use crate::backend::interrupt_timing::{
     export_report, CaptureUpdate, InterruptKind, InterruptTimingCapture, InterruptTimingError,
     InterruptTimingReport,
 };
-use crate::cpui_preview::{
+use crate::ui::{
     notifications,
     table::{fitted_table, TableRows, TableSortKey},
     widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},

@@ -5,7 +5,7 @@ use std::{
 
 use cpui::Ui;
 
-use crate::backend::automation::RuntimeCommandError;
+use crate::runtime::automation::RuntimeCommandError;
 
 type JobResult<T> = Result<T, String>;
 

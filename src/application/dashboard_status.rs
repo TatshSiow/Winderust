@@ -1,11 +1,11 @@
 use super::dashboard_values::usage_percentage_label;
 use super::navigation::{feature_page_enabled, Page};
 use crate::activity::ActivityState;
-use crate::backend::automation::{RuntimeFeatureStatus, RuntimeStatusSnapshot};
 use crate::backend::dashboard_metrics::{PowerSourceReading, Sample, MAX_SAMPLE_GAP};
 use crate::config::{PowerSourceProfile, Settings};
 use crate::cpu_allocation::CpuAllocationSnapshot;
 use crate::features::watchdog::memory_trim::MemoryTrimStatus;
+use crate::runtime::automation::{RuntimeFeatureStatus, RuntimeStatusSnapshot};
 use rust_i18n::t;
 use std::time::Instant;
 

@@ -10,7 +10,7 @@ use the shared automation runtime and foreground demand observations.
   preset values.
 - `src/application/adaptive_processor_power_presets.rs` defines the built-in
   Adaptive Processor Power presets.
-- `src/backend/automation/runner.rs` collects demand signals, selects the active processor-power
+- `src/runtime/automation/runner.rs` collects demand signals, selects the active processor-power
   profile, and coordinates feature policies and controllers.
 - `src/features/cpu_control/adaptive_engine_process.rs` implements pressure
   detection, temporary background priority restraint, and placement policy.
@@ -20,7 +20,7 @@ use the shared automation runtime and foreground demand observations.
   `src/platform/windows/power_plan.rs`.
 - `src/backend/self_power.rs` manages Winderust's own priority and Power Throttling state, while
   `src/backend/audio_activity.rs` provides the shared active-audio safety guard.
-- `src/backend/automation.rs` owns worker scheduling, status publication, and shutdown.
+- `src/runtime/automation.rs` owns worker scheduling, status publication, and shutdown.
 
 The System Bottleneck rail is diagnostic. It uses total CPU, busiest logical processor, and
 busiest GPU engine readings. The diagnostic pauses in the tray and starts a fresh observation

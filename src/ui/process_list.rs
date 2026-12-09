@@ -10,8 +10,8 @@ use rust_i18n::t;
 
 use crate::{
     application::SettingsEditor,
-    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     foreground::process_list::list_process_entries,
+    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
 };
 
 use super::{

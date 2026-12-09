@@ -21,16 +21,16 @@ use crate::{
         },
         SettingsEditor,
     },
-    backend::automation::{RuntimeFeatureStatus, RuntimeHandle},
     config::{ProcessListColumn as Column, ProcessListSettings, ProcessListStatus as Status},
     cpu::process_cpu_usage_batch,
-    cpui_preview::{
+    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
+    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    ui::{
         notifications::{self, Observed},
         table::{scroll_table, table_empty_state, ExecutableIcons},
         widgets::{dialog_footer, reveal_progress},
     },
-    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
-    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
 };
 
 use super::{actions, menu, search_placeholder};
@@ -44,25 +44,21 @@ const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
 const CONTEXT_MENU_REVEAL: &str = "process-context-menu";
 
 #[derive(Default)]
-pub(in crate::cpui_preview) struct LiveSampler {
+pub(in crate::ui) struct LiveSampler {
     gpu_usage_query: Option<GpuUsageQuery>,
     gpu_memory: GpuMemorySampler,
     previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
 }
 
-pub(in crate::cpui_preview) type LiveSnapshot = Result<Snapshot, String>;
+pub(in crate::ui) type LiveSnapshot = Result<Snapshot, String>;
 
-pub(in crate::cpui_preview) struct Snapshot {
+pub(in crate::ui) struct Snapshot {
     population: Population,
     cpu: HashMap<u32, f32, RandomState>,
 }
 
 impl LiveSampler {
-    pub(in crate::cpui_preview) fn sample(
-        &mut self,
-        gpu_usage: bool,
-        gpu_memory: bool,
-    ) -> LiveSnapshot {
+    pub(in crate::ui) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
         if !gpu_usage {
             self.gpu_usage_query = None;
         }
@@ -1181,7 +1177,7 @@ fn status_help(status: Status) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-pub(in crate::cpui_preview) fn grouped_fixture() -> LiveSnapshot {
+pub(in crate::ui) fn grouped_fixture() -> LiveSnapshot {
     Ok(Snapshot {
         population: Population {
             processes: (1..=2)

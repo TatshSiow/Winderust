@@ -628,7 +628,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - CPU allocation application errors distinguish shared discovery failure from target failure in their return type. A cached discovery error cannot reclassify a later acquisition, affinity, mutation or recovery failure.
 - Repeated process failure suppression uses `ExecutionFailureTracker` in `src/rules/execution_failure.rs`; the threshold comes from `settings.advanced.execution_failure_suppression_threshold`.
-- Auto-exclusion fallback is shared through `PendingAutoExclusions` in `src/backend/automation.rs`.
+- Auto-exclusion fallback is shared through `PendingAutoExclusions` in `src/runtime/automation.rs`.
 - On newly suppressed process failures, features emit `auto_excluded_processes`.
   The workspace passes the pending patch to `SettingsEditor` to persist it in
   each feature's existing exclusion or rule list.

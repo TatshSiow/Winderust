@@ -88,7 +88,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - The right Side panel docks beside the editor, reserving its own width. Use a 320px dock on wide windows and on standalone pages. When the window is narrower than 1280 logical pixels and the page list is visible, reduce the dock to 280px to leave more room for the editor. Both areas remain interactive. Start closed and retain its open state throughout navigation, search, focus changes, and settings edits. Close through the workspace-row toggle or the panel's Close button. Pages with no panel content use the available editor width and preserve the session's open preference for the next supported page. Dialogs cover the work area.
 - The Side panel toggle shows the panel's current state and is inactive while a modal is open or the page has no panel. The in-panel Close button returns keyboard focus to the toggle.
 - Navigation labels and page sections live in `src/application/navigation.rs`.
-  Page rendering dispatch stays in `src/cpui_preview/workspace.rs`.
+  Page rendering dispatch stays in `src/ui/workspace.rs`.
 
 ## Layout Rules
 
@@ -196,7 +196,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## Icons
 
 - CPUI uses stock icons for navigation, controls, and status indicators. Page
-  icons are mapped in `src/cpui_preview/icons.rs`.
+  icons are mapped in `src/ui/icons.rs`.
 - Draw bundled icons as centered vector paths so their origins follow the same
   fractional layout coordinates as the surrounding controls.
 - About links use bundled GitHub and Discord marks.
@@ -664,7 +664,7 @@ hover/press; background shading supplies feedback.
 - Use Add rule throughout rule creation, including when a details dialog
   follows the app picker. Use Edit rule for the full editor. Name the field
   in dialogs that edit one setting, such as Edit arguments.
-- Use the shared app target form in `src/cpui_preview/rule_picker.rs`.
+- Use the shared app target form in `src/ui/rule_picker.rs`.
   Show Executable path and Executable name as tabs and default to Executable
   path. Use the same input and footer layout on both tabs. Keep By Time and By
   CPU Load on their schedule and load inputs.

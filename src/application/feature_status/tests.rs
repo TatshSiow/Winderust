@@ -794,7 +794,8 @@ fn instance_balancing_sidebar_waits_for_accepted_runtime_work() {
     );
     let balancing = &mut std::sync::Arc::make_mut(&mut runtime.feature_status).instance_balancing;
     balancing.enabled = true;
-    balancing.detail = Some(crate::automation::InstanceBalancingDetail::WaitingForStableCohort);
+    balancing.detail =
+        Some(crate::runtime::automation::InstanceBalancingDetail::WaitingForStableCohort);
     assert_eq!(state(&settings, &runtime), FeatureRunState::Waiting);
     assert_eq!(
         feature_status_summary(Page::InstanceBalancing, &runtime)

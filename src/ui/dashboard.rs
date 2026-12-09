@@ -8,10 +8,10 @@ use crate::application::dashboard_values::{
     memory_range_label, memory_usage_value_label, metric_value_parts, usage_percentage_label,
 };
 use crate::application::navigation::Page;
-use crate::backend::automation::RuntimeStatusSnapshot;
 use crate::backend::dashboard_metrics::{Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::config::Settings;
 use crate::platform::windows::local_clock::local_time;
+use crate::runtime::automation::RuntimeStatusSnapshot;
 use cpui::{accesskit::Role, Align, IconName, Key, Painter, Place, Sizing, Style, Ui};
 use jiff::Timestamp;
 use rust_i18n::t;

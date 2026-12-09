@@ -5,8 +5,8 @@ use crate::{
         navigation::Page,
         SettingsEditor,
     },
-    automation::RuntimeStatusSnapshot,
     power::PowerPlan,
+    runtime::automation::RuntimeStatusSnapshot,
 };
 use cpui::{Tone, Ui};
 use rust_i18n::t;

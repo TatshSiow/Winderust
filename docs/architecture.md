@@ -121,14 +121,16 @@ remain available in Git history rather than in the active documentation set.
 ## Source map
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
-- `src/cpui_preview/workspace.rs`: CPUI composition, page dispatch, settings
-  publication, and teardown. `src/cpui_preview/lifecycle.rs` owns native window and
+- `src/ui/workspace.rs`: CPUI composition, page dispatch, settings
+  publication, and teardown. `src/ui/lifecycle.rs` owns native window and
   tray integration. Page editors, telemetry presentation, and the Process List
   live in sibling modules. Runtime work goes through typed commands and services.
-- Shared CPUI controls live in `src/cpui_preview/widgets.rs` and `inputs.rs`.
+- `src/ui/power_pages.rs` and `src/ui/cpu_pages.rs` route their workspace pages
+  to feature editors in `power_pages/` and `cpu_pages/`.
+- Shared CPUI controls live in `src/ui/widgets.rs` and `inputs.rs`.
   `table.rs` owns table presentation, `rule_picker.rs` owns executable selection,
   `icons.rs` loads icons, and `job.rs` bridges background work to the UI.
-- `src/cpui_preview.rs`: read-only Dashboard preview. It opens before elevation
+- `src/ui/preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
 - `src/application/process_rules.rs`: shared rule-construction helpers.
 - `src/application/navigation.rs`: shared page enum, section grouping, labels,
@@ -142,7 +144,7 @@ remain available in Git history rather than in the active documentation set.
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
-- `src/backend/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/backend/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
+- `src/runtime/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/runtime/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
@@ -177,10 +179,10 @@ remain available in Git history rather than in the active documentation set.
   Its precedence is CPU Sets (Soft) > Processor Affinity (Hard) > Instance Balancing > CPU Limiter > Adaptive Engine.
   Adjacent `instance_balancing.rs` and `eligibility.rs` enforce the guarded backend contract.
   `src/features/cpu_control/instance_balancing/` owns deterministic whole-core planning
-  and stable-cohort qualification. `src/backend/automation/instance_balancing.rs`
+  and stable-cohort qualification. `src/runtime/automation/instance_balancing.rs`
   connects retained exact membership, fresh eligibility and group application on a
   dedicated one-second visible/tray cadence. Its global configuration defaults off;
-  `src/cpui_preview/cpu_pages.rs` edits shared executable-path rules under CPU Control.
+  `src/ui/cpu_pages/instance_balancing.rs` edits shared executable-path rules under CPU Control.
   `src/platform/windows/cpu_allocation.rs` owns the raw affinity/CPU Set query and write calls plus
   packed system CPU Set topology conversion.
 - `src/cpu_topology.rs`: validated, canonical read-only processor-group, core,
@@ -233,7 +235,7 @@ remain available in Git history rather than in the active documentation set.
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.
 - `src/backend/tray.rs`: native tray behavior.
-- `src/cpui_preview/advanced_controls.rs` and `src/backend/win_registry.rs`: priority-separation
+- `src/ui/advanced_controls.rs` and `src/backend/win_registry.rs`: priority-separation
   page/value helpers and registry access, coordinated by the typed application service.
 
 ## Navigation
@@ -259,4 +261,4 @@ show views within the selected page.
 - About.
 
 Keep navigation changes in `Page`, `PAGE_SECTIONS`, labels, locale files, and
-the page dispatch in `src/cpui_preview/workspace.rs` together.
+the page dispatch in `src/ui/workspace.rs` together.

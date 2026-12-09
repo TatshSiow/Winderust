@@ -6,11 +6,11 @@ use super::{
 use crate::{
     action_log::{ActionLogEntry, ActionLogFeature},
     adaptive_engine_process::{AdaptiveEngineProcessSnapshot, RestraintIdlePause},
-    automation::RuntimeStatusSnapshot,
     config::{PowerSourceProfile, Settings},
     control::{power_plan::PowerPlanOwner, priority_efficiency::AdaptiveRestraintState},
     power::PowerPlan,
     rules::DecisionState,
+    runtime::automation::RuntimeStatusSnapshot,
 };
 use rust_i18n::t;
 use std::borrow::Cow;

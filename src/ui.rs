@@ -14,6 +14,7 @@ mod job;
 mod lifecycle;
 mod notifications;
 mod power_pages;
+mod preview;
 mod priority_pages;
 mod process_list;
 mod rule_picker;
@@ -24,15 +25,14 @@ mod watchdog;
 mod widgets;
 mod workspace;
 
+pub(super) use preview::run_preview;
 pub(super) use workspace::run_workspace;
 
 use table::rule_table;
 
-use crate::application::SettingsEditor;
-use crate::backend::automation::RuntimeHandle;
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
-use crate::config::{AppLanguage, AppThemeMode, Settings};
-use cpui::{App, Appearance, Locale, Options, Ui, Waker};
+use crate::runtime::automation::RuntimeHandle;
+use cpui::{Ui, Waker};
 use rust_i18n::t;
 use std::{
     io,
@@ -197,7 +197,7 @@ impl ReaderState {
                 Err(error) => {
                     crate::backend::diagnostics::error("ui.readings.start_failed", &error);
                     *self = Self::Unavailable;
-                    notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+                    notifications::error(ui, t!("status.readings_unavailable"));
                 }
             }
         }
@@ -208,7 +208,7 @@ impl ReaderState {
             Ok(reading) => reading,
             Err(_) => {
                 *self = Self::Unavailable;
-                notifications::error(ui, t!("cpui_preview.readings_unavailable"));
+                notifications::error(ui, t!("status.readings_unavailable"));
                 None
             }
         }
@@ -240,79 +240,6 @@ fn wait_for_status(fallback: Instant, mut poll: impl FnMut() -> StatusPoll) -> b
         }
         thread::sleep(wait.min(READ_INTERVAL));
     }
-}
-
-struct Preview {
-    dashboard: dashboard::Dashboard,
-    process_list: process_list::ProcessList,
-    process_reader: ReaderState,
-    metrics_reader: ReaderState,
-    settings_unavailable: bool,
-}
-
-impl Preview {
-    fn refresh(&mut self, ui: &mut Ui<'_>) {
-        if let Some(Reading::Metrics(sample)) =
-            self.metrics_reader.refresh(ui, ReadRequest::Metrics, None)
-        {
-            self.dashboard.record(sample);
-        }
-        if let Some(Reading::Preview(processes)) =
-            self.process_reader.refresh(ui, ReadRequest::Preview, None)
-        {
-            self.process_list.record(processes);
-        }
-    }
-}
-
-impl App for Preview {
-    fn ui(&mut self, ui: &mut Ui<'_>) {
-        if std::mem::take(&mut self.settings_unavailable) {
-            notifications::warning(ui, t!("cpui_preview.settings_unavailable"));
-        }
-        self.refresh(ui);
-        ui.column().w_fill().h_fill().p(20).gap(12).children(|ui| {
-            self.dashboard.view(ui);
-            ui.heading(t!("process_list.title"));
-            self.process_list.view(ui);
-        });
-    }
-}
-
-pub(super) fn run() -> Result<(), cpui::Error> {
-    let settings = SettingsEditor::saved_general();
-    let settings_unavailable = settings.is_err();
-    let settings = settings.unwrap_or_else(|_| Settings::default().general);
-    rust_i18n::set_locale(settings.language.locale());
-    let locale = match settings.language {
-        AppLanguage::English => Locale::en(),
-        AppLanguage::ZhTw => Locale::zh_tw(),
-    };
-    let appearance = match settings.theme_mode {
-        AppThemeMode::System => Appearance::System,
-        AppThemeMode::Light => Appearance::Light,
-        AppThemeMode::Dark | AppThemeMode::Amoled => Appearance::Dark,
-    };
-    let title = format!("{} · {}", t!("app.name"), t!("cpui_preview.label"));
-
-    let mut options = Options::new(title)
-        .size(1040, 700)
-        .min_size(520, 420)
-        .locale(locale)
-        .appearance(appearance);
-    if let Some(logo) = icons::APP_LOGO.as_ref() {
-        options = options.icon(logo.clone());
-    }
-    cpui::run(
-        options,
-        Preview {
-            dashboard: dashboard::Dashboard::default(),
-            process_list: process_list::ProcessList::default(),
-            process_reader: ReaderState::Parked,
-            metrics_reader: ReaderState::Parked,
-            settings_unavailable,
-        },
-    )
 }
 
 #[cfg(test)]

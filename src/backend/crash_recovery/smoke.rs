@@ -9,12 +9,12 @@ use windows_sys::Win32::System::Threading::{
 use super::*;
 use crate::{
     application::settings::{RuntimeSettingsSnapshot, SettingsRevision},
-    backend::automation::RuntimeHandle,
     config::{ProcessPrioritySetting, Settings},
     foreground::{
         process_runs_as_service_account_from_handle, process_session_id, ProcessActionTarget,
     },
     platform::windows::cpu_allocation::{cpu_set_inventory, CpuSetRecord},
+    runtime::automation::RuntimeHandle,
 };
 
 const HELPER_ARGUMENT: &str = "--recovery-smoke-helper";

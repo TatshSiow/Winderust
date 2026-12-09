@@ -10,7 +10,6 @@ use crate::{
         settings::RuntimeSettingsSnapshot,
     },
     backend::{
-        automation::{RuntimeHandle, RuntimeStatusSnapshot},
         crash_recovery,
         interrupt_timing::{export_report, CaptureUpdate, InterruptTimingCapture},
         privilege,
@@ -18,7 +17,10 @@ use crate::{
     config::{AdaptiveEngineExclusionRule, PowerSourceProfile, Settings},
     control::power_plan::PowerPlanOwner,
     power,
-    runtime::pressure_trace::PressureTrace,
+    runtime::{
+        automation::{RuntimeHandle, RuntimeStatusSnapshot},
+        pressure_trace::PressureTrace,
+    },
     win_util::NamedMutexGuard,
 };
 use std::{

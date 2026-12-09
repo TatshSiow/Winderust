@@ -283,7 +283,7 @@ the change. Run the required repository checks as well.
 
 ## Rendering and performance
 
-- CPUI tables share `src/cpui_preview/table.rs`. Keep large lists virtualized
+- CPUI tables share `src/ui/table.rs`. Keep large lists virtualized
   and avoid per-page animation timers or continuous idle redraws.
 - `[profile.dev.package."*"] opt-level = 2` optimizes dependencies for debug use. Release settings are separate; benchmark before changing them.
 - Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance. Raster timings exclude layout and event handling.
@@ -452,8 +452,8 @@ safety requirements, including for manual Process List commands.
 - Use CPUI components and shared table and settings helpers before adding UI primitives.
 - Keep plan mapping inside the relevant power-plan pages, not in a global settings page.
 - Follow [Design](design.md) for current controls, panels, and motion.
-- Keep composition and page dispatch in `src/cpui_preview/workspace.rs` and native
-  window integration in `src/cpui_preview/lifecycle.rs`. Put complete page
+- Keep composition and page dispatch in `src/ui/workspace.rs` and native
+  window integration in `src/ui/lifecycle.rs`. Put complete page
   editors and views in sibling modules.
 
 ## Windows APIs

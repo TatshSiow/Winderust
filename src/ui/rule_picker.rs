@@ -14,17 +14,17 @@ use crate::{
     application::process_rules::{exact_path_input, picked_path_input},
     config::{ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::validate_path,
-    cpui_preview::{
-        icons::executable_icon,
-        inputs::{restrict, InputFormat},
-        notifications,
-    },
     foreground::{
         executable_grouping_key, list_process_candidates,
         process_list::{normalize_path_slashes, verified_process_executable_path},
         same_executable_path, ProcessCandidateInfo,
     },
     runtime::observations::CycleObservations,
+    ui::{
+        icons::executable_icon,
+        inputs::{restrict, InputFormat},
+        notifications,
+    },
 };
 
 use super::{
@@ -953,7 +953,7 @@ mod tests {
 
         impl App for Editor {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                crate::cpui_preview::widgets::settings_card(ui).children(|ui| {
+                crate::ui::widgets::settings_card(ui).children(|ui| {
                     if let Some(target) = self.0.target_editor(
                         ui,
                         "test-target",
