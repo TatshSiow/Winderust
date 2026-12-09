@@ -1134,7 +1134,6 @@ impl Workspace {
     fn has_invalid_inputs(&self) -> bool {
         self.settings_pages.has_invalid_inputs()
             || self.watchdog.has_invalid_inputs()
-            || self.advanced_controls.has_invalid_inputs()
             || self.cpu.editor_open()
             || self.cpu.has_invalid_inputs()
             || self.power_pages.has_invalid_inputs()

@@ -24,7 +24,8 @@ use crate::{
     ui::{
         notifications,
         table::{
-            app_rule_table, rule_enabled, rule_toolbar_with_action, table_fill_width, TableSortKey,
+            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled,
+            rule_toolbar_with_action, table_fill_width, TableSortKey,
         },
         widgets::{dialog_footer, settings_heading, stateful_dialog, toggle_card},
     },
@@ -529,6 +530,20 @@ fn app_rules<T: Clone + PartialEq>(
         TableColumn::new(&plan).sortable().w(168),
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
+    let plan_display = |selected: Option<&str>| {
+        selected.map_or_else(
+            || t!("common.none"),
+            |guid| {
+                plans
+                    .iter()
+                    .find(|plan| !plan.managed_adaptive && guid.eq_ignore_ascii_case(&plan.guid))
+                    .map_or_else(
+                        || t!("common.selected_plan_unavailable"),
+                        |plan| plan.name.as_str().into(),
+                    )
+            },
+        )
+    };
     let rows = rows.sorted(ui, |index, column| {
         let rule = fields(&mut edited[index]);
         match column {
@@ -540,23 +555,7 @@ fn app_rules<T: Clone + PartialEq>(
                 [rule.plan.as_deref(), None],
             ))),
             2 => TableSortKey::text(visible_rule_name(rule.name, index)),
-            3 => {
-                let label = rule.plan.as_ref().map_or_else(
-                    || t!("common.none"),
-                    |guid| {
-                        plans
-                            .iter()
-                            .find(|plan| {
-                                !plan.managed_adaptive && guid.eq_ignore_ascii_case(&plan.guid)
-                            })
-                            .map_or_else(
-                                || t!("common.selected_plan_unavailable"),
-                                |plan| plan.name.as_str().into(),
-                            )
-                    },
-                );
-                TableSortKey::text(label)
-            }
+            3 => TableSortKey::text(plan_display(rule.plan.as_deref())),
             _ => TableSortKey::Empty,
         }
     });
@@ -589,12 +588,38 @@ fn app_rules<T: Clone + PartialEq>(
                 });
             });
         });
-        row.cell(|ui| {
-            let choices = plan_choices(plans, selected.as_ref(), false);
-            ui.select(selected, &choices)
-                .w(cpui::Sizing::FILL)
-                .aria_label(&plan);
-        });
+        if let Some(value) = row.cell(|ui| {
+            ui.key(
+                (
+                    status.source as u8,
+                    status.state as u8,
+                    index,
+                    selector,
+                    selected.as_deref(),
+                ),
+                |ui| {
+                    let reading = plan_display(selected.as_deref());
+                    let trigger = quick_edit_trigger(ui, &plan, target, &reading);
+                    quick_edit_popover(ui, &trigger, |ui| {
+                        let mut value = ui.local("plan", || selected.clone());
+                        let choices = plan_choices(plans, value.as_ref(), false);
+                        ui.field(&plan).children(|ui| {
+                            ui.select(&mut value, &choices)
+                                .w(cpui::Sizing::FILL)
+                                .aria_label(&plan);
+                        });
+                        ui.local_mut(
+                            "plan",
+                            || selected.clone(),
+                            |draft| draft.clone_from(&value),
+                        );
+                        Some(value)
+                    })
+                },
+            )
+        }) {
+            *selected = value;
+        }
         row.cell(|ui| {
             if let Some(value) = rule_table_actions(ui, index, rules.len()) {
                 action = Some((index, value));

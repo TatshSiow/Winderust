@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-
-use cpui::{Align, IconName, TableColumn, Tone, Ui};
+use cpui::{Align, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -11,7 +9,7 @@ use crate::{
         win32_priority_separation::{format_value, normalize, Win32PriorityField},
         SettingsEditor, Win32PrioritySeparationError, Win32PrioritySeparationService,
     },
-    config::{ExecutableSelector, PowerSourceProfile},
+    config::PowerSourceProfile,
     runtime::automation::RuntimeFeatureStatus,
     timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
     ui::inputs::{restrict, InputFormat},
@@ -21,7 +19,8 @@ use super::{
     notifications::{self, Observed},
     rule_picker::PathField,
     table::{
-        app_rule_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width, TableSortKey,
+        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove,
+        rule_toolbar, table_fill_width, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{setting_row, settings_card, settings_heading, toggle_card},
@@ -30,29 +29,13 @@ use super::{
 #[derive(Default)]
 pub(super) struct Editor {
     path: PathField,
-    timer_inputs: [HashMap<ExecutableSelector, TimerInput>; 2],
     timer_error: Observed,
     priority: PrioritySeparation,
-}
-
-struct TimerInput {
-    text: String,
-    valid: bool,
 }
 
 impl Editor {
     pub(super) fn reset_drafts(&mut self) {
         self.path = PathField::default();
-        for inputs in &mut self.timer_inputs {
-            inputs.clear();
-        }
-    }
-
-    pub(super) fn has_invalid_inputs(&self) -> bool {
-        self.timer_inputs
-            .iter()
-            .flat_map(HashMap::values)
-            .any(|input| !input.valid)
     }
 
     pub(super) fn view(
@@ -76,11 +59,10 @@ impl Editor {
         status: &TimerResolutionSnapshot,
     ) {
         let mut draft = settings.timer_resolution.clone();
-        let index = match settings.selected_power_source() {
+        let source = match settings.selected_power_source() {
             PowerSourceProfile::PluggedIn => 0,
             PowerSourceProfile::OnBattery => 1,
         };
-        let inputs = &mut self.timer_inputs[index];
         toggle_card(
             ui,
             &mut draft.enabled,
@@ -107,7 +89,6 @@ impl Editor {
             TableColumn::new(&requested).sortable().w(168),
             TableColumn::new(&actions).w(80).align(Align::Center),
         ];
-        let invalid_request = t!("timer_resolution.invalid_request");
         let rows = rows.sorted(ui, |index, column| {
             let rule = &draft.rules[index];
             match column {
@@ -122,70 +103,54 @@ impl Editor {
             let target = &rule.selector;
             row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
             row.cell(|ui| icons.target(ui, target));
-            row.cell(|ui| {
-                ui.key(target, |ui| {
-                    let mut raw = inputs.get(target).map_or_else(
-                        || {
-                            format_resolution_ms(rule.desired_100ns)
-                                .trim_end_matches(" ms")
-                                .to_owned()
-                        },
-                        |input| input.text.clone(),
-                    );
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        let label = format!("{requested} · {}", target.value());
-                        let (input, changed) =
+            let selected = row.cell(|ui| {
+                ui.key((source, target, rule.desired_100ns), |ui| {
+                    let reading = format_resolution_ms(rule.desired_100ns);
+                    let trigger = quick_edit_trigger(ui, &requested, target.value(), &reading);
+                    quick_edit_popover(ui, &trigger, |ui| {
+                        let original = reading.trim_end_matches(" ms");
+                        let mut raw = ui.local("request", || original.to_owned());
+                        let input = setting_row(ui, &requested, None, |ui| {
                             restrict(ui, &mut raw, InputFormat::TimerResolution, |ui, text| {
                                 ui.text_input(text)
-                                    .aria_label(&label)
+                                    .aria_label(&requested)
                                     .tooltip(t!("timer_resolution.requested_help"))
                                     .w(112)
                                     .response()
-                            });
-                        let settled = input.submitted() || !input.focused();
-                        if changed
-                            || input.submitted()
-                            || (settled && inputs.get(target).is_some_and(|draft| !draft.valid))
-                        {
-                            let parsed = parse_resolution(
-                                &raw,
-                                status.minimum_100ns.unwrap_or(1_000),
-                                status.maximum_100ns.unwrap_or(10_000_000),
-                            )
-                            .filter(|parsed| {
-                                // A nonnegative prefix can grow into a valid fraction.
-                                settled
-                                    || parsed.entered_ms < 0.0
-                                    || parsed.entered_ms >= parsed.bounded_ms
-                            });
-                            let valid = parsed.is_some();
-                            if let Some(value) = parsed {
-                                rule.desired_100ns = value.desired_100ns;
-                                if value.entered_ms != value.bounded_ms {
-                                    raw = value.bounded_ms.to_string();
-                                    ui.request_repaint();
-                                }
+                            })
+                            .0
+                        });
+                        let parsed = parse_resolution(
+                            &raw,
+                            status.minimum_100ns.unwrap_or(1_000),
+                            status.maximum_100ns.unwrap_or(10_000_000),
+                        );
+                        let desired = if raw == original {
+                            Some(rule.desired_100ns)
+                        } else if let Some(value) = &parsed {
+                            // A nonnegative prefix can grow into a valid fraction.
+                            let prefix = input.focused()
+                                && !input.submitted()
+                                && (0.0..value.bounded_ms).contains(&value.entered_ms);
+                            if !prefix && value.entered_ms != value.bounded_ms {
+                                raw = value.bounded_ms.to_string();
+                                ui.request_repaint();
                             }
-                            if valid && input.submitted() {
-                                inputs.remove(target);
-                            } else {
-                                inputs.insert(target.clone(), TimerInput { text: raw, valid });
-                            }
-                        }
-                        if inputs.get(target).is_some_and(|input| !input.valid) {
-                            let danger = ui.theme().danger;
-                            ui.icon(IconName::Warning)
-                                .size(16)
-                                .text_color(danger)
-                                .aria_label(&invalid_request)
-                                .tooltip(&invalid_request);
-                        }
-                    });
-                });
+                            Some(value.desired_100ns)
+                        } else {
+                            ui.alert(t!("timer_resolution.invalid_request")).danger();
+                            None
+                        };
+                        ui.local_mut("request", String::new, |stored| *stored = raw);
+                        desired
+                    })
+                })
             });
+            if let Some(desired) = selected {
+                rule.desired_100ns = desired;
+            }
             if row.cell(|ui| ui.key(target, rule_remove)) {
                 remove = Some(index);
-                inputs.remove(target);
             }
         });
         remove_rule(&mut draft.rules, remove);
@@ -195,9 +160,6 @@ impl Editor {
             draft
                 .rules
                 .push(new_timer_resolution_rule(target, draft.desired_100ns));
-        }
-        if inputs.values().any(|input| !input.valid) {
-            ui.alert(t!("timer_resolution.invalid_request")).danger();
         }
         self.timer_error.update(
             ui,
@@ -428,7 +390,7 @@ mod tests {
     };
 
     #[test]
-    fn compact_timer_rules_keep_numeric_validation_in_the_table() {
+    fn compact_timer_quick_edit_stages_only_confirmed_requests() {
         const PATH: &str = r"C:\Apps\timer.exe";
 
         struct Fixture(Editor, SettingsEditor);
@@ -462,63 +424,62 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.role() == Role::Table));
-        let (input, node) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == Role::TextInput
-                    && node.label().is_some_and(|label| label.ends_with(PATH))
-            })
-            .expect("per-app timer request is editable");
-        assert!(node.bounds().is_some_and(|bounds| bounds.x1 <= 560.0));
-
-        for (text, displayed, expected, invalid) in [
-            ("two", "1.00", 10_000, false),
-            ("0", "0.5", 10_000, false),
-            ("0.", "0.5", 10_000, false),
-            ("1e-", "1e-", 10_000, true),
-            ("2.5 MS", "2.5 MS", 30_000, false),
-            ("17", "16", 160_000, false),
-            ("1e999", "16", 160_000, false),
-        ] {
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::SetValue,
-                target_tree: TreeId::ROOT,
-                target_node: *input,
-                data: Some(ActionData::Value(text.into())),
-            }));
-            context.frame(&mut surface, &mut fixture);
-            if text != displayed {
-                context.frame(&mut surface, &mut fixture);
-            }
-            assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, expected);
-            assert_eq!(fixture.0.has_invalid_inputs(), invalid);
-            assert!(context
-                .accessibility()
+        let requested = format!("{} (ms)", t!("timer_resolution.requested"));
+        let label = format!("{requested} · {PATH} · 1.00 ms");
+        let interact = |context: &mut Context, role, label: &str, text: Option<&str>| {
+            let tree = context.accessibility();
+            let (id, node) = tree
                 .nodes
                 .iter()
-                .any(|(id, node)| { id == input && node.value() == Some(displayed) }));
-        }
-
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::Focus,
-            target_tree: TreeId::ROOT,
-            target_node: *input,
-            data: None,
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("{label} is reachable"));
+            assert!(node.bounds().is_some_and(|bounds| bounds.x1 <= 560.0));
+            assert!(context.accessibility_action(ActionRequest {
+                action: if text.is_some() {
+                    Action::SetValue
+                } else {
+                    Action::Click
+                },
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: text.map(|text| ActionData::Value(text.into())),
+            }));
+        };
+        let value = |context: &Context, expected: &str| {
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some(&requested)
+                    && node.value() == Some(expected)
+            }));
+        };
+        interact(&mut context, Role::Button, &label, None);
+        context.frame(&mut surface, &mut fixture);
+        value(&context, "1.00");
+        interact(&mut context, Role::TextInput, &requested, Some("1e-"));
+        context.frame(&mut surface, &mut fixture);
+        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some(&t!("common.done"))
+                && node.is_disabled()
         }));
+        context.input.push_key(Key::Escape);
         context.frame(&mut surface, &mut fixture);
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::SetValue,
-            target_tree: TreeId::ROOT,
-            target_node: *input,
-            data: Some(ActionData::Value("0.".into())),
-        }));
-        context.frame(&mut surface, &mut fixture);
-        assert!(fixture.0.has_invalid_inputs());
-        assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 160_000);
-        context.input.push_key(Key::Enter);
-        context.frame(&mut surface, &mut fixture);
-        assert!(!fixture.0.has_invalid_inputs());
         assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 10_000);
+
+        interact(&mut context, Role::Button, &label, None);
+        context.frame(&mut surface, &mut fixture);
+        value(&context, "1.00");
+        interact(&mut context, Role::TextInput, &requested, Some("1e999"));
+        context.frame(&mut surface, &mut fixture);
+        context.frame(&mut surface, &mut fixture);
+        value(&context, "16");
+        assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 10_000);
+        interact(&mut context, Role::Button, &t!("common.done"), None);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 160_000);
+        assert_eq!(
+            fixture.1.persisted().timer_resolution.rules[0].desired_100ns,
+            10_000
+        );
     }
 }

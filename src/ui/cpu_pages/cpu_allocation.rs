@@ -1,4 +1,4 @@
-use cpui::{Align, IconName, TableColumn, Theme, Tone, Ui};
+use cpui::{Align, TableColumn, Theme, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -16,8 +16,8 @@ use crate::{
 
 use super::super::{
     table::{
-        app_rule_table, preset_table, rule_actions, rule_enabled, rule_target, rule_toolbar,
-        table_fill_width, PresetAction, TableRows, TableSortKey,
+        app_rule_table, preset_table, quick_edit_trigger, rule_actions, rule_enabled, rule_target,
+        rule_toolbar, table_fill_width, PresetAction, TableRows, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -249,22 +249,13 @@ fn allocation_rule_table(
             if row.cell(|ui| {
                 let label = selection_label(selection);
                 let detail = format!("{label} · {}", selection_text(selection));
-                ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    ui.text(label).truncate().tooltip(&detail);
-                    ui.button(t!("common.edit"))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Edit)
-                        .icon_only()
-                        .disabled(topology.is_none())
-                        .aria_label(format_args!(
-                            "{} · {} · {detail}",
-                            t!(key),
-                            rule.selector.value()
-                        ))
-                        .tooltip(&detail)
-                        .clicked()
-                })
+                if topology.is_none() {
+                    ui.text(label).truncate().tooltip(detail);
+                    return false;
+                }
+                let trigger = quick_edit_trigger(ui, &t!(key), rule.selector.value(), &label);
+                ui.tooltip(&trigger, &detail);
+                trigger.clicked()
             }) {
                 edit = Some(AllocationRowEdit {
                     index,
@@ -330,7 +321,21 @@ fn allocation_rule_dialog(
                 }
                 valid
             });
-            rule_editor_buttons(ui, ALLOCATION_EDIT, valid, true)
+            if edit.tier.is_none() {
+                return rule_editor_buttons(ui, ALLOCATION_EDIT, valid, true);
+            }
+            dialog_footer(ui, |ui| {
+                let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                let done = ui
+                    .button(t!("common.done"))
+                    .primary()
+                    .disabled(!valid)
+                    .clicked();
+                if cancel || done {
+                    ui.close_dialog(ALLOCATION_EDIT);
+                }
+                done
+            })
         },
     );
     if save == Some(true) {
@@ -660,10 +665,9 @@ mod tests {
             for confirm in [false, true] {
                 let command = if confirm {
                     format!(
-                        "{} · {path} · {} · {}",
+                        "{} · {path} · {}",
                         t!(ALLOCATION_TIERS[0]),
                         t!("cpu_allocation.unavailable_selection"),
-                        selection_text(&unbound),
                     )
                 } else {
                     t!("common.edit").into_owned()
@@ -698,7 +702,7 @@ mod tests {
                     &mut context,
                     Role::Button,
                     &t!(if confirm {
-                        "common.save"
+                        "common.done"
                     } else {
                         "common.cancel"
                     }),

@@ -17,12 +17,15 @@ use crate::{
 };
 
 use super::super::{
+    inputs::restrict_unsigned,
     table::{
-        app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, table_fill_width,
-        TableSortKey,
+        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
+        rule_target, rule_toolbar, table_fill_width, TableSortKey,
     },
     watchdog::remove_rule,
-    widgets::{dialog_footer, settings_card, settings_heading, stateful_dialog, toggle_card},
+    widgets::{
+        dialog_footer, setting_row, settings_card, settings_heading, stateful_dialog, toggle_card,
+    },
 };
 use super::{
     all_processors, cpu_dialog_body_height, modal_open, numeric_setting, percentage_setting,
@@ -43,7 +46,6 @@ pub(super) struct LimiterEdit {
 enum LimiterEditScope {
     Rule,
     Affinity,
-    CpuTime(usize),
 }
 
 impl Editor {
@@ -177,17 +179,16 @@ impl Editor {
             row.cell(|ui| status_badge(ui, key, ""));
             row.cell(|ui| icons.target(ui, &rule.selector));
             let uses_affinity = rule.affinity_limit.is_some();
-            let mut scope = row
+            let scope = row
                 .cell(|ui| {
                     if uses_affinity {
-                        let label = t!("cpu_limiter.load_triggered_affinity");
-                        ui.button(&label)
-                            .ghost()
-                            .small()
-                            .w_fill()
-                            .aria_label(format_args!("{label} · {}", rule.selector.value()))
-                            .tooltip(&label)
-                            .clicked()
+                        quick_edit_trigger(
+                            ui,
+                            &method,
+                            rule.selector.value(),
+                            &t!("cpu_limiter.load_triggered_affinity"),
+                        )
+                        .clicked()
                     } else {
                         ui.text(t!("cpu_limiter.cpu_time")).truncate();
                         false
@@ -195,36 +196,15 @@ impl Editor {
                 })
                 .then_some(LimiterEditScope::Affinity);
             let (selector, tiers) = limiter_time_tiers(rule);
-            let selector = selector.value();
-            for (tier, (label, (mode, limit))) in [&focus, &window, &background]
-                .into_iter()
-                .zip(tiers)
-                .enumerate()
-            {
-                if row.cell(|ui| {
+            for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(tiers) {
+                if let Some((next_mode, next_limit)) = row.cell(|ui| {
                     if uses_affinity {
                         ui.text("—").muted();
-                        return false;
+                        return None;
                     }
-                    ui.row().w_fill().gap(4).items_center().children(|ui| {
-                        ui.select(mode, &modes)
-                            .aria_label(format_args!("{label} · {selector}"))
-                            .w_fill();
-                        *mode == ProcessRuleMode::Enabled
-                            && ui
-                                .button(format_args!("{limit}%"))
-                                .ghost()
-                                .small()
-                                .w(46)
-                                .aria_label(format_args!(
-                                    "{} · {selector} · {limit}%",
-                                    t!(LIMIT_LABELS[tier])
-                                ))
-                                .tooltip(t!(LIMIT_LABELS[tier]))
-                                .clicked()
-                    })
+                    cpu_time_quick_edit(ui, selector, key, source, (*mode, *limit), &modes)
                 }) {
-                    scope = Some(LimiterEditScope::CpuTime(tier));
+                    (*mode, *limit) = (next_mode, next_limit);
                 }
             }
             let (edit, delete) = row.cell(rule_actions);
@@ -236,9 +216,7 @@ impl Editor {
             }
         });
         if let Some((rule, scope)) = edit_rule {
-            if !matches!(scope, LimiterEditScope::CpuTime(_)) {
-                self.load_topology(ui);
-            }
+            self.load_topology(ui);
             self.limiter_edit = Some(LimiterEdit {
                 rule,
                 numbers: LimitDrafts::new(),
@@ -270,7 +248,6 @@ impl Editor {
             let title = t!(match *scope {
                 LimiterEditScope::Rule => "common.edit_rule",
                 LimiterEditScope::Affinity => "cpu_limiter.load_triggered_affinity",
-                LimiterEditScope::CpuTime(tier) => LIMIT_LABELS[tier],
             });
             let (buttons, finished) = stateful_dialog(ui, LIMITER_EDIT, title, |ui, _| {
                 let height = cpu_dialog_body_height(ui);
@@ -303,14 +280,6 @@ impl Editor {
                                 });
                             }
                         }
-                        LimiterEditScope::CpuTime(tier) => {
-                            let (selector, mut tiers) = limiter_time_tiers(draft);
-                            let (_, limit) = &mut tiers[tier];
-                            rule_target(ui, selector);
-                            settings_card(ui).children(|ui| {
-                                cpu_time_limit(ui, LIMIT_LABELS[tier], limit, Some(numbers));
-                            });
-                        }
                     }
                     if !numbers.is_empty() {
                         let key = if draft.affinity_limit.is_some() {
@@ -322,30 +291,23 @@ impl Editor {
                     }
                 });
                 let valid = numbers.is_empty()
-                    && match *scope {
-                        LimiterEditScope::CpuTime(tier) => {
-                            let (mode, limit) = &limiter_time_tiers(draft).1[tier];
-                            **mode == ProcessRuleMode::Enabled && (1..=100).contains(&**limit)
-                        }
-                        LimiterEditScope::Rule | LimiterEditScope::Affinity => {
-                            draft.affinity_limit.as_ref().map_or_else(
-                                || {
-                                    *scope == LimiterEditScope::Rule
-                                        && draft.has_valid_allowed_cpu_time()
-                                },
-                                |limit| {
-                                    limit.is_valid()
-                                        && topology.is_some_and(|topology| {
-                                            valid_selection(&limit.selection, topology, true)
-                                        })
-                                },
-                            )
-                        }
-                    };
+                    && draft.affinity_limit.as_ref().map_or_else(
+                        || *scope == LimiterEditScope::Rule && draft.has_valid_allowed_cpu_time(),
+                        |limit| {
+                            limit.is_valid()
+                                && topology.is_some_and(|topology| {
+                                    valid_selection(&limit.selection, topology, true)
+                                })
+                        },
+                    );
                 dialog_footer(ui, |ui| {
                     let cancel = ui.button(t!("common.cancel")).outline().clicked();
                     let save = ui
-                        .button(t!("common.save"))
+                        .button(t!(if *scope == LimiterEditScope::Affinity {
+                            "common.done"
+                        } else {
+                            "common.save"
+                        }))
                         .primary()
                         .disabled(!valid)
                         .clicked();
@@ -362,10 +324,6 @@ impl Editor {
                         LimiterEditScope::Rule => rule.clone_from(draft),
                         LimiterEditScope::Affinity => {
                             rule.affinity_limit.clone_from(&draft.affinity_limit);
-                        }
-                        LimiterEditScope::CpuTime(tier) => {
-                            let (_, limit) = &mut limiter_time_tiers(rule).1[tier];
-                            **limit = *limiter_time_tiers(draft).1[tier].1;
                         }
                     }
                 }
@@ -420,6 +378,49 @@ fn limiter_modes() -> [(ProcessRuleMode, std::borrow::Cow<'static, str>); 3] {
             ProcessRuleMode::Disabled => "cpu_limiter.no_time_cap",
         };
         (mode, t!(label))
+    })
+}
+
+fn cpu_time_quick_edit(
+    ui: &mut Ui<'_>,
+    selector: &ExecutableSelector,
+    key: &'static str,
+    source: PowerSourceProfile,
+    (mode, limit): (ProcessRuleMode, u8),
+    modes: &[(ProcessRuleMode, std::borrow::Cow<'static, str>); 3],
+) -> Option<(ProcessRuleMode, u8)> {
+    ui.key((selector, key, source as u8), |ui| {
+        let label = t!(key);
+        let reading = if mode == ProcessRuleMode::Enabled {
+            format!("{limit}%").into()
+        } else {
+            modes[mode as usize].1.clone()
+        };
+        let trigger = quick_edit_trigger(ui, &label, selector.value(), &reading);
+        quick_edit_popover(ui, &trigger, |ui| {
+            let initial = || (mode, limit.to_string());
+            let (mut mode, mut text) = ui.local("limit", initial);
+            ui.text(&label).font_medium();
+            ui.select(&mut mode, modes).w_fill().aria_label(&label);
+            let limit = if mode == ProcessRuleMode::Enabled {
+                let label = format!("{label} (%)");
+                let range = 1..=100;
+                setting_row(ui, &label, None, |ui| {
+                    restrict_unsigned(ui, &mut text, &range, |ui, raw| {
+                        ui.text_input(raw).w(90).aria_label(&label).response()
+                    });
+                });
+                let value = text.parse().ok().filter(|number| range.contains(number));
+                if value.is_none() {
+                    ui.alert(t!("cpu_limiter.invalid_limit")).danger();
+                }
+                value
+            } else {
+                Some(limit)
+            };
+            ui.local_mut("limit", initial, |draft| *draft = (mode, text));
+            limit.map(|limit| (mode, limit))
+        })
     })
 }
 
@@ -792,31 +793,70 @@ mod tests {
             let label = format!("{} · {path} · 57%", t!(LIMIT_LABELS[0]));
             invoke(&mut context, Role::Button, &label);
             context.frame(&mut surface, &mut fixture);
-            assert!(matches!(
-                fixture.0.limiter_edit.as_ref().unwrap().scope,
-                LimiterEditScope::CpuTime(0)
-            ));
-            let label = format!("{} (%)", t!(LIMIT_LABELS[0]));
-            let tree = context.accessibility();
-            let (field, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| {
-                    node.role() == Role::TextInput && node.label() == Some(label.as_str())
-                })
-                .expect("focused Custom CPU time input");
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::SetValue,
-                target_tree: TreeId::ROOT,
-                target_node: *field,
-                data: Some(ActionData::Value("61".into())),
+            assert!(!fixture.0.editor_open());
+            let field_label = format!("{} (%)", t!(LIMIT_LABELS[0]));
+            let enter = |context: &mut Context, raw: &str| {
+                let tree = context.accessibility();
+                let (field, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::TextInput && node.label() == Some(field_label.as_str())
+                    })
+                    .expect("focused Custom CPU time input");
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: *field,
+                    data: Some(ActionData::Value(raw.into())),
+                }));
+            };
+            enter(&mut context, "");
+            context.frame(&mut surface, &mut fixture);
+            let done = t!("common.done");
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(done.as_ref())
+                    && node.is_disabled()
             }));
+            invoke(&mut context, Role::Button, &t!("common.cancel"));
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::Button, &label);
+            context.frame(&mut surface, &mut fixture);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some(field_label.as_str())
+                    && node.value() == Some("57")
+            }));
+
+            enter(&mut context, "61");
             context.frame(&mut surface, &mut fixture);
             let mut updated = fixture.1.cpu_limiter.rules[1].clone();
             assert_eq!(updated.focus_allowed_cpu_time_percent, 57);
             updated.focus_allowed_cpu_time_percent = 61;
-            invoke(&mut context, Role::Button, &t!("common.save"));
+            invoke(&mut context, Role::Button, &done);
             context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.1.cpu_limiter.rules[1], updated);
+
+            let tier = t!(LIMIT_LABELS[0]);
+            invoke(
+                &mut context,
+                Role::Button,
+                &format!("{tier} · {path} · 61%"),
+            );
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::ComboBox, &tier);
+            context.frame(&mut surface, &mut fixture);
+            invoke(
+                &mut context,
+                Role::ListBoxOption,
+                &t!("cpu_limiter.no_time_cap"),
+            );
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(fixture.1.cpu_limiter.rules[1], updated);
+            invoke(&mut context, Role::Button, &done);
+            context.frame(&mut surface, &mut fixture);
+            updated.focus_mode = ProcessRuleMode::Disabled;
             assert_eq!(fixture.1.cpu_limiter.rules[1], updated);
             assert_eq!(
                 fixture.1.persisted().cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
@@ -872,7 +912,11 @@ mod tests {
                 context.frame(&mut surface, &mut fixture);
             }
 
-            let label = format!("{} · {path}", t!("cpu_limiter.load_triggered_affinity"));
+            let label = format!(
+                "{} · {path} · {}",
+                t!("cpu_limiter.limit_method"),
+                t!("cpu_limiter.load_triggered_affinity")
+            );
             invoke(&mut context, Role::Button, &label);
             context.frame(&mut surface, &mut fixture);
             assert!(matches!(
@@ -903,7 +947,7 @@ mod tests {
             assert_eq!(compact_dialog_geometry(&context), geometry);
             assert_eq!(fixture.1.cpu_limiter.rules[0], rule);
 
-            invoke(&mut context, Role::Button, &t!("common.save"));
+            invoke(&mut context, Role::Button, &t!("common.done"));
             context.frame(&mut surface, &mut fixture);
             assert!(!fixture.0.editor_open());
             assert!(fixture.1.has_unsaved_changes());

@@ -14,13 +14,13 @@ use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
-    inputs::{bounded_number_input, restrict, slider_stepper, stepper, InputFormat},
+    inputs::{restrict, restrict_unsigned, slider_stepper, stepper, InputFormat},
     job::Job,
     notifications::{self, Observed},
     rule_picker::PathField,
     table::{
-        app_rule_table, rule_actions, rule_enabled, rule_notify, rule_remove, rule_target,
-        rule_toolbar, table_fill_width, TableSortKey,
+        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
+        rule_notify, rule_remove, rule_target, rule_toolbar, table_fill_width, TableSortKey,
     },
     widgets::{
         editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card, settings_heading,
@@ -68,7 +68,6 @@ fn tab_index(page: Page) -> Option<usize> {
 struct KeepRunningEdit {
     index: Option<usize>,
     rule: KeepRunningRule,
-    arguments_only: bool,
     valid: bool,
 }
 
@@ -85,7 +84,7 @@ pub(super) struct Editor {
     numbers: NumberFields,
     keep_rule: Option<KeepRunningEdit>,
     limits_rule: Option<InstanceLimitsEdit>,
-    limits_input_generation: u64,
+    quick_edit_generation: u64,
     suspension: suspension::Editor,
     thresholds: resource_thresholds::Editor,
     sleep_minutes: [Option<String>; 2],
@@ -100,7 +99,7 @@ impl Editor {
         self.numbers.0.clear();
         self.keep_rule = None;
         self.limits_rule = None;
-        self.limits_input_generation = self.limits_input_generation.wrapping_add(1);
+        self.quick_edit_generation = self.quick_edit_generation.wrapping_add(1);
         self.suspension.reset_drafts();
         self.thresholds.reset_drafts();
         for field in &mut self.paths {
@@ -573,6 +572,8 @@ impl Editor {
         let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
             query.matches(rule.selector.value()) || query.matches(rule.launch_executable())
         });
+        let editing_details =
+            add || ui.is_dialog_open(dialog) || PathField::add_rule_dialog_open(ui);
         let mut remove = None;
         let mut edit_rule = None;
         let [enable, notify, state, app, arguments, actions] = [
@@ -652,28 +653,48 @@ impl Editor {
                 });
             });
             row.cell(|ui| icons.target(ui, &rule.selector));
-            if row.cell(|ui| {
-                ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    if rule.arguments.is_empty() {
-                        ui.text(t!("common.none")).muted().w_fill();
+            let updated = row.cell(|ui| {
+                ui.key((&rule.selector, self.quick_edit_generation), |ui| {
+                    let empty = t!("common.none");
+                    let reading: &str = if rule.arguments.is_empty() {
+                        &empty
                     } else {
-                        ui.text(&rule.arguments)
-                            .truncate()
-                            .w_fill()
-                            .tooltip(&rule.arguments);
+                        &rule.arguments
+                    };
+                    let trigger = quick_edit_trigger(
+                        ui,
+                        &t!("keep_running.edit_arguments"),
+                        rule.selector.value(),
+                        reading,
+                    );
+                    if !rule.arguments.is_empty() {
+                        ui.tooltip(&trigger, &rule.arguments);
                     }
-                    let edit = t!("keep_running.edit_arguments");
-                    ui.button("")
-                        .icon(IconName::Edit)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .aria_label(format_args!("{edit} · {}", rule.selector.value()))
-                        .tooltip(&edit)
-                        .clicked()
+                    if editing_details {
+                        return None;
+                    }
+                    quick_edit_popover(ui, &trigger, |ui| {
+                        let mut edited = rule.clone();
+                        edited.arguments = ui.local("arguments", || rule.arguments.clone());
+                        ui.text(&arguments);
+                        ui.text_input(&mut edited.arguments)
+                            .aria_label(&arguments)
+                            .autofocus()
+                            .clearable()
+                            .w_fill();
+                        let valid = edited.validate().is_ok();
+                        if !valid {
+                            ui.alert(t!("keep_running.invalid")).danger();
+                        }
+                        ui.local_mut("arguments", String::new, |arguments| {
+                            arguments.clone_from(&edited.arguments);
+                        });
+                        valid.then_some(edited.arguments)
+                    })
                 })
-            }) {
-                edit_rule = Some((index, true));
+            });
+            if let Some(arguments) = updated {
+                rule.arguments = arguments;
             }
             row.cell(|ui| {
                 ui.row().w_fill().gap(4).justify_end().children(|ui| {
@@ -712,7 +733,7 @@ impl Editor {
                     }
                     let (edit, deleted) = rule_actions(ui);
                     if edit {
-                        edit_rule = Some((index, false));
+                        edit_rule = Some(index);
                     }
                     if deleted {
                         remove = Some(index);
@@ -720,11 +741,10 @@ impl Editor {
                 });
             });
         });
-        if let Some((index, arguments_only)) = edit_rule {
+        if let Some(index) = edit_rule {
             self.keep_rule = Some(KeepRunningEdit {
                 index: Some(index),
                 rule: draft.rules[index].clone(),
-                arguments_only,
                 valid: false,
             });
             ui.open_dialog(dialog);
@@ -744,28 +764,19 @@ impl Editor {
             self.keep_rule = Some(KeepRunningEdit {
                 index: None,
                 rule: KeepRunningRule::with_selector(selector),
-                arguments_only: false,
                 valid: false,
             });
             ui.open_dialog(dialog);
         }
-        if let Some(KeepRunningEdit {
-            index,
-            rule,
-            arguments_only,
-            valid,
-        }) = &mut self.keep_rule
-        {
-            let title = t!(if *arguments_only {
-                "keep_running.edit_arguments"
-            } else if index.is_some() {
+        if let Some(KeepRunningEdit { index, rule, valid }) = &mut self.keep_rule {
+            let title = t!(if index.is_some() {
                 "common.edit_rule"
             } else {
                 "common.add_rule"
             });
             let (save, finished) = stateful_dialog(ui, dialog, title, |ui, open| {
                 rule_target(ui, &rule.selector);
-                let needs_launch_path = !*arguments_only && rule.selector.exact_path().is_none();
+                let needs_launch_path = rule.selector.exact_path().is_none();
                 let height = if needs_launch_path { 264 } else { 168 };
                 ui.scroll().w_fill().h(height).gap(8).children(|ui| {
                     if needs_launch_path {
@@ -791,8 +802,7 @@ impl Editor {
                     ui.text_input(&mut rule.arguments)
                         .aria_label(&label)
                         .clearable()
-                        .w_fill()
-                        .when(*arguments_only, |input| input.autofocus());
+                        .w_fill();
                     ui.text(t!("keep_running.launch_help")).muted();
                     if open {
                         let path = rule.launch_executable();
@@ -839,6 +849,8 @@ impl Editor {
         let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
             query.matches(rule.selector.value())
         });
+        let editing_details =
+            add || ui.is_dialog_open(dialog) || PathField::add_rule_dialog_open(ui);
         let mut remove = None;
         let app = t!("process_list.app_name");
         let enable = t!("common.enable");
@@ -879,19 +891,46 @@ impl Editor {
             row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
             row.cell(|ui| rule_notify(ui, &mut rule.notify));
             row.cell(|ui| icons.target(ui, &rule.selector));
-            row.cell(|ui| {
-                ui.key((self.limits_input_generation, &rule.selector), |ui| {
-                    let label = format!("{maximum} · {}", rule.selector.value());
-                    bounded_number_input(
+            let updated = row.cell(|ui| {
+                ui.key((self.quick_edit_generation, &rule.selector), |ui| {
+                    let trigger = quick_edit_trigger(
                         ui,
-                        &mut rule.max_instances,
-                        &(1..=u32::MAX),
-                        &label,
-                        100,
-                        true,
+                        &maximum,
+                        rule.selector.value(),
+                        &rule.max_instances.to_string(),
                     );
-                });
+                    if editing_details {
+                        return None;
+                    }
+                    quick_edit_popover(ui, &trigger, |ui| {
+                        let range = 1..=u32::MAX;
+                        let mut text = ui.local("maximum", || rule.max_instances.to_string());
+                        setting_row(ui, &maximum, None, |ui| {
+                            restrict_unsigned(ui, &mut text, &range, |ui, text| {
+                                ui.text_input(text)
+                                    .w(100)
+                                    .aria_label(&maximum)
+                                    .autofocus()
+                                    .response()
+                            });
+                        });
+                        let value = text.parse().ok().filter(|value| range.contains(value));
+                        if value.is_none() {
+                            ui.alert(t!(
+                                "memory_trim.invalid_threshold",
+                                setting = &maximum,
+                                maximum = u32::MAX
+                            ))
+                            .danger();
+                        }
+                        ui.local_mut("maximum", String::new, |stored| *stored = text);
+                        value
+                    })
+                })
             });
+            if let Some(maximum) = updated {
+                rule.max_instances = maximum;
+            }
             let (edit, deleted) = row.cell(rule_actions);
             if edit {
                 edit_rule = Some(index);
@@ -1341,7 +1380,6 @@ mod tests {
                     keep_rule: Some(KeepRunningEdit {
                         index: None,
                         rule: keep,
-                        arguments_only: false,
                         valid: false,
                     }),
                     ..Editor::default()
@@ -1423,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn instance_limits_maximum_edits_inline_and_stages_only_bounded_values() {
+    fn instance_limits_maximum_stages_only_confirmed_bounded_values() {
         use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 
         struct Rules(Editor, SettingsEditor);
@@ -1446,46 +1484,84 @@ mod tests {
         let mut context = cpui::Context::new(cpui::Theme::dark());
         let mut surface = cpui::Offscreen::new(840.0, 440.0, 1.0).expect("rule table surface");
         context.frame(&mut surface, &mut rules);
-        let label = format!("{} · {path}", t!("instance_limits.maximum"));
-        let (id, _) = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::SpinButton && node.label() == Some(&label))
-            .expect("inline maximum");
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::Focus,
-            target_tree: TreeId::ROOT,
-            target_node: id,
-            data: None,
-        }));
-        context.frame(&mut surface, &mut rules);
-        for (raw, maximum) in [("7", 7), ("7x", 7), ("0", 1), ("4294967296", u32::MAX)] {
+        let maximum = t!("instance_limits.maximum");
+        let trigger = format!("{maximum} · {path} · 1");
+        let node = |context: &cpui::Context, role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .expect("maximum quick edit control")
+        };
+        let invoke = |context: &mut cpui::Context, role, label: &str, value: Option<&str>| {
             assert!(context.accessibility_action(ActionRequest {
-                action: Action::SetValue,
+                action: if value.is_some() {
+                    Action::SetValue
+                } else {
+                    Action::Click
+                },
                 target_tree: TreeId::ROOT,
-                target_node: id,
-                data: Some(ActionData::Value(raw.into())),
+                target_node: node(context, role, label).0,
+                data: value.map(|value| ActionData::Value(value.into())),
             }));
+        };
+        invoke(&mut context, Role::Button, &trigger, None);
+        context.frame(&mut surface, &mut rules);
+        let done = t!("common.done");
+        for (raw, display) in [
+            ("", ""),
+            ("7", "7"),
+            ("7x", "7"),
+            ("0", "1"),
+            ("4294967296", "4294967295"),
+        ] {
+            invoke(&mut context, Role::TextInput, &maximum, Some(raw));
             context.frame(&mut surface, &mut rules);
+            context.frame(&mut surface, &mut rules);
+            assert_eq!(
+                node(&context, Role::TextInput, &maximum)
+                    .1
+                    .value()
+                    .unwrap_or_default(),
+                display
+            );
+            assert_eq!(
+                node(&context, Role::Button, &done).1.is_disabled(),
+                raw.is_empty()
+            );
             let staged = &rules.1.global().instance_limits.rules;
             assert_eq!(staged[0].max_instances, 1);
-            assert_eq!(staged[1].max_instances, maximum);
-            assert_eq!(
-                rules.1.persisted().instance_limits.rules[1].max_instances,
-                1
-            );
+            assert_eq!(staged[1].max_instances, 1);
         }
+        invoke(&mut context, Role::Button, &t!("common.cancel"), None);
+        context.frame(&mut surface, &mut rules);
+        assert!(!rules.1.has_unsaved_changes());
+        invoke(&mut context, Role::Button, &trigger, None);
+        context.frame(&mut surface, &mut rules);
+        assert_eq!(
+            node(&context, Role::TextInput, &maximum).1.value(),
+            Some("1")
+        );
+        invoke(&mut context, Role::TextInput, &maximum, Some("8"));
+        context.frame(&mut surface, &mut rules);
+        invoke(&mut context, Role::Button, &done, None);
+        context.frame(&mut surface, &mut rules);
+        assert_eq!(rules.1.global().instance_limits.rules[1].max_instances, 8);
+        assert_eq!(
+            rules.1.persisted().instance_limits.rules[1].max_instances,
+            1
+        );
         assert!(rules.1.has_unsaved_changes());
 
         rules.1.cancel();
         rules.0.reset_drafts();
         context.frame(&mut surface, &mut rules);
-        assert!(context.accessibility().nodes.into_iter().any(|(_, node)| {
-            node.role() == Role::SpinButton
-                && node.label() == Some(&label)
-                && node.value() == Some("1")
-        }));
+        assert!(context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, node)| { node.role() == Role::Button && node.label() == Some(&trigger) }));
         assert!(!rules.1.has_unsaved_changes());
     }
 
@@ -1512,7 +1588,11 @@ mod tests {
         let mut context = cpui::Context::new(cpui::Theme::dark());
         let mut surface = cpui::Offscreen::new(960.0, 470.0, 1.0).expect("rules table surface");
         let arguments = t!("keep_running.arguments");
-        let edit = format!("{} · worker*.exe", t!("keep_running.edit_arguments"));
+        let edit = format!(
+            "{} · worker*.exe · {}",
+            t!("keep_running.edit_arguments"),
+            t!("common.none")
+        );
         let input = |context: &cpui::Context, role, label: &str| {
             context
                 .accessibility()
@@ -1543,15 +1623,30 @@ mod tests {
         );
         context.frame(&mut surface, &mut app);
         let quoted = r#"--profile "Work Profile" --label "測試""#;
-        for (action, staged) in [("common.cancel", false), ("common.save", true)] {
+        for (action, staged) in [
+            (Some("common.cancel"), false),
+            (None, false),
+            (Some("common.done"), true),
+        ] {
             invoke(&mut context, Role::Button, &edit, None);
             context.frame(&mut surface, &mut app);
-            assert!(input(&context, Role::Dialog, &t!("keep_running.edit_arguments")).is_some());
+            assert_eq!(
+                input(&context, Role::TextInput, &arguments)
+                    .expect("arguments quick edit")
+                    .1
+                    .value()
+                    .unwrap_or_default(),
+                ""
+            );
             assert!(input(&context, Role::TextInput, &t!("keep_running.launch_path")).is_none());
             invoke(&mut context, Role::TextInput, &arguments, Some(quoted));
             context.frame(&mut surface, &mut app);
             assert!(!app.1.has_unsaved_changes());
-            invoke(&mut context, Role::Button, &t!(action), None);
+            if let Some(action) = action {
+                invoke(&mut context, Role::Button, &t!(action), None);
+            } else {
+                context.input.push_key(cpui::Key::Escape);
+            }
             context.frame(&mut surface, &mut app);
             assert_eq!(app.1.has_unsaved_changes(), staged);
         }
@@ -1586,8 +1681,8 @@ mod tests {
         let path = "C:/Apps/sample.exe";
         let mut settings = Settings::default();
         let mut keep_rule = KeepRunningRule::new(path.into());
-        keep_rule.arguments =
-            r#"--profile "a long profile name with spaces for truncation""#.into();
+        let arguments_value = r#"--profile "a long profile name with spaces for truncation""#;
+        keep_rule.arguments = arguments_value.into();
         settings.keep_running.enabled = true;
         settings.keep_running.rules.push(keep_rule.clone());
         let mut status = RuntimeFeatureStatus::default();
@@ -1640,7 +1735,7 @@ mod tests {
                 surface.invalidate();
                 assert!(context.frame(&mut surface, &mut content).drawn);
                 let tree = context.accessibility();
-                let header_x = |name: &str, role: Role| {
+                let header = |name: &str, role: Role| {
                     tree.nodes
                         .iter()
                         .find(|(_, node)| {
@@ -1648,10 +1743,9 @@ mod tests {
                         })
                         .and_then(|(_, node)| node.bounds())
                         .unwrap_or_else(|| panic!("missing {name} header for {}", page.label()))
-                        .x0
                 };
-                let enable = header_x(&t!("common.enable"), Role::ColumnHeader);
-                let app = header_x(&t!("process_list.app_name"), Role::ColumnHeader);
+                let enable = header(&t!("common.enable"), Role::ColumnHeader).x0;
+                let app = header(&t!("process_list.app_name"), Role::ColumnHeader).x0;
                 assert!(enable < app, "{}", page.label());
 
                 if width == 960.0 {
@@ -1682,10 +1776,14 @@ mod tests {
                 }
                 if page == Page::KeepRunning {
                     if width == 960.0 {
-                        let arguments = header_x(&t!("keep_running.arguments"), Role::ColumnHeader);
-                        let actions = header_x(&t!("common.actions"), Role::Label);
-                        assert!(app < arguments && arguments < actions);
-                        let edit = format!("{} · {path}", t!("keep_running.edit_arguments"));
+                        let arguments = header(&t!("keep_running.arguments"), Role::ColumnHeader);
+                        let actions = header(&t!("common.actions"), Role::Label).x0;
+                        assert!(app < arguments.x0 && arguments.x1 <= actions);
+                        let edit = format!(
+                            "{} · {path} · {}",
+                            t!("keep_running.edit_arguments"),
+                            arguments_value
+                        );
                         let bounds = tree
                             .nodes
                             .iter()
@@ -1694,8 +1792,10 @@ mod tests {
                             })
                             .and_then(|(_, node)| node.bounds())
                             .expect("Arguments column edit button");
-                        assert!(arguments <= bounds.x0 && bounds.x1 <= actions);
-                        assert!((bounds.width() - bounds.height()).abs() < 0.5);
+                        assert!(
+                            arguments.x0 <= bounds.x0 && bounds.x1 <= arguments.x1,
+                            "arguments button {bounds:?} outside column {arguments:?}"
+                        );
                     }
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.value() == Some(&*t!("keep_running.attempts", count = 3))

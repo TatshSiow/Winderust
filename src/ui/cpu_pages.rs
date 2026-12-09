@@ -611,18 +611,19 @@ mod tests {
 
     pub(super) fn compact_dialog_geometry(context: &Context) -> (Rect, Rect) {
         let tree = context.accessibility();
-        let bounds = |role, label: Option<&str>| {
+        let bounds = |role, labels: &[&str]| {
             tree.nodes
                 .iter()
                 .find(|(_, node)| {
-                    node.role() == role && label.is_none_or(|l| node.label() == Some(l))
+                    node.role() == role
+                        && (labels.is_empty() || node.label().is_some_and(|l| labels.contains(&l)))
                 })
                 .and_then(|(_, node)| node.bounds())
                 .unwrap_or_else(|| panic!("missing {role:?} bounds"))
         };
-        let dialog = bounds(Role::Dialog, None);
-        let save = bounds(Role::Button, Some(t!("common.save").as_ref()));
-        assert!(dialog.y0 >= 16.0 && save.y1 <= 454.0);
-        (dialog, save)
+        let dialog = bounds(Role::Dialog, &[]);
+        let confirm = bounds(Role::Button, &[&t!("common.save"), &t!("common.done")]);
+        assert!(dialog.y0 >= 16.0 && confirm.y1 <= 454.0);
+        (dialog, confirm)
     }
 }

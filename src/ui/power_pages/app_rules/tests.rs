@@ -196,13 +196,35 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             data: Some(ActionData::Value(r"c:\APPS\SECOND".into())),
         }));
         context.frame(&mut surface, &mut app);
-        click(&mut context, Role::ComboBox, &t!("common.power_plan"));
-        context.frame(&mut surface, &mut app);
-        assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
-            node.role() == Role::ListBoxOption && node.label() == Some("Managed plan")
-        }));
-        click(&mut context, Role::ListBoxOption, "Ordinary plan");
-        context.frame(&mut surface, &mut app);
+        let plan = t!("common.power_plan");
+        let none = t!("common.none");
+        let edit_plan = format!("{plan} · {} · {none}", paths[1]);
+        for (confirmation, confirmed) in [("common.cancel", false), ("common.done", true)] {
+            click(&mut context, Role::Button, &edit_plan);
+            context.frame(&mut surface, &mut app);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::ComboBox
+                    && node.label() == Some(&plan)
+                    && node.value() == Some(&none)
+            }));
+            click(&mut context, Role::ComboBox, &plan);
+            context.frame(&mut surface, &mut app);
+            assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::ListBoxOption && node.label() == Some("Managed plan")
+            }));
+            click(&mut context, Role::ListBoxOption, "Ordinary plan");
+            context.frame(&mut surface, &mut app);
+            assert!(!app.1.has_unsaved_changes());
+            click(&mut context, Role::Button, &t!(confirmation));
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.1.has_unsaved_changes(), confirmed);
+        }
+        assert_eq!(app.1.persisted().by_focus.rules[1].power_plan_guid, None);
+        assert_eq!(
+            app.1.persisted().by_running_app.rules[1].power_plan_guid,
+            None
+        );
         app.3.power_plan_status = Arc::new(PowerPlanStatus {
             owner: Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation),
             decision_state: Some(if page == Page::ByFocus {

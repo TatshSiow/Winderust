@@ -107,7 +107,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Show No rules yet or No matching rules in the table body as appropriate.
   Match rule names and executable targets case-insensitively. Start in the
   configured order and let users sort by data columns. Column sorting changes
-  display order only. Keep sorted rows in position when an inline value changes
+  display order only. Keep sorted rows in position when a quick edit changes a value
   so keyboard focus stays on the same rule. Click a column header again or
   change which rules match the search to refresh the order. Use the explicit
   move actions to change evaluation order.
@@ -294,7 +294,7 @@ hover/press; background shading supplies feedback.
   unavailable reading and `0 MB` for a measured zero. Show readings on individual
   process rows. Leave grouped totals unavailable because Windows can attribute
   the same GPU allocation to multiple processes.
-- Editable policy cells should use inline dropdown controls. Avoid modal flows for simple policy edits.
+- Open per-process policy choices from the Process List context menu.
 - Columns are resizable and initially fit their content. Double-click a divider to auto-fit; the last visible column fills remaining width. Preserve the layout tests.
 
 ## Settings Pages
@@ -471,8 +471,9 @@ hover/press; background shading supplies feedback.
   CPU time rules use Profile Limit, Custom, and No Time Cap in the Focus,
   Visible Window, and Background columns. Profile Limit uses Winderust's configured
   limit for the selected power profile and app state. No Time Cap turns off the cap for
-  that state. Select a Custom percentage to edit that tier's cap with the 1% to
-  100% Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap.
+  that state. Open a tier's cell to edit its mode and, for Custom, its cap
+  with the 1% to 100% Allowed CPU Time slider. At 100%, Winderust applies no
+  CPU time cap.
   CPU Limiter uses Setup and Rules page tabs. Setup shows the Enable CPU Limiter
   card followed by the selected profile's three default limit cards under CPU time.
   Inactive rules retain their selections.
@@ -568,7 +569,7 @@ hover/press; background shading supplies feedback.
   Use the observed requests from rules and temporary timers.
 - Put Custom Rules directly below the Instance Limits enable switch on one
   page. Keep the table focused on the configured maximum and rule controls, and
-  edit Maximum processes directly in the row even while the feature is off.
+  open Maximum processes from its value cell even while the feature is off.
   Report detected incidents and notification outcomes in the Action Log.
 - Use shared inline help for the rule picker when its tab already names the task.
 - Keep Instance Balancing under CPU Control. Advanced Controls contains Timer
@@ -725,10 +726,12 @@ hover/press; background shading supplies feedback.
   Keep Enable first and Notify beside it when offered. Show Status next when it
   reports runtime state or an availability problem. Use the remaining columns
   for the target and settings specific to the rule. Keep square icon-only action
-  buttons in fixed slots at the end. Use inline controls for toggles, simple
-  choices, and short numbers. Open a focused editor from the summary cell
-  when several settings belong together or the control needs more space.
-  Keep rule rows the same height and stage all edits for the page's Save action.
+  buttons in fixed slots at the end. Keep toggle controls in the table.
+  A clickable value opens a focused quick editor for text, numbers, and
+  related choices. Done stages the value for the page's Save action. Cancel,
+  Escape, and dismissal discard the quick edit. Use the full editor for app
+  targets and settings that need the rest of the rule or the CPU topology.
+  Keep rule rows the same height.
   Rule dialogs share a header and right-aligned footer, with target or name first
   and related controls grouped.
   Cancel discards the dialog input. Add rule or OK stages a draft for the

@@ -8,10 +8,12 @@ use std::{
     rc::Rc,
 };
 
-use cpui::{Align, Bitmap, IconName, Sizing, Sort, SortDirection, TableColumn, TableRow, Ui};
+use cpui::{
+    Align, Bitmap, IconName, Response, Sizing, Sort, SortDirection, TableColumn, TableRow, Ui,
+};
 use rust_i18n::t;
 
-use super::{icons::executable_icon, job::Job};
+use super::{icons::executable_icon, job::Job, widgets::dialog_footer};
 use crate::{backend::diagnostics, config::ExecutableSelector};
 
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
@@ -22,6 +24,63 @@ pub(super) fn rule_notify(ui: &mut Ui<'_>, notify: &mut bool) {
     ui.checkbox(notify, "")
         .aria_label(t!("common.notify"))
         .tooltip(t!("common.notify_rule"));
+}
+
+pub(super) fn quick_edit_trigger(
+    ui: &mut Ui<'_>,
+    field: &str,
+    target: &str,
+    reading: &str,
+) -> Response {
+    // Leave room for the keyboard focus ring inside the text clip.
+    ui.row().w_fill().p(3).overflow_hidden().children(|ui| {
+        ui.button(reading)
+            .small()
+            .ghost()
+            .w(Sizing::Percent(1.0))
+            .aria_label(format!("{field} · {target} · {reading}"))
+            .response()
+    })
+}
+
+pub(super) fn quick_edit_popover<'a, T>(
+    ui: &mut Ui<'a>,
+    trigger: &Response,
+    edit: impl FnOnce(&mut Ui<'a>) -> Option<T>,
+) -> Option<T> {
+    ui.popover(trigger)
+        .align(Align::End)
+        .w(300)
+        .children(|ui| {
+            let session = ui.local_mut(
+                "quick-edit-session",
+                || 0_u64,
+                |session| {
+                    // CPUI keeps the previous draft alive while the popup fades out.
+                    if trigger.clicked() {
+                        *session = session.wrapping_add(1);
+                    }
+                    *session
+                },
+            );
+            let value = ui.key(session, edit);
+            let (cancel, done) = dialog_footer(ui, |ui| {
+                let cancel = ui.button(t!("common.cancel")).clicked();
+                let done = ui
+                    .button(t!("common.done"))
+                    .primary()
+                    .disabled(value.is_none())
+                    .clicked();
+                (cancel, done)
+            });
+            if cancel || done {
+                ui.close_popover();
+                ui.focus(trigger);
+                ui.request_repaint();
+            }
+            done.then_some(value).flatten()
+        })
+        .flatten()
 }
 
 pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {

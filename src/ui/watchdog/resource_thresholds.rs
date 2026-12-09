@@ -13,8 +13,8 @@ use crate::{
         inputs::{restrict_unsigned, slider_stepper},
         rule_picker::{MatchPreview, PathField},
         table::{
-            app_rule_table, rule_actions, rule_enabled, rule_notify, rule_target, rule_toolbar,
-            table_fill_width, TableSortKey,
+            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
+            rule_notify, rule_target, rule_toolbar, table_fill_width, TableSortKey,
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
@@ -193,18 +193,16 @@ impl Editor {
                     Resource::Cpu => &cpu,
                     Resource::Memory => &memory,
                 };
-                let label = format!("{resource_name} · {} · {reading}", rule.selector.value());
                 let edited = row.cell(|ui| {
                     ui.key(
                         (&rule.selector, resource as usize, self.threshold_generation),
                         |ui| {
-                            let trigger = ui
-                                .button(&reading)
-                                .small()
-                                .ghost()
-                                .w_fill()
-                                .aria_label(&label)
-                                .response();
+                            let trigger = quick_edit_trigger(
+                                ui,
+                                resource_name,
+                                rule.selector.value(),
+                                &reading,
+                            );
                             if monitor.enabled {
                                 ui.tooltip(&trigger, &reading);
                             }
@@ -569,57 +567,37 @@ fn threshold_popover(
     metric: ResourceThresholdsMetric,
     pair: (u64, u64),
 ) -> Option<(u64, u64)> {
-    ui.popover(trigger)
-        .align(Align::End)
-        .w(300)
-        .children(|ui| {
-            let mut fields = ui.local("thresholds", || ThresholdFields::new(pair));
-            let (warning, critical) = threshold_labels(resource);
-            let range = 1..=metric.maximum();
-            let unit = metric.unit();
-            let mut warning_value = None;
-            for (key, text) in [
-                (warning, &mut fields.warning),
-                (critical, &mut fields.critical),
-            ] {
-                let field = t!(key);
-                let label = format!("{field} ({unit})");
-                setting_row(ui, &label, None, |ui| {
-                    restrict_unsigned(ui, text, &range, |ui, text| {
-                        ui.text_input(text).w(90).aria_label(&label).response()
-                    });
+    quick_edit_popover(ui, trigger, |ui| {
+        let mut fields = ui.local("thresholds", || ThresholdFields::new(pair));
+        let (warning, critical) = threshold_labels(resource);
+        let range = 1..=metric.maximum();
+        let unit = metric.unit();
+        let mut warning_value = None;
+        for (key, text) in [
+            (warning, &mut fields.warning),
+            (critical, &mut fields.critical),
+        ] {
+            let field = t!(key);
+            let label = format!("{field} ({unit})");
+            setting_row(ui, &label, None, |ui| {
+                restrict_unsigned(ui, text, &range, |ui, text| {
+                    ui.text_input(text).w(90).aria_label(&label).response()
                 });
-                warning_value = threshold_notice(
-                    ui,
-                    metric,
-                    &field,
-                    text,
-                    warning_value.map(|n| (warning, n)),
-                );
-            }
-            let valid = fields.pair(metric);
-            ui.local_mut("thresholds", ThresholdFields::default, |stored| {
-                *stored = fields
             });
-            let (cancel, done) = ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                let cancel = ui.button(t!("common.cancel")).clicked();
-                let done = ui
-                    .button(t!("common.done"))
-                    .primary()
-                    .disabled(valid.is_none())
-                    .clicked();
-                (cancel, done)
-            });
-            if cancel || done {
-                ui.close_popover();
-            }
-            if done {
-                valid
-            } else {
-                None
-            }
-        })
-        .flatten()
+            warning_value = threshold_notice(
+                ui,
+                metric,
+                &field,
+                text,
+                warning_value.map(|n| (warning, n)),
+            );
+        }
+        let valid = fields.pair(metric);
+        ui.local_mut("thresholds", ThresholdFields::default, |stored| {
+            *stored = fields
+        });
+        valid
+    })
 }
 
 fn action_label(action: Action) -> &'static str {

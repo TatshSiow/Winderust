@@ -1,7 +1,7 @@
 use super::rule_picker::PathField;
 use super::table::{
-    app_rule_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width, ExecutableIcons,
-    TableRows, TableSortKey,
+    app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove,
+    rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
 use super::widgets::{setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
@@ -9,8 +9,8 @@ use crate::application::navigation::Page;
 use crate::application::priority_control::{self, Kind, Message, Tier, Value};
 use crate::application::SettingsEditor;
 use crate::config::{
-    ProcessGpuPrioritySetting, ProcessIoPrioritySetting, ProcessPrioritySetting, ProcessRuleMode,
-    ProcessThreadPrioritySetting,
+    ExecutableSelector, ProcessGpuPrioritySetting, ProcessIoPrioritySetting,
+    ProcessPrioritySetting, ProcessRuleMode, ProcessThreadPrioritySetting,
 };
 use cpui::{Align, TableColumn, TableRow, Ui};
 use rust_i18n::t;
@@ -168,14 +168,14 @@ impl Editor {
             }
             row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
-                let mut value = kind.rule_value(&rule, tier);
-                if row.cell(|ui| {
+                let current = kind.rule_value(&rule, tier);
+                if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
                         tier,
-                        &mut value,
+                        (current, &priority_label(current)),
                         &choices,
-                        rule.selector.value(),
+                        &rule.selector,
                         &default_help,
                     )
                 }) {
@@ -299,14 +299,14 @@ impl Editor {
             }
             row.cell(|ui| icons.target(ui, &rule.selector));
             for tier in Tier::ALL {
-                let mut value = efficiency_mode::rule_mode(&rule, tier);
-                if row.cell(|ui| {
+                let current = efficiency_mode::rule_mode(&rule, tier);
+                if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
                         tier,
-                        &mut value,
+                        (current, &choices[current as usize].1),
                         &choices,
-                        rule.selector.value(),
+                        &rule.selector,
                         &default_help,
                     )
                 }) {
@@ -377,19 +377,29 @@ fn policy_table<'a>(
     app_rule_table(ui, &columns, rows, 50, render);
 }
 
-fn rule_select<V: Clone + PartialEq, L: std::fmt::Display>(
+fn rule_select<V: Copy + PartialEq + 'static, L: std::fmt::Display>(
     ui: &mut Ui<'_>,
     tier: Tier,
-    value: &mut V,
+    (current, reading): (V, &str),
     choices: &[(V, L)],
-    path: &str,
+    target: &ExecutableSelector,
     default_help: &str,
-) -> bool {
-    ui.select(value, choices)
-        .w_fill()
-        .tooltip(default_help)
-        .aria_label(format!("{} · {path}. {default_help}", t!(tier.label_key())))
-        .changed()
+) -> Option<V> {
+    let label = tier.label();
+    ui.key((target, tier.label_key()), |ui| {
+        let trigger = quick_edit_trigger(ui, &label, target.value(), reading);
+        quick_edit_popover(ui, &trigger, |ui| {
+            let mut value = ui.local("value", || current);
+            ui.text(&label).font_medium();
+            ui.select(&mut value, choices).w_fill().aria_label(&label);
+            ui.text(default_help).muted().w_fill();
+            ui.local_mut("value", || current, |draft| *draft = value);
+            choices
+                .iter()
+                .any(|(item, _)| *item == value)
+                .then_some(value)
+        })
+    })
 }
 
 fn tier_setting(tier: Tier, setting: &str) -> String {
@@ -423,7 +433,10 @@ fn priority_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
 mod tests {
     use super::*;
     use crate::{application::process_rules::new_process_exclusion_rule, config::Settings};
-    use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
+    use cpui::{
+        accesskit::{Action, ActionRequest, Role, TreeId},
+        App, Context, Key, Offscreen, Theme,
+    };
 
     #[test]
     fn priority_rule_remove_is_reachable_at_compact_and_wide_sizes() {
@@ -445,7 +458,9 @@ mod tests {
                 .push(new_process_exclusion_rule(PATH));
             let mut fixture = Fixture(Editor::default(), SettingsEditor::with_settings(stored));
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rule test surface");
-            let mut context = Context::new(Theme::dark());
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
             context.frame(&mut surface, &mut fixture);
             let tree = context.accessibility();
             let table = tree
@@ -461,11 +476,54 @@ mod tests {
                 tree.nodes
                     .iter()
                     .filter(|(_, node)| {
-                        node.role() == Role::ComboBox
+                        node.role() == Role::Button
                             && node.label().is_some_and(|label| label.contains(PATH))
                     })
                     .count(),
                 3,
+            );
+            let value = |fixture: &Fixture| {
+                Kind::Process.rule_value(&Kind::Process.rules(&fixture.1)[0], Tier::Focus)
+            };
+            let initial = value(&fixture);
+            let updated = Value::Process(ProcessPrioritySetting::BelowNormal);
+            let focus = Tier::Focus.label();
+            let reading = format!("{focus} · {PATH} · {}", priority_label(initial));
+            let click = |context: &mut Context, role, label: &str| {
+                let (target_node, _) = context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                    .unwrap_or_else(|| panic!("visible {label}"));
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node,
+                    data: None,
+                }));
+            };
+            for confirm in [false, true] {
+                click(&mut context, Role::Button, &reading);
+                context.frame(&mut surface, &mut fixture);
+                click(&mut context, Role::ComboBox, &focus);
+                context.frame(&mut surface, &mut fixture);
+                click(&mut context, Role::ListBoxOption, &priority_label(updated));
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(value(&fixture), initial);
+                assert!(!fixture.1.has_unsaved_changes());
+                if confirm {
+                    click(&mut context, Role::Button, &t!("common.done"));
+                } else {
+                    context.input.push_key(Key::Escape);
+                }
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(value(&fixture), if confirm { updated } else { initial });
+            }
+            assert_eq!(
+                Kind::Process
+                    .rule_value(&Kind::Process.rules(fixture.1.persisted())[0], Tier::Focus),
+                initial
             );
             if width < 884.0 {
                 context.input.pointer = Some((width * 0.5, ((table.y0 + table.y1) * 0.5) as f32));
