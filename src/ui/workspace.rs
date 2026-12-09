@@ -1,9 +1,7 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::table::SCROLLBAR_GUTTER;
-use super::widgets::{
-    dialog_footer, reveal_progress, reveal_progress_with_exit, tab_theme, CARD_RADIUS,
-};
+use super::widgets::{dialog_footer, reveal_progress_with_exit, tab_theme, CARD_RADIUS};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -1085,16 +1083,7 @@ impl Workspace {
         let exit =
             Motion::new(if available { 0.125 } else { 0.0 }).cubic_bezier(0.4, 0.0, 1.0, 1.0);
         let save_reveal = reveal_progress_with_exit(ui, "unsaved-settings-notice", unsaved, exit);
-        let show_save = unsaved || save_reveal > 0.0;
-        let update = available && !show_save && self.settings_pages.has_update_notice();
-        let update_reveal = reveal_progress(ui, "startup-update-notice", update);
-        if update {
-            notifications::action_card(ui, update_reveal, true, 3, |ui| {
-                self.settings_pages.update_notice(ui);
-            });
-            return;
-        }
-        if !show_save {
+        if !unsaved && save_reveal == 0.0 {
             notifications::position(ui, Some(0.0), available);
             return;
         }

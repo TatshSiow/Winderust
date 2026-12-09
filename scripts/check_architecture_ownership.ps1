@@ -800,7 +800,7 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'Workspace does not mirror update responses or individual runtime feature snapshots' `
-    -Pattern '^\s*(?:pending_check|release|update_failed|startup_checked|show_update_notice|efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
+    -Pattern '^\s*(?:pending_check|release|update_failed|startup_checked|efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
     -Paths @('src/ui/workspace.rs')
 
 Assert-NoSourceMatch `

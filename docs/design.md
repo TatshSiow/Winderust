@@ -49,11 +49,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   it like a toast with persistent actions. Save commits the draft. Discard clears
   pending edits.
 - Show action results and recoverable warnings in a bottom-center toast once per
-  event. Stack temporary toasts above Save / Discard or the startup update card
-  while either is visible. Cap the width so enlarged text wraps inside the
-  floating card. Let users dismiss a toast early, and close it automatically after
-  five seconds. Hover or keyboard focus pauses the countdown. Keep field
-  validation beside its inputs and consequences inside their confirmation dialogs.
+  event. Stack temporary toasts above Save / Discard while the card is visible.
+  Cap the toast width so enlarged text wraps. Let users dismiss it early and
+  close it automatically after five seconds. Hover or keyboard focus pauses the
+  countdown. Keep field validation beside its inputs and explain consequences
+  in their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
   Give controls meaningful Windows UI Automation names and states. Use at least
   4.5:1 contrast for normal text across supported themes and accent choices. Use
@@ -219,14 +219,14 @@ hover/press; background shading supplies feedback.
   matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
   Keep a closing dialog visible through its fade and return focus immediately.
   With motion off, show and hide the dialog immediately.
-- Use the same fast timing for the entrance of floating Save and update notices,
+- Use the same fast timing for the entrance of the floating Save / Discard card,
   function search, and the Process List context menu. Keep Search movement short
   and the menu anchored to the pointer. Slide existing toasts up as a floating
   card enters below them. After Save or Discard, disable both actions immediately
   and fade the card downward over 125 ms.
   After the card clears, slide any visible toasts down to the bottom-center inset.
   Dismiss the card immediately with motion off or when a modal or Search opens.
-  Dismiss the update notice, search, and context menu immediately.
+  Dismiss search and the context menu immediately.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
 - Use CPUI scroll offsets for horizontal keyboard scrolling in shared tables.
   Keep Process List and Log virtualized and independent of animation
@@ -615,10 +615,9 @@ hover/press; background shading supplies feedback.
   License, with icon and label centered within the button. The Updates card retains
   its controls and version rows, with update status immediately below Update channel.
   The result stays visible until another check or a change to the update channel.
-- A startup update uses the same bottom-center floating card as Save / Discard.
-  The card shows the latest version and offers Ignore and Update. Ignore dismisses
-  the notice for the current launch. Update opens the release page. A pending draft
-  takes priority in the shared slot until it is saved or discarded.
+- When a startup or manual check finds an update, show a five-second toast with
+  the latest version and keep the title bar badge visible. About provides the
+  release-page link.
 - Accent palettes wrap to the available width. Time and color pickers use the
   shared application surface, border, accent colors, and labeled Cancel / OK
   actions. By Time keeps editable `HH:MM` fields alongside a 24-hour analog picker.

@@ -6,7 +6,8 @@ use std::{
 #[cfg(test)]
 use cpui::accesskit::Role;
 use cpui::{
-    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Locale, Shortcut, Theme, Ui,
+    Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Locale, Shortcut, Theme, Tone,
+    Ui,
 };
 use rust_i18n::t;
 
@@ -76,7 +77,7 @@ impl ShortcutSlot {
 
 struct PendingCheck {
     result: Receiver<Result<ReleaseCheck, UpdateCheckError>>,
-    notify: bool,
+    manual: bool,
 }
 
 #[derive(Default)]
@@ -94,7 +95,6 @@ pub(super) struct Editor {
     release: Option<ReleaseCheck>,
     update_failed: bool,
     startup_checked: bool,
-    show_update_notice: bool,
 }
 
 impl Editor {
@@ -139,7 +139,7 @@ impl Editor {
         }
         let saved = &settings.persisted().general;
         if saved.check_for_updates {
-            self.begin_check(ui, saved.update_channel, true);
+            self.begin_check(ui, saved.update_channel, false);
         }
     }
 
@@ -147,14 +147,8 @@ impl Editor {
         let general = &settings.global().general;
         self.sync_appearance(ui, general);
         self.set_channel(general.update_channel);
-        if self.receive_check() {
-            notifications::error(ui, t!("about.update_check_failed"));
-        }
+        self.receive_check(ui);
         self.capture_shortcut(ui, settings);
-    }
-
-    pub(super) fn has_update_notice(&self) -> bool {
-        self.show_update_notice
     }
 
     pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
@@ -167,40 +161,6 @@ impl Editor {
             release: Some(test_release()),
             ..Self::default()
         }
-    }
-
-    pub(super) fn update_notice(&mut self, ui: &mut Ui<'_>) {
-        let Some(release) = self.release.as_ref() else {
-            return;
-        };
-        let Some(update) = release.available_update.as_ref() else {
-            return;
-        };
-        notifications::action_title(ui, IconName::Download, &t!("about.update_available"));
-        let height = ui.theme().control_height;
-        let version = format!("{} {}", t!("about.latest_version"), release.latest_version);
-        ui.row().w_fill().h(height).items_center().children(|ui| {
-            ui.text(&version)
-                .text_sm()
-                .muted()
-                .truncate()
-                .tooltip(&version);
-        });
-        ui.row()
-            .w_fill()
-            .h(height)
-            .gap(8)
-            .items_center()
-            .justify_end()
-            .children(|ui| {
-                if ui.button(t!("about.ignore_update")).outline().clicked() {
-                    self.show_update_notice = false;
-                }
-                if ui.button(t!("about.update")).primary().clicked() {
-                    open_link(ui, &update.url);
-                    self.show_update_notice = false;
-                }
-            });
     }
 
     pub(super) fn view(
@@ -842,7 +802,7 @@ impl Editor {
                 ui.request_repaint();
             }
             if check {
-                self.begin_check(ui, channel, false);
+                self.begin_check(ui, channel, true);
             }
             let status = if self.pending_check.is_some() {
                 t!("about.checking")
@@ -896,11 +856,10 @@ impl Editor {
             self.pending_check = None;
             self.release = None;
             self.update_failed = false;
-            self.show_update_notice = false;
         }
     }
 
-    fn begin_check(&mut self, ui: &mut Ui<'_>, channel: UpdateChannel, notify: bool) {
+    fn begin_check(&mut self, ui: &mut Ui<'_>, channel: UpdateChannel, manual: bool) {
         self.set_channel(channel);
         let (send, result) = mpsc::channel();
         let wake = ui.waker();
@@ -911,26 +870,33 @@ impl Editor {
                     wake.wake();
                 }
             }) {
-            Ok(_) => self.pending_check = Some(PendingCheck { result, notify }),
+            Ok(_) => self.pending_check = Some(PendingCheck { result, manual }),
             Err(error) => {
                 diagnostics::error("settings.update_worker.start_failed", &error);
                 self.update_failed = true;
-                if !notify {
+                if manual {
                     notifications::error(ui, t!("about.update_check_failed"));
                 }
             }
         }
     }
 
-    fn receive_check(&mut self) -> bool {
+    fn receive_check(&mut self, ui: &mut Ui<'_>) {
         let Some(pending) = &self.pending_check else {
-            return false;
+            return;
         };
-        let manual = !pending.notify;
+        let manual = pending.manual;
         match pending.result.try_recv() {
             Ok(Ok(release)) => {
-                self.show_update_notice = (self.show_update_notice || pending.notify)
-                    && release.available_update.is_some();
+                if release.available_update.is_some() {
+                    let message = format!(
+                        "{}\n{} {}",
+                        t!("about.update_available"),
+                        t!("about.latest_version"),
+                        release.latest_version,
+                    );
+                    notifications::report(ui, &message, Tone::Accent);
+                }
                 self.release = Some(release);
                 self.update_failed = false;
             }
@@ -939,10 +905,12 @@ impl Editor {
                 self.update_failed = true;
             }
             Err(TryRecvError::Disconnected) => self.update_failed = true,
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => return,
         }
         self.pending_check = None;
-        manual && self.update_failed
+        if manual && self.update_failed {
+            notifications::error(ui, t!("about.update_check_failed"));
+        }
     }
 }
 
@@ -1486,49 +1454,51 @@ fn test_release() -> ReleaseCheck {
 }
 
 #[test]
-fn startup_update_remains_available_after_dismissing_the_notice() {
-    use cpui::accesskit::{Action, ActionRequest, TreeId};
+fn update_check_toasts_once_and_keeps_the_result_available() {
+    use std::time::{Duration, Instant};
 
-    struct Notice(Editor);
+    struct Check(Editor);
 
-    impl cpui::App for Notice {
+    impl cpui::App for Check {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if self.0.has_update_notice() {
-                notifications::action_card(ui, 1.0, true, 3, |ui| self.0.update_notice(ui));
-            }
+            self.0.receive_check(ui);
+            notifications::position(ui, Some(0.0), false);
         }
     }
 
-    let (send, result) = mpsc::channel();
-    send.send(Ok(test_release()))
-        .expect("deliver release check");
-    let mut fixture = Notice(Editor {
-        pending_check: Some(PendingCheck {
-            result,
-            notify: true,
-        }),
-        ..Editor::default()
-    });
-    fixture.0.receive_check();
-    let mut context = cpui::Context::new(Theme::dark());
-    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("update notice");
-    context.frame(&mut surface, &mut fixture);
-    let ignore = t!("about.ignore_update");
-    let node = context
-        .accessibility()
-        .nodes
-        .into_iter()
-        .find_map(|(id, node)| {
-            (node.role() == Role::Button && node.label() == Some(&ignore)).then_some(id)
-        })
-        .expect("Ignore action on the update notice");
-    assert!(context.accessibility_action(ActionRequest {
-        action: Action::Click,
-        target_tree: TreeId::ROOT,
-        target_node: node,
-        data: None,
-    }));
-    context.frame(&mut surface, &mut fixture);
-    assert!(!fixture.0.has_update_notice());
-    assert!(fixture.0.available_update().is_some());
+    let label = t!("about.update_available");
+    for (manual, available) in [(false, true), (true, true), (false, false)] {
+        let (send, result) = mpsc::channel();
+        let mut release = test_release();
+        if !available {
+            release.available_update = None;
+        }
+        let detail = format!("{} {}", t!("about.latest_version"), release.latest_version);
+        send.send(Ok(release)).expect("deliver release check");
+        let mut fixture = Check(Editor {
+            pending_check: Some(PendingCheck { result, manual }),
+            ..Editor::default()
+        });
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("update toast surface");
+        let start = Instant::now();
+        for ms in [0, 4_999, 5_000, 5_100] {
+            context.input.time = Some(start + Duration::from_millis(ms));
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+            let tree = context.accessibility();
+            let mut toasts = tree.nodes.iter().filter(|(_, node)| {
+                node.role() == Role::Status && node.label() == Some(label.as_ref())
+            });
+            let toast = toasts.next();
+            assert_eq!(toast.is_some(), available && ms < 5_000);
+            assert!(toasts.next().is_none());
+            if let Some((_, toast)) = toast {
+                assert_eq!(toast.description(), Some(detail.as_str()));
+            }
+            assert_eq!(fixture.0.available_update().is_some(), available);
+        }
+    }
 }
