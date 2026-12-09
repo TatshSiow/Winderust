@@ -92,7 +92,6 @@ pub(super) struct Editor {
     sleep_request: Job<()>,
     sleep_request_starts_timer: bool,
     trim_request: Job<MemoryTrimSnapshot>,
-    trim_result: Option<MemoryTrimSnapshot>,
     keep_running_error: Observed,
 }
 
@@ -185,9 +184,6 @@ impl Editor {
                         };
                         notifications::report(ui, &message, Tone::Success);
                     }
-                    if snapshot.status == MemoryTrimStatus::ManualCompleted {
-                        self.trim_result = Some(snapshot);
-                    }
                 }
                 Err(error) => notifications::error(ui, error),
             }
@@ -253,20 +249,6 @@ impl Editor {
                         }
                     }
                 });
-                if let Some(result) = &self.trim_result {
-                    ui.text(t!("memory_trim.last_manual_trim")).font_semibold();
-                    ui.text(trim_summary(result)).muted();
-                    if let Some(readback) = result.readback {
-                        if readback.processes < result.trimmed_processes {
-                            ui.text(t!(
-                                "memory_trim.manual_readback_coverage",
-                                measured = readback.processes,
-                                trimmed = result.trimmed_processes
-                            ))
-                            .muted();
-                        }
-                    }
-                }
             });
             enable_card(
                 ui,
@@ -1065,14 +1047,20 @@ fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {
 
 fn trim_summary(snapshot: &MemoryTrimSnapshot) -> std::borrow::Cow<'static, str> {
     if snapshot.trimmed_processes == 0 {
-        t!("memory_trim.manual_no_trim")
-    } else if let Some(readback) = snapshot.readback {
-        t!(
+        return t!("memory_trim.manual_no_trim");
+    }
+    match snapshot.readback {
+        Some(readback) if readback.processes < snapshot.trimmed_processes => t!(
+            "memory_trim.manual_partial_reduction",
+            reduction = size_label(readback.reduction_bytes),
+            measured = readback.processes,
+            trimmed = snapshot.trimmed_processes
+        ),
+        Some(readback) => t!(
             "memory_trim.manual_reduction",
             reduction = size_label(readback.reduction_bytes)
-        )
-    } else {
-        t!("memory_trim.manual_reduction_unavailable")
+        ),
+        None => t!("memory_trim.manual_reduction_unavailable"),
     }
 }
 
@@ -1187,14 +1175,19 @@ mod tests {
     }
 
     #[test]
-    fn manual_memory_trim_is_reported_without_the_watchdog_page() {
+    fn manual_memory_trim_result_appears_only_in_the_toast() {
         use cpui::accesskit::{Live, Role};
 
-        struct App(Editor);
+        use crate::memory_trim::MemoryTrimReadback;
+
+        struct App(Editor, Option<SettingsEditor>);
 
         impl cpui::App for App {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 self.0.poll_actions(ui);
+                if let Some(settings) = &mut self.1 {
+                    self.0.memory_trim(ui, Tab::Setup, settings, None);
+                }
             }
         }
 
@@ -1202,32 +1195,45 @@ mod tests {
         sender
             .send(Ok(MemoryTrimSnapshot {
                 status: MemoryTrimStatus::ManualCompleted,
+                trimmed_processes: 2,
+                readback: Some(MemoryTrimReadback {
+                    reduction_bytes: 1_000_000,
+                    processes: 1,
+                }),
                 ..MemoryTrimSnapshot::default()
             }))
             .unwrap();
-        let mut app = App(Editor {
-            trim_request: Job::from_receiver(receiver),
-            ..Editor::default()
-        });
+        let mut app = App(
+            Editor {
+                trim_request: Job::from_receiver(receiver),
+                ..Editor::default()
+            },
+            None,
+        );
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
         let mut context = cpui::Context::new(theme);
         let mut surface = cpui::Offscreen::new(600.0, 440.0, 1.0).unwrap();
+        let start = std::time::Instant::now();
+        context.input.time = Some(start);
         context.frame(&mut surface, &mut app);
         for _ in 0..2 {
             surface.invalidate();
             context.frame(&mut surface, &mut app);
         }
 
-        let message = t!("memory_trim.manual_no_trim");
+        let message = t!("memory_trim.manual_completed", count = 2);
+        let detail = t!(
+            "memory_trim.manual_partial_reduction",
+            reduction = "1 MB",
+            measured = 1,
+            trimmed = 2
+        );
         let (_, toast) = context
             .accessibility()
             .nodes
             .into_iter()
-            .find(|(_, node)| {
-                node.role() == Role::Status
-                    && (node.label() == Some(&message) || node.description() == Some(&message))
-            })
+            .find(|(_, node)| node.role() == Role::Status && node.label() == Some(&message))
             .expect("manual trim result appears in a toast");
         let bounds = toast.bounds().unwrap();
         let center_x = (bounds.x0 + bounds.x1) / 2.0;
@@ -1235,9 +1241,19 @@ mod tests {
             (center_x - 300.0).abs() < 1.0 && bounds.y1 > 400.0,
             "{bounds:?}"
         );
+        assert_eq!(toast.description(), Some(detail.as_ref()));
         assert_eq!(toast.live(), Some(Live::Polite));
         assert!(!app.0.trim_request.pending());
-        assert!(app.0.trim_result.is_some());
+
+        app.1 = Some(SettingsEditor::with_settings(Settings::default()));
+        context.input.time = Some(start + std::time::Duration::from_secs(6));
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        let inline_summary = t!("memory_trim.manual_reduction", reduction = "1 MB");
+        assert!(context.accessibility().nodes.iter().all(|(_, node)| {
+            node.role() != Role::Label
+                || (node.value() != Some(&inline_summary) && node.value() != Some(&detail))
+        }));
     }
 
     #[test]

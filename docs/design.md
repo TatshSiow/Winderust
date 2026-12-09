@@ -532,8 +532,7 @@ hover/press; background shading supplies feedback.
   sits on the right and uses saved settings and exclusions even when the master
   switch or automatic trimming is off.
   Show the running state while a request is pending. Report the outcome in a
-  toast and keep the last completed trim in the same card, with the observed
-  working-set reduction and measurement coverage.
+  toast with the observed working-set reduction and any partial coverage.
 - Put each Memory Trim exclusion switch and threshold in its own card under
   Settings. Exclude focused apps and Exclude apps with visible windows apply
   to automatic trimming and Trim now.

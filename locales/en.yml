@@ -1024,12 +1024,11 @@ memory_trim:
   manual_visible_windows_unknown: "Memory Trim could not verify which apps have visible windows."
   manual_failed: "Memory Trim completed with %{trimmed} successful and %{failed} failed attempts."
   manual_result_unavailable: "Memory Trim did not return a manual result."
-  last_manual_trim: "Last manual trim"
   manual_no_trim: "No processes trimmed."
   manual_completed: "Trimmed processes: %{count}."
   manual_reduction: "Observed working-set reduction of %{reduction}."
   manual_reduction_unavailable: "Working-set reduction unavailable."
-  manual_readback_coverage: "Measured %{measured} of %{trimmed} trimmed processes."
+  manual_partial_reduction: "Observed a working-set reduction of %{reduction} across %{measured} of %{trimmed} trimmed processes."
 
 cpu_sets_soft:
   enable: "Enable CPU Sets (Soft)"

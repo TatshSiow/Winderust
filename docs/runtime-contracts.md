@@ -663,9 +663,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   three seconds. Each pass checks current pressure and eligibility, and starts
   after the last attempted PID before wrapping to lower PIDs. Trim now can
   attempt all eligible processes in one pass.
-- The manual reply keeps the trim outcome. The UI reports skipped commands and
-  failed attempts. The last completed result stays in memory and includes the
-  observed working-set reduction and how many trims could be measured.
+- The manual reply includes the trim outcome. The toast reports skipped
+  commands, failed attempts, or the observed working-set reduction and any
+  partial measurement coverage.
 - Process List's Trim memory targets the selected exact process or the eligible
   processes in the selected stack. The controller revalidates identity and
   protection on each working-set handle and logs each result in Action Log.
