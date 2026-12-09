@@ -1452,7 +1452,9 @@ sets a transparent, nonactivating [tool-window style](https://learn.microsoft.co
 and [SetLayeredWindowAttributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes)
 sets zero opacity. The shell updates its taskbar entry while
 [ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)
-briefly hides the window during each style change. Start minimized waits for
+briefly hides the window during each style change. `SW_SHOWNA` reveals the
+transparent window at its current size and position without activating it or
+resetting its maximized state. Start minimized waits for
 [IsWindowVisible](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible)
 to confirm CPUI has finished its initial show. Restore reapplies the captured
 extended styles. CPUI can receive tray redraws while the window is transparent.

@@ -33,9 +33,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   and focus remain at the UI composition boundary.
 - Closing CPUI to the tray keeps a transparent, nonactivating tool window alive
   alongside settings drafts, Action Log, tray host, and runtime owners. Tray
-  restoration and duplicate launches reveal the same window. Explicit Exit
-  completes managed-state restoration before stopping the application. A failed
-  tray registration keeps or reopens the GUI for recovery.
+  restoration and duplicate launches reveal the same window with its previous
+  size, position, and maximized state. Explicit Exit completes managed-state
+  restoration before stopping the application. A failed tray registration keeps
+  or reopens the GUI for recovery.
 - Show Winderust is an opt-in, system-wide keyboard shortcut shared by both
   power profiles. It uses the existing tray host and restore path independently
   of the master automation switch. Save and Import reserve a changed shortcut

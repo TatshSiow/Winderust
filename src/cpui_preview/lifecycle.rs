@@ -27,9 +27,9 @@ use windows_sys::{
                 ShowWindow, WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HTMAXBUTTON, HTTOP,
                 LWA_ALPHA, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, STYLESTRUCT, SWP_FRAMECHANGED,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-                SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_KEYUP,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-                WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+                SW_SHOWNA, WINDOWPOS, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_KEYUP, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+                WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
                 WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
                 WM_WINDOWPOSCHANGING, WM_XBUTTONUP, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
@@ -308,8 +308,8 @@ impl Lifecycle {
             self.show()?;
             return Err(error);
         }
-        // SAFETY: the current application window is transparent and nonactivating.
-        unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+        // SAFETY: this shows the owned transparent window in its current placement without activating it.
+        unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         tray::set_hidden_to_tray(true);
         Ok(())
     }
@@ -1118,6 +1118,76 @@ mod tests {
             assert_ne!(IsIconic(hwnd), 0);
         }
         check_activation(0);
+    }
+
+    #[test]
+    #[ignore = "Changes tray visibility and displays a private window on the Windows desktop"]
+    fn native_tray_restore_preserves_window_placement() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_SHOWMAXIMIZED, WS_OVERLAPPEDWINDOW,
+        };
+
+        struct Fixture(HWND);
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                // SAFETY: the fixture owns this window on the current thread.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let class = crate::win_util::wide_null("STATIC");
+        // SAFETY: this creates a private window using a built-in class and no retained pointers.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_OVERLAPPEDWINDOW,
+                120,
+                100,
+                480,
+                360,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let _fixture = Fixture(hwnd);
+        let mut lifecycle = Lifecycle::default();
+        // SAFETY: the test owns hwnd on this thread and the callback retains no borrowed data.
+        let installed = unsafe { SetWindowSubclass(hwnd, Some(window_proc), 0, 0) };
+        assert_ne!(installed, 0);
+        install_custom_title_bar(hwnd).unwrap();
+        lifecycle.hwnd = hwnd;
+
+        let placement = || {
+            let mut rect = RECT::default();
+            // SAFETY: the test owns hwnd and rect provides writable storage.
+            assert_ne!(unsafe { GetWindowRect(hwnd, &mut rect) }, 0);
+            (
+                window_dpi::is_maximized(hwnd),
+                [rect.left, rect.top, rect.right, rect.bottom],
+            )
+        };
+        for (state, maximized) in [(SW_SHOWNA, false), (SW_SHOWMAXIMIZED, true)] {
+            // SAFETY: these commands apply only to the fixture's own window.
+            unsafe { ShowWindow(hwnd, state) };
+            let original = placement();
+            assert_eq!(original.0, maximized);
+            lifecycle.hide_window().unwrap();
+            assert!(tray::is_hidden_to_tray());
+            assert_eq!(
+                placement(),
+                original,
+                "window placement changed while hidden"
+            );
+            lifecycle.show().unwrap();
+            assert!(!tray::is_hidden_to_tray());
+            assert_eq!(placement(), original, "restored window placement changed");
+        }
     }
 
     #[test]
