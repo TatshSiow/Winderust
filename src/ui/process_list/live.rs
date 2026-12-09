@@ -29,7 +29,10 @@ use crate::{
     ui::{
         notifications::{self, Observed},
         table::{scroll_table, table_empty_state, ExecutableIcons},
-        widgets::{dialog_footer, reveal_progress},
+        widgets::{
+            reveal_progress, setting_row, settings_section, table_settings_dialog,
+            table_settings_grid, table_settings_select_width,
+        },
     },
 };
 
@@ -671,85 +674,76 @@ impl List {
     }
 
     fn settings_dialog(&mut self, ui: &mut Ui<'_>, title: &str) {
-        ui.dialog(SETTINGS_DIALOG).title(title).children(|ui| {
-            let viewport = (ui.window_size().1 - 132.0).max(120.0);
-            ui.scroll().w_fill().max_h(viewport).gap(8).children(|ui| {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(t!("process_list.display_options")).font_semibold();
-                    ui.grid(210).w_fill().gap(12).children(|ui| {
-                        ui.checkbox(
-                            &mut self.preferences.grouped,
-                            t!("process_list.group_by_app"),
-                        );
-                        let label = t!("process_list.working_set_units");
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(&label).w_fill();
-                            ui.select(
-                                &mut self.preferences.memory_percentage,
-                                &[(false, "MB"), (true, "%")],
-                            )
-                            .aria_label(&label)
-                            .w(72);
-                        });
-                    });
-                });
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(t!("process_list.columns")).font_semibold();
-                    let groups = [
-                        (
-                            t!("process_list.columns_process_and_cpu"),
-                            [
-                                Column::Pid,
-                                Column::Status,
-                                Column::User,
-                                Column::Cpu,
-                                Column::CpuTime,
-                            ],
-                        ),
-                        (
-                            t!("process_list.columns_memory_and_gpu"),
-                            [
-                                Column::WorkingSet,
-                                Column::PrivateCommit,
-                                Column::Gpu,
-                                Column::DedicatedGpuMemory,
-                                Column::SharedGpuMemory,
-                            ],
-                        ),
-                    ];
-                    ui.grid(210).w_fill().gap(12).children(|ui| {
-                        for (heading, columns) in groups {
-                            ui.column().gap(4).children(|ui| {
-                                ui.text(heading).text_sm().muted();
-                                for column in columns {
-                                    visibility_checkbox(
-                                        ui,
-                                        &mut self.preferences.hidden_columns,
-                                        column,
-                                        &column.label(),
-                                    );
-                                }
-                            });
-                        }
-                    });
-                });
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(t!("process_list.visible_statuses")).font_semibold();
-                    ui.grid(210).w_fill().gap(8).children(|ui| {
-                        for status in Status::ALL {
-                            visibility_checkbox(
-                                ui,
-                                &mut self.preferences.hidden_statuses,
-                                status,
-                                &t!(status.label_key()),
-                            );
-                        }
-                    });
+        table_settings_dialog(ui, SETTINGS_DIALOG, title, |ui| {
+            settings_section(ui, &t!("process_list.display_options"), |ui| {
+                ui.checkbox(
+                    &mut self.preferences.grouped,
+                    t!("process_list.group_by_app"),
+                );
+                let label = t!("process_list.working_set_units");
+                setting_row(ui, &label, None, |ui| {
+                    let width = table_settings_select_width(ui);
+                    ui.select(
+                        &mut self.preferences.memory_percentage,
+                        &[(false, "MB"), (true, "%")],
+                    )
+                    .aria_label(&label)
+                    .w(width);
                 });
             });
-            if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
-                ui.close_dialog(SETTINGS_DIALOG);
-            }
+            ui.separator();
+            settings_section(ui, &t!("process_list.columns"), |ui| {
+                let groups = [
+                    (
+                        t!("process_list.columns_process_and_cpu"),
+                        [
+                            Column::Pid,
+                            Column::Status,
+                            Column::User,
+                            Column::Cpu,
+                            Column::CpuTime,
+                        ],
+                    ),
+                    (
+                        t!("process_list.columns_memory_and_gpu"),
+                        [
+                            Column::WorkingSet,
+                            Column::PrivateCommit,
+                            Column::Gpu,
+                            Column::DedicatedGpuMemory,
+                            Column::SharedGpuMemory,
+                        ],
+                    ),
+                ];
+                table_settings_grid(ui).children(|ui| {
+                    for (heading, columns) in groups {
+                        ui.column().gap(4).children(|ui| {
+                            ui.text(heading).text_sm().font_medium();
+                            for column in columns {
+                                visibility_checkbox(
+                                    ui,
+                                    &mut self.preferences.hidden_columns,
+                                    column,
+                                    &column.label(),
+                                );
+                            }
+                        });
+                    }
+                });
+            });
+            ui.separator();
+            settings_section(ui, &t!("process_list.visible_statuses"), |ui| {
+                table_settings_grid(ui).children(|ui| {
+                    for status in Status::ALL {
+                        visibility_checkbox(
+                            ui,
+                            &mut self.preferences.hidden_statuses,
+                            status,
+                            &t!(status.label_key()),
+                        );
+                    }
+                });
+            });
         });
     }
 
@@ -1666,7 +1660,7 @@ mod interaction_tests {
             test.click();
             let dialog = test.bounds(Role::Dialog, &title).expect("settings dialog");
             assert!(test
-                .bounds(Role::Label, &t!("process_list.display_options"))
+                .bounds(Role::Heading, &t!("process_list.display_options"))
                 .is_some());
             let column_bounds = |column: Column| {
                 test.bounds(Role::CheckBox, &column.label())

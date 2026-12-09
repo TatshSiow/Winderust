@@ -17,7 +17,10 @@ use crate::runtime::automation::RuntimeStatusSnapshot;
 
 use super::{
     table::{scroll_table, table_empty_state, TableRows, TableSortKey},
-    widgets::{dialog_footer, setting_row, stateful_dialog},
+    widgets::{
+        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_dialog,
+        table_settings_grid, table_settings_select_width,
+    },
 };
 
 const SETTINGS_DIALOG: &str = "action-log-settings";
@@ -122,64 +125,52 @@ impl Editor {
     }
 
     fn settings_dialog(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        ui.dialog(SETTINGS_DIALOG)
-            .title(t!("action_log.settings"))
-            .children(|ui| {
-                let body_height = (ui.window_size().1 - 152.0).clamp(160.0, 520.0);
-                ui.scroll()
-                    .w_fill()
-                    .max_h(body_height)
-                    .gap(10)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text(t!("action_log.recording")).font_semibold();
-                            let mut mode = settings.global().advanced.action_log_mode;
-                            let label = t!("settings.action_log_mode");
-                            let help = t!("settings.action_log_mode_help");
-                            if setting_row(ui, &label, Some(&help), |ui| {
-                                ui.select(
-                                    &mut mode,
-                                    &ActionLogMode::ALL.map(|mode| (mode, log_label(mode))),
-                                )
-                                .w(144)
-                                .aria_label(&label)
-                                .changed()
-                            }) {
-                                settings.edit_global(|settings| {
-                                    settings.advanced.action_log_mode = mode;
-                                });
-                            }
-                        });
-                        ui.separator();
-                        let filter_changed = ui.column().w_fill().gap(8).children(|ui| {
-                            ui.text(t!("action_log.filters")).font_semibold();
-                            let levels_changed = filters(
-                                ui,
-                                &t!("action_log.level_filter"),
-                                &mut self.levels,
-                                &ActionLogLevel::ALL,
-                                action_log_level_label,
-                                3,
-                            );
-                            let features_changed = filters(
-                                ui,
-                                &t!("action_log.feature_filter"),
-                                &mut self.features,
-                                &FEATURES,
-                                action_log_feature_label,
-                                2,
-                            );
-                            levels_changed || features_changed
-                        });
-                        if filter_changed {
-                            self.reset_table_position();
-                            ui.request_repaint();
-                        }
+        table_settings_dialog(ui, SETTINGS_DIALOG, t!("action_log.settings"), |ui| {
+            settings_section(ui, &t!("action_log.recording"), |ui| {
+                let mut mode = settings.global().advanced.action_log_mode;
+                let label = t!("settings.action_log_mode");
+                let mode_changed = setting_row(ui, &label, None, |ui| {
+                    let width = table_settings_select_width(ui);
+                    ui.select(
+                        &mut mode,
+                        &ActionLogMode::ALL.map(|mode| (mode, log_label(mode))),
+                    )
+                    .w(width)
+                    .aria_label(&label)
+                    .changed()
+                });
+                ui.text(t!("settings.action_log_mode_help"))
+                    .text_size(13)
+                    .muted();
+                if mode_changed {
+                    settings.edit_global(|settings| {
+                        settings.advanced.action_log_mode = mode;
                     });
-                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
-                    ui.close_dialog(SETTINGS_DIALOG);
                 }
             });
+            ui.separator();
+            let filter_changed = settings_section(ui, &t!("action_log.filters"), |ui| {
+                let levels_changed = filters(
+                    ui,
+                    &t!("action_log.level_filter"),
+                    &mut self.levels,
+                    &ActionLogLevel::ALL,
+                    action_log_level_label,
+                );
+                let features_changed = filters(
+                    ui,
+                    &t!("action_log.feature_filter"),
+                    &mut self.features,
+                    &FEATURES,
+                    action_log_feature_label,
+                );
+                levels_changed || features_changed
+            });
+            if filter_changed {
+                self.reset_table_position();
+                ui.request_repaint();
+            }
+        });
     }
 
     pub(super) fn view(
@@ -358,12 +349,11 @@ fn filters<T: Copy + PartialEq>(
     selected: &mut Vec<T>,
     options: &[T],
     label: impl Fn(T) -> String,
-    columns: u32,
 ) -> bool {
     ui.column().w_fill().gap(4).children(|ui| {
-        let mut changed = ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let mut changed = ui.flow().w_fill().gap(8).items_center().children(|ui| {
             let mut changed = false;
-            ui.text(heading).w_fill().font_medium();
+            ui.text(heading).w_fill().text_sm().font_medium();
             let check_all = t!("action_log.check_all");
             if ui
                 .button(&check_all)
@@ -390,7 +380,7 @@ fn filters<T: Copy + PartialEq>(
             }
             changed
         });
-        ui.grid_cols(columns).w_fill().gap(4).children(|ui| {
+        table_settings_grid(ui).children(|ui| {
             for &option in options {
                 let mut checked = selected.contains(&option);
                 if ui.checkbox(&mut checked, label(option)).changed() {

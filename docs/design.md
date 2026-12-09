@@ -664,6 +664,8 @@ hover/press; background shading supplies feedback.
   Align actions right, with outlined Cancel or Close before the primary action.
   Destructive actions keep the danger treatment. Keep editor actions outside
   the scrolling body so they stay visible when the content changes.
+- Log Settings and Process List Settings share section spacing, right-aligned
+  selects, and checkbox grids that adapt to text size.
 
 - Keep the title and footer in place when tabs switch, controls expand, or
   live results and validation messages appear. Give changing content a

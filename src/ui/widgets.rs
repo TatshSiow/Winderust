@@ -47,6 +47,31 @@ pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui
     ui.row().w_fill().gap(8).justify_end().children(content)
 }
 
+pub(super) fn table_settings_dialog<'a>(
+    ui: &mut Ui<'a>,
+    key: &str,
+    title: impl Display,
+    body: impl FnOnce(&mut Ui<'a>),
+) {
+    ui.dialog(key).title(title).children(|ui| {
+        // Reserve room for the frame, scaled title, and fixed Close footer.
+        let chrome_height = 104.0 + 56.0 * ui.theme().text_scale;
+        let viewport = (ui.window_size().1 - chrome_height).clamp(120.0, 520.0);
+        ui.scroll().w_fill().max_h(viewport).gap(8).children(body);
+        if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+            ui.close_dialog(key);
+        }
+    });
+}
+
+pub(super) fn table_settings_grid<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
+    ui.grid(210.0 * ui.theme().text_scale).w_fill().gap(8)
+}
+
+pub(super) fn table_settings_select_width(ui: &Ui<'_>) -> f32 {
+    144.0 * ui.theme().text_scale.min(1.5)
+}
+
 pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
     dialog_footer(ui, |ui| {
         let cancel = ui.button(t!("common.cancel")).outline().clicked();
