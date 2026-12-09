@@ -712,10 +712,7 @@ impl Workspace {
             power_profile_control(ui, &mut self.advanced_power_plan.profile, false, invalid);
             return;
         }
-        if !self.page.supports_power_source_profiles()
-            || (self.page.section_landing_page() == Page::CpuControl
-                && self.cpu.tab(self.page) == cpu_pages::Tab::Status)
-        {
+        if !self.page.supports_power_source_profiles() {
             return;
         }
         let mut profile = self.settings.selected_power_source();
@@ -1035,22 +1032,22 @@ impl Workspace {
             self.focus_panel_toggle = true;
             ui.close_dialog(SIDE_PANEL);
         }
-        ui.key((self.page, self.panel_tab), |ui| {
-            ui.scroll()
-                .w_fill()
-                .h_fill()
-                .gap(8)
-                .children(|ui| match self.page {
-                    Page::AdvancedPowerPlanTuning => {
-                        self.advanced_power_plan
-                            .preset_panel(ui, &mut self.settings);
-                    }
-                    Page::AdaptiveProcessorPower if self.panel_tab == PanelTab::Presets => {
-                        self.adaptive_processor_power
-                            .presets(ui, &mut self.settings);
-                    }
-                    _ => self.feature_status(ui),
-                });
+        ui.key((self.page, self.panel_tab), |ui| match self.page {
+            Page::AdvancedPowerPlanTuning => {
+                self.advanced_power_plan
+                    .preset_panel(ui, &mut self.settings);
+            }
+            Page::AdaptiveProcessorPower if self.panel_tab == PanelTab::Presets => {
+                self.adaptive_processor_power
+                    .presets(ui, &mut self.settings);
+            }
+            _ => {
+                ui.scroll()
+                    .w_fill()
+                    .h_fill()
+                    .gap(8)
+                    .children(|ui| self.feature_status(ui));
+            }
         });
     }
 
@@ -2763,6 +2760,40 @@ mod tests {
             let mut context = cpui::Context::new(theme);
             context.frame(&mut surface, &mut app);
             assert!(!app.0.has_side_panel());
+            let source_bounds = |context: &cpui::Context| {
+                let label = t!("power_source.editing_profile");
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find_map(|(_, node)| {
+                        (matches!(node.role(), Role::ComboBox | Role::RadioGroup)
+                            && node
+                                .label()
+                                .is_some_and(|text| text.starts_with(label.as_ref())))
+                        .then(|| node.bounds())
+                        .flatten()
+                    })
+                    .expect("power source selector bounds")
+            };
+            let source_before = source_bounds(&context);
+            if width == 1280.0 {
+                let expected = [
+                    "common.setup",
+                    "common.presets",
+                    "common.exclusions",
+                    "common.status",
+                ]
+                .map(|key| t!(key));
+                let tree = context.accessibility();
+                let feature_tabs = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::Tab)
+                    .filter_map(|(_, node)| node.label())
+                    .filter(|label| expected.iter().any(|tab| tab.as_ref() == *label));
+                assert!(feature_tabs.eq(expected.iter().map(|tab| tab.as_ref())));
+            }
             let mut select_tab = |context: &mut cpui::Context, app: &mut Content, label: &str| {
                 let mut click = |role, label: &str| {
                     let target_node = context
@@ -2789,6 +2820,7 @@ mod tests {
             };
             select_tab(&mut context, &mut app, &t!("common.status"));
             assert!(app.0.cpu.tab(Page::AdaptiveEngine) == cpu_pages::Tab::Status);
+            assert_eq!(source_bounds(&context), source_before);
             let activity = t!("common.process_activity");
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.label() == Some(&activity) || node.value() == Some(&activity)
@@ -2806,9 +2838,22 @@ mod tests {
                     .expect("Add preset bounds")
             };
             let bounds = button(&context);
-            assert!(bounds.y1 <= 470.0 && bounds.y0 > 300.0, "{bounds:?}");
+            let table = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.role() == Role::Table)
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("preset table bounds");
+            assert!(bounds.y1 <= table.y0, "{bounds:?} overlaps {table:?}");
             let x = bounds.x0.midpoint(bounds.x1) as f32;
-            context.input.pointer = Some((x - 100.0, bounds.y0 as f32 - 100.0));
+            context.input.pointer = Some((
+                table.x0.midpoint(table.x1) as f32,
+                table.y0.midpoint(table.y1) as f32,
+            ));
             context.input.scroll = 320.0;
             context.frame(&mut surface, &mut app);
             assert_eq!(button(&context), bounds);
@@ -3405,7 +3450,7 @@ mod tests {
                 content.0.panel_tab = PanelTab::Presets;
                 surface.invalidate();
                 assert!(context.frame(&mut surface, &mut content).drawn);
-                assert!(contains_label(&context, &t!("common.built_in_presets")));
+                assert!(contains_label(&context, &t!("common.search_presets")));
                 assert!(contains_label(
                     &context,
                     &t!("adaptive_processor_power.enable")
@@ -3414,7 +3459,7 @@ mod tests {
                     cpui::Offscreen::new(560.0, 470.0, 1.0).expect("create compact surface");
                 context.frame(&mut compact, &mut content);
                 assert!(content.0.panel_is_sheet && content.0.panel_open);
-                assert!(contains_label(&context, &t!("common.built_in_presets")));
+                assert!(contains_label(&context, &t!("common.search_presets")));
                 surface.invalidate();
                 context.frame(&mut surface, &mut content);
                 assert!(!content.0.panel_is_sheet && content.0.panel_open);

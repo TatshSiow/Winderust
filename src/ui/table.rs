@@ -9,8 +9,8 @@ use std::{
 };
 
 use cpui::{
-    Bitmap, IconName, Key, Response, Sizing, Sort, SortDirection, TableColumn, TableResponse,
-    TableRow, Ui,
+    Align, Bitmap, IconName, Key, Response, Sizing, Sort, SortDirection, TableColumn,
+    TableResponse, TableRow, Ui,
 };
 use rust_i18n::t;
 
@@ -40,19 +40,20 @@ pub(super) fn rule_remove(ui: &mut Ui<'_>) -> bool {
 }
 
 pub(super) fn rule_actions(ui: &mut Ui<'_>) -> (bool, bool) {
-    ui.row().gap(4).items_center().children(|ui| {
-        let label = t!("common.edit");
-        let edit = ui
-            .button("")
-            .icon(IconName::Edit)
-            .icon_only()
-            .ghost()
-            .small()
-            .aria_label(&label)
-            .tooltip(&label)
-            .clicked();
-        (edit, rule_remove(ui))
-    })
+    ui.row()
+        .gap(4)
+        .items_center()
+        .children(|ui| (edit_button(ui, &t!("common.edit")), rule_remove(ui)))
+}
+
+fn edit_button(ui: &mut Ui<'_>, label: &str) -> bool {
+    ui.button(label)
+        .icon(IconName::Edit)
+        .icon_only()
+        .ghost()
+        .small()
+        .tooltip(label)
+        .clicked()
 }
 
 const RULE_ICON_SIZE: i32 = 18;
@@ -345,7 +346,7 @@ pub(super) fn rule_toolbar_with_action<T, A>(
     action: impl FnOnce(&mut Ui<'_>) -> A,
 ) -> (TableRows, A, bool) {
     ui.row().w_fill().gap(8).items_center().children(|ui| {
-        let rows = rule_search(ui, rules, matches);
+        let rows = table_search(ui, &t!("common.search_rules"), rules, matches);
         ui.spacer();
         let action = action(ui);
         let add = ui.button(t!("common.add_rule")).primary().clicked();
@@ -353,8 +354,9 @@ pub(super) fn rule_toolbar_with_action<T, A>(
     })
 }
 
-fn rule_search<T>(
+fn table_search<T>(
     ui: &mut Ui<'_>,
+    label: &str,
     rules: &[T],
     mut matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
 ) -> TableRows {
@@ -364,11 +366,10 @@ fn rule_search<T>(
     if reset {
         search.clear();
     }
-    let label = t!("common.search_rules");
     let changed = ui.column().w_fill().max_w(280).children(|ui| {
         ui.text_input(&mut search)
-            .aria_label(&label)
-            .placeholder(&label)
+            .aria_label(label)
+            .placeholder(label)
             .w_fill()
             .clearable()
             .disabled(empty)
@@ -479,6 +480,23 @@ pub(super) fn rule_table<'a>(
     rows: TableRows,
     min_width: i32,
     row_height: i32,
+    render: impl FnMut(&mut TableRow<'_, 'a>, usize),
+) {
+    let empty = if rows.search.is_some() {
+        t!("common.no_matching_rules")
+    } else {
+        t!("common.no_custom_rules")
+    };
+    viewport_table(ui, columns, rows, min_width, row_height, &empty, render);
+}
+
+fn viewport_table<'a>(
+    ui: &mut Ui<'a>,
+    columns: &[TableColumn<'_>],
+    rows: TableRows,
+    min_width: i32,
+    row_height: i32,
+    empty: &str,
     mut render: impl FnMut(&mut TableRow<'_, 'a>, usize),
 ) {
     let search = rows.search.as_deref();
@@ -503,17 +521,113 @@ pub(super) fn rule_table<'a>(
                             })
                     });
                     if count == 0 {
-                        let message = if search.is_some() {
-                            t!("common.no_matching_rules")
-                        } else {
-                            t!("common.no_custom_rules")
-                        };
-                        table_empty_state(ui, row_height as f32, message);
+                        table_empty_state(ui, row_height as f32, empty);
                     }
                 });
             });
     });
     rows.remember_sort(ui, sort);
+}
+
+pub(super) enum PresetAction {
+    Add,
+    PreviewBuiltIn(usize),
+    PreviewCustom(usize),
+    Edit(usize),
+    Remove(usize),
+}
+
+pub(super) fn preset_table(
+    ui: &mut Ui<'_>,
+    built_in: &[(&str, Option<&str>)],
+    custom: &[&str],
+    can_add: bool,
+) -> Option<PresetAction> {
+    let names: Vec<_> = built_in
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(custom.iter().copied())
+        .collect();
+    let name = t!("common.preset_name");
+    let kind = t!("common.preset_type");
+    let actions = t!("common.actions");
+    let built_in_label = t!("common.built_in");
+    let custom_label = t!("common.custom");
+    let columns = [
+        TableColumn::new(&name).sortable(),
+        TableColumn::new(&kind).w(74).sortable(),
+        TableColumn::new(&actions).w(82).align(Align::Center),
+    ];
+    ui.column().w_fill().h_fill().gap(8).children(|ui| {
+        let (mut rows, add) = ui.row().w_fill().gap(8).items_center().children(|ui| {
+            let rows = table_search(ui, &t!("common.search_presets"), &names, |query, name| {
+                query.matches(name)
+            });
+            ui.spacer();
+            let add = ui
+                .button(t!("common.add_preset"))
+                .primary()
+                .icon(IconName::Plus)
+                .disabled(!can_add)
+                .clicked();
+            (rows, add)
+        });
+        rows.editing_rules = false;
+        let source = |index| {
+            if index < built_in.len() {
+                &built_in_label
+            } else {
+                &custom_label
+            }
+        };
+        let rows = rows.sorted(ui, |index, column| {
+            TableSortKey::text(if column == 0 {
+                names[index]
+            } else {
+                source(index)
+            })
+        });
+        let empty = if rows.search.is_some() {
+            t!("common.no_matching_presets")
+        } else {
+            t!("common.no_presets")
+        };
+        let mut action = add.then_some(PresetAction::Add);
+        viewport_table(ui, &columns, rows, 246, 36, &empty, |row, index| {
+            let name = names[index];
+            let builtin = built_in.get(index);
+            if row.cell(|ui| {
+                ui.button(name)
+                    .ghost()
+                    .small()
+                    .w_fill()
+                    .tooltip(builtin.and_then(|(_, help)| *help).unwrap_or(name))
+                    .clicked()
+            }) {
+                action = Some(if builtin.is_some() {
+                    PresetAction::PreviewBuiltIn(index)
+                } else {
+                    PresetAction::PreviewCustom(index - built_in.len())
+                });
+            }
+            row.text(source(index)).muted();
+            row.cell(|ui| {
+                if builtin.is_some() {
+                    return;
+                }
+                let index = index - built_in.len();
+                ui.row().items_center().gap(4).children(|ui| {
+                    if edit_button(ui, &t!("common.edit_preset")) {
+                        action = Some(PresetAction::Edit(index));
+                    }
+                    if rule_remove(ui) {
+                        action = Some(PresetAction::Remove(index));
+                    }
+                });
+            });
+        });
+        action
+    })
 }
 
 pub(super) fn app_rule_table<'a>(
@@ -542,6 +656,75 @@ mod tests {
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Offscreen, Theme,
     };
+
+    #[test]
+    fn preset_table_keeps_actions_inside_the_narrow_panel_and_targets_filtered_rows() {
+        struct Presets(Option<PresetAction>);
+        impl App for Presets {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if let Some(action) =
+                    preset_table(ui, &[("Balanced", None)], &["Saved Z", "Saved A"], true)
+                {
+                    self.0 = Some(action);
+                }
+            }
+        }
+
+        let mut app = Presets(None);
+        let mut surface = Offscreen::new(256.0, 290.0, 1.0).expect("preset panel surface");
+        let mut context = Context::new(Theme::dark());
+        context.frame(&mut surface, &mut app);
+        let control = |context: &Context, role, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {role:?} {label}"))
+        };
+        let search = t!("common.search_presets");
+        let (search_id, field) = control(&context, Role::TextInput, &search);
+        let (_, add) = control(&context, Role::Button, &t!("common.add_preset"));
+        let (_, remove) = control(&context, Role::Button, &t!("common.remove"));
+        assert!(field.bounds().unwrap().x1 <= add.bounds().unwrap().x0);
+        assert!(add.bounds().unwrap().x1 <= 256.0);
+        assert!(remove.bounds().unwrap().x1 <= 256.0);
+
+        let filter = |context: &mut Context, value: &str| {
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: search_id,
+                data: Some(ActionData::Value(value.into())),
+            }));
+        };
+        filter(&mut context, "SAVED A");
+        context.frame(&mut surface, &mut app);
+        control(&context, Role::Button, "Saved A");
+        assert!(!context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Saved Z")));
+        let edit = control(&context, Role::Button, &t!("common.edit_preset")).0;
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: edit,
+            data: None,
+        }));
+        context.frame(&mut surface, &mut app);
+        assert!(matches!(app.0, Some(PresetAction::Edit(1))));
+
+        filter(&mut context, "Missing");
+        context.frame(&mut surface, &mut app);
+        control(&context, Role::ColumnHeader, &t!("common.preset_name"));
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.value() == Some(t!("common.no_matching_presets").as_ref()) }));
+    }
 
     #[test]
     fn sorting_filtered_rules_keeps_ties_and_edits_the_source_record() {

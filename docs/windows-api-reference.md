@@ -1517,6 +1517,15 @@ not specify this version transition: this is an explicit ABI assumption, not an
 inferred multi-group cache or CCD contract. Malformed data is unavailable rather
 than a partial successful discovery.
 
+The processor picker shows cache sizes and sharing from those same validated
+records. `src/cpu.rs::processor_max_frequencies` reuses the read-only
+`ProcessorInformation` query and snapshots `MaxMhz` once for the picker. This
+field reports the maximum specified frequency from Windows. It may reflect a
+nominal clock and does not establish a hardware boost ceiling. The record carries
+only a system processor number, so the picker uses it only for a verified single
+group 0 with a complete, unique match to its active processor IDs. Missing or
+zero readings and ambiguous group mappings leave the frequency unavailable.
+
 Official references:
 
 - [GetLogicalProcessorInformationEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex)
@@ -1524,6 +1533,8 @@ Official references:
 - [PROCESSOR_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship)
 - [GROUP_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-group_relationship)
 - [CACHE_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-cache_relationship)
+- [CallNtPowerInformation](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation)
+- [PROCESSOR_POWER_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/power/processor-power-information-str)
 - [NUMA_NODE_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-numa_node_relationship)
 - [Microsoft SDK cache layout](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/winnt.h)
 

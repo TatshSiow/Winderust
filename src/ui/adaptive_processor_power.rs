@@ -1,4 +1,4 @@
-use cpui::{IconName, Ui};
+use cpui::Ui;
 use rust_i18n::t;
 use std::ops::RangeInclusive;
 
@@ -10,6 +10,7 @@ use crate::{
 
 use super::{
     inputs::percentage_number_input,
+    table::{preset_table, PresetAction},
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
         settings_section, stateful_dialog, toggle_card,
@@ -144,86 +145,44 @@ impl Editor {
 
     pub(super) fn presets(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let source = settings.selected_power_source();
-        settings_section(ui, &t!("common.built_in_presets"), |ui| {
-            for preset in BuiltInPreset::ALL {
-                let label = preset.label();
-                if ui.button(&label).ghost().w_fill().clicked() {
-                    self.preview = preset_values(settings, Preset::BuiltIn(preset), source);
-                    ui.open_dialog(PREVIEW);
-                }
+        let built_in = BuiltInPreset::ALL.map(BuiltInPreset::label);
+        let names = built_in.each_ref().map(|name| (name.as_str(), None));
+        let presets = &settings.global().adaptive_processor_power_presets;
+        let custom_names: Vec<_> = presets.iter().map(|preset| preset.name.as_str()).collect();
+        match preset_table(ui, &names, &custom_names, true) {
+            Some(PresetAction::PreviewBuiltIn(index)) => {
+                self.preview =
+                    preset_values(settings, Preset::BuiltIn(BuiltInPreset::ALL[index]), source);
+                ui.open_dialog(PREVIEW);
             }
-        });
-        let mut delete = None;
-        settings_section(ui, &t!("common.custom_presets"), |ui| {
-            let presets = &settings.global().adaptive_processor_power_presets;
-            if presets.is_empty() {
-                ui.text(t!("common.no_custom_presets")).muted();
+            Some(PresetAction::PreviewCustom(index)) => {
+                self.preview = Some(presets[index].clone());
+                ui.open_dialog(PREVIEW);
             }
-            for (index, preset) in presets.iter().enumerate() {
-                ui.row().gap(8).items_center().children(|ui| {
-                    if ui
-                        .button(&preset.name)
-                        .ghost()
-                        .w_fill()
-                        .tooltip(&preset.name)
-                        .clicked()
-                    {
-                        self.preview = Some(preset.clone());
-                        ui.open_dialog(PREVIEW);
-                    }
-                    let edit = t!("common.edit_preset");
-                    if ui
-                        .button("")
-                        .ghost()
-                        .icon(IconName::Edit)
-                        .icon_only()
-                        .tooltip(&edit)
-                        .aria_label(&edit)
-                        .clicked()
-                    {
-                        self.editing = Some(PresetEdit {
-                            index: Some(index),
-                            name: preset.name.clone(),
-                            duplicate: false,
-                            use_current: false,
-                        });
-                        ui.open_dialog(EDIT);
-                    }
-                    let remove = t!("common.remove");
-                    if ui
-                        .button("")
-                        .ghost()
-                        .icon(IconName::Trash)
-                        .icon_only()
-                        .tooltip(&remove)
-                        .aria_label(&remove)
-                        .clicked()
-                    {
-                        delete = Some(index);
-                    }
+            Some(PresetAction::Edit(index)) => {
+                self.editing = Some(PresetEdit {
+                    index: Some(index),
+                    name: presets[index].name.clone(),
+                    duplicate: false,
+                    use_current: false,
+                });
+                ui.open_dialog(EDIT);
+            }
+            Some(PresetAction::Add) => {
+                self.editing = Some(PresetEdit {
+                    index: None,
+                    name: String::new(),
+                    duplicate: false,
+                    use_current: true,
+                });
+                ui.open_dialog(EDIT);
+            }
+            Some(PresetAction::Remove(index)) => {
+                settings.edit_global(|settings| {
+                    settings.adaptive_processor_power_presets.remove(index)
                 });
             }
-        });
-        ui.separator();
-        if ui
-            .button(t!("common.add_preset"))
-            .primary()
-            .icon(IconName::Plus)
-            .w_fill()
-            .clicked()
-        {
-            self.editing = Some(PresetEdit {
-                index: None,
-                name: String::new(),
-                duplicate: false,
-                use_current: true,
-            });
-            ui.open_dialog(EDIT);
-        }
-        if let Some(index) = delete {
-            settings.edit_global(|settings| {
-                settings.adaptive_processor_power_presets.remove(index);
-            });
+            None => {}
         }
     }
 

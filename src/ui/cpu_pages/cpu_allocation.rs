@@ -19,13 +19,13 @@ use crate::{
 
 use super::super::{
     table::{
-        app_rule_table, rule_actions, rule_enabled, rule_target, rule_toolbar, TableRows,
-        TableSortKey,
+        app_rule_table, preset_table, rule_actions, rule_enabled, rule_target, rule_toolbar,
+        PresetAction, TableRows, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, preset_panel, rule_editor_buttons, settings_card, settings_heading,
-        stateful_dialog, toggle_card,
+        dialog_footer, rule_editor_buttons, settings_card, settings_heading, stateful_dialog,
+        toggle_card,
     },
 };
 use super::{
@@ -378,91 +378,53 @@ pub(super) fn allocation_presets(
     topology: &mut Result<CpuTopology, String>,
     hard: bool,
 ) {
-    let mut opened = None;
-    let mut remove = None;
-    let add = preset_panel(ui, topology.is_ok(), |ui| {
-        settings_heading(ui, &t!("cpu_allocation.core_presets"));
-        ui.text(t!("cpu_allocation.cache_domains_help"))
-            .muted()
-            .w_fill();
-        let core_presets = topology.as_ref().ok().map(|topology| {
+    let built_in = topology.as_ref().map_or_else(
+        |_| Vec::new(),
+        |topology| {
             let processors = cpu_allocation::logical_processors_for_topology(topology)
                 .into_iter()
                 .filter(|(id, _)| !hard || id.group == 0)
                 .collect::<Vec<_>>();
-            core_presets(topology, &processors)
-        });
-        match core_presets {
-            Some(Ok(presets)) => {
-                for (selection, name) in presets {
-                    if ui.button(&name).ghost().w_fill().tooltip(&name).clicked() {
-                        opened = Some(AllocationPresetDialog::Preview(CpuAllocationPreset {
-                            name,
-                            selection,
-                        }));
-                    }
-                }
-            }
-            Some(Err(error)) => {
+            core_presets(topology, &processors).unwrap_or_else(|error| {
                 ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
                     .tone(Tone::Warning);
-            }
-            None => {
-                ui.text(t!("common.unavailable")).muted();
-            }
-        }
-
-        settings_heading(ui, &t!("common.custom_presets"));
-        let presets = &settings.global().cpu_allocation_presets;
-        if presets.is_empty() {
-            ui.text(t!("common.no_custom_presets")).muted();
-        }
-        for (index, preset) in presets.iter().enumerate() {
-            ui.key((index, preset.name.as_str()), |ui| {
-                ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    if ui
-                        .button(&preset.name)
-                        .ghost()
-                        .w_fill()
-                        .tooltip(&preset.name)
-                        .clicked()
-                    {
-                        opened = Some(AllocationPresetDialog::Preview(preset.clone()));
-                    }
-                    let edit = t!("common.edit");
-                    if ui
-                        .button(&edit)
-                        .ghost()
-                        .small()
-                        .icon(IconName::Edit)
-                        .icon_only()
-                        .tooltip(&edit)
-                        .clicked()
-                    {
-                        opened = Some(AllocationPresetDialog::Edit {
-                            index: Some(index),
-                            preset: preset.clone(),
-                        });
-                    }
-                    let label = t!("common.remove");
-                    if ui
-                        .button(&label)
-                        .ghost()
-                        .small()
-                        .icon(IconName::Trash)
-                        .icon_only()
-                        .tooltip(&label)
-                        .clicked()
-                    {
-                        remove = Some(index);
-                    }
-                });
-            });
-        }
+                Vec::new()
+            })
+        },
+    );
+    let help = t!("cpu_allocation.cache_domains_help");
+    let built_in_names: Vec<_> = built_in
+        .iter()
+        .map(|(_, name)| (name.as_str(), None))
+        .collect();
+    let presets = &settings.global().cpu_allocation_presets;
+    let custom_names: Vec<_> = presets.iter().map(|preset| preset.name.as_str()).collect();
+    let action = ui.column().w_fill().h_fill().gap(8).children(|ui| {
+        ui.text(help).muted().w_fill();
+        preset_table(ui, &built_in_names, &custom_names, topology.is_ok())
     });
-    if let Some(index) = remove {
-        settings.edit_global(|settings| settings.cpu_allocation_presets.remove(index));
-    }
+    let add = matches!(action, Some(PresetAction::Add));
+    let mut opened = match action {
+        Some(PresetAction::PreviewBuiltIn(index)) => {
+            let (selection, name) = built_in[index].clone();
+            Some(AllocationPresetDialog::Preview(CpuAllocationPreset {
+                name,
+                selection,
+            }))
+        }
+        Some(PresetAction::PreviewCustom(index)) => {
+            Some(AllocationPresetDialog::Preview(presets[index].clone()))
+        }
+        Some(PresetAction::Edit(index)) => Some(AllocationPresetDialog::Edit {
+            index: Some(index),
+            preset: presets[index].clone(),
+        }),
+        Some(PresetAction::Remove(index)) => {
+            settings.edit_global(|settings| settings.cpu_allocation_presets.remove(index));
+            None
+        }
+        Some(PresetAction::Add) | None => None,
+    };
     if add || opened.is_some() {
         *topology = read_topology(ui, "cpu_allocation.preset_topology_unavailable");
         if add {
@@ -825,6 +787,14 @@ mod tests {
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.label() == Some(&core_presets) && node.value() == Some(&custom)
         }));
+        assert_eq!(compact_dialog_geometry(&context), geometry);
+
+        invoke(&mut context, Role::ComboBox, &core_presets);
+        context.frame(&mut surface, &mut fixture);
+        invoke(&mut context, Role::ListBoxOption, &t!("cpu_allocation.all"));
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.0.selection.processors().len(), 64);
+        assert!(!fixture.1.has_unsaved_changes());
         assert_eq!(compact_dialog_geometry(&context), geometry);
 
         let unbound = CpuSelection::new(fixture.0.selection.processors().to_vec(), None).unwrap();

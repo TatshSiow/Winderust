@@ -54,8 +54,8 @@ pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
 pub(super) enum Tab {
     #[default]
     Setup,
-    Rules,
     Presets,
+    Rules,
     Status,
 }
 
@@ -125,8 +125,8 @@ impl Editor {
         let tabs = match page {
             Page::AdaptiveEngine => &[
                 (Tab::Setup, t!("common.setup")),
-                (Tab::Rules, t!("common.exclusions")),
                 (Tab::Presets, t!("common.presets")),
+                (Tab::Rules, t!("common.exclusions")),
                 (Tab::Status, t!("common.status")),
             ][..],
             Page::CpuSetsSoft | Page::ProcessorAffinityHard => &[
@@ -445,7 +445,23 @@ fn processor_picker_view(
             ))
             .muted();
         }
-        if processor_grid::processor_grid(ui, &visible, &mut members, valid) {
+        let frequencies = if let [group] = topology.groups() {
+            ui.local_mut(
+                ("processor-max-frequencies", group.number, group.active_mask),
+                || crate::cpu::processor_max_frequencies(topology),
+                |frequencies| *frequencies,
+            )
+        } else {
+            None
+        };
+        if processor_grid::processor_grid(
+            ui,
+            topology,
+            frequencies.as_ref(),
+            &visible,
+            &mut members,
+            valid,
+        ) {
             if let Ok(bound) = CpuSelection::bind(topology, members) {
                 *selection = bound;
                 changed = true;

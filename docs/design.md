@@ -312,6 +312,9 @@ hover/press; background shading supplies feedback.
   Keep a feature's last selected tab for the session. Opening a feature page or switching
   tabs starts at the top of the selected content and preserves the settings draft, power
   profile, and side panel.
+- Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
+  Render the tabs each feature supports. Keep the power-source selector in the header on
+  every tab of a profiled page. Status displays the currently observed runtime state.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan
   Tuning uses Plugged In and On Battery tabs for the selected plan. Its target, Apply actions,
@@ -424,15 +427,16 @@ hover/press; background shading supplies feedback.
   tab shows the overall scheduling preference assignment or waiting reason.
   When several cohorts are waiting, Status prioritizes insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
-- CPU Sets (Soft) and Processor Affinity (Hard) label their built-in section Core Presets. A preview
+- CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table. A preview
   shows the saved selection and its topology validation. Keep topology status, selection errors,
   and the review action above the processor grid. Keep duplicate-name feedback beside the name.
   Preset creation starts with a freshly verified selection. Show the name, Core
   presets, selected count, and processor grid together in the editor.
 - Show logical processors as square, keyboard-selectable tiles ordered by CPU number.
   Use eight tiles per row where space allows, wrap at narrower widths, and keep
-  processor groups separate. Identify performance and efficiency cores with a
-  lightning bolt and a leaf, with a visible legend and accessible core labels.
+  processor groups separate. Place a rocket for performance cores and a leaf for
+  efficiency cores above the CPU name. Show Windows-reported maximum frequency and
+  cache information when available. Use an accessible core label and a visible legend.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.
@@ -703,7 +707,11 @@ hover/press; background shading supplies feedback.
 - Removing a rule, exclusion, or custom preset immediately updates the settings draft.
   Save commits and Discard restores; do not add a second removal confirmation.
 - Side panels follow tabs (when present), main title, subtitle, then content. Subtitles stay outside cards. Put primary panel actions in the bottom footer.
-- Presets tabs share a scrollable list and pinned Add preset footer. Names wrap in neutral rows with hover feedback. Selecting a name opens a read-only preview; custom rows have separate edit and delete icons and the custom section has an empty state. Use the shared dialog frame, with each editor grouping its own fields. Page and group preset dropdowns stage settings for the current editor. Save or the feature's Apply review confirms the change.
+- Preset libraries use the shared sortable table and a toolbar with Search presets on
+  the left and Add preset on the right. Identify built-in and custom presets and keep
+  row actions together. Use the shared dialog frame for preview and editing. Page and
+  group preset dropdowns stage settings for the current editor. Save or the feature's
+  Apply review confirms the change.
 - Preset dropdowns list built-in and named saved presets. When current settings
   match no preset, show Custom as the current value outside the options list.
 - Put concise explanations in the relevant feature cards and keep extended

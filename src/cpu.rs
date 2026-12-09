@@ -24,7 +24,10 @@ use windows_sys::{
     },
 };
 
-use crate::win_util::{filetime_to_u64, wide_null};
+use crate::{
+    cpu_topology::CpuTopology,
+    win_util::{filetime_to_u64, wide_null},
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CpuUsageSnapshot {
@@ -420,12 +423,48 @@ fn read_processor_cpu_times() -> Option<Vec<CpuTimeCounters>> {
 }
 
 fn read_processor_power_frequency() -> Option<CpuFrequencySample> {
-    let processor_count = logical_processor_count();
-    let mut records = vec![PROCESSOR_POWER_INFORMATION::default(); processor_count];
-    let byte_len = records
-        .len()
-        .checked_mul(size_of::<PROCESSOR_POWER_INFORMATION>())?;
+    average_processor_power_frequency(&read_processor_power_records(logical_processor_count())?)
+}
+
+pub(crate) fn processor_max_frequencies(topology: &CpuTopology) -> Option<[u32; 64]> {
+    let [group] = topology.groups() else {
+        return None;
+    };
+    // ProcessorInformation supplies system processor numbers without a group mapping.
+    if group.number != 0 || active_processor_group_count() != 1 {
+        return None;
+    }
+    let records = read_processor_power_records(topology.processors().len())?;
+    processor_max_frequencies_for_mask(&records, group.active_mask)
+}
+
+fn processor_max_frequencies_for_mask(
+    records: &[PROCESSOR_POWER_INFORMATION],
+    active_mask: u64,
+) -> Option<[u32; 64]> {
+    let mut frequencies = [0; 64];
+    let mut observed = 0;
+    for record in records {
+        let bit = 1_u64.checked_shl(record.Number)?;
+        if active_mask & bit == 0 || observed & bit != 0 {
+            return None;
+        }
+        observed |= bit;
+        frequencies[record.Number as usize] = record.MaxMhz;
+    }
+    (observed == active_mask).then_some(frequencies)
+}
+
+fn read_processor_power_records(
+    processor_count: usize,
+) -> Option<Vec<PROCESSOR_POWER_INFORMATION>> {
+    let byte_len = processor_count.checked_mul(size_of::<PROCESSOR_POWER_INFORMATION>())?;
     let byte_len = u32::try_from(byte_len).ok()?;
+    let unknown = PROCESSOR_POWER_INFORMATION {
+        Number: u32::MAX,
+        ..Default::default()
+    };
+    let mut records = vec![unknown; processor_count];
     // SAFETY: records provides byte_len writable bytes for processor power records; the input
     // buffer is intentionally null and empty.
     let status = unsafe {
@@ -437,11 +476,7 @@ fn read_processor_power_frequency() -> Option<CpuFrequencySample> {
             byte_len,
         )
     };
-    if status != 0 {
-        return None;
-    }
-
-    average_processor_power_frequency(&records)
+    (status == 0).then_some(records)
 }
 
 fn read_pdh_counter_double(counter: PDH_HCOUNTER) -> Option<f64> {
@@ -726,6 +761,35 @@ mod tests {
                 base_frequency_mhz: Some(5100),
             })
         );
+    }
+
+    #[test]
+    fn processor_maxima_match_validated_numbers_and_require_complete_coverage() {
+        let records = [
+            PROCESSOR_POWER_INFORMATION {
+                Number: 3,
+                MaxMhz: 4200,
+                CurrentMhz: 1800,
+                ..Default::default()
+            },
+            PROCESSOR_POWER_INFORMATION {
+                Number: 1,
+                ..Default::default()
+            },
+        ];
+        let mask = 0b1010;
+        let maxima = processor_max_frequencies_for_mask(&records, mask).unwrap();
+        assert_eq!(maxima[3], 4200);
+        assert_eq!(maxima[1], 0);
+        assert_eq!(
+            processor_max_frequencies_for_mask(&[records[0]], mask),
+            None
+        );
+        assert_eq!(
+            processor_max_frequencies_for_mask(&[records[0], records[0]], mask),
+            None
+        );
+        assert_eq!(processor_max_frequencies_for_mask(&records, 0b0110), None);
     }
 
     #[test]

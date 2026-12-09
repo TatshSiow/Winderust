@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cpui::{IconName, Tone, Ui};
+use cpui::{Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -24,6 +24,7 @@ use crate::{
 use super::{
     inputs::{percentage_input, slider_stepper},
     notifications,
+    table::{preset_table, PresetAction},
     widgets::{
         dialog_footer, preset_select, setting_row, settings_card, settings_heading,
         settings_section, stateful_dialog,
@@ -372,55 +373,29 @@ impl Editor {
     }
 
     fn presets(&self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
-        let mut message = None;
-        settings_heading(ui, &t!("common.built_in_presets"));
-        ui.card().children(|ui| {
-            for preset in BUILT_INS {
-                ui.row().items_center().justify_between().children(|ui| {
-                    ui.text(preset_label(preset));
-                    if ui.button(t!("common.preset_details")).ghost().clicked() {
-                        message = Some(Message::OpenPreset(PresetTarget::BuiltIn(preset)));
-                    }
-                });
-            }
-        });
-        settings_heading(ui, &t!("common.custom_presets"));
-        ui.card().children(|ui| {
-            let presets = &settings.global().advanced_power_plan_tuning_presets;
-            if presets.is_empty() {
-                ui.text(t!("common.no_custom_presets")).muted();
-            }
-            for (index, preset) in presets.iter().enumerate() {
-                ui.row().items_center().justify_between().children(|ui| {
-                    ui.text(&preset.name);
-                    ui.flow().gap(8).children(|ui| {
-                        if ui.button(t!("common.preset_details")).ghost().clicked() {
-                            message = Some(Message::OpenPreset(PresetTarget::CustomPreview(index)));
-                        }
-                        if ui.button(t!("common.edit_preset")).outline().clicked() {
-                            message = Some(Message::OpenPreset(PresetTarget::Custom(Some(index))));
-                        }
-                    });
-                });
-            }
-            if ui
-                .button(t!("common.add_preset"))
-                .outline()
-                .icon(IconName::Plus)
-                .clicked()
-            {
-                message = Some(Message::OpenPreset(PresetTarget::Custom(None)));
-            }
-        });
-        if self.model.can_restore(&self.plans)
+        let restore = self.model.can_restore(&self.plans)
             && ui
                 .button(t!("processor_power.restore_previous"))
                 .outline()
-                .clicked()
-        {
-            message = Some(Message::ReviewRestore);
-        }
-        message
+                .clicked();
+        let names = BUILT_INS.map(preset_label);
+        let built_in = names.each_ref().map(|name| (name.as_str(), None));
+        let custom: Vec<_> = settings
+            .global()
+            .advanced_power_plan_tuning_presets
+            .iter()
+            .map(|preset| preset.name.as_str())
+            .collect();
+        let action = preset_table(ui, &built_in, &custom, true);
+        let target = match action {
+            Some(PresetAction::Add) => PresetTarget::Custom(None),
+            Some(PresetAction::PreviewBuiltIn(index)) => PresetTarget::BuiltIn(BUILT_INS[index]),
+            Some(PresetAction::PreviewCustom(index)) => PresetTarget::CustomPreview(index),
+            Some(PresetAction::Edit(index)) => PresetTarget::Custom(Some(index)),
+            Some(PresetAction::Remove(index)) => return Some(Message::Remove(index)),
+            None => return restore.then_some(Message::ReviewRestore),
+        };
+        Some(Message::OpenPreset(target))
     }
 
     pub(super) fn review_dialog(

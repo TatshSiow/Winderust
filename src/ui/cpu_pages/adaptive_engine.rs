@@ -1,4 +1,4 @@
-use cpui::{Align, CursorIcon, IconName, TableColumn, Ui};
+use cpui::{Align, CursorIcon, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -30,10 +30,13 @@ use super::{
     LimitDrafts, Tab,
 };
 use crate::ui::{
-    table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableRows, TableSortKey},
+    table::{
+        app_rule_table, preset_table, rule_enabled, rule_remove, rule_toolbar, PresetAction,
+        TableRows, TableSortKey,
+    },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, preset_panel, preset_select, setting_row, settings_card, settings_heading,
+        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
         stateful_dialog, CardDisclosure, CARD_RADIUS,
     },
 };
@@ -270,72 +273,51 @@ fn adaptive_presets(
     numbers: &mut LimitDrafts,
 ) -> bool {
     let source = settings.selected_power_source();
-    let mut remove = None;
-    let add = preset_panel(ui, true, |ui| {
-        settings_heading(ui, &t!("common.built_in_presets"));
-        for preset in BuiltInAdaptiveEnginePreset::ALL {
-            let name = built_in_adaptive_engine_preset_label(preset);
-            if ui
-                .button(&name)
-                .ghost()
-                .w_fill()
-                .tooltip(t!(preset.help_key()))
-                .clicked()
-            {
-                let mut process = settings.adaptive_engine_process.clone();
-                apply_adaptive_engine_process_preset(&mut process, preset);
-                *preview = Some((source, capture_adaptive_engine_preset(&process, name)));
-                ui.open_dialog(PRESET_PREVIEW);
-            }
-        }
-        settings_heading(ui, &t!("common.custom_presets"));
-        let presets = &settings.global().adaptive_engine_presets;
-        if presets.is_empty() {
-            ui.text(t!("common.no_custom_presets")).muted();
-        }
-        for (index, preset) in presets.iter().enumerate() {
-            ui.row().w_fill().gap(4).items_center().children(|ui| {
-                if ui
-                    .button(&preset.name)
-                    .ghost()
-                    .w_fill()
-                    .tooltip(&preset.name)
-                    .clicked()
-                {
-                    *preview = Some((source, preset.clone()));
-                    ui.open_dialog(PRESET_PREVIEW);
-                }
-                let edit = t!("common.edit");
-                if ui
-                    .button(&edit)
-                    .icon(IconName::Edit)
-                    .icon_only()
-                    .small()
-                    .ghost()
-                    .tooltip(&edit)
-                    .clicked()
-                {
-                    expanded.fill(false);
-                    numbers.clear();
-                    *draft = Some((Some(index), preset.clone()));
-                    ui.open_dialog(PRESET_EDIT);
-                }
-                if rule_remove(ui) {
-                    remove = Some(index);
-                }
-            });
-        }
+    let built_in = BuiltInAdaptiveEnginePreset::ALL.map(|preset| {
+        (
+            built_in_adaptive_engine_preset_label(preset),
+            t!(preset.help_key()),
+        )
     });
-    if let Some(index) = remove {
-        settings.edit_global(|settings| settings.adaptive_engine_presets.remove(index));
-    }
-    if add {
-        expanded.fill(false);
-        numbers.clear();
-        *draft = Some((
+    let names = built_in
+        .each_ref()
+        .map(|(name, help)| (name.as_str(), Some(help.as_ref())));
+    let presets = &settings.global().adaptive_engine_presets;
+    let custom_names: Vec<_> = presets.iter().map(|preset| preset.name.as_str()).collect();
+    let editing = match preset_table(ui, &names, &custom_names, true) {
+        Some(PresetAction::PreviewBuiltIn(index)) => {
+            let mut process = settings.adaptive_engine_process.clone();
+            apply_adaptive_engine_process_preset(
+                &mut process,
+                BuiltInAdaptiveEnginePreset::ALL[index],
+            );
+            *preview = Some((
+                source,
+                capture_adaptive_engine_preset(&process, built_in[index].0.clone()),
+            ));
+            ui.open_dialog(PRESET_PREVIEW);
+            None
+        }
+        Some(PresetAction::PreviewCustom(index)) => {
+            *preview = Some((source, presets[index].clone()));
+            ui.open_dialog(PRESET_PREVIEW);
+            None
+        }
+        Some(PresetAction::Edit(index)) => Some((Some(index), presets[index].clone())),
+        Some(PresetAction::Remove(index)) => {
+            settings.edit_global(|settings| settings.adaptive_engine_presets.remove(index));
+            None
+        }
+        Some(PresetAction::Add) => Some((
             None,
             capture_adaptive_engine_preset(&settings.adaptive_engine_process, String::new()),
-        ));
+        )),
+        None => None,
+    };
+    if let Some(editing) = editing {
+        expanded.fill(false);
+        numbers.clear();
+        *draft = Some(editing);
         ui.open_dialog(PRESET_EDIT);
     }
     if let Some((index, preset)) = draft {
