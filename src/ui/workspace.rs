@@ -1018,6 +1018,15 @@ impl Workspace {
             ui.close_dialog(SIDE_PANEL);
         }
         ui.key((self.page, self.panel_tab), |ui| {
+            if self.panel_tab == PanelTab::Presets
+                && matches!(
+                    self.page,
+                    Page::AdaptiveEngine | Page::CpuSetsSoft | Page::ProcessorAffinityHard
+                )
+            {
+                self.cpu.presets(ui, self.page, &mut self.settings);
+                return;
+            }
             ui.scroll()
                 .w_fill()
                 .h_fill()
@@ -1030,9 +1039,6 @@ impl Workspace {
                     Page::AdaptiveProcessorPower if self.panel_tab == PanelTab::Presets => {
                         self.adaptive_processor_power
                             .presets(ui, &mut self.settings);
-                    }
-                    page if has_presets(page) && self.panel_tab == PanelTab::Presets => {
-                        self.cpu.presets(ui, self.page, &mut self.settings);
                     }
                     _ => self.feature_status(ui),
                 });
@@ -2712,6 +2718,78 @@ mod tests {
         let (_, save) = find(&context, Role::Button, Some(&t!("common.save")));
         let save = save.bounds().expect("compact save action bounds");
         assert!(save.y0 >= notice.y1, "the actions wrap below the title");
+    }
+
+    #[test]
+    fn cpu_preset_add_stays_visible_and_opens_from_both_panel_layouts() {
+        struct Content(Workspace);
+
+        impl App for Content {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.workspace(ui, true);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.adaptive_engine_presets = (1..=30)
+            .map(|number| {
+                crate::application::adaptive_presets::capture_adaptive_engine_preset(
+                    &saved.adaptive_engine_process,
+                    format!("Test preset {number}"),
+                )
+            })
+            .collect();
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let add = t!("common.add_preset");
+        let name = t!("adaptive_engine.preset_name");
+        for width in [560.0, 1280.0] {
+            let mut settings = SettingsEditor::with_settings(saved.clone());
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let mut app = Content(Workspace::new(
+                "Test".into(),
+                settings,
+                runtime,
+                Vec::new(),
+                None,
+            ));
+            app.0.navigate(Page::AdaptiveEngine);
+            app.0.panel_open = true;
+            app.0.panel_tab = PanelTab::Presets;
+            let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
+            let mut context = cpui::Context::new(theme);
+            context.frame(&mut surface, &mut app);
+            let button = |context: &cpui::Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&add))
+                    .expect("Add preset action")
+                    .1
+                    .bounds()
+                    .expect("Add preset bounds")
+            };
+            let bounds = button(&context);
+            assert!(bounds.y1 <= 470.0 && bounds.y0 > 300.0, "{bounds:?}");
+            let x = bounds.x0.midpoint(bounds.x1) as f32;
+            context.input.pointer = Some((x, bounds.y0 as f32 - 100.0));
+            context.input.scroll = 320.0;
+            context.frame(&mut surface, &mut app);
+            assert_eq!(button(&context), bounds);
+
+            context.input.pointer = Some((x, bounds.y0.midpoint(bounds.y1) as f32));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut app);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(&name)
+            }));
+        }
     }
 
     #[test]

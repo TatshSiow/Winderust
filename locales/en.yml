@@ -699,7 +699,8 @@ adaptive_engine:
   no_cpu_policies: "No CPU policies selected. Choose a preset to start."
   preset_name: "Preset name"
   preset_name_placeholder: "Enter a preset name..."
-  preset_name_help: "Use a unique name. Presets store CPU tuning. Exclusions and the Adaptive Engine switch are set separately."
+  preset_capture_source: "Starts with your current %{source} tuning."
+  preset_adjust_tuning: "Adjust CPU tuning"
   duplicate_preset_name: "A preset with this name already exists."
   use_current_settings: "Use current settings"
   preset_power_save: "Power Save"
@@ -1040,6 +1041,7 @@ processor_affinity_hard:
 
 cpu_allocation:
   selected_logical_cpus: "Selected logical processors"
+  preset_selected_count: "%{count} of %{total} logical processors selected"
   e_cores_no_smt: "E-cores no SMT"
   focus: "Focus"
   p_core: "P-core"

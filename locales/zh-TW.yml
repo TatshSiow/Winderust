@@ -701,7 +701,8 @@ adaptive_engine:
   no_cpu_policies: "目前未啟用任何 CPU 原則。請選擇預設以開始使用。"
   preset_name: "預設名稱"
   preset_name_placeholder: "輸入預設名稱..."
-  preset_name_help: "預設名稱不可重複。預設會儲存 CPU 調校，排除項目與自適應引擎開關則另行設定。"
+  preset_capture_source: "以目前「%{source}」的調校設定為起點。"
+  preset_adjust_tuning: "編輯 CPU 調校"
   duplicate_preset_name: "已有相同名稱的預設。"
   use_current_settings: "使用目前設定"
   preset_power_save: "省電"
@@ -1043,6 +1044,7 @@ processor_affinity_hard:
 
 cpu_allocation:
   selected_logical_cpus: "已選取的邏輯處理器"
+  preset_selected_count: "已選取 %{total} 個邏輯處理器中的 %{count} 個"
   e_cores_no_smt: "E 核心（每核心單執行緒）"
   focus: "焦點"
   p_core: "P 核心"

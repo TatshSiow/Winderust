@@ -325,11 +325,11 @@ hover/press; background shading supplies feedback.
   enable switch and preset picker scroll with the tuning cards. In taller
   workspaces they stay visible above the cards.
 - The Status and Presets rail tabs share the preset library across power sources.
-  Built-in previews show the same brief explanation as Setup. Custom preset
-  editors retain a separate draft and show the tuning directly. Keep Exclude
-  service hosts visible in the preset editor because presets capture it. Preset
-  selection and enablement stage changes for the selected source through the
-  shared Save and Discard flow.
+  Built-in previews show the same brief explanation as Setup. Add preset copies
+  the selected source's tuning into a separate draft. Focus the name field and
+  keep optional tuning under Adjust CPU tuning, including Exclude service hosts.
+  Preset selection and enablement stage changes for the selected source through
+  the shared Save and Discard flow.
 - Priority Control Setup shows the Background, Focus, and Visible Window settings
   in open cards. Name each selector for its process context and setting, such as
   Background process I/O priority level. Use the same switch rows for detection,
@@ -428,6 +428,8 @@ hover/press; background shading supplies feedback.
 - CPU Sets (Soft) and Processor Affinity (Hard) label their built-in section Core Presets. A preview
   shows the saved selection and its topology validation. Keep topology status, selection errors,
   and the review action above the processor grid. Keep duplicate-name feedback beside the name.
+  Preset creation starts with a freshly verified selection. Show the name, Core
+  presets, selected count, and processor grid together in the editor.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.

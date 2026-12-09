@@ -308,6 +308,29 @@ fn processor_picker_with_open(
     presets: &[CpuAllocationPreset],
     initially_open: bool,
 ) -> bool {
+    processor_picker_view(
+        ui,
+        selection,
+        topology,
+        hard,
+        presets,
+        ProcessorPickerLayout::Collapsible { initially_open },
+    )
+}
+
+enum ProcessorPickerLayout {
+    Collapsible { initially_open: bool },
+    Preset,
+}
+
+fn processor_picker_view(
+    ui: &mut Ui<'_>,
+    selection: &mut CpuSelection,
+    topology: Option<&CpuTopology>,
+    hard: bool,
+    presets: &[CpuAllocationPreset],
+    layout: ProcessorPickerLayout,
+) -> bool {
     let Some(topology) = topology else {
         ui.text(t!(
             "cpu_allocation.topology_unavailable",
@@ -315,9 +338,13 @@ fn processor_picker_with_open(
         ));
         return false;
     };
-    ui.text(selection_text(selection)).muted();
+    let preset_editor = matches!(layout, ProcessorPickerLayout::Preset);
+    let validation = verify_selection(selection, topology, hard);
+    if !preset_editor || validation.is_err() {
+        ui.text(selection_text(selection)).muted();
+    }
     let mut changed = false;
-    if let Err(error) = verify_selection(selection, topology, hard) {
+    if let Err(error) = validation {
         ui.text(saved_selection_error(error)).w_fill().muted();
         if let Some(reviewed) = selection
             .rebind(topology)
@@ -334,66 +361,107 @@ fn processor_picker_with_open(
             }
         }
     }
-    ui.collapsible(t!("cpu_limiter.choose_processors"))
-        .default_open(initially_open)
-        .children(|ui| {
-            let visible = crate::cpu_allocation::logical_processors_for_topology(topology)
-                .into_iter()
-                .filter(|(id, _)| !hard || id.group == 0)
-                .collect::<Vec<_>>();
-            let mut choices = match core_presets(topology, &visible) {
-                Ok(choices) => choices,
+    let mut choices_and_grid = |ui: &mut Ui<'_>| {
+        let visible = crate::cpu_allocation::logical_processors_for_topology(topology)
+            .into_iter()
+            .filter(|(id, _)| !hard || id.group == 0)
+            .collect::<Vec<_>>();
+        let mut choices = match core_presets(topology, &visible) {
+            Ok(choices) => choices,
+            Err(error) => {
+                ui.text(t!("cpu_allocation.topology_unavailable", error = error));
+                Vec::new()
+            }
+        };
+        for preset in presets {
+            match verify_selection(&preset.selection, topology, hard) {
+                Ok(()) => choices.push((preset.selection.clone(), preset.name.clone())),
                 Err(error) => {
-                    ui.text(t!("cpu_allocation.topology_unavailable", error = error));
-                    Vec::new()
-                }
-            };
-            for preset in presets {
-                match verify_selection(&preset.selection, topology, hard) {
-                    Ok(()) => choices.push((preset.selection.clone(), preset.name.clone())),
-                    Err(error) => {
-                        ui.text(format!(
-                            "{} · {}",
-                            preset.name,
-                            saved_selection_error(error)
-                        ))
-                        .w_fill()
-                        .muted();
-                    }
+                    ui.text(format!(
+                        "{} · {}",
+                        preset.name,
+                        saved_selection_error(error)
+                    ))
+                    .w_fill()
+                    .muted();
                 }
             }
-            if select(ui, "cpu_allocation.core_presets", selection, &choices) {
+        }
+        if preset_editor {
+            let title = t!("cpu_allocation.core_presets");
+            let selected = choices
+                .iter()
+                .find(|(candidate, _)| candidate == selection)
+                .map(|(candidate, _)| candidate.clone());
+            let choices = choices
+                .into_iter()
+                .map(|(candidate, name)| (Some(candidate), name))
+                .collect::<Vec<_>>();
+            if let Some(picked) = ui.field(&title).children(|ui| {
+                super::widgets::preset_select(
+                    ui,
+                    &title,
+                    &t!("common.custom"),
+                    cpui::Sizing::FILL,
+                    selected,
+                    &choices,
+                )
+            }) {
+                *selection = picked;
                 changed = true;
             }
-            let valid = valid_selection(selection, topology, hard);
-            let mut members = selection.processors().to_vec();
-            let mut edited = false;
-            let columns = (ui.available_width() / 85.0).floor().clamp(1.0, 6.0) as usize;
-            for row in visible.chunks(columns) {
-                let last = (members.len() == 1).then(|| members[0]);
-                edited |= ui
-                    .multi_toggle_group(&mut members)
-                    .small()
-                    .children(|group| {
-                        for (id, cpu) in row {
-                            let label = format!("G{}:CPU {}", id.group, id.number);
-                            let core =
-                                format!("{} {}", processor_kind_label(cpu.kind), cpu.core_index);
-                            group
-                                .item(*id, &label)
-                                .aria_label(format!("{label} ({core})"))
-                                .tooltip(core)
-                                .disabled(!valid || last == Some(*id));
-                        }
-                    });
+        } else {
+            changed |= select(ui, "cpu_allocation.core_presets", selection, &choices);
+        }
+        let valid = valid_selection(selection, topology, hard);
+        let mut members = selection.processors().to_vec();
+        if preset_editor && valid {
+            ui.text(t!(
+                "cpu_allocation.preset_selected_count",
+                count = members.len(),
+                total = visible.len()
+            ))
+            .muted();
+        }
+        let mut edited = false;
+        let columns = (ui.available_width() / 85.0).floor().clamp(1.0, 6.0) as usize;
+        for row in visible.chunks(columns) {
+            let last = (members.len() == 1).then(|| members[0]);
+            edited |= ui
+                .multi_toggle_group(&mut members)
+                .small()
+                .children(|group| {
+                    for (id, cpu) in row {
+                        let label = format!("G{}:CPU {}", id.group, id.number);
+                        let core = format!("{} {}", processor_kind_label(cpu.kind), cpu.core_index);
+                        group
+                            .item(*id, &label)
+                            .aria_label(format!("{label} ({core})"))
+                            .tooltip(core)
+                            .disabled(!valid || last == Some(*id));
+                    }
+                });
+        }
+        if edited && !members.is_empty() {
+            if let Ok(bound) = CpuSelection::bind(topology, members) {
+                *selection = bound;
+                changed = true;
             }
-            if edited && !members.is_empty() {
-                if let Ok(bound) = CpuSelection::bind(topology, members) {
-                    *selection = bound;
-                    changed = true;
-                }
+        }
+    };
+    match layout {
+        ProcessorPickerLayout::Collapsible { initially_open } => {
+            ui.collapsible(t!("cpu_limiter.choose_processors"))
+                .default_open(initially_open)
+                .children(choices_and_grid);
+        }
+        ProcessorPickerLayout::Preset => {
+            choices_and_grid(ui);
+            if changed {
+                ui.request_repaint();
             }
-        });
+        }
+    }
     changed
 }
 

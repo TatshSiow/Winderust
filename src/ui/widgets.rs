@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
-use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Theme, Ui};
+use cpui::{
+    accesskit::Role, Color, Container, CursorIcon, IconName, Motion, Response, Sizing, Theme, Ui,
+};
 use rust_i18n::t;
 
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
@@ -45,6 +47,23 @@ pub(super) fn stateful_dialog<'a, R>(
 
 pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui<'a>) -> R) -> R {
     ui.row().w_fill().gap(8).justify_end().children(content)
+}
+
+pub(super) fn preset_panel<'a>(
+    ui: &mut Ui<'a>,
+    can_add: bool,
+    list: impl FnOnce(&mut Ui<'a>),
+) -> bool {
+    ui.column().w_fill().h_fill().gap(8).children(|ui| {
+        ui.scroll().w_fill().h_fill().gap(8).children(list);
+        ui.separator();
+        ui.button(t!("common.add_preset"))
+            .primary()
+            .icon(IconName::Plus)
+            .w_fill()
+            .disabled(!can_add)
+            .clicked()
+    })
 }
 
 pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
@@ -241,7 +260,7 @@ pub(super) fn preset_select<V: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     label: &str,
     fallback: &str,
-    width: i32,
+    width: impl Into<Sizing>,
     mut selected: Option<V>,
     choices: &[(Option<V>, impl std::fmt::Display)],
 ) -> Option<V> {

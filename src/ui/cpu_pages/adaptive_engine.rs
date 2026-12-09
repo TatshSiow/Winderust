@@ -1,4 +1,4 @@
-use cpui::{Align, CursorIcon, IconName, Sizing, TableColumn, Ui};
+use cpui::{Align, CursorIcon, IconName, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -33,7 +33,7 @@ use crate::ui::{
     table::{app_rule_table, rule_enabled, rule_remove, rule_toolbar, TableRows, TableSortKey},
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
+        dialog_footer, preset_panel, preset_select, setting_row, settings_card, settings_heading,
         stateful_dialog, CardDisclosure, CARD_RADIUS,
     },
 };
@@ -269,64 +269,66 @@ fn adaptive_presets(
     numbers: &mut LimitDrafts,
 ) -> bool {
     let source = settings.selected_power_source();
-    settings_heading(ui, &t!("common.built_in_presets"));
-    for preset in BuiltInAdaptiveEnginePreset::ALL {
-        let name = built_in_adaptive_engine_preset_label(preset);
-        if ui
-            .button(&name)
-            .ghost()
-            .w_fill()
-            .tooltip(t!(preset.help_key()))
-            .clicked()
-        {
-            let mut process = settings.adaptive_engine_process.clone();
-            apply_adaptive_engine_process_preset(&mut process, preset);
-            *preview = Some((source, capture_adaptive_engine_preset(&process, name)));
-            ui.open_dialog(PRESET_PREVIEW);
-        }
-    }
-    settings_heading(ui, &t!("common.custom_presets"));
-    let presets = settings.global().adaptive_engine_presets.clone();
-    if presets.is_empty() {
-        ui.text(t!("common.no_custom_presets")).muted();
-    }
     let mut remove = None;
-    for (index, preset) in presets.into_iter().enumerate() {
-        ui.row().w_fill().gap(4).items_center().children(|ui| {
+    let add = preset_panel(ui, true, |ui| {
+        settings_heading(ui, &t!("common.built_in_presets"));
+        for preset in BuiltInAdaptiveEnginePreset::ALL {
+            let name = built_in_adaptive_engine_preset_label(preset);
             if ui
-                .button(&preset.name)
+                .button(&name)
                 .ghost()
                 .w_fill()
-                .tooltip(&preset.name)
+                .tooltip(t!(preset.help_key()))
                 .clicked()
             {
-                *preview = Some((source, preset.clone()));
+                let mut process = settings.adaptive_engine_process.clone();
+                apply_adaptive_engine_process_preset(&mut process, preset);
+                *preview = Some((source, capture_adaptive_engine_preset(&process, name)));
                 ui.open_dialog(PRESET_PREVIEW);
             }
-            let edit = t!("common.edit");
-            if ui
-                .button(&edit)
-                .icon(IconName::Edit)
-                .icon_only()
-                .small()
-                .ghost()
-                .tooltip(&edit)
-                .clicked()
-            {
-                expanded.fill(false);
-                numbers.clear();
-                *draft = Some((Some(index), preset));
-                ui.open_dialog(PRESET_EDIT);
-            }
-            if rule_remove(ui) {
-                remove = Some(index);
-            }
-        });
-    }
+        }
+        settings_heading(ui, &t!("common.custom_presets"));
+        let presets = &settings.global().adaptive_engine_presets;
+        if presets.is_empty() {
+            ui.text(t!("common.no_custom_presets")).muted();
+        }
+        for (index, preset) in presets.iter().enumerate() {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                if ui
+                    .button(&preset.name)
+                    .ghost()
+                    .w_fill()
+                    .tooltip(&preset.name)
+                    .clicked()
+                {
+                    *preview = Some((source, preset.clone()));
+                    ui.open_dialog(PRESET_PREVIEW);
+                }
+                let edit = t!("common.edit");
+                if ui
+                    .button(&edit)
+                    .icon(IconName::Edit)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip(&edit)
+                    .clicked()
+                {
+                    expanded.fill(false);
+                    numbers.clear();
+                    *draft = Some((Some(index), preset.clone()));
+                    ui.open_dialog(PRESET_EDIT);
+                }
+                if rule_remove(ui) {
+                    remove = Some(index);
+                }
+            });
+        }
+    });
     if let Some(index) = remove {
         settings.edit_global(|settings| settings.adaptive_engine_presets.remove(index));
     }
-    if ui.button(t!("common.add_preset")).primary().clicked() {
+    if add {
         expanded.fill(false);
         numbers.clear();
         *draft = Some((
@@ -336,66 +338,93 @@ fn adaptive_presets(
         ui.open_dialog(PRESET_EDIT);
     }
     if let Some((index, preset)) = draft {
-        let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 400.0);
+        let body_height = (ui.window_size().1 - 152.0).clamp(100.0, 260.0);
         let title = t!(if index.is_some() {
             "common.edit_preset"
         } else {
             "common.add_preset"
         });
         let (buttons, finished) = stateful_dialog(ui, PRESET_EDIT, title, |ui, open| {
-            let valid = ui.column().w_fill().h(body_height).gap(8).children(|ui| {
-                ui.scroll().w_fill().h(Sizing::FILL).gap(8).children(|ui| {
+            let conflicts = |name: &str| {
+                settings
+                    .global()
+                    .adaptive_engine_presets
+                    .iter()
+                    .enumerate()
+                    .any(|(position, other)| {
+                        Some(position) != *index && other.name.eq_ignore_ascii_case(name.trim())
+                    })
+            };
+            // Keep the previous error during the fade so a just-saved name never conflicts with itself.
+            let conflict = ui.local_mut(
+                "duplicate-preset-name",
+                || false,
+                |conflict| {
+                    if open {
+                        *conflict = conflicts(&preset.name);
+                    }
+                    *conflict
+                },
+            );
+            let valid = ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
+                let label = t!("adaptive_engine.preset_name");
+                let mut field = ui.field(&label);
+                if conflict {
+                    field = field.error(t!("adaptive_engine.duplicate_preset_name"));
+                }
+                let name_changed = field.children(|ui| {
                     ui.text_input(&mut preset.name)
                         .w_fill()
                         .placeholder(t!("adaptive_engine.preset_name_placeholder"))
-                        .aria_label(t!("adaptive_engine.preset_name"));
-                    ui.text(t!("adaptive_engine.preset_name_help")).muted();
-                    if ui
-                        .button(t!("adaptive_engine.use_current_settings"))
-                        .outline()
-                        .clicked()
-                    {
-                        *preset = capture_adaptive_engine_preset(
-                            &settings.adaptive_engine_process,
-                            preset.name.clone(),
-                        );
-                        numbers.clear();
-                    }
-                    tuning_switch(
-                        ui,
-                        "adaptive_engine_process.exclude_service_hosts",
-                        &mut preset.adaptive_engine_process.exclude_service_hosts,
-                    );
-                    adaptive_tuning(
-                        ui,
-                        &mut preset.adaptive_engine_process,
-                        topology,
-                        &settings.global().cpu_allocation_presets,
-                        Some(expanded),
-                        Some(numbers),
-                    );
-                    number_errors(ui, numbers);
+                        .aria_label(&label)
+                        .autofocus()
+                        .changed()
                 });
-                let name = preset.name.trim();
-                // A newly saved preset must not conflict with itself while the editor fades out.
-                let conflict = ui.local_mut(
-                    "duplicate-preset-name",
-                    || false,
-                    |conflict| {
-                        if open {
-                            *conflict = settings
-                                .global()
-                                .adaptive_engine_presets
-                                .iter()
-                                .enumerate()
-                                .any(|(position, other)| {
-                                    Some(position) != *index
-                                        && other.name.eq_ignore_ascii_case(name)
-                                });
-                        }
-                        *conflict
-                    },
-                );
+                let conflict = if name_changed {
+                    ui.request_repaint();
+                    conflicts(&preset.name)
+                } else {
+                    conflict
+                };
+                if index.is_none() {
+                    let source_label = match source {
+                        PowerSourceProfile::PluggedIn => t!("power_source.plugged_in"),
+                        PowerSourceProfile::OnBattery => t!("power_source.on_battery"),
+                    };
+                    ui.text(t!(
+                        "adaptive_engine.preset_capture_source",
+                        source = source_label
+                    ))
+                    .w_fill()
+                    .muted();
+                } else if ui
+                    .button(t!("adaptive_engine.use_current_settings"))
+                    .outline()
+                    .clicked()
+                {
+                    *preset = capture_adaptive_engine_preset(
+                        &settings.adaptive_engine_process,
+                        preset.name.clone(),
+                    );
+                    numbers.clear();
+                }
+                ui.collapsible(t!("adaptive_engine.preset_adjust_tuning"))
+                    .children(|ui| {
+                        tuning_switch(
+                            ui,
+                            "adaptive_engine_process.exclude_service_hosts",
+                            &mut preset.adaptive_engine_process.exclude_service_hosts,
+                        );
+                        adaptive_tuning(
+                            ui,
+                            &mut preset.adaptive_engine_process,
+                            topology,
+                            &settings.global().cpu_allocation_presets,
+                            Some(expanded),
+                            Some(numbers),
+                        );
+                    });
+                number_errors(ui, numbers);
                 let tuning = &preset.adaptive_engine_process;
                 let invalid = tuning
                     .validate_cpu_behaviour()
@@ -408,11 +437,10 @@ fn adaptive_presets(
                 if let Some(error) = &invalid {
                     ui.alert(error).danger();
                 }
-                if conflict {
-                    ui.alert(t!("adaptive_engine.duplicate_preset_name"))
-                        .danger();
-                }
-                !name.is_empty() && !conflict && invalid.is_none() && numbers.is_empty()
+                !preset.name.trim().is_empty()
+                    && !conflict
+                    && invalid.is_none()
+                    && numbers.is_empty()
             });
             dialog_footer(ui, |ui| {
                 let cancel = ui.button(t!("common.cancel")).outline().clicked();
@@ -1022,12 +1050,17 @@ mod tests {
         };
         let mut settings = Settings::default();
         settings
+            .battery_profile_mut()
+            .adaptive_engine_process
+            .foreground_cpu_threshold_percent = Some(42);
+        settings
             .adaptive_engine_presets
             .push(capture_adaptive_engine_preset(
                 &settings.adaptive_engine_process,
                 "Existing preset".into(),
             ));
         let mut fixture = Presets(editor, SettingsEditor::with_settings(settings));
+        fixture.1.select_power_source(PowerSourceProfile::OnBattery);
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("Adaptive Engine presets");
         let mut theme = Theme::dark();
         theme.motion = 0.0;
@@ -1057,6 +1090,19 @@ mod tests {
                 .and_then(|(_, node)| node.bounds())
                 .expect("visible Save button")
         };
+        let contains_label = |context: &Context, label: &str| {
+            context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Label && node.value() == Some(label))
+        };
+        let adjust = t!("adaptive_engine.preset_adjust_tuning");
+        let name = t!("adaptive_engine.preset_name");
+        let capture = t!(
+            "adaptive_engine.preset_capture_source",
+            source = t!("power_source.on_battery")
+        );
         context.frame(&mut surface, &mut fixture);
         for save in [false, true] {
             invoke(
@@ -1068,8 +1114,19 @@ mod tests {
             );
             context.frame(&mut surface, &mut fixture);
             assert!(fixture.0.editor_open());
+            assert!(contains_label(&context, &capture));
+            let tree = context.accessibility();
+            assert!(tree.nodes.iter().any(|(id, node)| {
+                *id == tree.focus && node.role() == Role::TextInput && node.label() == Some(&name)
+            }));
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some(&adjust) && node.is_expanded() == Some(false)
+            }));
             let initial_footer = footer(&context);
             assert!(initial_footer.y1 <= 454.0);
+            invoke(&mut context, Role::Button, &adjust, Action::Click, None);
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(footer(&context), initial_footer);
             invoke(
                 &mut context,
                 Role::Button,
@@ -1082,16 +1139,26 @@ mod tests {
             invoke(
                 &mut context,
                 Role::TextInput,
-                &t!("adaptive_engine.preset_name"),
+                &name,
                 Action::SetValue,
                 Some(ActionData::Value("Existing preset".into())),
             );
             context.frame(&mut surface, &mut fixture);
             assert_eq!(footer(&context), initial_footer);
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(t!("common.save").as_ref())
+                    && node.is_disabled()
+            }));
+            context.frame(&mut surface, &mut fixture);
+            assert!(contains_label(
+                &context,
+                &t!("adaptive_engine.duplicate_preset_name")
+            ));
             invoke(
                 &mut context,
                 Role::TextInput,
-                &t!("adaptive_engine.preset_name"),
+                &name,
                 Action::SetValue,
                 Some(ActionData::Value("Quiet test".into())),
             );
@@ -1111,6 +1178,12 @@ mod tests {
         let presets = &fixture.1.global().adaptive_engine_presets;
         assert_eq!(presets.len(), 2);
         assert_eq!(presets[1].name, "Quiet test");
+        assert_eq!(
+            presets[1]
+                .adaptive_engine_process
+                .foreground_cpu_threshold_percent,
+            Some(42)
+        );
         assert_eq!(fixture.1.persisted().adaptive_engine_presets.len(), 1);
     }
 
