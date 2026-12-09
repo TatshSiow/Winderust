@@ -30,8 +30,8 @@ use crate::{
         notifications::{self, Observed},
         table::{scroll_table, table_empty_state, ExecutableIcons},
         widgets::{
-            reveal_progress, setting_row, settings_section, table_settings_dialog,
-            table_settings_grid, table_settings_select_width,
+            reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
+            table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
         },
     },
 };
@@ -692,7 +692,13 @@ impl List {
                 });
             });
             ui.separator();
-            settings_section(ui, &t!("process_list.columns"), |ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
+                visibility_heading(
+                    ui,
+                    &t!("process_list.columns"),
+                    &mut self.preferences.hidden_columns,
+                    &Column::ALL[1..],
+                );
                 let groups = [
                     (
                         t!("process_list.columns_process_and_cpu"),
@@ -732,7 +738,13 @@ impl List {
                 });
             });
             ui.separator();
-            settings_section(ui, &t!("process_list.visible_statuses"), |ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
+                visibility_heading(
+                    ui,
+                    &t!("process_list.visible_statuses"),
+                    &mut self.preferences.hidden_statuses,
+                    &Status::ALL,
+                );
                 table_settings_grid(ui).children(|ui| {
                     for status in Status::ALL {
                         visibility_checkbox(
@@ -749,6 +761,7 @@ impl List {
 
     fn effective_sort(&self) -> (Column, SortDirection) {
         self.sort
+            .filter(|&(column, _)| self.preferences.shows_column(column))
             .unwrap_or((Column::Name, SortDirection::Ascending))
     }
 
@@ -910,6 +923,23 @@ impl List {
             }
         }
         expanded
+    }
+}
+
+fn visibility_heading<T: Copy + PartialEq>(
+    ui: &mut Ui<'_>,
+    heading: &str,
+    hidden: &mut Vec<T>,
+    options: &[T],
+) {
+    let selected = options
+        .iter()
+        .filter(|option| !hidden.contains(option))
+        .count();
+    match table_settings_bulk_heading(ui, heading, selected, options.len()) {
+        Some(BulkSelection::All) => hidden.clear(),
+        Some(BulkSelection::None) => *hidden = options.to_vec(),
+        None => {}
     }
 }
 
@@ -1725,6 +1755,68 @@ mod interaction_tests {
                 .is_some());
             test.stop();
         }
+    }
+
+    #[test]
+    fn process_settings_bulk_selection_keeps_name_and_restores_filtered_rows() {
+        let mut test = Harness::new(560.0, 470.0);
+        test.fixture.list.sort = Some((Column::Cpu, SortDirection::Descending));
+        test.move_to(Role::Button, &t!("process_list.settings"));
+        test.click();
+
+        let select = t!("common.select_all");
+        let deselect = t!("common.deselect_all");
+        let columns = t!("process_list.columns");
+        let select_columns = format!("{columns} · {select}");
+        assert!(test.context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some(&select_columns)
+                && node.is_disabled()
+        }));
+        test.move_to(Role::Button, &format!("{columns} · {deselect}"));
+        test.click();
+        let preferences = &test.fixture.settings.persisted().process_list;
+        assert_eq!(preferences.hidden_columns, Column::ALL[1..]);
+        assert!(preferences.shows_column(Column::Name));
+        assert_eq!(
+            test.fixture.list.effective_sort(),
+            (Column::Name, SortDirection::Ascending)
+        );
+        test.move_to(Role::Button, &select_columns);
+        test.click();
+        assert!(test
+            .fixture
+            .settings
+            .persisted()
+            .process_list
+            .hidden_columns
+            .is_empty());
+
+        test.context.input.scroll = 960.0;
+        test.frame();
+        let statuses = t!("process_list.visible_statuses");
+        test.move_to(Role::Button, &format!("{statuses} · {deselect}"));
+        test.click();
+        assert!(test.fixture.list.projection.rows.is_empty());
+        assert_eq!(
+            test.fixture
+                .settings
+                .persisted()
+                .process_list
+                .hidden_statuses,
+            Status::ALL
+        );
+        test.move_to(Role::Button, &format!("{statuses} · {select}"));
+        test.click();
+        assert!(!test.fixture.list.projection.rows.is_empty());
+        assert!(test
+            .fixture
+            .settings
+            .persisted()
+            .process_list
+            .hidden_statuses
+            .is_empty());
+        test.stop();
     }
 
     #[test]

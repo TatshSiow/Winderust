@@ -122,6 +122,8 @@ nav:
   about: "About"
 
 common:
+  select_all: "Select All"
+  deselect_all: "Deselect All"
   preview_matches: "Preview matches"
   unsupported_unicode_path: "The executable path contains invalid Unicode and cannot be selected."
   export_active_settings: "Choose a different file. Winderust uses this file for its active settings."
@@ -1072,8 +1074,6 @@ action_log:
   skipped: "Skipped"
   failed: "Failed"
   affected_processes: "%{count} affected processes"
-  check_all: "Select All"
-  clear_all: "Deselect All"
   intro_1: "Log shows recent process-control changes and why Winderust made them."
   intro_2: "Entries are kept in memory and reset when Winderust exits."
   settings: "Log Settings"

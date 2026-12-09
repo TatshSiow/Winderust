@@ -665,7 +665,8 @@ hover/press; background shading supplies feedback.
   Destructive actions keep the danger treatment. Keep editor actions outside
   the scrolling body so they stay visible when the content changes.
 - Log Settings and Process List Settings share section spacing, right-aligned
-  selects, and checkbox grids that adapt to text size.
+  selects, and checkbox grids that adapt to text size. Each checkbox group with
+  bulk selection keeps Select All and Deselect All on the group heading.
 
 - Keep the title and footer in place when tabs switch, controls expand, or
   live results and validation messages appear. Give changing content a

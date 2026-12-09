@@ -18,8 +18,8 @@ use crate::runtime::automation::RuntimeStatusSnapshot;
 use super::{
     table::{scroll_table, table_empty_state, TableRows, TableSortKey},
     widgets::{
-        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_dialog,
-        table_settings_grid, table_settings_select_width,
+        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_bulk_heading,
+        table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
     },
 };
 
@@ -351,35 +351,14 @@ fn filters<T: Copy + PartialEq>(
     label: impl Fn(T) -> String,
 ) -> bool {
     ui.column().w_fill().gap(4).children(|ui| {
-        let mut changed = ui.flow().w_fill().gap(8).items_center().children(|ui| {
-            let mut changed = false;
-            ui.text(heading).w_fill().text_sm().font_medium();
-            let check_all = t!("action_log.check_all");
-            if ui
-                .button(&check_all)
-                .aria_label(format!("{heading} · {check_all}"))
-                .small()
-                .outline()
-                .clicked()
-                && selected.len() != options.len()
-            {
-                *selected = options.to_vec();
-                changed = true;
-            }
-            let clear_all = t!("action_log.clear_all");
-            if ui
-                .button(&clear_all)
-                .aria_label(format!("{heading} · {clear_all}"))
-                .small()
-                .outline()
-                .clicked()
-                && !selected.is_empty()
-            {
-                selected.clear();
-                changed = true;
-            }
-            changed
-        });
+        let bulk_selection =
+            table_settings_bulk_heading(ui, heading, selected.len(), options.len());
+        match bulk_selection {
+            Some(BulkSelection::All) => *selected = options.to_vec(),
+            Some(BulkSelection::None) => selected.clear(),
+            None => {}
+        }
+        let mut changed = bulk_selection.is_some();
         table_settings_grid(ui).children(|ui| {
             for &option in options {
                 let mut checked = selected.contains(&option);
@@ -589,6 +568,23 @@ mod tests {
             Role::Button,
             &t!("action_log.settings_filtered"),
         );
+        let levels = t!("action_log.level_filter");
+        let features = log.editor.features.clone();
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &format!("{levels} · {}", t!("common.deselect_all")),
+        );
+        assert!(log.editor.levels.is_empty());
+        activate(
+            &mut context,
+            &mut log,
+            Role::Button,
+            &format!("{levels} · {}", t!("common.select_all")),
+        );
+        assert_eq!(log.editor.levels, ActionLogLevel::ALL);
+        assert_eq!(log.editor.features, features);
         activate(&mut context, &mut log, Role::Button, &t!("common.close"));
         activate(
             &mut context,

@@ -68,6 +68,56 @@ pub(super) fn table_settings_grid<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, '
     ui.grid(210.0 * ui.theme().text_scale).w_fill().gap(8)
 }
 
+pub(super) enum BulkSelection {
+    All,
+    None,
+}
+
+pub(super) fn table_settings_bulk_heading(
+    ui: &mut Ui<'_>,
+    heading: &str,
+    selected: usize,
+    total: usize,
+) -> Option<BulkSelection> {
+    ui.flow()
+        .w_fill()
+        .gap(8)
+        .items_center()
+        .justify_end()
+        .children(|ui| {
+            ui.text(heading)
+                .w_fill()
+                .font_semibold()
+                .aria_role(Role::Heading)
+                .aria_label(heading);
+            ui.row().gap(8).children(|ui| {
+                let select_all = t!("common.select_all");
+                let select = ui
+                    .button(&select_all)
+                    .aria_label(format!("{heading} · {select_all}"))
+                    .small()
+                    .outline()
+                    .disabled(selected == total)
+                    .clicked();
+                let deselect_all = t!("common.deselect_all");
+                let deselect = ui
+                    .button(&deselect_all)
+                    .aria_label(format!("{heading} · {deselect_all}"))
+                    .small()
+                    .outline()
+                    .disabled(selected == 0)
+                    .clicked();
+                if select {
+                    Some(BulkSelection::All)
+                } else if deselect {
+                    Some(BulkSelection::None)
+                } else {
+                    None
+                }
+            })
+        })
+}
+
 pub(super) fn table_settings_select_width(ui: &Ui<'_>) -> f32 {
     144.0 * ui.theme().text_scale.min(1.5)
 }
