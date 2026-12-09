@@ -9,13 +9,13 @@ use crate::{
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
         inputs::{restrict_unsigned, slider_stepper},
-        widgets::{setting_row, settings_card, settings_section, toggle_card},
+        widgets::{setting_row, toggle_card},
     },
 };
 
 use super::{
-    plan_field, rule_title, schedule_rules, update_number, Editor, RuleInputs, RuleTableStatus,
-    ScheduleRuleFields,
+    plan_field, rule_name_field, schedule_rules, update_number, Editor, RuleInputs,
+    RuleTableStatus, ScheduleRuleFields,
 };
 
 impl Editor {
@@ -60,40 +60,34 @@ fn load_rule(
     plans: &[PowerPlan],
     inputs: &mut RuleInputs,
 ) -> Result<(), String> {
-    rule_title(ui, &mut rule.enabled, &mut rule.name);
-    settings_section(ui, &t!("by_cpu_load.condition"), |ui| {
-        settings_card(ui).children(|ui| load_condition(ui, rule, inputs));
-    });
-    settings_section(ui, &t!("common.power_plan_selection"), |ui| {
-        settings_card(ui).children(|ui| {
-            plan_field(
-                ui,
-                "by_cpu_load.target_plan",
-                &mut rule.power_plan_guid,
-                plans,
-                false,
-                false,
-            );
-            if !rule.is_else() {
-                ui.separator();
-                let mut selected = rule
-                    .else_power_plan_guid
-                    .clone()
-                    .filter(|_| rule.else_enabled);
-                if plan_field(
-                    ui,
-                    "by_cpu_load.else_plan",
-                    &mut selected,
-                    plans,
-                    false,
-                    false,
-                ) {
-                    rule.else_enabled = selected.is_some();
-                    rule.else_power_plan_guid = selected;
-                }
-            }
-        });
-    });
+    rule_name_field(ui, &mut rule.name);
+    load_condition(ui, rule, inputs);
+    ui.separator();
+    plan_field(
+        ui,
+        "by_cpu_load.target_plan",
+        &mut rule.power_plan_guid,
+        plans,
+        false,
+        false,
+    );
+    if !rule.is_else() {
+        let mut selected = rule
+            .else_power_plan_guid
+            .clone()
+            .filter(|_| rule.else_enabled);
+        if plan_field(
+            ui,
+            "by_cpu_load.else_plan",
+            &mut selected,
+            plans,
+            false,
+            false,
+        ) {
+            rule.else_enabled = selected.is_some();
+            rule.else_power_plan_guid = selected;
+        }
+    }
     load_stability(ui, rule, inputs);
     if rule.is_else() {
         return rule.validate();
@@ -157,7 +151,6 @@ fn load_condition(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleIn
     }
     let between = rule.comparison == CpuUsageComparison::Between;
     let mut upper = rule.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX);
-    ui.separator();
     percent_field(
         ui,
         if between {
@@ -169,7 +162,6 @@ fn load_condition(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleIn
         &mut inputs.threshold,
     );
     if between {
-        ui.separator();
         percent_field(
             ui,
             "by_cpu_load.upper_threshold",
@@ -182,7 +174,6 @@ fn load_condition(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleIn
         inputs.upper = None;
         inputs.release_upper = None;
     }
-    ui.separator();
     duration_field(
         ui,
         "by_cpu_load.duration",
@@ -216,34 +207,30 @@ fn load_stability(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleIn
         .open(&mut inputs.show_stability)
         .children(|ui| {
             ui.text(t!("by_cpu_load.stability_help")).w_fill().muted();
-            settings_card(ui).children(|ui| {
+            percent_field(
+                ui,
+                if rule.comparison == CpuUsageComparison::AtOrBelow {
+                    "by_cpu_load.release_above"
+                } else {
+                    "by_cpu_load.release_below"
+                },
+                &mut stability.exit_threshold_percent,
+                &mut inputs.release,
+            );
+            if let Some(upper) = &mut stability.exit_upper_threshold_percent {
                 percent_field(
                     ui,
-                    if rule.comparison == CpuUsageComparison::AtOrBelow {
-                        "by_cpu_load.release_above"
-                    } else {
-                        "by_cpu_load.release_below"
-                    },
-                    &mut stability.exit_threshold_percent,
-                    &mut inputs.release,
+                    "by_cpu_load.release_above",
+                    upper,
+                    &mut inputs.release_upper,
                 );
-                if let Some(upper) = &mut stability.exit_upper_threshold_percent {
-                    ui.separator();
-                    percent_field(
-                        ui,
-                        "by_cpu_load.release_above",
-                        upper,
-                        &mut inputs.release_upper,
-                    );
-                }
-                ui.separator();
-                duration_field(
-                    ui,
-                    "by_cpu_load.minimum_hold",
-                    &mut stability.minimum_hold_seconds,
-                    &mut inputs.hold,
-                );
-            });
+            }
+            duration_field(
+                ui,
+                "by_cpu_load.minimum_hold",
+                &mut stability.minimum_hold_seconds,
+                &mut inputs.hold,
+            );
         });
     if stability != previous {
         rule.stability =

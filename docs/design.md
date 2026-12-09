@@ -399,8 +399,9 @@ hover/press; background shading supplies feedback.
   precedence and external plan changes are kept. Overlapping rules share the
   plan captured before automatic switching began.
 - By Focus, By Running App, and By Time keep their rule editors without separate
-  restoration controls. By CPU Load groups the usage condition and sustained time
-  before Target plan and the optional Else plan selector. Switching stability
+  restoration controls. By CPU Load starts with the rule name, followed by flat
+  rows for the CPU usage condition, sustained time, Target plan, and optional Else
+  plan. Enable stays in the rule table. Switching stability
   applies automatically, with release thresholds and minimum hold in a collapsed
   section below the plan choices.
   By Activity places its enable switch above both selectors under Power plans. The

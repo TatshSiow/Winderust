@@ -585,7 +585,6 @@ weekday:
   sun: "Sun"
 
 by_cpu_load:
-  condition: "CPU load condition"
   when_usage: "When CPU usage is"
   enable: "Enable By CPU Load"
   enable_help: "Switch the Windows power plan when total CPU usage meets a rule for the configured duration."

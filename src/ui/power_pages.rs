@@ -728,7 +728,9 @@ fn rule_editor<T: Clone>(
             .scroll()
             .w_fill()
             .max_h(maximum)
-            .when(fixed_height, |body| body.h(maximum.min(460.0)))
+            .when(fixed_height, |body| {
+                body.h(maximum.min(460.0)).scrollbar_gutter()
+            })
             .gap(8)
             .children(|ui| {
                 let validation = fields(ui, &mut active_draft.rule, &mut active_draft.inputs);
@@ -928,11 +930,15 @@ fn rule_title(ui: &mut Ui<'_>, enabled: &mut bool, name: &mut String) {
         settings_card(ui).children(|ui| {
             ui.switch(enabled, t!("common.enabled"));
             ui.separator();
-            let label = t!("common.rule_name");
-            ui.field(&label).children(|ui| {
-                ui.text_input(name).aria_label(&label);
-            });
+            rule_name_field(ui, name);
         });
+    });
+}
+
+fn rule_name_field(ui: &mut Ui<'_>, name: &mut String) {
+    let label = t!("common.rule_name");
+    ui.field(&label).children(|ui| {
+        ui.text_input(name).aria_label(&label).w_fill();
     });
 }
 

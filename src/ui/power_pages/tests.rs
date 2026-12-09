@@ -92,6 +92,26 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         };
         let opened = dialog_bounds(&context, &add);
         assert!(button_disabled(&context, &add));
+        if page == Page::ByCpuLoad {
+            let tree = context.accessibility();
+            let field = |label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("missing {label} bounds"))
+            };
+            let name = field(&t!("common.rule_name"));
+            let condition = field(&t!("by_cpu_load.when_usage"));
+            let target = field(&t!("by_cpu_load.target_plan"));
+            let fallback = field(&t!("by_cpu_load.else_plan"));
+            let footer = field(&t!("common.cancel"));
+            assert!(name.y1 <= condition.y0 && condition.y1 <= target.y0);
+            assert!(target.y1 <= fallback.y0 && fallback.y1 <= footer.y0);
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::Switch && node.label() == Some(&t!("common.enabled"))
+            }));
+        }
         let set_value = |context: &mut Context, id: NodeId, text: &str| {
             assert!(context.accessibility_action(ActionRequest {
                 action: Action::SetValue,
