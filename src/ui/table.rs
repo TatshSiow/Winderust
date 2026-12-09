@@ -401,7 +401,20 @@ pub(super) fn rule_toolbar_with_action<T, A>(
     matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
     action: impl FnOnce(&mut Ui<'_>) -> A,
 ) -> (TableRows, A, bool) {
+    rule_toolbar_with_query(ui, rules, matches, action, None)
+}
+
+pub(super) fn rule_toolbar_with_query<T, A>(
+    ui: &mut Ui<'_>,
+    rules: &[T],
+    matches: impl FnMut(&RuleQuery<'_>, &T) -> bool,
+    action: impl FnOnce(&mut Ui<'_>) -> A,
+    query: Option<&str>,
+) -> (TableRows, A, bool) {
     ui.row().w_fill().gap(8).items_center().children(|ui| {
+        if let Some(query) = query {
+            ui.local_mut("rule-search", String::new, |text| query.clone_into(text));
+        }
         let rows = table_search(ui, &t!("common.search_rules"), rules, matches);
         ui.spacer();
         let action = action(ui);

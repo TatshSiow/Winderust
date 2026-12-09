@@ -1,7 +1,10 @@
 use super::*;
 use std::{
     fs,
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::{
+        io::{AsHandle, IntoRawHandle},
+        process::CommandExt,
+    },
     path::PathBuf,
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -24,7 +27,9 @@ fn rule(path: &Path, priority: ProcessPrioritySetting) -> ProcessPriorityAtLaunc
     ProcessPriorityAtLaunchRule {
         executable_path: path.to_str().unwrap().to_owned(),
         enabled: true,
-        priority,
+        priority: Some(priority),
+        io_priority: None,
+        memory_priority: None,
     }
 }
 
@@ -44,6 +49,60 @@ fn stored(root: &RegKey, image: &str) -> BTreeMap<String, u32> {
 fn missing(root: &RegKey, image: &str) -> bool {
     root.open_subkey(image)
         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+struct UserKey(String);
+
+impl Drop for UserKey {
+    fn drop(&mut self) {
+        if let Err(error) = HKCU.delete_subkey_all(&self.0) {
+            eprintln!("Could not remove fixture {}: {error}", self.0);
+        }
+    }
+}
+
+fn user_fixture() -> (UserKey, RegKey) {
+    let name = format!(r"Software\{}", fixture_name());
+    let (root, created) = HKCU.create_subkey(&name).unwrap();
+    assert_eq!(created, REG_CREATED_NEW_KEY);
+    (UserKey(name), root)
+}
+
+#[test]
+fn independent_launch_filters_respect_their_saved_permissions() {
+    use crate::config::{ProcessIoPrioritySetting, ProcessMemoryPrioritySetting};
+
+    let mut settings = Settings::default();
+    let mut audio = rule(
+        Path::new(r"C:\Fixture\audiodg.exe"),
+        ProcessPrioritySetting::High,
+    );
+    audio.io_priority = Some(ProcessIoPrioritySetting::VeryLow);
+    audio.memory_priority = Some(ProcessMemoryPrioritySetting::BelowNormal);
+    settings.process_priority_at_launch.rules.push(audio);
+    let filters = |settings: &Settings| {
+        desired_filters(settings, &BTreeSet::new())
+            .unwrap()
+            .remove("audiodg.exe")
+            .unwrap()
+    };
+    assert!(filters(&settings).is_empty());
+    settings
+        .advanced
+        .process_guard
+        .set_enabled("audiodg.exe", false);
+    let wanted = filters(&settings);
+    assert_eq!(
+        wanted[0].values().collect::<Vec<_>>(),
+        vec![("IoPriority", 0), ("PagePriority", 4)]
+    );
+    settings.advanced.expose_all_priority_values = true;
+    assert_eq!(filters(&settings)[0].priority, Some(3));
+    settings.general.allow_cross_session_process_control = false;
+    assert!(filters(&settings).is_empty());
+    settings.general.allow_cross_session_process_control = true;
+    settings.process_priority_at_launch.rules[0].enabled = false;
+    assert!(filters(&settings).is_empty());
 }
 
 #[test]
@@ -96,19 +155,7 @@ fn unrequested_inaccessible_images_do_not_fail_discovery() {
 #[test]
 #[ignore = "creates and removes an isolated HKCU registry fixture"]
 fn registry_reconciles_owned_rules_and_preserves_foreign_policies() {
-    struct UserKey(String);
-    impl Drop for UserKey {
-        fn drop(&mut self) {
-            if let Err(error) = HKCU.delete_subkey_all(&self.0) {
-                eprintln!("Could not remove fixture {}: {error}", self.0);
-            }
-        }
-    }
-
-    let key_name = format!(r"Software\{}", fixture_name());
-    let (root, created) = HKCU.create_subkey(&key_name).unwrap();
-    assert_eq!(created, REG_CREATED_NEW_KEY);
-    let _cleanup = UserKey(key_name);
+    let (_cleanup, root) = user_fixture();
     let mut settings = Settings::default();
     settings.advanced.expose_all_priority_values = true;
     let first = Path::new(r"C:\Fixture\first\sample.exe");
@@ -149,7 +196,7 @@ fn registry_reconciles_owned_rules_and_preserves_foreign_policies() {
         )
         .unwrap();
     perf.set_value("OtherSetting", &7u32).unwrap();
-    settings.process_priority_at_launch.rules[0].priority = ProcessPrioritySetting::Normal;
+    settings.process_priority_at_launch.rules[0].priority = Some(ProcessPrioritySetting::Normal);
     settings.process_priority_at_launch.rules[1].enabled = false;
     settings.process_priority_at_launch.rules[2].enabled = false;
     settings
@@ -186,21 +233,119 @@ fn registry_reconciles_owned_rules_and_preserves_foreign_policies() {
     assert_eq!(foreign.query_info().unwrap().sub_keys, 0);
 }
 
-fn read_fresh_priority(path: &Path) -> io::Result<u32> {
-    // No fixture code runs. Read the native class before ending the suspended process.
+#[test]
+#[ignore = "creates and removes an isolated HKCU registry fixture"]
+fn registry_reconciles_selected_fields_and_preserves_external_changes() {
+    use crate::config::{ProcessIoPrioritySetting, ProcessMemoryPrioritySetting};
+
+    let (_cleanup, root) = user_fixture();
+    let path = r"C:\Fixture\sample.exe";
+    {
+        // Existing process-priority-only installation, independent of the current writer.
+        let (image, _) = root.create_subkey("sample.exe").unwrap();
+        image.set_value("UseFilter", &1u32).unwrap();
+        image
+            .set_value(
+                MANIFEST,
+                &r#"[{"path":"C:\\Fixture\\sample.exe","priority":2}]"#,
+            )
+            .unwrap();
+        let (filter, _) = image.create_subkey("Winderust 0").unwrap();
+        filter.set_value("FilterFullPath", &path).unwrap();
+        filter
+            .create_subkey("PerfOptions")
+            .unwrap()
+            .0
+            .set_value("CpuPriorityClass", &2u32)
+            .unwrap();
+    }
+    let perf_path = r"sample.exe\Winderust 0\PerfOptions";
+    let values = || {
+        let perf = root.open_subkey(perf_path).unwrap();
+        perf.enum_values()
+            .map(|pair| {
+                let (name, _) = pair.unwrap();
+                (name.clone(), perf.get_value::<u32, _>(name).unwrap())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut settings = Settings::default();
+    let mut sample = rule(Path::new(path), ProcessPrioritySetting::High);
+    sample.io_priority = Some(ProcessIoPrioritySetting::VeryLow);
+    sample.memory_priority = Some(ProcessMemoryPrioritySetting::BelowNormal);
+    settings.process_priority_at_launch.rules.push(sample);
+
+    reconcile_at(&root, &settings).unwrap();
+    assert_eq!(
+        values(),
+        BTreeMap::from([("IoPriority".into(), 0), ("PagePriority".into(), 4)])
+    );
+    settings.advanced.expose_all_priority_values = true;
+    reconcile_at(&root, &settings).unwrap();
+    assert_eq!(
+        values(),
+        BTreeMap::from([
+            ("CpuPriorityClass".into(), 3),
+            ("IoPriority".into(), 0),
+            ("PagePriority".into(), 4)
+        ])
+    );
+    let sample = &mut settings.process_priority_at_launch.rules[0];
+    sample.priority = None;
+    sample.io_priority = None;
+    sample.memory_priority = Some(ProcessMemoryPrioritySetting::Normal);
+    reconcile_at(&root, &settings).unwrap();
+    assert_eq!(values(), BTreeMap::from([("PagePriority".into(), 5)]));
+
+    let edit = |value: u32| {
+        root.open_subkey_with_flags(perf_path, KEY_SET_VALUE)
+            .unwrap()
+            .set_value("PagePriority", &value)
+            .unwrap()
+    };
+    edit(2);
+    settings.process_priority_at_launch.rules.clear();
+    assert!(reconcile_at(&root, &settings).is_err());
+    assert_eq!(values(), BTreeMap::from([("PagePriority".into(), 2)]));
+    edit(5);
+    reconcile_at(&root, &settings).unwrap();
+    assert!(missing(&root, "sample.exe"));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FreshPriorities {
+    process: u32,
+    io: u32,
+    memory: u32,
+}
+
+fn read_fresh_priorities(path: &Path) -> io::Result<FreshPriorities> {
+    use crate::{
+        platform::windows::{io_priority, memory_priority},
+        win_util::WinHandle,
+    };
+
+    // No fixture code runs. Read the native priorities before ending the suspended process.
     let mut child = Command::new(path)
         .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    // SAFETY: the child owns a valid process handle for the duration of this query.
-    let priority = unsafe { GetPriorityClass(child.as_raw_handle()) };
-    let result = if priority == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(priority)
-    };
+    let result = (|| {
+        let handle = WinHandle::new(child.as_handle().try_clone_to_owned()?.into_raw_handle());
+        // SAFETY: handle owns a live process handle for the duration of this query.
+        let process = unsafe { GetPriorityClass(handle.raw()) };
+        if process == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(FreshPriorities {
+            process,
+            io: io_priority::query(&handle).map_err(|error| io::Error::other(error.to_string()))?,
+            memory: memory_priority::query(&handle)
+                .map_err(|error| io::Error::other(format!("{error:?}")))?,
+        })
+    })();
     child.kill()?;
     child.wait()?;
     result
@@ -263,8 +408,8 @@ fn windows_applies_saved_priorities_only_to_the_selected_paths() {
     for path in [&selected, &other] {
         fs::copy(&source, path).unwrap();
     }
-    let baseline = read_fresh_priority(&selected).unwrap();
-    assert_eq!(read_fresh_priority(&other).unwrap(), baseline);
+    let baseline = read_fresh_priorities(&selected).unwrap();
+    assert_eq!(read_fresh_priorities(&other).unwrap(), baseline);
     let mut settings = Settings::default();
     settings.advanced.expose_all_priority_values = true;
     for (priority, class) in [
@@ -283,26 +428,66 @@ fn windows_applies_saved_priorities_only_to_the_selected_paths() {
         settings.process_priority_at_launch.rules = vec![rule(&selected, priority)];
         reconcile_images(&root, &settings, &names).unwrap();
         assert_eq!(
-            read_fresh_priority(&selected).unwrap(),
-            class,
+            read_fresh_priorities(&selected).unwrap(),
+            FreshPriorities {
+                process: class,
+                ..baseline
+            },
             "{priority:?}"
         );
-        assert_eq!(read_fresh_priority(&other).unwrap(), baseline);
+        assert_eq!(read_fresh_priorities(&other).unwrap(), baseline);
+    }
+    use crate::config::{
+        ProcessIoPrioritySetting as IoPriority, ProcessMemoryPrioritySetting as MemoryPriority,
+    };
+
+    for (io_priority, memory_priority, io, memory) in [
+        (IoPriority::VeryLow, MemoryPriority::VeryLow, 0, 1),
+        (IoPriority::Low, MemoryPriority::Low, 1, 2),
+        (IoPriority::Normal, MemoryPriority::Medium, 2, 3),
+        (IoPriority::VeryLow, MemoryPriority::BelowNormal, 0, 4),
+        (IoPriority::Low, MemoryPriority::Normal, 1, 5),
+    ] {
+        let selected_rule = &mut settings.process_priority_at_launch.rules[0];
+        selected_rule.io_priority = Some(io_priority);
+        selected_rule.memory_priority = Some(memory_priority);
+        reconcile_images(&root, &settings, &names).unwrap();
+        assert_eq!(
+            read_fresh_priorities(&selected).unwrap(),
+            FreshPriorities {
+                process: HIGH_PRIORITY_CLASS,
+                io,
+                memory
+            },
+            "{io_priority:?} and {memory_priority:?}"
+        );
+        assert_eq!(read_fresh_priorities(&other).unwrap(), baseline);
     }
     settings
         .process_priority_at_launch
         .rules
         .push(rule(&other, ProcessPrioritySetting::Idle));
     reconcile_images(&root, &settings, &names).unwrap();
-    assert_eq!(read_fresh_priority(&selected).unwrap(), HIGH_PRIORITY_CLASS);
-    assert_eq!(read_fresh_priority(&other).unwrap(), IDLE_PRIORITY_CLASS);
+    let idle = FreshPriorities {
+        process: IDLE_PRIORITY_CLASS,
+        ..baseline
+    };
+    assert_eq!(
+        read_fresh_priorities(&selected).unwrap(),
+        FreshPriorities {
+            process: HIGH_PRIORITY_CLASS,
+            io: 1,
+            memory: 5
+        }
+    );
+    assert_eq!(read_fresh_priorities(&other).unwrap(), idle);
     settings.process_priority_at_launch.rules.remove(0);
     reconcile_images(&root, &settings, &names).unwrap();
-    assert_eq!(read_fresh_priority(&selected).unwrap(), baseline);
-    assert_eq!(read_fresh_priority(&other).unwrap(), IDLE_PRIORITY_CLASS);
+    assert_eq!(read_fresh_priorities(&selected).unwrap(), baseline);
+    assert_eq!(read_fresh_priorities(&other).unwrap(), idle);
     settings.process_priority_at_launch.rules.clear();
     reconcile_images(&root, &settings, &names).unwrap();
     assert!(missing(&root, &fixture.image));
-    assert_eq!(read_fresh_priority(&selected).unwrap(), baseline);
-    assert_eq!(read_fresh_priority(&other).unwrap(), baseline);
+    assert_eq!(read_fresh_priorities(&selected).unwrap(), baseline);
+    assert_eq!(read_fresh_priorities(&other).unwrap(), baseline);
 }

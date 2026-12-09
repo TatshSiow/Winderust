@@ -764,12 +764,16 @@ impl Workspace {
                         ui.request_repaint();
                     }
                 }
-                self.processes.view_interactive(
+                if let Some(path) = self.processes.view_interactive(
                     ui,
                     &self.runtime,
                     &self.status.feature_status,
                     &mut self.settings,
-                );
+                ) {
+                    self.priority.open_at_launch(path);
+                    self.navigate(Page::ProcessPriority);
+                    ui.request_repaint();
+                }
             }
             Page::ActionLog => {
                 let action = self.action_log.view(ui, &self.status, &mut self.settings);

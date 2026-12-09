@@ -1561,7 +1561,9 @@ fn toml_round_trip_preserves_settings() {
         process_priority_at_launch: crate::config::ProcessPriorityAtLaunchSettings {
             rules: vec![crate::config::ProcessPriorityAtLaunchRule {
                 executable_path: r"C:\Apps\Music.exe".into(),
-                priority: ProcessPrioritySetting::High,
+                priority: Some(ProcessPrioritySetting::High),
+                io_priority: Some(crate::config::ProcessIoPrioritySetting::VeryLow),
+                memory_priority: Some(crate::config::ProcessMemoryPrioritySetting::Medium),
                 enabled: true,
             }],
         },

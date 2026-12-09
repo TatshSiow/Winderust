@@ -100,8 +100,8 @@ impl ProcessList {
         runtime: &Arc<RuntimeHandle>,
         status: &RuntimeFeatureStatus,
         settings: &mut SettingsEditor,
-    ) {
-        self.live.view(ui, runtime, status, settings);
+    ) -> Option<String> {
+        self.live.view(ui, runtime, status, settings)
     }
 
     pub(super) fn record(&mut self, snapshot: Snapshot) {

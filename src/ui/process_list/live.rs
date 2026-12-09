@@ -315,7 +315,7 @@ impl List {
         runtime: &Arc<RuntimeHandle>,
         status: &RuntimeFeatureStatus,
         settings: &mut SettingsEditor,
-    ) {
+    ) -> Option<String> {
         let context_requested = std::mem::take(&mut self.context_requested);
         self.icons.poll();
         let saved = &settings.global().process_list;
@@ -344,11 +344,11 @@ impl List {
             Some(Err(_)) => {
                 self.context = None;
                 ui.text(t!("common.unavailable")).muted();
-                return;
+                return None;
             }
             None => {
                 ui.text(t!("common.loading")).muted();
-                return;
+                return None;
             }
         };
         let processes = &snapshot.population.processes;
@@ -640,7 +640,7 @@ impl List {
             self.sort = sort;
             ui.request_repaint();
         }
-        self.actions.view(ui, runtime, status, settings, processes);
+        self.actions.view(ui, runtime, status, settings, processes)
     }
 
     fn tools(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> bool {
@@ -1569,17 +1569,20 @@ mod interaction_tests {
         list: List,
         runtime: Arc<RuntimeHandle>,
         settings: SettingsEditor,
+        launch_path: Option<String>,
     }
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             ui.column().w_fill().h_fill().children(|ui| {
-                self.list.view(
+                if let Some(path) = self.list.view(
                     ui,
                     &self.runtime,
                     &RuntimeFeatureStatus::default(),
                     &mut self.settings,
-                );
+                ) {
+                    self.launch_path = Some(path);
+                }
             });
         }
     }
@@ -1607,6 +1610,7 @@ mod interaction_tests {
                 list: List::default(),
                 runtime,
                 settings,
+                launch_path: None,
             };
             fixture.list.record(grouped_fixture());
             let mut theme = Theme::dark();
@@ -1670,6 +1674,24 @@ mod interaction_tests {
                 .shutdown()
                 .expect("stop isolated process list runtime");
         }
+    }
+
+    #[test]
+    fn process_rulesets_open_at_launch_with_the_selected_exact_path() {
+        let mut test = Harness::new(560.0, 470.0);
+        test.move_to(Role::Label, "grouped.exe (2)");
+        test.context.input.secondary = true;
+        test.frame();
+        test.move_to(Role::MenuItem, &t!("process_list.open_rule_details"));
+        test.click();
+        test.move_to(Role::Button, &t!("process_priority.at_launch_open"));
+        test.click();
+        assert_eq!(
+            test.fixture.launch_path.as_deref(),
+            Some(r"C:\Apps\grouped.exe")
+        );
+        assert!(!test.fixture.settings.has_unsaved_changes());
+        test.stop();
     }
 
     #[test]

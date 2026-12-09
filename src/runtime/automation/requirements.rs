@@ -19,9 +19,9 @@ pub(super) fn automation_refresh_interval(
 pub(super) fn process_appearance_refresh_interval(
     hidden_to_tray: bool,
     adaptive_engine_enabled: bool,
-    cpu_limiter_active: bool,
+    fast_discovery: bool,
 ) -> Duration {
-    if cpu_limiter_active {
+    if fast_discovery {
         PROCESS_APPEARANCE_SCAN_INTERVAL
     } else {
         automation_refresh_interval(
@@ -29,6 +29,62 @@ pub(super) fn process_appearance_refresh_interval(
             adaptive_engine_enabled,
             PROCESS_APPEARANCE_SCAN_INTERVAL,
         )
+    }
+}
+
+pub(super) fn has_actionable_process_rule(settings: &Settings, domain: RefreshDomain) -> bool {
+    use crate::config::ExecutableSelector;
+
+    let permitted = |selector: &ExecutableSelector| {
+        selector.is_configured() && !settings.advanced.process_guard.excludes(selector.value())
+    };
+    // Each priority page has the same tier selection with a different typed override.
+    macro_rules! priority_rule {
+        ($feature:ident, $value:ident) => {{
+            let policy = &settings.$feature;
+            policy.exclusions.iter().any(|rule| {
+                rule.enabled
+                    && permitted(&rule.selector)
+                    && (rule.$value(false, false) != Default::default()
+                        || policy.foreground_detection_enabled
+                            && rule.$value(true, false) != Default::default()
+                        || policy.visible_window_detection_enabled
+                            && rule.$value(false, true) != Default::default())
+            })
+        }};
+    }
+    match domain {
+        RefreshDomain::EfficiencyMode => settings.efficiency_mode.custom_rules.iter().any(|rule| {
+            rule.enabled
+                && permitted(&rule.selector)
+                && settings
+                    .efficiency_mode
+                    .custom_rule_applies_efficiency_mode(rule)
+        }),
+        RefreshDomain::CpuSetsSoft => settings.cpu_sets_soft.rules.iter().any(|rule| {
+            cpu_allocation::cpu_allocation_rule_is_active(rule) && permitted(&rule.selector)
+        }),
+        RefreshDomain::ProcessorAffinityHard => {
+            settings.processor_affinity_hard.rules.iter().any(|rule| {
+                cpu_allocation::cpu_allocation_rule_is_active(rule)
+                    && permitted(&rule.selector)
+                    && !cpu_allocation::hard_target_reserved_by_soft(
+                        &settings.cpu_sets_soft.rules,
+                        &rule.selector,
+                    )
+            })
+        }
+        RefreshDomain::ProcessPriority => {
+            priority_rule!(process_priority, process_priority_override)
+        }
+        RefreshDomain::ThreadPriority => priority_rule!(thread_priority, thread_priority_override),
+        RefreshDomain::DynamicPriorityBoost => {
+            priority_rule!(dynamic_priority_boost, dynamic_priority_boost_override)
+        }
+        RefreshDomain::IoPriority => priority_rule!(io_priority, io_priority_override),
+        RefreshDomain::GpuPriority => priority_rule!(gpu_priority, gpu_priority_override),
+        RefreshDomain::MemoryPriority => priority_rule!(memory_priority, memory_priority_override),
+        _ => false,
     }
 }
 

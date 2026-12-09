@@ -93,6 +93,17 @@ impl PickerRow<'_> {
 }
 
 impl PathField {
+    pub(super) fn open_add_rule(&mut self, ui: &mut Ui<'_>, target: Option<&ExecutableSelector>) {
+        *self = Self {
+            candidates_for: self.candidates_for,
+            ..Self::default()
+        };
+        if let Some(target) = target {
+            self.set_target(target);
+        }
+        ui.open_dialog(ADD_RULE_DIALOG);
+    }
+
     pub(super) fn add_rule_dialog_open(ui: &Ui<'_>) -> bool {
         ui.is_dialog_open(ADD_RULE_DIALOG)
     }
@@ -106,11 +117,7 @@ impl PathField {
         valid: impl Fn(&ExecutableSelector) -> bool,
     ) -> Option<ExecutableSelector> {
         if open {
-            *self = Self {
-                candidates_for: self.candidates_for,
-                ..Self::default()
-            };
-            ui.open_dialog(ADD_RULE_DIALOG);
+            self.open_add_rule(ui, None);
         }
         let confirm = if details_follow {
             "common.continue"

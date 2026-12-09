@@ -1837,6 +1837,163 @@ fn adaptive_engine_uses_low_power_refresh_cadence() {
 }
 
 #[test]
+fn explicit_priority_discovery_uses_only_matching_enabled_tiers() {
+    use crate::config::{
+        ProcessDynamicPriorityBoostSetting, ProcessExclusionRule, ProcessGpuPrioritySetting,
+        ProcessIoPrioritySetting, ProcessMemoryPrioritySetting,
+    };
+    use RefreshDomain::*;
+
+    let mut settings = Settings::default();
+    let selector_rule = ProcessExclusionRule {
+        selector: ExecutableSelector::from_name("worker*.exe").unwrap(),
+        ..Default::default()
+    };
+    settings.process_priority.exclusions = vec![ProcessExclusionRule {
+        process_visible_window_priority: Some(ProcessPrioritySetting::Normal),
+        ..selector_rule.clone()
+    }];
+    settings.thread_priority.exclusions = vec![ProcessExclusionRule {
+        thread_background_priority: Some(ProcessThreadPrioritySetting::BelowNormal),
+        ..selector_rule.clone()
+    }];
+    settings.dynamic_priority_boost.exclusions = vec![ProcessExclusionRule {
+        dynamic_priority_boost_background: Some(ProcessDynamicPriorityBoostSetting::Disabled),
+        ..selector_rule.clone()
+    }];
+    settings.io_priority.exclusions = vec![ProcessExclusionRule {
+        io_background_priority: Some(ProcessIoPrioritySetting::Low),
+        ..selector_rule.clone()
+    }];
+    settings.gpu_priority.exclusions = vec![ProcessExclusionRule {
+        gpu_background_priority: Some(ProcessGpuPrioritySetting::Normal),
+        ..selector_rule.clone()
+    }];
+    settings.memory_priority.exclusions = vec![ProcessExclusionRule {
+        memory_background_priority: Some(ProcessMemoryPrioritySetting::Low),
+        ..selector_rule
+    }];
+    for domain in [
+        ThreadPriority,
+        DynamicPriorityBoost,
+        IoPriority,
+        GpuPriority,
+        MemoryPriority,
+    ] {
+        assert!(has_actionable_process_rule(&settings, domain), "{domain:?}");
+    }
+    settings.process_priority.visible_window_detection_enabled = false;
+    assert!(!has_actionable_process_rule(&settings, ProcessPriority));
+    settings.process_priority.visible_window_detection_enabled = true;
+    assert!(has_actionable_process_rule(&settings, ProcessPriority));
+    settings.process_priority.exclusions[0].enabled = false;
+    assert!(!has_actionable_process_rule(&settings, ProcessPriority));
+    settings.process_priority.exclusions[0].enabled = true;
+    settings.process_priority.exclusions[0].process_visible_window_priority =
+        Some(ProcessPrioritySetting::Default);
+    settings.process_priority.background_priority = ProcessPrioritySetting::AboveNormal;
+    assert!(!has_actionable_process_rule(&settings, ProcessPriority));
+}
+
+#[test]
+fn explicit_priority_discovery_rechecks_on_source_recovery() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.process_priority.enabled = true;
+    settings
+        .process_priority
+        .exclusions
+        .push(crate::config::ProcessExclusionRule {
+            selector: r"C:\Apps\worker.exe".into(),
+            process_background_priority: Some(ProcessPrioritySetting::Normal),
+            ..Default::default()
+        });
+    settings.battery_profile_mut().process_priority.enabled = false;
+    let configured = Arc::new(settings);
+    let mut runner = RuntimeCore::default();
+    for (source, changed, interval) in [
+        (None, true, ADAPTIVE_ENGINE_AUTOMATION_REFRESH_INTERVAL),
+        (Some(true), true, PROCESS_APPEARANCE_SCAN_INTERVAL),
+        (Some(true), false, PROCESS_APPEARANCE_SCAN_INTERVAL),
+        (
+            Some(false),
+            true,
+            ADAPTIVE_ENGINE_AUTOMATION_REFRESH_INTERVAL,
+        ),
+    ] {
+        assert_eq!(
+            runner.note_settings(&configured, AutomationWakeEvents::default(), source),
+            changed
+        );
+        let effective = active_power_source_settings(&configured, source);
+        let schedule =
+            priority_source_schedule(&configured, effective, source, true, changed, |profile| {
+                (&profile.process_priority, profile.process_priority.enabled)
+            });
+        let fast = schedule.active
+            && has_actionable_process_rule(effective, RefreshDomain::ProcessPriority);
+        assert_eq!(
+            process_appearance_refresh_interval(true, true, fast),
+            interval
+        );
+    }
+}
+
+#[test]
+fn explicit_cpu_and_efficiency_discovery_respects_usable_rules_and_process_guard() {
+    use crate::config::EfficiencyModeRule;
+    use RefreshDomain::*;
+
+    let mut settings = Settings::default();
+    let selector: ExecutableSelector = r"C:\Windows\System32\audiodg.exe".into();
+    let cpu_rule = CpuAllocationRule {
+        enabled: true,
+        selector: selector.clone(),
+        focus_selection: crate::cpu_topology::test_selection(1),
+        visible_window_selection: Default::default(),
+        background_selection: Default::default(),
+    };
+    settings
+        .processor_affinity_hard
+        .rules
+        .push(cpu_rule.clone());
+    settings
+        .efficiency_mode
+        .custom_rules
+        .push(EfficiencyModeRule {
+            enabled: true,
+            selector,
+            focus_efficiency_mode: ProcessRuleMode::Disabled,
+            visible_window_efficiency_mode: ProcessRuleMode::Disabled,
+            background_efficiency_mode: ProcessRuleMode::Enabled,
+        });
+    assert!(!has_actionable_process_rule(
+        &settings,
+        ProcessorAffinityHard
+    ));
+    assert!(!has_actionable_process_rule(&settings, EfficiencyMode));
+    settings
+        .advanced
+        .process_guard
+        .set_enabled("audiodg.exe", false);
+    assert!(has_actionable_process_rule(
+        &settings,
+        ProcessorAffinityHard
+    ));
+    assert!(has_actionable_process_rule(&settings, EfficiencyMode));
+    settings.cpu_sets_soft.rules.push(cpu_rule);
+    assert!(has_actionable_process_rule(&settings, CpuSetsSoft));
+    assert!(!has_actionable_process_rule(
+        &settings,
+        ProcessorAffinityHard
+    ));
+    settings.cpu_sets_soft.rules[0].focus_selection = Default::default();
+    assert!(!has_actionable_process_rule(&settings, CpuSetsSoft));
+    settings.efficiency_mode.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Disabled;
+    assert!(!has_actionable_process_rule(&settings, EfficiencyMode));
+}
+
+#[test]
 fn active_cpu_limiter_keeps_process_discovery_at_one_second() {
     let mut settings = Settings::default();
     settings.cpu_limiter.enabled = true;

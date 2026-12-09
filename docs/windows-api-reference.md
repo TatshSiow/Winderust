@@ -678,25 +678,29 @@ Optional setting details:
 
 ## Priority Control
 
-**Process Priority at launch.** The adapter in
+**At launch priorities.** The adapter in
 `src/application/process_priority_at_launch.rs` uses the 64-bit
 HKLM Image File Execution Options (IFEO) registry view. The image key contains
 `UseFilter=1` and an ownership record. Each Winderust filter has the exact
-`FilterFullPath` and a `PerfOptions\CpuPriorityClass` DWORD. Windows reads the
-policy during process creation. Process Lasso documents a registry enforcement
-option for CPU priorities. IFEO's public documentation identifies the image key.
+`FilterFullPath` and one or more `PerfOptions` DWORDs. Windows reads the policy
+during process creation. Process Lasso documents registry enforcement for the
+same three priority types. IFEO's public documentation identifies the image key.
 The priority encoding and full-path lookup are Windows implementation details.
 [Microsoft IFEO reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/xperf/image-file-execution-options) · [Process Lasso priority enforcement](https://bitsum.com/apps/process-lasso/docs/rules/priorities/#enforce-by-windows-registry) · [FilterFullPath lookup](https://www.geoffchappell.com/studies/windows/win32/ntdll/api/rtl/rtlexec/openimagefileoptionskey.htm)
 
-| At launch | Idle | Below Normal | Normal | Above Normal | High |
-| --- | --- | --- | --- | --- | --- |
-| `CpuPriorityClass` DWORD | 1 | 5 | 2 | 6 | 3 |
+| `PerfOptions` DWORD | Supported values |
+| --- | --- |
+| `CpuPriorityClass` | Idle 1, Below Normal 5, Normal 2, Above Normal 6, High 3 |
+| `IoPriority` | Very Low 0, Low 1, Normal 2 |
+| `PagePriority` | Very Low 1, Low 2, Medium 3, Below Normal 4, Normal 5 |
 
-Windows 11 build 26300.9974 honored these five values on suspended test
-processes. With a Below Normal parent, DWORD 2 selected Normal and DWORD 4
-left the child at Below Normal. The UI therefore omits Realtime at launch.
-A same-name executable outside the selected path retained its baseline.
-[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass)
+Windows 11 build 26300.9974 honored these values on suspended test processes.
+With a Below Normal parent, `CpuPriorityClass=4` left the child at Below Normal.
+`IoPriority=3` left I/O Priority at Normal. A same-name executable outside the
+selected path retained its baseline. Process Priority readback uses
+`GetPriorityClass`. Memory Priority uses `GetProcessInformation` with
+`ProcessMemoryPriority`, and I/O Priority uses the existing NT query class 33.
+[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [Memory Priority information](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-memory_priority_information)
 
 Winderust writes only fresh image keys or keys whose entire contents match its
 recorded filters. Each image update uses a registry transaction and committed

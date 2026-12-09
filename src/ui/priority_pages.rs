@@ -31,6 +31,8 @@ pub(super) struct Editor {
     tabs: HashMap<Page, Tab>,
     path: PathField,
     page: Option<Page>,
+    launch_path: Option<String>,
+    reveal_added_launch_rule: bool,
 }
 
 impl Editor {
@@ -39,7 +41,19 @@ impl Editor {
     }
 
     pub(super) fn at_launch(&self, page: Page) -> bool {
-        page == Page::ProcessPriority && self.tab(page) == Tab::AtLaunch
+        Self::supports_at_launch(page) && self.tab(page) == Tab::AtLaunch
+    }
+
+    fn supports_at_launch(page: Page) -> bool {
+        matches!(
+            page,
+            Page::ProcessPriority | Page::IoPriority | Page::MemoryPriority
+        )
+    }
+
+    pub(super) fn open_at_launch(&mut self, path: String) {
+        self.tabs.insert(Page::ProcessPriority, Tab::AtLaunch);
+        self.launch_path = Some(path);
     }
 
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
@@ -48,7 +62,7 @@ impl Editor {
             (Tab::Rules, t!("common.rules")),
             (Tab::AtLaunch, t!("process_priority.at_launch")),
         ];
-        let tabs = if page == Page::ProcessPriority {
+        let tabs = if Self::supports_at_launch(page) {
             &tabs[..]
         } else {
             &tabs[..2]
@@ -84,7 +98,7 @@ impl Editor {
             Tab::Setup => Self::priority_setup(ui, kind, settings),
             Tab::Rules => self.priority_rules(ui, kind, settings),
             Tab::AtLaunch => ui.key("process-priority-at-launch", |ui| {
-                self.at_launch_rules(ui, settings)
+                self.at_launch_rules(ui, settings, kind)
             }),
         }
     }
@@ -481,10 +495,10 @@ mod tests {
 
         const APP: &str = r"C:\Apps\Wave Mixer.exe";
         const AUDIO: &str = r"C:\Windows\System32\audiodg.exe";
-        struct Fixture(Editor, SettingsEditor);
+        struct Fixture(Editor, SettingsEditor, Page);
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                let page = Page::ProcessPriority;
+                let page = self.2;
                 ui.column().w_fill().h_fill().children(|ui| {
                     self.0.tabs(ui, page, ui.window_size().0 < 720.0);
                     self.0.view(ui, page, &mut self.1);
@@ -499,6 +513,7 @@ mod tests {
                         Settings::default(),
                         "Test conflict",
                     ),
+                    Page::ProcessPriority,
                 );
                 app.1.select_power_source(PowerSourceProfile::OnBattery);
                 app.1
@@ -600,7 +615,7 @@ mod tests {
                 click(&mut context, Role::CheckBox, &toggle_app);
                 frame(&mut context, &mut app);
                 let above = ProcessPrioritySetting::AboveNormal;
-                let priority = t!("process_priority.at_launch_priority");
+                let priority = t!("nav.process_priority");
                 let reading = format!(
                     "{priority} · {APP} · {}",
                     priority_label(Value::Process(normal))
@@ -622,8 +637,41 @@ mod tests {
                 click(&mut context, Role::Button, &t!("common.done"));
                 frame(&mut context, &mut app);
                 let first = &app.1.global().process_priority_at_launch.rules[0];
-                assert_eq!((&*first.executable_path, first.priority), (APP, above));
+                assert_eq!(
+                    (&*first.executable_path, first.priority),
+                    (APP, Some(above))
+                );
                 assert!(first.enabled);
+                assert!(first.io_priority.is_none() && first.memory_priority.is_none());
+                let unchanged = t!("process_priority.at_launch_unchanged");
+                for (field, value) in [
+                    ("nav.io_priority", Value::Io(ProcessIoPrioritySetting::Low)),
+                    (
+                        "nav.memory_priority",
+                        Value::Memory(crate::config::ProcessMemoryPrioritySetting::Medium),
+                    ),
+                ] {
+                    let label = t!(field);
+                    click(
+                        &mut context,
+                        Role::Button,
+                        &format!("{label} · {APP} · {unchanged}"),
+                    );
+                    frame(&mut context, &mut app);
+                    click(&mut context, Role::ComboBox, &label);
+                    frame(&mut context, &mut app);
+                    click(&mut context, Role::ListBoxOption, &priority_label(value));
+                    frame(&mut context, &mut app);
+                    click(&mut context, Role::Button, &t!("common.done"));
+                    frame(&mut context, &mut app);
+                }
+                let first = &app.1.global().process_priority_at_launch.rules[0];
+                assert_eq!(first.priority, Some(above));
+                assert_eq!(first.io_priority, Some(ProcessIoPrioritySetting::Low));
+                assert_eq!(
+                    first.memory_priority,
+                    Some(crate::config::ProcessMemoryPrioritySetting::Medium)
+                );
                 assert!(app
                     .1
                     .persisted()
@@ -675,6 +723,18 @@ mod tests {
                     &context,
                     &t!("process_priority.at_launch_guarded")
                 ));
+                if width < 720.0 {
+                    let header = control(&context, Role::ColumnHeader, &priority)
+                        .1
+                        .bounds()
+                        .unwrap();
+                    context.input.pointer = Some((
+                        ((header.x0 + header.x1) * 0.5) as f32,
+                        (header.y1 + 12.0) as f32,
+                    ));
+                    context.input.scroll_x = -800.0;
+                    frame(&mut context, &mut app);
+                }
                 let (_, label) = context
                     .accessibility()
                     .nodes
@@ -721,6 +781,48 @@ mod tests {
                 frame(&mut context, &mut app);
                 assert!(has_text(&context, &t!("common.no_matching_rules")));
                 assert_eq!(app.1.global().process_priority_at_launch.rules.len(), 1);
+                // A Dashboard shortcut to an existing rule selects its saved spelling.
+                app.0.open_at_launch(APP.to_lowercase().replace('\\', "/"));
+                frame(&mut context, &mut app);
+                assert_eq!(
+                    control(&context, Role::TextInput, &search).1.value(),
+                    Some(APP)
+                );
+                assert!(has_text(&context, APP));
+                // A new Dashboard target opens the ordinary exact-path picker.
+                let new_path = r"C:\Apps\Studio.exe";
+                app.0.open_at_launch(new_path.to_owned());
+                frame(&mut context, &mut app);
+                assert_eq!(
+                    control(&context, Role::TextInput, &path).1.value(),
+                    Some(new_path)
+                );
+                click(&mut context, Role::Button, &t!("common.cancel"));
+                frame(&mut context, &mut app);
+                assert_eq!(
+                    control(&context, Role::TextInput, &search).1.value(),
+                    Some(APP)
+                );
+                app.0.open_at_launch(new_path.to_owned());
+                frame(&mut context, &mut app);
+                let edited_path = r"C:\Apps\Edited Studio.exe";
+                set_text(&mut context, &path, edited_path);
+                frame(&mut context, &mut app);
+                click(&mut context, Role::Button, &add);
+                frame(&mut context, &mut app);
+                assert!(has_text(&context, edited_path));
+                assert!(!has_text(&context, APP));
+                for page in [Page::IoPriority, Page::MemoryPriority] {
+                    app.2 = page;
+                    frame(&mut context, &mut app);
+                    if width < 720.0 {
+                        click(&mut context, Role::ComboBox, &t!("nav.feature_view"));
+                        frame(&mut context, &mut app);
+                    }
+                    click(&mut context, tab_role, &t!("process_priority.at_launch"));
+                    frame(&mut context, &mut app);
+                    assert!(app.0.at_launch(page));
+                }
                 assert!(app
                     .1
                     .persisted()

@@ -1319,6 +1319,7 @@ fn run_background_automation(
     let _exit_guard = AutomationWorkerExitGuard { shared: &shared };
     let mut runner = RuntimeCore::for_worker(&shared)?;
     let mut scheduler = RefreshScheduler::new(Instant::now());
+    let mut fast_tuning_discovery = false;
     let mut temporary_sleep_watcher: Option<WindowsEventWatcher> = None;
     let mut cpu_allocation_reconciliation_retry_interval =
         CPU_ALLOCATION_RECONCILIATION_RETRY_INITIAL;
@@ -1510,11 +1511,6 @@ fn run_background_automation(
             hidden_to_tray,
             adaptive_engine_enabled,
             TIMER_RESOLUTION_REFRESH_INTERVAL,
-        );
-        let process_appearance_scan_interval = process_appearance_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            cpu_limiter_active,
         );
         let app_suspension_foreground_release_interval = automation_refresh_interval(
             hidden_to_tray,
@@ -1723,6 +1719,27 @@ fn run_background_automation(
             || io_priority_schedule.active
             || gpu_priority_schedule.active
             || memory_priority_schedule.active;
+        if settings_changed {
+            use RefreshDomain::*;
+            fast_tuning_discovery = [
+                (EfficiencyMode, efficiency_mode_active),
+                (CpuSetsSoft, cpu_sets_soft_active),
+                (ProcessorAffinityHard, processor_affinity_hard_active),
+                (ProcessPriority, process_priority_schedule.active),
+                (ThreadPriority, thread_priority_schedule.active),
+                (DynamicPriorityBoost, dynamic_priority_boost_schedule.active),
+                (IoPriority, io_priority_schedule.active),
+                (GpuPriority, gpu_priority_schedule.active),
+                (MemoryPriority, memory_priority_schedule.active),
+            ]
+            .into_iter()
+            .any(|(domain, active)| active && has_actionable_process_rule(settings, domain));
+        }
+        let process_appearance_scan_interval = process_appearance_refresh_interval(
+            hidden_to_tray,
+            adaptive_engine_enabled,
+            cpu_limiter_active || fast_tuning_discovery,
+        );
         let scan_process_appearance = process_appearance_scan_required_for_runtime(
             settings,
             cpu_limiter_active,

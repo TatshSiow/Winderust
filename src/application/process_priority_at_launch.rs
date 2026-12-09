@@ -16,6 +16,7 @@ use winreg::{
 
 use crate::{
     config::{ProcessPriorityAtLaunchRule, ProcessPrioritySetting, Settings},
+    control::{io_priority::io_priority_raw, memory_priority::memory_priority_raw},
     foreground::process_list::{normalize_path_slashes, same_executable_name},
 };
 
@@ -30,7 +31,24 @@ const READ: u32 = KEY_READ | KEY_WOW64_64KEY;
 #[serde(deny_unknown_fields)]
 struct Filter {
     path: String,
-    priority: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    io_priority: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_priority: Option<u32>,
+}
+
+impl Filter {
+    fn values(&self) -> impl Iterator<Item = (&'static str, u32)> {
+        [
+            ("CpuPriorityClass", self.priority),
+            ("IoPriority", self.io_priority),
+            ("PagePriority", self.memory_priority),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
+    }
 }
 
 enum Policy {
@@ -72,18 +90,30 @@ fn desired_filters(
         // Retain the basename even if this saved rule is disabled or guarded. Only
         // explicit targets should report an inaccessible image during discovery.
         let filters = image_filters(&mut images, &path)?;
-        if !rule.is_permitted(settings) {
-            continue;
-        }
-        let priority = match rule.priority {
-            ProcessPrioritySetting::Idle => 1,
-            ProcessPrioritySetting::Normal => 2,
-            ProcessPrioritySetting::High => 3,
-            ProcessPrioritySetting::BelowNormal => 5,
-            ProcessPrioritySetting::AboveNormal => 6,
-            _ => return Err(format!("{path}: unsupported priority at launch.")),
+        let priority = match rule.permitted_priority(settings) {
+            Some(ProcessPrioritySetting::Idle) => Some(1),
+            Some(ProcessPrioritySetting::Normal) => Some(2),
+            Some(ProcessPrioritySetting::High) => Some(3),
+            Some(ProcessPrioritySetting::BelowNormal) => Some(5),
+            Some(ProcessPrioritySetting::AboveNormal) => Some(6),
+            Some(_) => return Err(format!("{path}: unsupported priority at launch.")),
+            None => None,
         };
-        filters.push(Filter { path, priority });
+        let filter = Filter {
+            path,
+            priority,
+            io_priority: rule
+                .permitted_io_priority(settings)
+                .and_then(|p| p.priority())
+                .map(io_priority_raw),
+            memory_priority: rule
+                .permitted_memory_priority(settings)
+                .and_then(|p| p.priority())
+                .map(memory_priority_raw),
+        };
+        if filter.values().next().is_some() {
+            filters.push(filter);
+        }
     }
     for filters in images.values_mut() {
         filters.sort_by(|left, right| left.path.cmp(&right.path));
@@ -271,7 +301,14 @@ fn inspect(root: &RegKey, image: &str, tx: Option<&Transaction>) -> io::Result<P
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| same_executable_name(name, image))
-            || !matches!(expected.priority, 1 | 2 | 3 | 5 | 6)
+            || expected
+                .priority
+                .is_some_and(|p| !matches!(p, 1 | 2 | 3 | 5 | 6))
+            || expected.io_priority.is_some_and(|p| p > 2)
+            || expected
+                .memory_priority
+                .is_some_and(|p| !(1..=5).contains(&p))
+            || expected.values().next().is_none()
         {
             return Err(changed_policy());
         }
@@ -282,11 +319,15 @@ fn inspect(root: &RegKey, image: &str, tx: Option<&Transaction>) -> io::Result<P
         if filter_info.sub_keys != 1
             || filter_info.values != 1
             || perf_info.sub_keys != 0
-            || perf_info.values != 1
+            || perf_info.values as usize != expected.values().count()
             || filter.get_raw_value("FilterFullPath")? != expected.path.to_reg_value()
-            || perf.get_raw_value("CpuPriorityClass")? != expected.priority.to_reg_value()
         {
             return Err(changed_policy());
+        }
+        for (name, value) in expected.values() {
+            if perf.get_raw_value(name)? != value.to_reg_value() {
+                return Err(changed_policy());
+            }
         }
     }
     Ok(Policy::Owned(filters))
@@ -330,7 +371,16 @@ fn write_filters(
             return Err(changed_policy());
         }
         filter.set_value("FilterFullPath", &policy.path)?;
-        perf.set_value("CpuPriorityClass", &policy.priority)?;
+        // inspect verified the entire previous filter inside this transaction. Replace
+        // its exact set of values so clearing a column restores the Windows default.
+        if let Some(previous) = previous.get(index) {
+            for (name, _) in previous.values() {
+                perf.delete_value(name)?;
+            }
+        }
+        for (name, value) in policy.values() {
+            perf.set_value(name, &value)?;
+        }
     }
     for index in wanted.len()..previous.len() {
         let name = format!("Winderust {index}");

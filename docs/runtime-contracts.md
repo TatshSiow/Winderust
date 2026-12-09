@@ -1073,24 +1073,39 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Priority and efficiency
 
-- **Process Priority → At launch** sets the initial CPU priority for an exact
-  executable path. Add an executable, select Idle, Below Normal, Normal, Above
-  Normal or High, then save as administrator. High requires **Expose all priority
-  values**. Windows applies saved rules to future launches across both power
-  sources and all sessions, including while Winderust is closed. A running
-  instance keeps its current priority. Live Custom Rules can change it later.
-  On startup, Save, or Import, Winderust reconciles its machine-wide launch
-  settings against the rules in the active portable configuration.
+- The shared **At launch** table on Process Priority, I/O Priority, and Memory
+  Priority sets initial values for exact executable paths. Each row can manage
+  one or more priorities independently. Save as administrator. Process Priority
+  supports Idle through High. High requires **Expose all priority values**.
+  I/O Priority supports Very Low, Low, and Normal. Memory Priority supports
+  Very Low, Low, Medium, Below Normal, and Normal. Windows applies the saved
+  values to future launches across power sources and sessions, including while
+  Winderust is closed. Live Custom Rules can change those values after launch.
+- On startup, Save, or Import, Winderust reconciles its machine-wide launch
+  settings with the portable configuration. Copy `settings.toml` beside a new
+  executable before starting it to preserve the rules. Starting without
+  `settings.toml` withdraws verified Winderust-owned launch settings. Deleting
+  the app alone leaves those settings active. A configuration load error skips
+  startup reconciliation.
 - **Process Guard** also gates launch rules. For a listed executable, turn off
   its guard in **Experimental → Process Guard** before adding it. Existing rows
   stay in the table if their guard is turned back on. Applying a rule requires
   **Allow cross-session process control**. Disabling the rule,
   re-enabling its guard, or turning off cross-session control withdraws its
-  Windows setting. Disabling advanced priorities also withdraws High rules.
+  Windows settings. Disabling advanced priorities withdraws the High Process
+  Priority value while other eligible values on the row still apply.
   Remove a row and save to forget it. Any existing external registry policy takes
   precedence for that filename. If a registry update fails, the table shows
   the error and offers **Retry saved launch rules**. A previous launch setting
   can remain active until Windows accepts its removal.
+- CPU Sets (Soft), Processor Affinity (Hard), Efficiency Mode, Thread Priority,
+  Dynamic Priority Boost, and GPU Priority use live Custom Rules for newly
+  detected processes. These rules require Winderust to be running and Windows
+  to grant access to each target instance. While the active power profile has
+  an applicable per-app tuning rule, Winderust checks for new process IDs once
+  per second, including while hidden. The normal feature refresh intervals
+  still govern existing processes. A very short-lived process can exit before
+  Winderust detects it.
 - **Processor Affinity (Hard)** uses an exact-path live rule for the audio
   process after its guard is disabled. Select the logical processors of the
   desired physical core. Windows must grant access on each new instance

@@ -324,9 +324,11 @@ hover/press; background shading supplies feedback.
   power profile.
 - Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
   Render the tabs each feature supports. Keep the power-source selector in the header
-  for profiled settings. Process Priority's **At launch** tab uses the Custom Rules
-  table for enabled state, full executable path, and launch priority. The table
-  edits one machine-wide set of rules across both power profiles.
+  for profiled settings. The shared **At launch** tab on Process Priority, I/O
+  Priority, and Memory Priority uses the Custom Rules table for enabled state,
+  full executable path, and the three independently selected values. The table
+  edits one machine-wide set of rules across both power profiles. Process List
+  Rulesets opens this table with the selected executable's full path.
   Reserve a Status tab for Adaptive Engine diagnostics.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan

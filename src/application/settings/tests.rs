@@ -453,7 +453,9 @@ fn launch_rules_reconcile_saved_global_settings_on_load_save_and_import() {
     let rule = config::ProcessPriorityAtLaunchRule {
         enabled: true,
         executable_path: r"C:\Windows\System32\audiodg.exe".into(),
-        priority: config::ProcessPrioritySetting::AboveNormal,
+        priority: Some(config::ProcessPrioritySetting::AboveNormal),
+        io_priority: Some(config::ProcessIoPrioritySetting::Low),
+        memory_priority: Some(config::ProcessMemoryPrioritySetting::VeryLow),
     };
     editor.edit_global(|s| s.process_priority_at_launch.rules.push(rule.clone()));
     editor.cancel();

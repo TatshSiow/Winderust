@@ -220,8 +220,9 @@ cargo test --locked -- --ignored --nocapture --test-threads=1 native_guarded_ sa
 The At launch registry fixture uses a disposable current-user key to check
 ownership, conflicts and updates. The process-creation fixture requires an
 administrator token and uses uniquely named disposable executables. It reads
-back the actual launch class for the selected path and a same-name control,
-then confirms the original behavior after removing its registry rule.
+back the launch values for Process Priority, I/O Priority, and Memory Priority
+before the initial thread runs. A same-name control verifies exact-path
+matching. The test verifies baseline behavior after removing the registry rule.
 
 ```powershell
 cargo test --locked registry_reconciles_owned_rules_and_preserves_foreign_policies -- --ignored --nocapture

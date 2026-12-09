@@ -331,7 +331,8 @@ impl Panel {
         status: &RuntimeFeatureStatus,
         settings: &mut SettingsEditor,
         processes: &[ProcessInfo],
-    ) {
+    ) -> Option<String> {
+        let mut launch_path = None;
         if let Some(selection) = &mut self.selection {
             let current = selection.refresh(processes);
             let eligible =
@@ -393,6 +394,14 @@ impl Panel {
                                     path.filter(|path| current && Path::new(path).is_absolute())
                                 {
                                     ui.column().w_fill().disabled(!open).children(|ui| {
+                                        if ui
+                                            .button(t!("process_priority.at_launch_open"))
+                                            .clicked()
+                                            && open
+                                        {
+                                            launch_path = Some(path.to_owned());
+                                            ui.close_dialog(DETAILS);
+                                        }
                                         super::rulesets::select_profile(ui, settings);
                                         rulesets(ui, settings, path);
                                         self.rules.view(ui, settings, path, open);
@@ -481,6 +490,7 @@ impl Panel {
         if !ui.is_dialog_open(STOP) {
             self.stopping = None;
         }
+        launch_path
     }
 
     fn act(

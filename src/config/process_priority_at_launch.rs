@@ -2,7 +2,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ProcessPrioritySetting, Settings};
+use super::{
+    ProcessIoPrioritySetting, ProcessMemoryPrioritySetting, ProcessPrioritySetting, Settings,
+};
 use crate::foreground::process_list::{normalize_path_slashes, same_executable_name};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,11 +16,13 @@ pub struct ProcessPriorityAtLaunchSettings {
 pub struct ProcessPriorityAtLaunchRule {
     pub executable_path: String,
     pub enabled: bool,
-    pub priority: ProcessPrioritySetting,
+    pub priority: Option<ProcessPrioritySetting>,
+    pub io_priority: Option<ProcessIoPrioritySetting>,
+    pub memory_priority: Option<ProcessMemoryPrioritySetting>,
 }
 
 impl ProcessPriorityAtLaunchRule {
-    fn matches_path(&self, path: &str) -> bool {
+    pub(crate) fn matches_path(&self, path: &str) -> bool {
         same_executable_name(
             &normalize_path_slashes(&self.executable_path),
             &normalize_path_slashes(path),
@@ -37,16 +41,65 @@ impl ProcessPriorityAtLaunchRule {
         matches!(priority, Idle | BelowNormal | Normal | AboveNormal | High)
     }
 
-    pub(crate) fn is_permitted(&self, settings: &Settings) -> bool {
+    pub(crate) fn supports_io_priority(priority: ProcessIoPrioritySetting) -> bool {
+        use ProcessIoPrioritySetting::*;
+        matches!(priority, VeryLow | Low | Normal)
+    }
+
+    pub(crate) fn supports_memory_priority(priority: ProcessMemoryPrioritySetting) -> bool {
+        use ProcessMemoryPrioritySetting::*;
+        matches!(priority, VeryLow | Low | Medium | BelowNormal | Normal)
+    }
+
+    fn valid_priorities(&self) -> bool {
+        (self.priority.is_some() || self.io_priority.is_some() || self.memory_priority.is_some())
+            && self.priority.is_none_or(Self::supports_priority)
+            && self.io_priority.is_none_or(Self::supports_io_priority)
+            && self
+                .memory_priority
+                .is_none_or(Self::supports_memory_priority)
+    }
+
+    fn applies_to_path(&self, settings: &Settings) -> bool {
         self.enabled
             && settings.general.allow_cross_session_process_control
             && !settings
                 .advanced
                 .process_guard
                 .excludes(&self.executable_path)
-            && Self::supports_priority(self.priority)
-            && (self.priority != ProcessPrioritySetting::High
-                || settings.advanced.expose_all_priority_values)
+    }
+
+    pub(crate) fn permitted_priority(&self, settings: &Settings) -> Option<ProcessPrioritySetting> {
+        self.priority.filter(|priority| {
+            Self::supports_priority(*priority)
+                && (*priority != ProcessPrioritySetting::High
+                    || settings.advanced.expose_all_priority_values)
+                && self.applies_to_path(settings)
+        })
+    }
+
+    pub(crate) fn permitted_io_priority(
+        &self,
+        settings: &Settings,
+    ) -> Option<ProcessIoPrioritySetting> {
+        self.io_priority.filter(|priority| {
+            Self::supports_io_priority(*priority) && self.applies_to_path(settings)
+        })
+    }
+
+    pub(crate) fn permitted_memory_priority(
+        &self,
+        settings: &Settings,
+    ) -> Option<ProcessMemoryPrioritySetting> {
+        self.memory_priority.filter(|priority| {
+            Self::supports_memory_priority(*priority) && self.applies_to_path(settings)
+        })
+    }
+
+    pub(crate) fn is_permitted(&self, settings: &Settings) -> bool {
+        self.permitted_priority(settings).is_some()
+            || self.permitted_io_priority(settings).is_some()
+            || self.permitted_memory_priority(settings).is_some()
     }
 }
 
@@ -66,7 +119,7 @@ impl ProcessPriorityAtLaunchSettings {
         let own_executable = std::env::current_exe().map_err(|error| error.to_string())?;
         for (index, rule) in self.rules.iter().enumerate() {
             if !ProcessPriorityAtLaunchRule::valid_path(&rule.executable_path)
-                || !ProcessPriorityAtLaunchRule::supports_priority(rule.priority)
+                || !rule.valid_priorities()
             {
                 return Err(rust_i18n::t!(
                     "process_priority.at_launch_invalid",
@@ -103,7 +156,9 @@ mod tests {
     fn at_launch_requires_unique_exact_paths_and_verified_classes() {
         let rule = ProcessPriorityAtLaunchRule {
             executable_path: r"C:\App\測試.exe".into(),
-            priority: ProcessPrioritySetting::Normal,
+            priority: Some(ProcessPrioritySetting::Normal),
+            io_priority: None,
+            memory_priority: None,
             enabled: true,
         };
         let mut config = ProcessPriorityAtLaunchSettings {
@@ -123,9 +178,23 @@ mod tests {
             ProcessPrioritySetting::Default,
             ProcessPrioritySetting::Realtime,
         ] {
-            config.rules[0].priority = unsupported;
+            config.rules[0].priority = Some(unsupported);
             assert!(config.validate().is_err());
         }
+        config.rules[0].priority = None;
+        assert!(config.validate().is_err());
+        for unsupported in [
+            ProcessIoPrioritySetting::Default,
+            ProcessIoPrioritySetting::High,
+            ProcessIoPrioritySetting::Critical,
+        ] {
+            config.rules[0].io_priority = Some(unsupported);
+            assert!(config.validate().is_err());
+        }
+        config.rules[0].io_priority = Some(ProcessIoPrioritySetting::Low);
+        assert!(config.validate().is_ok());
+        config.rules[0].memory_priority = Some(ProcessMemoryPrioritySetting::Default);
+        assert!(config.validate().is_err());
         config.rules[0] = rule.clone();
         config.rules.push(ProcessPriorityAtLaunchRule {
             executable_path: "c:/app/測試.EXE".into(),
@@ -141,7 +210,9 @@ mod tests {
         let mut settings = Settings::default();
         let rule = ProcessPriorityAtLaunchRule {
             executable_path: r"C:\Apps\music.exe".into(),
-            priority: ProcessPrioritySetting::High,
+            priority: Some(ProcessPrioritySetting::High),
+            io_priority: None,
+            memory_priority: None,
             enabled: true,
         };
         assert!(!rule.is_permitted(&settings));
@@ -155,5 +226,27 @@ mod tests {
         let saved = toml::to_string(&settings).unwrap();
         assert_eq!(saved.matches("music.exe").count(), 1);
         assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
+    }
+
+    #[test]
+    fn launch_fields_are_optional_in_portable_settings() {
+        let cpu_only = r#"
+            executable_path = 'C:\Music\player.exe'
+            enabled = true
+            priority = "above_normal"
+        "#;
+        let mut rule: ProcessPriorityAtLaunchRule = toml::from_str(cpu_only).unwrap();
+        assert_eq!(rule.priority, Some(ProcessPrioritySetting::AboveNormal));
+        assert_eq!(rule.io_priority, None);
+        assert_eq!(rule.memory_priority, None);
+        rule.priority = None;
+        rule.io_priority = Some(ProcessIoPrioritySetting::VeryLow);
+        rule.memory_priority = Some(ProcessMemoryPrioritySetting::Low);
+        let saved = toml::to_string(&rule).unwrap();
+        assert!(!saved.lines().any(|line| line.starts_with("priority =")));
+        assert_eq!(
+            toml::from_str::<ProcessPriorityAtLaunchRule>(&saved).unwrap(),
+            rule
+        );
     }
 }

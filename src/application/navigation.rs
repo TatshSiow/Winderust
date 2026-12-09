@@ -613,7 +613,8 @@ fn page_search_text(page: Page) -> String {
             t!("by_running_app.rules_help"),
         ),
         Page::IoPriority => format!(
-            "{label} {section} {} {} {} io i/o disk storage priority low very low background foreground detection default exclusion",
+            "{label} {section} {} {} {} {} IFEO registry io i/o disk storage priority low very low background foreground detection default exclusion",
+            t!("process_priority.at_launch"),
             t!("io_priority.enable_help"),
             t!("common.foreground_detection"),
             t!("priority_control.rule_default_help"),
@@ -625,7 +626,8 @@ fn page_search_text(page: Page) -> String {
             t!("priority_control.rule_default_help"),
         ),
         Page::MemoryPriority => format!(
-            "{label} {section} {} {} {} memory priority page priority ram paging working set very low low medium background foreground detection default exclusion",
+            "{label} {section} {} {} {} {} IFEO registry memory priority page priority ram paging working set very low low medium background foreground detection default exclusion",
+            t!("process_priority.at_launch"),
             t!("memory_priority.enable_help"),
             t!("common.foreground_detection"),
             t!("priority_control.rule_default_help"),
