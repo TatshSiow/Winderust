@@ -435,8 +435,9 @@ hover/press; background shading supplies feedback.
 - Show logical processors as square, keyboard-selectable tiles ordered by CPU number.
   Use eight tiles per row where space allows, wrap at narrower widths, and keep
   processor groups separate. Place a rocket for performance cores and a leaf for
-  efficiency cores above the CPU name. Show Windows-reported maximum frequency and
-  cache information when available. Use an accessible core label and a visible legend.
+  efficiency cores above the CPU name. Summarize Windows-reported maximum frequency
+  and cache sizes above the grid. Keep each CPU's readings and cache sharing in its
+  tooltip and accessible label. Include a core-type legend on hybrid systems.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.

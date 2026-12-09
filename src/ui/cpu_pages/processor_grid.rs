@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use cpui::{IconName, Theme, Ui};
 use rust_i18n::t;
 
@@ -8,7 +10,7 @@ use crate::{
     ui::widgets::CARD_RADIUS,
 };
 
-const TILE_GAP: f32 = 4.0;
+const TILE_GAP: f32 = 6.0;
 const MAX_COLUMNS: f32 = 8.0;
 
 pub(super) fn processor_grid(
@@ -52,6 +54,10 @@ pub(super) fn processor_grid(
                 ))
                 .text_sm();
             }
+            let summary = processor_summary(topology, frequencies, group);
+            if !summary.is_empty() {
+                ui.text(summary).text_sm().muted().w_fill();
+            }
             ui.flow()
                 .w_fill()
                 .max_w(max_width)
@@ -61,16 +67,11 @@ pub(super) fn processor_grid(
                         let index = members.iter().position(|member| member == id);
                         let mut selected = index.is_some();
                         let disabled = !valid || (selected && members.len() == 1);
-                        let frequency = frequencies
-                            .filter(|_| id.group == 0)
-                            .and_then(|values| values.get(usize::from(id.number)))
-                            .copied()
-                            .filter(|&mhz| mhz != 0);
                         if processor_card(
                             ui,
                             *id,
                             cpu,
-                            frequency,
+                            maximum_frequency(*id, frequencies),
                             topology.caches_for_processor(*id),
                             &mut selected,
                             disabled,
@@ -90,7 +91,62 @@ pub(super) fn processor_grid(
 }
 
 fn tile_side(theme: Theme) -> f32 {
-    theme.control_height_lg.max(62.0 * theme.text_scale)
+    theme.control_height_lg.max(52.0 * theme.text_scale)
+}
+
+fn maximum_frequency(id: ProcessorId, frequencies: Option<&[u32; 64]>) -> Option<u32> {
+    frequencies
+        .filter(|_| id.group == 0)
+        .and_then(|values| values.get(usize::from(id.number)))
+        .copied()
+        .filter(|&mhz| mhz != 0)
+}
+
+fn processor_summary(
+    topology: &CpuTopology,
+    frequencies: Option<&[u32; 64]>,
+    group: &[(ProcessorId, LogicalProcessorInfo)],
+) -> String {
+    let mut readings = Vec::new();
+    let frequencies = group
+        .iter()
+        .filter_map(|(id, _)| maximum_frequency(*id, frequencies));
+    if let Some(min) = frequencies.clone().min() {
+        let max = frequencies.max().unwrap_or(min);
+        let frequency = if min == max {
+            format!("{min} MHz")
+        } else {
+            format!("{min}–{max} MHz")
+        };
+        readings.push(t!("cpu_allocation.maximum_frequency", frequency = frequency).into_owned());
+    }
+
+    let mut sizes_by_level = BTreeMap::<u8, (u32, u32)>::new();
+    for cache in topology
+        .caches()
+        .iter()
+        .filter(|cache| visible_cache(cache))
+    {
+        if cache
+            .processors
+            .iter()
+            .any(|id| group.binary_search_by_key(id, |(cpu, _)| *cpu).is_ok())
+        {
+            let size = cache.size_bytes;
+            let (min, max) = sizes_by_level.entry(cache.level).or_insert((size, size));
+            *min = (*min).min(size);
+            *max = (*max).max(size);
+        }
+    }
+    readings.extend(sizes_by_level.into_iter().map(|(level, (min, max))| {
+        let low = cache_capacity(min);
+        if min == max {
+            format!("L{level} {low}")
+        } else {
+            format!("L{level} {low}–{}", cache_capacity(max))
+        }
+    }));
+    readings.join(" · ")
 }
 
 fn processor_card<'a>(
@@ -108,11 +164,11 @@ fn processor_card<'a>(
         control_height_sm: side,
         radius: CARD_RADIUS as f32,
         border_strong: if *selected {
-            theme.accent
+            theme.border.mix(theme.accent, 0.5)
         } else {
             theme.border
         },
-        secondary: theme.surface.mix(theme.accent, 0.20),
+        secondary: theme.surface.mix(theme.accent, 0.16),
         ..theme
     };
     let unavailable = t!("common.unavailable");
@@ -121,7 +177,7 @@ fn processor_card<'a>(
         "cpu_allocation.maximum_frequency",
         frequency = frequency.as_deref().unwrap_or(&unavailable)
     );
-    let (cache, cache_detail) = cache_details(caches);
+    let cache_detail = cache_details(caches);
     let core = format!("{} {}", processor_kind_label(cpu.kind), cpu.core_index);
     let label = format!(
         "G{}:CPU {} ({core})\n{frequency_detail}\n{cache_detail}",
@@ -148,46 +204,39 @@ fn processor_card<'a>(
                 .size(side, side)
                 .items_center()
                 .justify_center()
-                .gap(1)
+                .gap(4)
                 .children(|ui| {
                     ui.icon(core_icon(cpu.kind)).size(theme.font_size);
                     ui.text(format_args!("CPU{}", id.number))
                         .text_sm()
-                        .line_height(14)
                         .font_semibold();
-                    ui.text(frequency.as_deref().unwrap_or("\u{2014}"))
-                        .text_size(11)
-                        .line_height(12)
-                        .muted();
-                    ui.text(cache.as_deref().unwrap_or("\u{2014}"))
-                        .text_size(11)
-                        .line_height(12)
-                        .muted();
                 });
             changed
         })
 }
 
-fn cache_details<'a>(caches: impl Iterator<Item = &'a CacheDomain>) -> (Option<String>, String) {
-    let mut summary = None;
+fn visible_cache(cache: &CacheDomain) -> bool {
+    cache.size_bytes != 0 && matches!(cache.kind, CacheKind::Data | CacheKind::Unified)
+}
+
+fn cache_capacity(size: u32) -> String {
+    if size >= 1024 * 1024 {
+        let megabytes = format!("{:.2}", f64::from(size) / (1024.0 * 1024.0));
+        format!(
+            "{} MB",
+            megabytes.trim_end_matches('0').trim_end_matches('.')
+        )
+    } else if size >= 1024 {
+        format!("{} KB", size / 1024)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn cache_details<'a>(caches: impl Iterator<Item = &'a CacheDomain>) -> String {
     let mut levels = String::new();
-    for cache in caches.filter(|cache| {
-        cache.size_bytes != 0 && matches!(cache.kind, CacheKind::Data | CacheKind::Unified)
-    }) {
-        let size = cache.size_bytes;
-        let capacity = if size >= 1024 * 1024 {
-            let megabytes = format!("{:.2}", f64::from(size) / (1024.0 * 1024.0));
-            format!(
-                "{} MB",
-                megabytes.trim_end_matches('0').trim_end_matches('.')
-            )
-        } else if size >= 1024 {
-            format!("{} KB", size / 1024)
-        } else {
-            format!("{size} B")
-        };
-        let level = cache.level;
-        let label = format!("L{level} {capacity}");
+    for cache in caches.filter(|cache| visible_cache(cache)) {
+        let label = format!("L{} {}", cache.level, cache_capacity(cache.size_bytes));
         if !levels.is_empty() {
             levels.push('\n');
         }
@@ -196,20 +245,11 @@ fn cache_details<'a>(caches: impl Iterator<Item = &'a CacheDomain>) -> (Option<S
             cache = label.as_str(),
             count = cache.processors.len()
         ));
-        if summary
-            .as_ref()
-            .is_none_or(|(previous, _)| (level == 2, level) > (*previous == 2, *previous))
-        {
-            summary = Some((level, label));
-        }
     }
     if levels.is_empty() {
         levels = t!("common.unavailable").into_owned();
     }
-    (
-        summary.map(|(_, label)| label),
-        t!("cpu_allocation.processor_cache", cache = levels).into_owned(),
-    )
+    t!("cpu_allocation.processor_cache", cache = levels).into_owned()
 }
 
 fn core_icon(kind: LogicalProcessorKind) -> IconName {
@@ -242,6 +282,7 @@ mod tests {
             ui.column().w(self.width).children(|ui| {
                 let mut frequencies = [0; 64];
                 frequencies[0] = 4820;
+                frequencies[1] = 3350;
                 processor_grid(
                     ui,
                     &self.topology,
@@ -302,6 +343,12 @@ mod tests {
                     processors: vec![cpu0],
                 },
                 CacheDomain {
+                    level: 2,
+                    kind: CacheKind::Unified,
+                    size_bytes: 2 * 1024 * 1024,
+                    processors: vec![ProcessorId { number: 1, ..cpu0 }],
+                },
+                CacheDomain {
                     level: 3,
                     kind: CacheKind::Unified,
                     size_bytes: 24 * 1024 * 1024,
@@ -315,7 +362,7 @@ mod tests {
         let mut surface =
             Offscreen::new(620.0, 460.0, 1.0).expect("create processor picker surface");
 
-        for (width, columns) in [(560.0, 8), (side * 4.0 + TILE_GAP * 3.0 + 1.0, 4)] {
+        for (width, columns) in [(470.0, 8), (side * 4.0 + TILE_GAP * 3.0 + 1.0, 4)] {
             let mut context = Context::new(theme);
             let mut grid = Grid {
                 width,
@@ -350,11 +397,13 @@ mod tests {
             let first_cpu = current[0].label().expect("CPU0 accessibility label");
             assert!(first_cpu.contains("4820 MHz"));
             assert!(first_cpu.contains("L2 1.25 MB") && first_cpu.contains("L3 24 MB"));
-            assert!(context
-                .accessibility()
-                .nodes
-                .iter()
-                .any(|(_, node)| node.value() == Some("L2 1.25 MB")));
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.value().is_some_and(|value| {
+                    value.contains("3350–4820 MHz")
+                        && value.contains("L2 1.25 MB–2 MB")
+                        && value.contains("L3 24 MB")
+                })
+            }));
 
             context.input.push_key(Key::Tab);
             context.frame(&mut surface, &mut grid);

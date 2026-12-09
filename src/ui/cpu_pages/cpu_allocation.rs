@@ -746,7 +746,7 @@ mod tests {
             SettingsEditor::with_settings(Settings::default()),
             Ok(topology),
         );
-        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create preset surface");
+        let mut surface = Offscreen::new(544.0, 470.0, 1.0).expect("create preset surface");
         let mut theme = Theme::dark();
         theme.motion = 0.0;
         let mut context = Context::new(theme);
@@ -761,6 +761,18 @@ mod tests {
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.role() == Role::ComboBox && node.label() == Some(&core_presets)
         }));
+        let [first, eighth] = [0, 7].map(|number| {
+            let prefix = format!("G0:CPU {number} (");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label().is_some_and(|label| label.starts_with(&prefix))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("processor tile in the compact preset editor")
+        });
+        assert_eq!(first.y0, eighth.y0, "eight CPUs fit on the first row");
         let processor = tree
             .nodes
             .iter()
