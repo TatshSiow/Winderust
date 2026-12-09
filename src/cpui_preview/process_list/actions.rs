@@ -26,7 +26,7 @@ use super::{
     super::{
         job::Job,
         notifications,
-        widgets::{dialog_footer, settings_heading, stateful_dialog},
+        widgets::{dialog_footer, settings_heading, stateful_dialog, tab_bar},
     },
     menu::{MenuItem, Submenu},
     rulesets::Controls,
@@ -345,7 +345,7 @@ impl Panel {
                         }
                     });
                 }
-                ui.tabs(&mut self.tab, &tabs);
+                tab_bar(ui, &mut self.tab, &tabs);
                 let action = ui.key(self.tab == Tab::Actions, |ui| {
                     ui.scroll()
                         .w_fill()

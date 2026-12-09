@@ -2,7 +2,8 @@
 
 use super::table::SCROLLBAR_GUTTER;
 use super::widgets::{
-    dialog_footer, reveal_progress, reveal_progress_with_exit, settings_heading, CARD_RADIUS,
+    dialog_footer, reveal_progress, reveal_progress_with_exit, settings_heading, tab_bar,
+    tab_theme, CARD_RADIUS,
 };
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -989,7 +990,8 @@ impl Workspace {
                         settings_heading(ui, &t!("common.presets"));
                     }
                     page if has_presets(page) => {
-                        ui.tabs(
+                        tab_bar(
+                            ui,
                             &mut self.panel_tab,
                             &[
                                 (PanelTab::Status, t!("common.status")),
@@ -1551,15 +1553,17 @@ fn power_profile_tabs(
     let profiles = power_profile_options(None, invalid);
     let width = (240.0 * ui.theme().text_scale).min((ui.window_size().0 - 96.0).max(0.0));
     ui.row().w(width).children(|ui| {
-        ui.segmented(profile)
-            .aria_label(power_profile_label(plugged_in))
-            .w_fill()
-            .children(|group| {
-                for (choice, label) in profiles {
-                    let live = plugged_in == Some(choice == PowerSourceProfile::PluggedIn);
-                    group.item(choice, label).when(live, |item| item.badge("•"));
-                }
-            });
+        ui.with_theme(tab_theme(ui), |ui| {
+            ui.segmented(profile)
+                .aria_label(power_profile_label(plugged_in))
+                .w_fill()
+                .children(|group| {
+                    for (choice, label) in profiles {
+                        let live = plugged_in == Some(choice == PowerSourceProfile::PluggedIn);
+                        group.item(choice, label).when(live, |item| item.badge("•"));
+                    }
+                });
+        });
     });
 }
 
@@ -1940,6 +1944,38 @@ mod tests {
             invalid[1].1,
             super::super::widgets::tab_label(&labels[1].1, true)
         );
+    }
+
+    #[test]
+    fn selected_tabs_render_without_a_shadow_at_scaled_dpi() {
+        struct Tabs(PowerSourceProfile, bool);
+
+        impl App for Tabs {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                power_profile_tabs(ui, &mut self.0, Some(true), [false; 2]);
+                tab_bar(ui, &mut self.1, &[(false, "Setup"), (true, "Rules")]);
+            }
+        }
+
+        let render = |mut theme: cpui::Theme| {
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(560.0, 120.0, 1.25).unwrap();
+            let mut tabs = Tabs(PowerSourceProfile::OnBattery, true);
+            for _ in 0..2 {
+                surface.invalidate();
+                context.frame(&mut surface, &mut tabs);
+            }
+            surface.snapshot().pixels.clone()
+        };
+        for theme in [cpui::Theme::light(), cpui::Theme::dark()] {
+            let mut shadowless = theme;
+            shadowless.shadow = shadowless.shadow.alpha(0.0);
+            assert!(
+                render(theme) == render(shadowless),
+                "tab selection painted a shadow"
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Ui};
+use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Theme, Ui};
 use rust_i18n::t;
 
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
@@ -275,6 +275,20 @@ pub(super) fn preset_select<V: Clone + PartialEq>(
     })
 }
 
+pub(super) fn tab_theme(ui: &Ui<'_>) -> Theme {
+    let mut theme = ui.theme();
+    theme.shadow = theme.shadow.alpha(0.0);
+    theme
+}
+
+pub(super) fn tab_bar<T: Clone + PartialEq>(
+    ui: &mut Ui<'_>,
+    selected: &mut T,
+    tabs: &[(T, impl Display)],
+) -> Response {
+    ui.with_theme(tab_theme(ui), |ui| ui.tabs(selected, tabs).response())
+}
+
 pub(super) fn editor_tabs<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     selected: &mut T,
@@ -286,7 +300,7 @@ pub(super) fn editor_tabs<T: Clone + PartialEq>(
             .w(172)
             .aria_label(t!("nav.feature_view"));
     } else {
-        ui.tabs(selected, tabs);
+        tab_bar(ui, selected, tabs);
     }
 }
 

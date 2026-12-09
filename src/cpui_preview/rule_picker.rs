@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     job::Job,
-    widgets::{dialog_footer, stateful_dialog},
+    widgets::{dialog_footer, stateful_dialog, tab_bar},
 };
 
 const BROWSE: &str = "cpui-rule-executable";
@@ -167,15 +167,15 @@ impl PathField {
             }
         }
 
-        if ui
-            .tabs(
-                &mut self.by_name,
-                &[
-                    (false, t!("common.executable_path")),
-                    (true, t!("common.executable_name")),
-                ],
-            )
-            .changed()
+        if tab_bar(
+            ui,
+            &mut self.by_name,
+            &[
+                (false, t!("common.executable_path")),
+                (true, t!("common.executable_name")),
+            ],
+        )
+        .changed()
         {
             self.selected = None;
             self.expanded.clear();
