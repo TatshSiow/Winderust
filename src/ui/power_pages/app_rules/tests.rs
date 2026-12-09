@@ -280,6 +280,23 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             [(second, paths[1], Some("allowed")), (first, paths[0], None)]
         );
 
+        let assert_plan_form = |context: &Context, value: &str| {
+            let tree = context.accessibility();
+            assert!(!tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(&t!("common.rule_name"))
+            }));
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::ComboBox
+                    && node.label() == Some(&plan)
+                    && node.value() == Some(value)
+            }));
+        };
+        click(&mut context, Role::Button, &t!("common.edit"));
+        context.frame(&mut surface, &mut app);
+        assert_plan_form(&context, "Ordinary plan");
+        click(&mut context, Role::Button, &t!("common.cancel"));
+        context.frame(&mut surface, &mut app);
+
         click(&mut context, Role::Button, &t!("common.add_rule"));
         context.frame(&mut surface, &mut app);
         assert!(context.accessibility().nodes.iter().any(|(_, node)| {
@@ -309,15 +326,24 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
         context.frame(&mut surface, &mut app);
         assert_eq!(app.1.by_focus.rules.len(), 2);
         assert_eq!(app.1.by_running_app.rules.len(), 2);
+        assert_plan_form(&context, &none);
+        click(&mut context, Role::ComboBox, &plan);
+        context.frame(&mut surface, &mut app);
+        click(&mut context, Role::ListBoxOption, "Ordinary plan");
+        context.frame(&mut surface, &mut app);
         click(&mut context, Role::Button, &t!("common.add_rule"));
         context.frame(&mut surface, &mut app);
-        let selector = if page == Page::ByFocus {
-            &app.1.by_focus.rules[2].selector
+        let (selector, label, plan) = if page == Page::ByFocus {
+            let rule = &app.1.by_focus.rules[2];
+            (&rule.selector, &rule.name, &rule.power_plan_guid)
         } else {
-            &app.1.by_running_app.rules[2].selector
+            let rule = &app.1.by_running_app.rules[2];
+            (&rule.selector, &rule.name, &rule.power_plan_guid)
         };
         assert!(selector.matches_name("WORKERA.EXE"));
         assert!(!selector.matches_name("WORKERAB.EXE"));
+        assert_eq!(label, "worker?.exe");
+        assert_eq!(plan.as_deref(), Some("allowed"));
         if page == Page::ByFocus {
             click(&mut context, Role::Button, &preview_label);
             context.frame(&mut surface, &mut app);

@@ -399,8 +399,9 @@ hover/press; background shading supplies feedback.
   precedence and external plan changes are kept. Overlapping rules share the
   plan captured before automatic switching began.
 - By Focus, By Running App, and By Time keep their rule editors without separate
-  restoration controls. By Focus and By Running App let users choose a plan
-  after selecting the app. By Time uses Schedule and Power plan tabs. By CPU Load
+  restoration controls. By Focus and By Running App derive the rule name from
+  the app target on creation. Their setup shows the target and power plan selector.
+  By Time uses Schedule and Power plan tabs. By CPU Load
   puts the condition, sustained time, Target plan, and optional Else plan in
   Setup. Its separate Switching stability tab exposes release thresholds and
   minimum hold. Stability applies automatically. Enable stays in the rule table.

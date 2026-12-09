@@ -35,9 +35,9 @@ use crate::{
 };
 
 use super::{
-    apply_rule_action, plan_choices, plan_field, receive, rule_editor, rule_name_field,
-    rule_name_label, rule_table_actions, visible_rule_name, Editor, RuleDraft, RuleTab,
-    RuleTableStatus, PREVIEW, RULE_EDITOR,
+    apply_rule_action, plan_choices, plan_field, receive, rule_editor, rule_name_label,
+    rule_table_actions, visible_rule_name, Editor, RuleDraft, RuleTab, RuleTableStatus, PREVIEW,
+    RULE_EDITOR,
 };
 
 impl Editor {
@@ -79,7 +79,7 @@ impl Editor {
                 }),
                 &self.plans,
                 |rule| AppRuleFields {
-                    name: &mut rule.name,
+                    name: &rule.name,
                     enabled: &mut rule.enabled,
                     selector: &rule.selector,
                     plan: &mut rule.power_plan_guid,
@@ -103,7 +103,7 @@ impl Editor {
                 ),
                 &self.plans,
                 |rule| AppRuleFields {
-                    name: &mut rule.name,
+                    name: &rule.name,
                     enabled: &mut rule.enabled,
                     selector: &rule.selector,
                     plan: &mut rule.power_plan_guid,
@@ -480,7 +480,7 @@ fn plan_name(plans: &[PowerPlan], guid: Option<&str>) -> String {
 }
 
 struct AppRuleFields<'a> {
-    name: &'a mut String,
+    name: &'a str,
     enabled: &'a mut bool,
     selector: &'a ExecutableSelector,
     plan: &'a mut Option<String>,
@@ -638,14 +638,8 @@ fn app_rules<T: Clone + PartialEq>(
         &mut edited,
         draft,
         source,
-        |rule| fields(rule).name.as_str(),
         |ui, open, editing, rule, inputs| {
-            let AppRuleFields {
-                name,
-                selector,
-                plan,
-                ..
-            } = fields(rule);
+            let AppRuleFields { selector, plan, .. } = fields(rule);
             let height = rule_editor_body_height(ui);
             rule_target(ui, selector);
             let tabs = [
@@ -664,13 +658,11 @@ fn app_rules<T: Clone + PartialEq>(
                             inputs.preview.view(ui, open, selector, height);
                         } else {
                             inputs.preview = Default::default();
-                            rule_name_field(ui, name);
                             plan_field(ui, "common.power_plan", plan, plans, false, false);
                         }
                     },
                 );
             } else {
-                rule_name_field(ui, name);
                 plan_field(ui, "common.power_plan", plan, plans, false, false);
             }
             true

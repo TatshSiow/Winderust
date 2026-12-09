@@ -619,14 +619,9 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         });
     });
     apply_rule_action(ui, &mut edited, draft, source, action);
-    rule_editor(
-        ui,
-        &mut edited,
-        draft,
-        source,
-        |rule| identity(rule).name,
-        |ui, _, _, rule, inputs| fields(ui, rule, inputs),
-    );
+    rule_editor(ui, &mut edited, draft, source, |ui, _, _, rule, inputs| {
+        fields(ui, rule, inputs) && !identity(rule).name.trim().is_empty()
+    });
     (edited != rules).then_some(edited)
 }
 
@@ -715,7 +710,6 @@ fn rule_editor<T: Clone>(
     rules: &mut Vec<T>,
     draft: &mut Option<RuleDraft<T>>,
     source: PowerSourceProfile,
-    rule_name: impl FnOnce(&mut T) -> &str,
     fields: impl FnOnce(&mut Ui<'_>, bool, bool, &mut T, &mut RuleInputs) -> bool,
 ) {
     if draft.as_ref().is_some_and(|draft| draft.source != source) {
@@ -739,8 +733,7 @@ fn rule_editor<T: Clone>(
             &mut active_draft.rule,
             &mut active_draft.inputs,
         );
-        let name = rule_name(&mut active_draft.rule);
-        rule_editor_buttons(ui, RULE_EDITOR, valid && !name.trim().is_empty(), editing)
+        rule_editor_buttons(ui, RULE_EDITOR, valid, editing)
     });
     if save == Some(true) {
         if let Some(index) = active_draft.index {
