@@ -1,4 +1,4 @@
-use cpui::{Align, CursorIcon, Sizing, TableColumn, Ui};
+use cpui::{Align, Sizing, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
         },
         widgets::{
             editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
-            settings_section, stateful_dialog, CardDisclosure,
+            settings_section, stateful_dialog, toggle_card,
         },
     },
 };
@@ -42,7 +42,6 @@ struct RuleDraft {
     rule: ResourceThresholdsRule,
     tab: RuleTab,
     fields: [ThresholdFields; 2],
-    expanded: [bool; 2],
     memory_unit: ResourceThresholdsMemoryUnit,
     alternate_memory: ThresholdFields,
     preview: MatchPreview,
@@ -294,7 +293,6 @@ impl RuleDraft {
                 let monitor = rule.monitor(resource);
                 ThresholdFields::new((monitor.warning.threshold, monitor.critical.threshold))
             }),
-            expanded: [rule.cpu.enabled, rule.memory.enabled],
             memory_unit: rule.memory_unit,
             alternate_memory: ThresholdFields::default(),
             rule,
@@ -378,6 +376,8 @@ impl RuleDraft {
                     ui.scroll()
                         .w_fill()
                         .h(Sizing::FILL)
+                        .gap(8)
+                        .scrollbar_gutter()
                         .children(|ui| match self.tab {
                             RuleTab::Monitor(resource) => {
                                 if open {
@@ -409,45 +409,16 @@ impl RuleDraft {
     }
 
     fn monitor(&mut self, ui: &mut Ui<'_>, resource: Resource) {
-        let enabled = match resource {
+        let label = match resource {
             Resource::Cpu => "resource_thresholds.monitor_cpu",
             Resource::Memory => "resource_thresholds.monitor_memory",
         };
-        settings_card(ui).gap(0).children(|ui| {
-            let monitor = self.rule.monitor_mut(resource);
-            let expanded = &mut self.expanded[resource as usize];
-            let card = CardDisclosure::new(ui, enabled, *expanded);
-            let label = t!(enabled);
-            let ((enabled_now, reveal), header) =
-                ui.column().w_fill().children_with_response(|ui| {
-                    setting_row(ui, &label, None, |ui| {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            let toggled = ui
-                                .switch(&mut monitor.enabled, "")
-                                .aria_label(&label)
-                                .changed();
-                            let reveal = card.button(ui, &label).clicked();
-                            (toggled && monitor.enabled, reveal)
-                        })
-                    })
-                });
-            if header.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
-            }
-            if enabled_now {
-                *expanded = true;
-            } else if reveal || header.clicked() {
-                *expanded = !*expanded;
-            }
-            card.body(ui, *expanded, |ui| {
-                ui.column().w_fill().pt(12).gap(12).children(|ui| {
-                    self.monitor_fields(ui, resource);
-                });
-            });
-        });
-    }
-
-    fn monitor_fields(&mut self, ui: &mut Ui<'_>, resource: Resource) {
+        toggle_card(
+            ui,
+            &mut self.rule.monitor_mut(resource).enabled,
+            &t!(label),
+            None,
+        );
         let (warning, critical) = threshold_labels(resource);
         let options: Vec<_> = [
             Action::None,
@@ -465,13 +436,15 @@ impl RuleDraft {
             let units =
                 ResourceThresholdsMemoryUnit::ALL.map(|unit| (unit, t!(unit.metric().label_key())));
             let label = t!("resource_thresholds.memory_unit");
-            ui.separator();
-            if setting_row(ui, &label, None, |ui| {
-                ui.select(&mut self.memory_unit, &units)
-                    .w(148)
-                    .aria_label(&label)
-                    .changed()
-            }) {
+            let changed = settings_card(ui).children(|ui| {
+                setting_row(ui, &label, None, |ui| {
+                    ui.select(&mut self.memory_unit, &units)
+                        .w(148)
+                        .aria_label(&label)
+                        .changed()
+                })
+            });
+            if changed {
                 std::mem::swap(
                     &mut self.fields[resource as usize],
                     &mut self.alternate_memory,
@@ -499,10 +472,9 @@ impl RuleDraft {
                 &mut monitor.critical,
             ),
         ] {
-            ui.separator();
             let field = t!(threshold);
             let label = format!("{field} ({unit})");
-            ui.column().w_fill().gap(4).children(|ui| {
+            settings_card(ui).gap(4).children(|ui| {
                 setting_row(ui, &label, None, |ui| {
                     if metric == ResourceThresholdsMetric::MemoryMb {
                         restrict_unsigned(ui, text, &range, |ui, text| {
@@ -517,23 +489,22 @@ impl RuleDraft {
                         slider_stepper(ui, text, previous, &range, &label);
                     }
                 });
-                if !requires_values {
-                    return;
+                if requires_values {
+                    warning_value = threshold_notice(
+                        ui,
+                        metric,
+                        &field,
+                        text,
+                        warning_value.map(|n| (warning, n)),
+                    );
                 }
-                warning_value = threshold_notice(
-                    ui,
-                    metric,
-                    &field,
-                    text,
-                    warning_value.map(|n| (warning, n)),
-                );
-            });
-            ui.separator();
-            let label = t!(action);
-            setting_row(ui, &label, None, |ui| {
-                ui.select(&mut response.action, &options)
-                    .w(148)
-                    .aria_label(&label);
+                ui.separator();
+                let label = t!(action);
+                setting_row(ui, &label, None, |ui| {
+                    ui.select(&mut response.action, &options)
+                        .w(148)
+                        .aria_label(&label);
+                });
             });
         }
     }
@@ -953,6 +924,11 @@ mod tests {
 
     #[test]
     fn switching_rule_tabs_keeps_the_dialog_and_footer_in_place() {
+        const CHILD: &str = "WINDERUST_TEST_THRESHOLD_TILES_ZH";
+        let traditional_chinese = std::env::var_os(CHILD).is_some();
+        if traditional_chinese {
+            rust_i18n::set_locale("zh-TW");
+        }
         let bounds = |context: &Context, role, label| {
             context
                 .accessibility()
@@ -967,6 +943,7 @@ mod tests {
         let cpu = t!("resource_thresholds.cpu_tab");
         let memory = t!("resource_thresholds.memory_tab");
         let preview = t!("common.preview_matches");
+        let critical_action = t!("resource_thresholds.critical_action");
         for (width, height, mut theme) in [
             (560.0, 470.0, Theme::light()),
             (800.0, 700.0, Theme::dark()),
@@ -974,6 +951,9 @@ mod tests {
             theme.motion = 0.0;
             let mut surface = Offscreen::new(width, height, 1.0).expect("rule dialog surface");
             let mut context = Context::new(theme);
+            if traditional_chinese {
+                context.set_locale(cpui::Locale::zh_tw());
+            }
             let rule = ResourceThresholdsRule::new(r"C:\Apps\sample.exe".into());
             let mut fixture = RuleDialog(RuleDraft::new(Some(0), rule));
             context.frame(&mut surface, &mut fixture);
@@ -991,7 +971,32 @@ mod tests {
                 assert!(fixture.0.tab == expected);
                 assert_eq!(bounds(&context, Role::Dialog, &title), dialog, "{tab}");
                 assert_eq!(bounds(&context, Role::Button, &save), footer, "{tab}");
+                if expected == RuleTab::Monitor(Resource::Memory) {
+                    context.input.pointer =
+                        Some((dialog.x0 as f32 + 40.0, footer.y0 as f32 - 48.0));
+                    context.input.scroll = 500.0;
+                    context.frame(&mut surface, &mut fixture);
+                    let action = bounds(&context, Role::ComboBox, &critical_action);
+                    assert!(action.y0 >= dialog.y0 && action.y1 < footer.y0);
+                    assert_eq!(bounds(&context, Role::Button, &save), footer);
+                }
             }
+        }
+        if !traditional_chinese {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ui::watchdog::resource_thresholds::tests::switching_rule_tabs_keeps_the_dialog_and_footer_in_place",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
 
@@ -1136,11 +1141,11 @@ mod tests {
     }
 
     #[test]
-    fn disabled_monitor_disclosure_preserves_raw_drafts_and_requires_a_valid_enabled_pair() {
+    fn disabled_monitor_tiles_preserve_raw_drafts_and_require_a_valid_enabled_pair() {
         let rule = ResourceThresholdsRule::new("C:/Apps/sample.exe".into());
         let mut fixture = RuleDialog(RuleDraft::new(None, rule));
         fixture.0.tab = RuleTab::Monitor(Resource::Memory);
-        assert!(!fixture.0.rule.memory.enabled && !fixture.0.expanded[1]);
+        assert!(!fixture.0.rule.memory.enabled);
         let mut surface = Offscreen::new(560.0, 650.0, 1.0).expect("rule dialog surface");
         let mut theme = Theme::dark();
         theme.motion = 0.0;
@@ -1149,23 +1154,21 @@ mod tests {
 
         let monitor = t!("resource_thresholds.monitor_memory");
         let warning = format!("{} (%)", t!("resource_thresholds.memory_warning"));
-        invoke(&mut context, Role::Button, &monitor, None);
-        context.frame(&mut surface, &mut fixture);
-        assert!(fixture.0.expanded[1] && !fixture.0.rule.memory.enabled);
-        assert!(context
-            .accessibility()
-            .nodes
-            .iter()
-            .any(|(_, node)| { node.role() == Role::Slider && node.label() == Some(&warning) }));
+        for field in [
+            &warning,
+            &format!("{} (%)", t!("resource_thresholds.memory_critical")),
+        ] {
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some(field) && !node.is_disabled()
+            }));
+        }
 
         invoke(&mut context, Role::TextInput, &warning, Some(""));
         context.frame(&mut surface, &mut fixture);
-        invoke(&mut context, Role::Button, &monitor, None);
-        context.frame(&mut surface, &mut fixture);
-        assert!(!fixture.0.expanded[1]);
+        assert!(fixture.0.validated().is_some());
         invoke(&mut context, Role::Switch, &monitor, None);
         context.frame(&mut surface, &mut fixture);
-        assert!(fixture.0.expanded[1] && fixture.0.rule.memory.enabled);
+        assert!(fixture.0.rule.memory.enabled);
         assert!(fixture.0.fields[1].warning.is_empty());
         assert!(fixture.0.validated().is_none());
 

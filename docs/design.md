@@ -591,8 +591,10 @@ hover/press; background shading supplies feedback.
 - Preview matches reads a fresh process snapshot on tab entry and every three
   seconds while visible. Show each eligible match with its app icon, PID, name,
   and executable path. Keep the current rows visible while the next snapshot loads.
-- Open each enabled resource monitor expanded and each disabled monitor
-  collapsed. Enabling a monitor reveals its thresholds and actions.
+- Each monitor tab shows its toggle followed by separate Warning and Critical
+  cards. Both cards stay visible and editable while monitoring is off. Each
+  card groups its threshold with its action. The Memory unit selector sits
+  above both cards.
   CPU thresholds use percentages. Memory thresholds use Working Set in
   percent of physical RAM or MB. Switching units requires an explicit pair of
   thresholds for the new unit and preserves each unit's inputs while the rule
