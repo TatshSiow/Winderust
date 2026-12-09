@@ -128,8 +128,6 @@ common:
   unsupported_unicode_path: "The executable path contains invalid Unicode and cannot be selected."
   export_active_settings: "Choose a different file. Winderust uses this file for its active settings."
   preset_details: "Preset details"
-  rule_details: "Rule details"
-  power_plan_selection: "Power plan selection"
   applied: "Applied"
   waiting: "Waiting"
   error: "Error"

@@ -21,8 +21,8 @@ use super::super::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, rule_editor_buttons, settings_card, settings_heading, stateful_dialog,
-        toggle_card,
+        dialog_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
+        settings_card, settings_heading, stateful_dialog, toggle_card,
     },
 };
 use super::{
@@ -51,12 +51,20 @@ pub(super) enum AllocationPresetDialog {
 pub(super) struct AllocationEdit {
     source: PowerSourceProfile,
     rule: CpuAllocationRule,
-    tier: Option<&'static str>,
+    scope: AllocationEditScope,
+    tab: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AllocationEditScope {
+    Add,
+    Rule,
+    Tier(usize),
 }
 
 struct AllocationRowEdit {
     index: usize,
-    tier: Option<&'static str>,
+    scope: AllocationEditScope,
 }
 
 impl Editor {
@@ -100,11 +108,12 @@ impl Editor {
             presets,
         );
         let power_source = settings.selected_power_source();
-        if let Some(AllocationRowEdit { index, tier }) = edit {
+        if let Some(AllocationRowEdit { index, scope }) = edit {
             self.allocation_edit = Some(AllocationEdit {
                 source: power_source,
                 rule: rules[index].clone(),
-                tier,
+                scope,
+                tab: 0,
             });
             ui.open_dialog(ALLOCATION_EDIT);
         }
@@ -112,7 +121,7 @@ impl Editor {
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) =
             self.path
-                .add_rule_dialog(ui, add_rule, false, Some(guard), |target| {
+                .add_rule_dialog(ui, add_rule, true, Some(guard), |target| {
                     topology.is_some()
                         && can_add_process_target(
                             target,
@@ -127,13 +136,19 @@ impl Editor {
                 })
         {
             if let Some(selection) = topology.and_then(|topology| all_processors(topology, hard)) {
-                rules.push(CpuAllocationRule {
-                    enabled: true,
-                    selector,
-                    focus_selection: selection.clone(),
-                    visible_window_selection: selection.clone(),
-                    background_selection: selection,
+                self.allocation_edit = Some(AllocationEdit {
+                    source: power_source,
+                    rule: CpuAllocationRule {
+                        enabled: true,
+                        selector,
+                        focus_selection: selection.clone(),
+                        visible_window_selection: selection.clone(),
+                        background_selection: selection,
+                    },
+                    scope: AllocationEditScope::Add,
+                    tab: 0,
                 });
+                ui.open_dialog(ALLOCATION_EDIT);
             }
         }
         if let Some(edit) = &mut self.allocation_edit {
@@ -241,11 +256,15 @@ fn allocation_rule_table(
             }
         });
         row.cell(|ui| icons.target(ui, &rule.selector));
-        for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
-            &rule.focus_selection,
-            &rule.visible_window_selection,
-            &rule.background_selection,
-        ]) {
+        for (tier, (key, selection)) in ALLOCATION_TIERS
+            .into_iter()
+            .zip([
+                &rule.focus_selection,
+                &rule.visible_window_selection,
+                &rule.background_selection,
+            ])
+            .enumerate()
+        {
             if row.cell(|ui| {
                 let label = selection_label(selection);
                 let detail = format!("{label} · {}", selection_text(selection));
@@ -259,13 +278,16 @@ fn allocation_rule_table(
             }) {
                 edit = Some(AllocationRowEdit {
                     index,
-                    tier: Some(key),
+                    scope: AllocationEditScope::Tier(tier),
                 });
             }
         }
         let (edit_clicked, remove_clicked) = row.cell(rule_actions);
         if edit_clicked {
-            edit = Some(AllocationRowEdit { index, tier: None });
+            edit = Some(AllocationRowEdit {
+                index,
+                scope: AllocationEditScope::Rule,
+            });
         }
         if remove_clicked {
             remove = Some(index);
@@ -277,69 +299,84 @@ fn allocation_rule_table(
 fn allocation_rule_dialog(
     ui: &mut Ui<'_>,
     edit: &mut AllocationEdit,
-    rules: &mut [CpuAllocationRule],
+    rules: &mut Vec<CpuAllocationRule>,
     topology: Option<&CpuTopology>,
     hard: bool,
     presets: &[CpuAllocationPreset],
 ) -> bool {
-    let draft = &mut edit.rule;
-    let (save, finished) = stateful_dialog(
-        ui,
-        ALLOCATION_EDIT,
-        t!(edit.tier.unwrap_or("common.edit_rule")),
-        |ui, _| {
-            rule_target(ui, &draft.selector);
-            let height = cpu_dialog_body_height(ui);
-            let valid = ui.scroll().w_fill().h(height).gap(8).children(|ui| {
-                let mut valid = true;
-                for (key, selection) in ALLOCATION_TIERS.into_iter().zip([
-                    &mut draft.focus_selection,
-                    &mut draft.visible_window_selection,
-                    &mut draft.background_selection,
-                ]) {
-                    if edit.tier.is_none_or(|tier| tier == key) {
-                        settings_card(ui).children(|ui| {
-                            if edit.tier.is_none() {
-                                settings_heading(ui, &t!(key));
-                            }
-                            ui.key((key, edit.tier), |ui| {
-                                processor_picker_with_open(
-                                    ui,
-                                    selection,
-                                    topology,
-                                    hard,
-                                    presets,
-                                    edit.tier.is_some(),
-                                );
-                            });
-                        });
-                        if edit.tier.is_some() {
-                            valid = topology
-                                .is_some_and(|topology| valid_selection(selection, topology, hard));
-                        }
-                    }
-                }
-                valid
-            });
-            if edit.tier.is_none() {
-                return rule_editor_buttons(ui, ALLOCATION_EDIT, valid, true);
+    let AllocationEdit {
+        rule: draft,
+        scope,
+        tab,
+        ..
+    } = edit;
+    let scope = *scope;
+    let title = match scope {
+        AllocationEditScope::Add => "common.add_rule",
+        AllocationEditScope::Rule => "common.edit_rule",
+        AllocationEditScope::Tier(tier) => ALLOCATION_TIERS[tier],
+    };
+    let (save, finished) = stateful_dialog(ui, ALLOCATION_EDIT, t!(title), |ui, _| {
+        rule_target(ui, &draft.selector);
+        let mut selections = [
+            &mut draft.focus_selection,
+            &mut draft.visible_window_selection,
+            &mut draft.background_selection,
+        ];
+        let valid = |selection: &CpuSelection| {
+            topology.is_some_and(|topology| valid_selection(selection, topology, hard))
+        };
+        let AllocationEditScope::Tier(tier) = scope else {
+            let invalid = selections.each_ref().map(|selection| !valid(selection));
+            let [focus, window, background] = ALLOCATION_TIERS.map(|key| t!(key));
+            let height = rule_editor_body_height(ui);
+            rule_editor_tabs(
+                ui,
+                tab,
+                &[(0, focus), (1, window), (2, background)],
+                height,
+                |tier| invalid[*tier],
+                |ui, tier| {
+                    processor_picker_with_open(ui, selections[tier], topology, hard, presets, true);
+                },
+            );
+            if selections.each_ref().map(|selection| !valid(selection)) != invalid {
+                ui.request_repaint();
             }
-            dialog_footer(ui, |ui| {
-                let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                let done = ui
-                    .button(t!("common.done"))
-                    .primary()
-                    .disabled(!valid)
-                    .clicked();
-                if cancel || done {
-                    ui.close_dialog(ALLOCATION_EDIT);
-                }
-                done
-            })
-        },
-    );
+            let editing = scope == AllocationEditScope::Rule;
+            return rule_editor_buttons(
+                ui,
+                ALLOCATION_EDIT,
+                editing || selections.iter().all(|selection| valid(selection)),
+                editing,
+            );
+        };
+        let height = cpu_dialog_body_height(ui);
+        ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+            settings_card(ui).children(|ui| {
+                ui.key((tier, "quick"), |ui| {
+                    processor_picker_with_open(ui, selections[tier], topology, hard, presets, true);
+                });
+            });
+        });
+        let valid = valid(selections[tier]);
+        dialog_footer(ui, |ui| {
+            let cancel = ui.button(t!("common.cancel")).outline().clicked();
+            let done = ui
+                .button(t!("common.done"))
+                .primary()
+                .disabled(!valid)
+                .clicked();
+            if cancel || done {
+                ui.close_dialog(ALLOCATION_EDIT);
+            }
+            done
+        })
+    });
     if save == Some(true) {
-        if let Some(rule) = rules
+        if scope == AllocationEditScope::Add {
+            rules.push(draft.clone());
+        } else if let Some(rule) = rules
             .iter_mut()
             .find(|rule| rule.selector.same_target(&draft.selector))
         {
@@ -609,7 +646,7 @@ mod tests {
     use super::*;
     use crate::application::navigation::Page;
     use cpui::{
-        accesskit::{Role, Toggled},
+        accesskit::{Action, ActionData, ActionRequest, Role, Toggled, TreeId},
         App, Context, Offscreen, Theme,
     };
 
@@ -677,7 +714,14 @@ mod tests {
                 assert!(fixture.0.editor_open());
                 let geometry = compact_dialog_geometry(&context);
                 let draft = fixture.0.allocation_edit.as_ref().expect("rule draft");
-                assert_eq!(draft.tier, confirm.then_some(ALLOCATION_TIERS[0]));
+                assert!(
+                    draft.scope
+                        == if confirm {
+                            AllocationEditScope::Tier(0)
+                        } else {
+                            AllocationEditScope::Rule
+                        }
+                );
                 let choose = t!("cpu_limiter.choose_processors");
                 invoke(&mut context, Role::Button, &choose);
                 context.frame(&mut surface, &mut fixture);
@@ -694,6 +738,23 @@ mod tests {
                 assert_eq!(compact_dialog_geometry(&context), geometry);
                 let draft = fixture.0.allocation_edit.as_ref().expect("rule draft");
                 assert_eq!(draft.rule.focus_selection, repaired);
+                if !confirm {
+                    for key in [ALLOCATION_TIERS[1], ALLOCATION_TIERS[0]] {
+                        invoke(&mut context, Role::Tab, &t!(key));
+                        context.frame(&mut surface, &mut fixture);
+                        assert_eq!(compact_dialog_geometry(&context), geometry);
+                    }
+                    assert_eq!(
+                        fixture
+                            .0
+                            .allocation_edit
+                            .as_ref()
+                            .unwrap()
+                            .rule
+                            .focus_selection,
+                        repaired
+                    );
+                }
                 assert_eq!(
                     allocation_settings(&fixture.1, hard).rules[0].focus_selection,
                     unbound
@@ -719,6 +780,41 @@ mod tests {
             assert_eq!(
                 allocation_settings(fixture.1.persisted(), hard).rules[0].focus_selection,
                 unbound
+            );
+
+            invoke(&mut context, Role::Button, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut fixture);
+            let search = t!("common.search_running_apps");
+            let (field, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
+                .expect("running-app search field");
+            let app = r"C:\Apps\new-placement.exe";
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: field,
+                data: Some(ActionData::Value(app.into())),
+            }));
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::Button, &t!("common.continue"));
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::Tab, &t!(ALLOCATION_TIERS[2]));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(allocation_settings(&fixture.1, hard).rules.len(), 1);
+            invoke(&mut context, Role::Button, &t!("common.add_rule"));
+            context.frame(&mut surface, &mut fixture);
+            assert_eq!(
+                allocation_settings(&fixture.1, hard).rules[1]
+                    .selector
+                    .value(),
+                app
+            );
+            assert_eq!(
+                allocation_settings(fixture.1.persisted(), hard).rules.len(),
+                1
             );
         }
     }

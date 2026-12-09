@@ -399,11 +399,11 @@ hover/press; background shading supplies feedback.
   precedence and external plan changes are kept. Overlapping rules share the
   plan captured before automatic switching began.
 - By Focus, By Running App, and By Time keep their rule editors without separate
-  restoration controls. By CPU Load starts with the rule name, followed by flat
-  rows for the CPU usage condition, sustained time, Target plan, and optional Else
-  plan. Enable stays in the rule table. Switching stability
-  applies automatically, with release thresholds and minimum hold in a collapsed
-  section below the plan choices.
+  restoration controls. By Focus and By Running App let users choose a plan
+  after selecting the app. By Time uses Schedule and Power plan tabs. By CPU Load
+  puts the condition, sustained time, Target plan, and optional Else plan in
+  Setup. Its separate Switching stability tab exposes release thresholds and
+  minimum hold. Stability applies automatically. Enable stays in the rule table.
   By Activity places its enable switch above both selectors under Power plans. The
   Input detection card holds the input switches and the profile-specific Idle
   timeout. Plan selections remain visible independently of the shared restoration switch.
@@ -738,8 +738,11 @@ hover/press; background shading supplies feedback.
   Escape, and dismissal discard the quick edit. Use the full editor for app
   targets and settings that need the rest of the rule or the CPU topology.
   Keep rule rows the same height.
-  Rule dialogs share a header and right-aligned footer, with target or name first
-  and related controls grouped.
+  Use Resource Thresholds as the pattern for rule dialogs with separate groups.
+  Keep the target or name above the tabs and the right-aligned footer below the
+  scrollable body. Preserve draft values across tabs and mark any tab with an
+  invalid field. Put per-app match previews in Preview matches where offered.
+  Keep a single group on one pane and reuse the path/name picker for target-only rules.
   Cancel discards the dialog input. Add rule or OK stages a draft for the
   page's Save action, after any required rule fields are complete.
 - Rule tables show the app target alongside feature-specific columns. Make the

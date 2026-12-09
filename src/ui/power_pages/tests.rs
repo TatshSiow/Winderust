@@ -45,15 +45,13 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         let mut context = Context::new(theme);
         let locale = crate::ui::locale(AppLanguage::English);
         context.set_locale(locale);
-        let click = |context: &mut Context, label: &str| {
+        let click_control = |context: &mut Context, role, label: &str| {
             let tree = context.accessibility();
             let (id, node) = tree
                 .nodes
                 .iter()
                 .find(|(_, node)| {
-                    node.label() == Some(label)
-                        && node.role() == Role::Button
-                        && !node.is_disabled()
+                    node.label() == Some(label) && node.role() == role && !node.is_disabled()
                 })
                 .unwrap_or_else(|| panic!("missing action {label} on {page:?}"));
             assert!(node.bounds().is_some_and(|bounds| bounds.y1 <= 470.0));
@@ -64,6 +62,10 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 data: None,
             }));
         };
+        let click =
+            |context: &mut Context, label: &str| click_control(context, Role::Button, label);
+        let click_tab =
+            |context: &mut Context, label: &str| click_control(context, Role::Tab, label);
 
         context.frame(&mut surface, &mut app);
         click(&mut context, &t!("common.add_rule"));
@@ -104,10 +106,9 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
             let name = field(&t!("common.rule_name"));
             let condition = field(&t!("by_cpu_load.when_usage"));
             let target = field(&t!("by_cpu_load.target_plan"));
-            let fallback = field(&t!("by_cpu_load.else_plan"));
             let footer = field(&t!("common.cancel"));
             assert!(name.y1 <= condition.y0 && condition.y1 <= target.y0);
-            assert!(target.y1 <= fallback.y0 && fallback.y1 <= footer.y0);
+            assert!(target.y1 <= footer.y0);
             assert!(!tree.nodes.iter().any(|(_, node)| {
                 node.role() == Role::Switch && node.label() == Some(&t!("common.enabled"))
             }));
@@ -161,6 +162,11 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         let start = t!("by_time.start");
         let end = t!("by_time.end");
         if page == Page::ByTime {
+            click_tab(&mut context, &t!("common.power_plan"));
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog_bounds(&context, &add), opened);
+            click_tab(&mut context, &t!("by_time.schedule"));
+            context.frame(&mut surface, &mut app);
             for (part, original, rejected) in
                 [(locale.hour, "22", "24"), (locale.minute, "00", "60")]
             {
@@ -183,37 +189,28 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         if page == Page::ByTime {
             context.input.text.push_str("15");
         } else {
-            let stability = t!("by_cpu_load.stability");
             let release = format!("{} (%)", t!("by_cpu_load.release_above"));
-            let stability_nodes = |context: &Context| {
-                let tree = context.accessibility();
-                let (id, disclosure) = tree
+            let release_value = |context: &Context| {
+                context
+                    .accessibility()
                     .nodes
-                    .iter()
-                    .find(|(_, node)| {
-                        node.role() == Role::Button && node.label() == Some(&stability)
-                    })
-                    .expect("switching stability disclosure");
-                let release = tree
-                    .nodes
-                    .iter()
+                    .into_iter()
                     .find(|(_, node)| {
                         node.role() == Role::TextInput && node.label() == Some(&release)
                     })
-                    .and_then(|(_, node)| node.value().map(str::to_owned));
-                (*id, disclosure.is_expanded(), release)
+                    .and_then(|(_, node)| node.value().map(str::to_owned))
             };
-            let (id, expanded, release) = stability_nodes(&context);
-            assert_eq!((expanded, release), (Some(false), None));
-            assert!(context.accessibility_action(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: id,
-                data: None,
-            }));
+            assert_eq!(release_value(&context), None);
+            click_tab(&mut context, &t!("by_cpu_load.stability"));
             context.frame(&mut surface, &mut app);
-            let (_, expanded, release) = stability_nodes(&context);
-            assert_eq!((expanded, release.as_deref()), (Some(true), Some("25")));
+            assert_eq!(dialog_bounds(&context, &add), opened);
+            assert_eq!(release_value(&context).as_deref(), Some("25"));
+            assert!(button_disabled(&context, &add));
+            click_tab(
+                &mut context,
+                &crate::ui::widgets::tab_label(t!("common.setup"), true),
+            );
+            context.frame(&mut surface, &mut app);
             enter_text(&mut context, &threshold, "60");
         }
         context.frame(&mut surface, &mut app);

@@ -1,4 +1,4 @@
-use cpui::{Align, Sizing, TableColumn, Ui};
+use cpui::{Align, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -17,8 +17,8 @@ use crate::{
             rule_notify, rule_target, rule_toolbar, table_fill_width, TableSortKey,
         },
         widgets::{
-            editor_tabs_with_errors, rule_editor_buttons, setting_row, settings_card,
-            settings_section, stateful_dialog, toggle_card,
+            rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row,
+            settings_card, settings_section, stateful_dialog, toggle_card,
         },
     },
 };
@@ -353,46 +353,34 @@ impl RuleDraft {
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
         let tabs = if editing { &tabs[..] } else { &tabs[..2] };
-        // Leave room for the title, target, tabs, and footer at the minimum window height.
-        let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 400.0);
+        let body_height = rule_editor_body_height(ui);
         let (saved, finished) = stateful_dialog(ui, DIALOG, title, |ui, open| {
             rule_target(ui, &self.rule.selector);
             let invalid = Resource::ALL.map(|resource| self.monitor_invalid(resource));
-            editor_tabs_with_errors(
+            let mut tab = self.tab;
+            rule_editor_tabs(
                 ui,
-                &mut self.tab,
+                &mut tab,
                 tabs,
-                false,
+                body_height,
                 |tab| matches!(tab, RuleTab::Monitor(resource) if invalid[*resource as usize]),
+                |ui, tab| {
+                    match tab {
+                        RuleTab::Monitor(resource) => {
+                            if open {
+                                self.preview = MatchPreview::default();
+                            }
+                            self.monitor(ui, resource);
+                        }
+                        RuleTab::Preview => self.preview.view(ui, open, &self.rule.selector, 200.0),
+                    }
+                    if !self.rule.cpu.enabled && !self.rule.memory.enabled {
+                        ui.alert(t!("resource_thresholds.monitor_required"))
+                            .danger();
+                    }
+                },
             );
-            ui.column().w_fill().h(body_height).gap(8).children(|ui| {
-                let tab_key = match self.tab {
-                    RuleTab::Monitor(resource) => Some(resource as usize),
-                    RuleTab::Preview => None,
-                };
-                ui.key(tab_key, |ui| {
-                    ui.scroll()
-                        .w_fill()
-                        .h(Sizing::FILL)
-                        .gap(8)
-                        .scrollbar_gutter()
-                        .children(|ui| match self.tab {
-                            RuleTab::Monitor(resource) => {
-                                if open {
-                                    self.preview = MatchPreview::default();
-                                }
-                                self.monitor(ui, resource);
-                            }
-                            RuleTab::Preview => {
-                                self.preview.view(ui, open, &self.rule.selector, 200.0);
-                            }
-                        });
-                });
-                if !self.rule.cpu.enabled && !self.rule.memory.enabled {
-                    ui.alert(t!("resource_thresholds.monitor_required"))
-                        .danger();
-                }
-            });
+            self.tab = tab;
             if open && Resource::ALL.map(|resource| self.monitor_invalid(resource)) != invalid {
                 ui.request_repaint();
             }

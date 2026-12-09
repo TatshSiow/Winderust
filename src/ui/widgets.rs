@@ -410,6 +410,32 @@ pub(super) fn editor_tabs_with_errors<T: Clone + PartialEq>(
     }
 }
 
+pub(super) fn rule_editor_tabs<T: Copy + PartialEq, R>(
+    ui: &mut Ui<'_>,
+    selected: &mut T,
+    tabs: &[(T, impl Display)],
+    body_height: f32,
+    invalid: impl Fn(&T) -> bool,
+    body: impl FnOnce(&mut Ui<'_>, T) -> R,
+) -> R {
+    if tabs.len() > 1 {
+        editor_tabs_with_errors(ui, selected, tabs, false, invalid);
+    }
+    let key = tabs.iter().position(|(tab, _)| tab == selected);
+    ui.key(key, |ui| {
+        ui.scroll()
+            .w_fill()
+            .h(body_height)
+            .gap(8)
+            .scrollbar_gutter()
+            .children(|ui| body(ui, *selected))
+    })
+}
+
+pub(super) fn rule_editor_body_height(ui: &Ui<'_>) -> f32 {
+    (ui.window_size().1 - 248.0).clamp(100.0, 400.0)
+}
+
 #[cfg(test)]
 mod tests {
     use cpui::Theme;

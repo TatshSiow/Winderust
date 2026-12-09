@@ -6,7 +6,7 @@ use rust_i18n::t;
 use crate::{
     app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
-    config::{AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
+    config::{AppSuspensionRule, AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
     foreground::is_builtin_process_excluded,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
@@ -18,22 +18,47 @@ use crate::{
 
 use super::super::{
     job::Job,
-    rule_picker::PathField,
+    rule_picker::{MatchPreview, PathField},
     table::{
-        quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove, rule_toolbar,
-        table_fill_width, TableSortKey,
+        quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled, rule_target,
+        rule_toolbar, table_fill_width, TableSortKey,
     },
-    widgets::{setting_row, settings_card, settings_section, toggle},
+    widgets::{
+        rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row, settings_card,
+        settings_section, stateful_dialog, toggle, toggle_card,
+    },
 };
 
-use super::{enable_card, process_rules, remove_rule, NumberFields, Tab};
+use super::{commit_rule, enable_card, process_rules, remove_rule, NumberFields, Tab};
 
 const RULES_WIDTH: i32 = 1120;
+const RULE_DIALOG: &str = "cpui-app-suspension-rule";
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(RULE_DIALOG)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleTab {
+    Audio,
+    Network,
+    Preview,
+}
+
+struct RuleDraft {
+    index: Option<usize>,
+    rule: AppSuspensionRule,
+    tab: RuleTab,
+    download: TrafficThreshold,
+    upload: TrafficThreshold,
+    preview: MatchPreview,
+}
 
 #[derive(Default)]
 pub(super) struct Editor {
     path: PathField,
     delays: NumberFields,
+    draft: Option<RuleDraft>,
     action: Job<AppSuspensionSnapshot>,
     action_suspends: bool,
 }
@@ -42,6 +67,7 @@ impl Editor {
     pub(super) fn reset_drafts(&mut self) {
         self.path = PathField::default();
         self.delays.0.clear();
+        self.draft = None;
     }
 
     pub(super) fn has_invalid_inputs(&self) -> bool {
@@ -199,9 +225,10 @@ impl Editor {
         let (rows, add) = rule_toolbar(ui, &draft.suspendable_apps, |query, rule| {
             query.matches(rule.selector.value())
         });
-        let adding_rule = add || PathField::add_rule_dialog_open(ui);
+        let editing_details = add || PathField::add_rule_dialog_open(ui) || modal_open(ui);
 
         let mut remove = None;
+        let mut edit_rule = None;
         let saved = settings.persisted();
         let [enable, state, app, audio, tcp, download, upload, actions] = [
             "common.enable",
@@ -230,7 +257,7 @@ impl Editor {
             TableColumn::new(&tcp).sortable().w(60).align(Align::Center),
             TableColumn::new(&download).sortable().w(168),
             TableColumn::new(&upload).sortable().w(168),
-            TableColumn::new(&actions).w(88).align(Align::Center),
+            TableColumn::new(&actions).w(120).align(Align::End),
         ];
         let path_field = &self.path;
         let state = |selector: &ExecutableSelector, enabled| {
@@ -311,7 +338,7 @@ impl Editor {
                     ui.key((selector, &**label), |ui| {
                         let summary = format!("{} {}", unit.format_threshold(*bytes), unit.label());
                         let trigger = quick_edit_trigger(ui, label, target, &summary);
-                        if adding_rule {
+                        if editing_details {
                             return None;
                         }
                         quick_edit_popover(ui, &trigger, |ui| {
@@ -360,17 +387,28 @@ impl Editor {
                             }
                         }
                     }
-                    if rule_remove(ui) {
+                    let (edit, deleted) = rule_actions(ui);
+                    if edit {
+                        edit_rule = Some(index);
+                    }
+                    if deleted {
                         remove = Some(index);
                     }
                 });
             });
         });
+        if let Some(index) = edit_rule {
+            self.draft = Some(RuleDraft::new(
+                Some(index),
+                draft.suspendable_apps[index].clone(),
+            ));
+            ui.open_dialog(RULE_DIALOG);
+        }
         remove_rule(&mut draft.suspendable_apps, remove);
 
         let added = self
             .path
-            .add_rule_dialog(ui, add, false, Some(guard), |selector| {
+            .add_rule_dialog(ui, add, true, Some(guard), |selector| {
                 process_rules::can_add_process_target(
                     selector,
                     draft.suspendable_apps.iter().map(|rule| &rule.selector),
@@ -381,10 +419,180 @@ impl Editor {
                 })
             });
         if let Some(selector) = added {
-            draft
-                .suspendable_apps
-                .push(process_rules::new_app_suspension_rule(selector));
+            self.draft = Some(RuleDraft::new(
+                None,
+                process_rules::new_app_suspension_rule(selector),
+            ));
+            ui.open_dialog(RULE_DIALOG);
         }
+        if let Some(editor) = &mut self.draft {
+            let (saved, finished) = editor.view(ui);
+            if let Some(rule) = saved {
+                commit_rule(&mut draft.suspendable_apps, editor.index, rule);
+            }
+            if finished {
+                self.draft = None;
+            }
+        }
+    }
+}
+
+impl RuleDraft {
+    fn new(index: Option<usize>, rule: AppSuspensionRule) -> Self {
+        Self {
+            index,
+            download: TrafficThreshold::new(
+                rule.network_download_threshold_bytes,
+                rule.network_download_threshold_unit,
+            ),
+            upload: TrafficThreshold::new(
+                rule.network_upload_threshold_bytes,
+                rule.network_upload_threshold_unit,
+            ),
+            rule,
+            tab: RuleTab::Audio,
+            preview: MatchPreview::default(),
+        }
+    }
+
+    fn network_valid(&self) -> bool {
+        self.download.value().is_some() && self.upload.value().is_some()
+    }
+
+    fn view(&mut self, ui: &mut Ui<'_>) -> (Option<AppSuspensionRule>, bool) {
+        let editing = self.index.is_some();
+        let title = t!(if editing {
+            "common.edit_rule"
+        } else {
+            "common.add_rule"
+        });
+        let tabs = [
+            (RuleTab::Audio, t!("app_suspension.audio")),
+            (RuleTab::Network, t!("app_suspension.network")),
+            (RuleTab::Preview, t!("common.preview_matches")),
+        ];
+        let tabs = if editing { &tabs[..] } else { &tabs[..2] };
+        let height = rule_editor_body_height(ui);
+        let (saved, finished) = stateful_dialog(ui, RULE_DIALOG, title, |ui, open| {
+            rule_target(ui, &self.rule.selector);
+            let valid = self.network_valid();
+            let mut tab = self.tab;
+            rule_editor_tabs(
+                ui,
+                &mut tab,
+                tabs,
+                height,
+                |tab| !valid && *tab == RuleTab::Network,
+                |ui, tab| {
+                    if open && tab != RuleTab::Preview {
+                        self.preview = MatchPreview::default();
+                    }
+                    match tab {
+                        RuleTab::Audio => toggle_card(
+                            ui,
+                            &mut self.rule.audio_wake_enabled,
+                            &t!("app_suspension.audio_detection"),
+                            None,
+                        ),
+                        RuleTab::Network => self.network_fields(ui),
+                        RuleTab::Preview => {
+                            self.preview.view(ui, open, &self.rule.selector, height)
+                        }
+                    }
+                },
+            );
+            self.tab = tab;
+            let updated = self.network_valid();
+            if open && updated != valid {
+                ui.request_repaint();
+            }
+            if rule_editor_buttons(ui, RULE_DIALOG, updated, editing) {
+                Some(self.rule.clone())
+            } else {
+                None
+            }
+        });
+        (saved.flatten(), finished)
+    }
+
+    fn network_fields(&mut self, ui: &mut Ui<'_>) {
+        toggle_card(
+            ui,
+            &mut self.rule.network_wake_enabled,
+            &t!("app_suspension.network_detection"),
+            None,
+        );
+        settings_card(ui).children(|ui| {
+            if let Some(bytes) = self
+                .download
+                .view(ui, &t!("app_suspension.download"), false)
+            {
+                self.rule.network_download_threshold_bytes = bytes;
+                self.rule.network_download_threshold_unit = self.download.unit;
+            }
+            ui.separator();
+            if let Some(bytes) = self.upload.view(ui, &t!("app_suspension.upload"), false) {
+                self.rule.network_upload_threshold_bytes = bytes;
+                self.rule.network_upload_threshold_unit = self.upload.unit;
+            }
+        });
+        if !self.network_valid() {
+            ui.alert(t!("app_suspension.invalid_network_threshold"))
+                .danger();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TrafficThreshold {
+    text: String,
+    unit: NetworkThresholdUnit,
+}
+
+impl TrafficThreshold {
+    fn new(bytes: u64, unit: NetworkThresholdUnit) -> Self {
+        Self {
+            text: unit.format_threshold(bytes),
+            unit,
+        }
+    }
+
+    fn value(&self) -> Option<u64> {
+        self.unit.parse_threshold(&self.text)
+    }
+
+    fn view(&mut self, ui: &mut Ui<'_>, label: &str, autofocus: bool) -> Option<u64> {
+        let options = NetworkThresholdUnit::ALL.map(|unit| (unit, unit.label()));
+        setting_row(ui, label, None, |ui| {
+            ui.row().gap(4).items_center().children(|ui| {
+                restrict(ui, &mut self.text, InputFormat::Decimal, |ui, text| {
+                    ui.text_input(text)
+                        .aria_label(label)
+                        .when(autofocus, |field| field.autofocus())
+                        .w(100)
+                        .response()
+                });
+                let parsed = self.value().or_else(|| {
+                    let number = self.text.parse::<f64>().ok()?;
+                    let boundary = if number.is_sign_negative() {
+                        0
+                    } else {
+                        i64::MAX as u64
+                    };
+                    self.text = self.unit.format_threshold(boundary);
+                    ui.request_repaint();
+                    Some(boundary)
+                });
+                let unit_changed = ui
+                    .select(&mut self.unit, &options)
+                    .aria_label(label)
+                    .changed();
+                if let Some(value) = parsed.filter(|_| unit_changed) {
+                    self.text = self.unit.format_threshold(value);
+                }
+                parsed
+            })
+        })
     }
 }
 
@@ -394,43 +602,17 @@ fn traffic_field(
     bytes: u64,
     unit: NetworkThresholdUnit,
 ) -> Option<(u64, NetworkThresholdUnit)> {
-    let options = NetworkThresholdUnit::ALL.map(|unit| (unit, unit.label()));
-    let (mut text, mut unit) = ui.local("traffic", || (unit.format_threshold(bytes), unit));
-    let value = setting_row(ui, label, None, |ui| {
-        ui.row().gap(4).items_center().children(|ui| {
-            restrict(ui, &mut text, InputFormat::Decimal, |ui, text| {
-                ui.text_input(text)
-                    .aria_label(label)
-                    .autofocus()
-                    .w(100)
-                    .response()
-            });
-            let parsed = unit.parse_threshold(&text).or_else(|| {
-                let number = text.parse::<f64>().ok()?;
-                let boundary = if number.is_sign_negative() {
-                    0
-                } else {
-                    i64::MAX as u64
-                };
-                text = unit.format_threshold(boundary);
-                ui.request_repaint();
-                Some(boundary)
-            });
-            let unit_changed = ui.select(&mut unit, &options).aria_label(label).changed();
-            if let Some(value) = parsed.filter(|_| unit_changed) {
-                text = unit.format_threshold(value);
-            }
-            parsed
-        })
-    });
+    let mut field = ui.local("traffic", || TrafficThreshold::new(bytes, unit));
+    let value = field.view(ui, label, true);
     if value.is_none() {
         ui.alert(t!("app_suspension.invalid_network_threshold"))
             .danger();
     }
+    let unit = field.unit;
     ui.local_mut(
         "traffic",
-        || (String::new(), NetworkThresholdUnit::default()),
-        |stored| *stored = (text, unit),
+        || TrafficThreshold::new(bytes, unit),
+        |stored| *stored = field,
     );
     value.map(|value| (value, unit))
 }
@@ -645,6 +827,88 @@ mod tests {
                 [rule]
             );
         }
+    }
+
+    #[test]
+    fn suspension_rule_tabs_keep_the_draft_and_footer_stable() {
+        let mut settings = crate::config::Settings::default();
+        let rule = process_rules::new_app_suspension_rule("C:/Apps/sample.exe".into());
+        settings.app_suspension.suspendable_apps.push(rule.clone());
+        let mut app = Rules {
+            editor: Editor::default(),
+            settings: SettingsEditor::with_settings(settings),
+            tab: Tab::Rules,
+            status: RuntimeFeatureStatus::default(),
+        };
+        let mut surface = Offscreen::new(1180.0, 470.0, 1.0).expect("create rules surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        context.frame(&mut surface, &mut app);
+        let audio = t!("app_suspension.audio");
+        let tcp = t!("app_suspension.network");
+        let upload = t!("app_suspension.upload");
+        let save = t!("common.save");
+        let footer = |context: &Context| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&save))
+                .expect("rule editor action")
+                .1
+        };
+
+        for commit in [false, true] {
+            invoke(&mut context, Role::Button, &t!("common.edit"), None);
+            context.frame(&mut surface, &mut app);
+            let bounds = footer(&context).bounds();
+            assert!(bounds.is_some_and(|bounds| bounds.y1 <= 454.0));
+            invoke(&mut context, Role::Tab, &tcp, None);
+            context.frame(&mut surface, &mut app);
+            invoke(&mut context, Role::TextInput, &upload, Some(""));
+            context.frame(&mut surface, &mut app);
+            assert!(footer(&context).is_disabled());
+            invoke(&mut context, Role::Tab, &audio, None);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(footer(&context).bounds(), bounds);
+            assert!(footer(&context).is_disabled());
+            invoke(
+                &mut context,
+                Role::Tab,
+                &crate::ui::widgets::tab_label(&tcp, true),
+                None,
+            );
+            context.frame(&mut surface, &mut app);
+            invoke(&mut context, Role::TextInput, &upload, Some("28"));
+            context.frame(&mut surface, &mut app);
+            assert!(!footer(&context).is_disabled());
+            assert_eq!(footer(&context).bounds(), bounds);
+            invoke(
+                &mut context,
+                Role::Button,
+                &t!(if commit {
+                    "common.save"
+                } else {
+                    "common.cancel"
+                }),
+                None,
+            );
+            context.frame(&mut surface, &mut app);
+            assert_eq!(
+                app.settings.global().app_suspension.suspendable_apps[0]
+                    .network_upload_threshold_bytes,
+                if commit {
+                    28
+                } else {
+                    rule.network_upload_threshold_bytes
+                }
+            );
+        }
+        assert_eq!(
+            app.settings.persisted().app_suspension.suspendable_apps,
+            [rule]
+        );
     }
 
     #[test]

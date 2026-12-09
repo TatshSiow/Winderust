@@ -305,6 +305,10 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
         context.frame(&mut surface, &mut app);
         assert_eq!(app.1.by_focus.rules.len(), 2);
         assert_eq!(app.1.by_running_app.rules.len(), 2);
+        click(&mut context, Role::Button, &t!("common.continue"));
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.1.by_focus.rules.len(), 2);
+        assert_eq!(app.1.by_running_app.rules.len(), 2);
         click(&mut context, Role::Button, &t!("common.add_rule"));
         context.frame(&mut surface, &mut app);
         let selector = if page == Page::ByFocus {

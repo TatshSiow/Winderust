@@ -128,8 +128,6 @@ common:
   unsupported_unicode_path: "執行檔路徑含有無效的 Unicode，無法選取。"
   export_active_settings: "請選擇其他檔案。這是 Winderust 目前使用的設定檔。"
   preset_details: "預設詳細資料"
-  rule_details: "規則詳細資料"
-  power_plan_selection: "電源計畫選擇"
   applied: "已套用"
   waiting: "等待中"
   error: "錯誤"

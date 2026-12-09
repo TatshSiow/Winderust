@@ -7,11 +7,12 @@ use crate::{
     power::PowerPlan,
     rules::DecisionState,
     runtime::automation::RuntimeStatusSnapshot,
-    ui::widgets::{setting_row, settings_card, settings_section, toggle_card},
+    ui::widgets::{rule_editor_body_height, rule_editor_tabs, setting_row, toggle_card},
 };
 
 use super::{
-    plan_field, rule_title, schedule_rules, Editor, RuleInputs, RuleTableStatus, ScheduleRuleFields,
+    plan_field, rule_name_field, schedule_rules, Editor, RuleInputs, RuleTab, RuleTableStatus,
+    ScheduleRuleFields,
 };
 
 impl Editor {
@@ -53,70 +54,83 @@ fn time_rule(
     rule: &mut ByTimeRule,
     plans: &[PowerPlan],
     inputs: &mut RuleInputs,
-) -> Result<(), String> {
-    rule_title(ui, &mut rule.enabled, &mut rule.name);
-    settings_section(ui, &t!("by_time.schedule"), |ui| {
-        settings_card(ui).children(|ui| {
-            ui.flow().gap(6).children(|ui| {
-                for (day, key) in WeekdaySetting::all().into_iter().zip([
-                    "weekday.mon",
-                    "weekday.tue",
-                    "weekday.wed",
-                    "weekday.thu",
-                    "weekday.fri",
-                    "weekday.sat",
-                    "weekday.sun",
-                ]) {
-                    let mut included = rule.days.contains(&day);
-                    if ui.checkbox(&mut included, t!(key)).changed() {
-                        if included {
-                            rule.days.push(day);
-                        } else {
-                            rule.days.retain(|present| *present != day);
-                        }
-                    }
-                }
-            });
-            ui.separator();
-            time_field(
-                ui,
-                "by_time.start",
-                &mut rule.start_time,
-                &mut inputs.start_missing,
-            );
-            ui.separator();
-            time_field(
-                ui,
-                "by_time.end",
-                &mut rule.end_time,
-                &mut inputs.end_missing,
-            );
-            if rule.days.is_empty() {
-                ui.text(t!("by_time.no_days")).muted();
-            } else if !inputs.start_missing
-                && !inputs.end_missing
-                && rule.start_time == rule.end_time
-            {
-                ui.text(t!("by_time.equal_times")).muted();
+) -> bool {
+    let height = rule_editor_body_height(ui);
+    rule_name_field(ui, &mut rule.name);
+    let invalid = |inputs: &RuleInputs| inputs.start_missing || inputs.end_missing;
+    let before = invalid(inputs);
+    let mut tab = inputs.tab;
+    rule_editor_tabs(
+        ui,
+        &mut tab,
+        &[
+            (RuleTab::Setup, t!("by_time.schedule")),
+            (RuleTab::Plan, t!("common.power_plan")),
+        ],
+        height,
+        |tab| *tab == RuleTab::Setup && before,
+        |ui, tab| {
+            if tab == RuleTab::Plan {
+                plan_field(
+                    ui,
+                    "common.power_plan",
+                    &mut rule.power_plan_guid,
+                    plans,
+                    false,
+                    false,
+                );
+            } else {
+                schedule_fields(ui, rule, inputs);
             }
-        });
-    });
-    settings_section(ui, &t!("common.power_plan_selection"), |ui| {
-        settings_card(ui).children(|ui| {
-            plan_field(
-                ui,
-                "common.power_plan",
-                &mut rule.power_plan_guid,
-                plans,
-                false,
-                false,
-            );
-        });
-    });
-    if inputs.start_missing || inputs.end_missing {
-        return Err(t!("by_time.invalid_time").into_owned());
+        },
+    );
+    inputs.tab = tab;
+    if invalid(inputs) != before {
+        ui.request_repaint();
     }
-    Ok(())
+    !invalid(inputs)
+}
+
+fn schedule_fields(ui: &mut Ui<'_>, rule: &mut ByTimeRule, inputs: &mut RuleInputs) {
+    ui.flow().gap(6).children(|ui| {
+        for (day, key) in WeekdaySetting::all().into_iter().zip([
+            "weekday.mon",
+            "weekday.tue",
+            "weekday.wed",
+            "weekday.thu",
+            "weekday.fri",
+            "weekday.sat",
+            "weekday.sun",
+        ]) {
+            let mut included = rule.days.contains(&day);
+            if ui.checkbox(&mut included, t!(key)).changed() {
+                if included {
+                    rule.days.push(day);
+                } else {
+                    rule.days.retain(|present| *present != day);
+                }
+            }
+        }
+    });
+    time_field(
+        ui,
+        "by_time.start",
+        &mut rule.start_time,
+        &mut inputs.start_missing,
+    );
+    time_field(
+        ui,
+        "by_time.end",
+        &mut rule.end_time,
+        &mut inputs.end_missing,
+    );
+    if inputs.start_missing || inputs.end_missing {
+        ui.alert(t!("by_time.invalid_time")).danger();
+    } else if rule.days.is_empty() {
+        ui.text(t!("by_time.no_days")).muted();
+    } else if rule.start_time == rule.end_time {
+        ui.text(t!("by_time.equal_times")).muted();
+    }
 }
 
 fn time_field(ui: &mut Ui<'_>, key: &str, time: &mut RuleTime, missing: &mut bool) {

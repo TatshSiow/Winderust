@@ -24,7 +24,8 @@ use super::super::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, setting_row, settings_card, settings_heading, stateful_dialog, toggle_card,
+        dialog_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row,
+        settings_card, settings_heading, stateful_dialog, toggle_card,
     },
 };
 use super::{
@@ -40,12 +41,31 @@ pub(super) struct LimiterEdit {
     rule: CpuLimiterRule,
     numbers: LimitDrafts,
     scope: LimiterEditScope,
+    tab: LimiterTab,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LimiterEditScope {
+    Add,
     Rule,
     Affinity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LimiterTab {
+    Settings,
+    Limits,
+}
+
+impl LimiterEdit {
+    fn new(rule: CpuLimiterRule, scope: LimiterEditScope) -> Self {
+        Self {
+            rule,
+            scope,
+            numbers: LimitDrafts::new(),
+            tab: LimiterTab::Settings,
+        }
+    }
 }
 
 impl Editor {
@@ -217,27 +237,29 @@ impl Editor {
         });
         if let Some((rule, scope)) = edit_rule {
             self.load_topology(ui);
-            self.limiter_edit = Some(LimiterEdit {
-                rule,
-                numbers: LimitDrafts::new(),
-                scope,
-            });
+            self.limiter_edit = Some(LimiterEdit::new(rule, scope));
             ui.open_dialog(LIMITER_EDIT);
         }
         remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
-        if let Some(target) =
-            self.path
-                .add_rule_dialog(ui, add_rule, false, Some(guard), |target| {
-                    can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
-                })
+        if let Some(target) = self
+            .path
+            .add_rule_dialog(ui, add_rule, true, Some(guard), |target| {
+                can_add_cpu_limiter_target(&settings.cpu_limiter, guard, target)
+            })
         {
-            rules.push(new_cpu_limiter_rule(target));
+            self.load_topology(ui);
+            self.limiter_edit = Some(LimiterEdit::new(
+                new_cpu_limiter_rule(target),
+                LimiterEditScope::Add,
+            ));
+            ui.open_dialog(LIMITER_EDIT);
         }
         if let Some(LimiterEdit {
             rule: draft,
             numbers,
             scope,
+            tab,
         }) = &mut self.limiter_edit
         {
             let topology = self
@@ -246,32 +268,47 @@ impl Editor {
                 .and_then(|topology| topology.as_ref().ok());
             let presets = &settings.global().cpu_allocation_presets;
             let title = t!(match *scope {
+                LimiterEditScope::Add => "common.add_rule",
                 LimiterEditScope::Rule => "common.edit_rule",
                 LimiterEditScope::Affinity => "cpu_limiter.load_triggered_affinity",
             });
-            let (buttons, finished) = stateful_dialog(ui, LIMITER_EDIT, title, |ui, _| {
-                let height = cpu_dialog_body_height(ui);
-                ui.scroll().w_fill().h(height).gap(8).children(|ui| {
-                    match *scope {
-                        LimiterEditScope::Rule => {
-                            limiter_status(
-                                ui,
-                                &saved_profile.cpu_limiter,
-                                saved_rule(draft),
-                                enabled,
-                                current_status,
-                            );
-                            settings_card(ui).children(|ui| {
-                                limiter_rule_fields(ui, draft, topology, presets, Some(numbers));
-                            });
-                        }
-                        LimiterEditScope::Affinity => {
-                            rule_target(ui, &draft.selector);
-                            if let Some(limit) = &mut draft.affinity_limit {
-                                settings_card(ui).children(|ui| {
-                                    limiter_affinity_fields(
+            let (save, finished) = stateful_dialog(ui, LIMITER_EDIT, title, |ui, _| {
+                rule_target(ui, &draft.selector);
+                if *scope != LimiterEditScope::Affinity {
+                    let affinity = draft.affinity_limit.is_some();
+                    let tabs = [
+                        (LimiterTab::Settings, t!("nav.settings")),
+                        (LimiterTab::Limits, t!(limiter_method_label(affinity))),
+                    ];
+                    let height = rule_editor_body_height(ui);
+                    let before_valid = limiter_valid(draft, topology, numbers);
+                    rule_editor_tabs(
+                        ui,
+                        tab,
+                        &tabs,
+                        height,
+                        |tab| *tab == LimiterTab::Limits && !before_valid,
+                        |ui, tab| match tab {
+                            LimiterTab::Settings => {
+                                if *scope == LimiterEditScope::Rule {
+                                    limiter_status(
                                         ui,
-                                        limit,
+                                        &saved_profile.cpu_limiter,
+                                        saved_rule(draft),
+                                        enabled,
+                                        current_status,
+                                    );
+                                }
+                                switch(ui, "common.enabled", &mut draft.enabled);
+                                if limiter_method(ui, draft, topology) {
+                                    numbers.clear();
+                                }
+                            }
+                            LimiterTab::Limits => {
+                                ui.key(affinity, |ui| {
+                                    limiter_values(
+                                        ui,
+                                        draft,
                                         topology,
                                         presets,
                                         Some(numbers),
@@ -279,57 +316,56 @@ impl Editor {
                                     );
                                 });
                             }
-                        }
-                    }
-                    if !numbers.is_empty() {
-                        let key = if draft.affinity_limit.is_some() {
-                            "cpu_limiter.invalid_affinity_trigger"
-                        } else {
-                            "cpu_limiter.invalid_limit"
-                        };
-                        ui.alert(t!(key)).danger();
-                    }
-                });
-                let valid = numbers.is_empty()
-                    && draft.affinity_limit.as_ref().map_or_else(
-                        || *scope == LimiterEditScope::Rule && draft.has_valid_allowed_cpu_time(),
-                        |limit| {
-                            limit.is_valid()
-                                && topology.is_some_and(|topology| {
-                                    valid_selection(&limit.selection, topology, true)
-                                })
                         },
                     );
+                    let valid = limiter_valid(draft, topology, numbers);
+                    if valid != before_valid || affinity != draft.affinity_limit.is_some() {
+                        ui.request_repaint();
+                    }
+                    return rule_editor_buttons(
+                        ui,
+                        LIMITER_EDIT,
+                        valid,
+                        *scope == LimiterEditScope::Rule,
+                    );
+                }
+                let height = cpu_dialog_body_height(ui);
+                ui.scroll().w_fill().h(height).gap(8).children(|ui| {
+                    if draft.affinity_limit.is_some() {
+                        settings_card(ui).children(|ui| {
+                            limiter_values(ui, draft, topology, presets, Some(numbers), true);
+                        });
+                    }
+                });
+                let valid =
+                    draft.affinity_limit.is_some() && limiter_valid(draft, topology, numbers);
                 dialog_footer(ui, |ui| {
                     let cancel = ui.button(t!("common.cancel")).outline().clicked();
                     let save = ui
-                        .button(t!(if *scope == LimiterEditScope::Affinity {
-                            "common.done"
-                        } else {
-                            "common.save"
-                        }))
+                        .button(t!("common.done"))
                         .primary()
                         .disabled(!valid)
                         .clicked();
-                    (cancel, save)
+                    if cancel || save {
+                        ui.close_dialog(LIMITER_EDIT);
+                    }
+                    save
                 })
             });
-            let (cancel, save) = buttons.unwrap_or_default();
-            if save {
-                if let Some(rule) = rules
+            if save == Some(true) {
+                if *scope == LimiterEditScope::Add {
+                    rules.push(draft.clone());
+                } else if let Some(rule) = rules
                     .iter_mut()
                     .find(|rule| rule.selector.same_target(&draft.selector))
                 {
                     match *scope {
-                        LimiterEditScope::Rule => rule.clone_from(draft),
+                        LimiterEditScope::Add | LimiterEditScope::Rule => rule.clone_from(draft),
                         LimiterEditScope::Affinity => {
                             rule.affinity_limit.clone_from(&draft.affinity_limit);
                         }
                     }
                 }
-            }
-            if cancel || save {
-                ui.close_dialog(LIMITER_EDIT);
             }
             if finished {
                 self.limiter_edit = None;
@@ -460,24 +496,29 @@ pub(in crate::ui) fn limiter_rule(
     topology: Option<&CpuTopology>,
     presets: &[CpuAllocationPreset],
 ) -> bool {
-    limiter_rule_fields(ui, rule, topology, presets, None)
+    rule_target(ui, &rule.selector);
+    let mut changed = switch(ui, "common.enabled", &mut rule.enabled);
+    changed |= limiter_method(ui, rule, topology);
+    changed |= limiter_values(ui, rule, topology, presets, None, false);
+    changed
 }
 
-fn limiter_rule_fields(
+fn limiter_method_label(affinity: bool) -> &'static str {
+    if affinity {
+        "cpu_limiter.load_triggered_affinity"
+    } else {
+        "cpu_limiter.cpu_time"
+    }
+}
+
+fn limiter_method(
     ui: &mut Ui<'_>,
     rule: &mut CpuLimiterRule,
     topology: Option<&CpuTopology>,
-    presets: &[CpuAllocationPreset],
-    mut numbers: Option<&mut LimitDrafts>,
 ) -> bool {
-    rule_target(ui, &rule.selector);
-    let mut changed = switch(ui, "common.enabled", &mut rule.enabled);
     let had_affinity = rule.affinity_limit.is_some();
     let mut affinity = had_affinity;
-    let methods = [
-        (false, t!("cpu_limiter.cpu_time")),
-        (true, t!("cpu_limiter.load_triggered_affinity")),
-    ];
+    let methods = [false, true].map(|affinity| (affinity, t!(limiter_method_label(affinity))));
     if select(ui, "cpu_limiter.limit_method", &mut affinity, &methods) {
         if affinity {
             if let Some(selection) = topology.and_then(|topology| all_processors(topology, true)) {
@@ -485,26 +526,25 @@ fn limiter_rule_fields(
                     selection,
                     ..CpuLimiterAffinityLimit::default()
                 });
-                changed = true;
             }
         } else {
             rule.affinity_limit = None;
-            changed = true;
-        }
-        if had_affinity != rule.affinity_limit.is_some() {
-            if let Some(numbers) = numbers.as_mut() {
-                numbers.clear();
-            }
         }
     }
     ui.text(t!("cpu_limiter.limit_method_help"))
         .muted()
         .w_fill();
-    if let Some(limit) = &mut rule.affinity_limit {
-        return limiter_affinity_fields(ui, limit, topology, presets, numbers, false) || changed;
-    }
+    had_affinity != rule.affinity_limit.is_some()
+}
+
+fn limiter_time_fields(
+    ui: &mut Ui<'_>,
+    rule: &mut CpuLimiterRule,
+    mut numbers: Option<&mut LimitDrafts>,
+) -> bool {
     ui.text(t!("cpu_limiter.cpu_time_scope_help")).muted();
     let choices = limiter_modes();
+    let mut changed = false;
     for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(limiter_time_tiers(rule).1) {
         changed |= select(ui, key, mode, &choices);
         if *mode == ProcessRuleMode::Enabled {
@@ -512,6 +552,54 @@ fn limiter_rule_fields(
         } else if let Some(numbers) = numbers.as_mut() {
             numbers.remove(key);
         }
+    }
+    changed
+}
+
+fn limiter_valid(
+    rule: &CpuLimiterRule,
+    topology: Option<&CpuTopology>,
+    numbers: &LimitDrafts,
+) -> bool {
+    numbers.is_empty()
+        && rule.affinity_limit.as_ref().map_or_else(
+            || rule.has_valid_allowed_cpu_time(),
+            |limit| {
+                limit.is_valid()
+                    && topology
+                        .is_some_and(|topology| valid_selection(&limit.selection, topology, true))
+            },
+        )
+}
+
+fn limiter_values(
+    ui: &mut Ui<'_>,
+    rule: &mut CpuLimiterRule,
+    topology: Option<&CpuTopology>,
+    presets: &[CpuAllocationPreset],
+    mut numbers: Option<&mut LimitDrafts>,
+    initially_open: bool,
+) -> bool {
+    let affinity = rule.affinity_limit.is_some();
+    let changed = if let Some(limit) = &mut rule.affinity_limit {
+        limiter_affinity_fields(
+            ui,
+            limit,
+            topology,
+            presets,
+            numbers.as_deref_mut(),
+            initially_open,
+        )
+    } else {
+        limiter_time_fields(ui, rule, numbers.as_deref_mut())
+    };
+    if numbers.is_some_and(|numbers| !numbers.is_empty()) {
+        ui.alert(t!(if affinity {
+            "cpu_limiter.invalid_affinity_trigger"
+        } else {
+            "cpu_limiter.invalid_limit"
+        }))
+        .danger();
     }
     changed
 }
@@ -650,9 +738,31 @@ mod tests {
 
             invoke(&mut context, Role::Button, &add);
             context.frame(&mut surface, &mut fixture);
-            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-                node.role() == Role::TextInput && node.label() == Some(path_search.as_ref())
+            let (field, _) = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == Role::TextInput && node.label() == Some(path_search.as_ref())
+                })
+                .expect("running-app search field");
+            assert!(context.accessibility_action(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: field,
+                data: Some(ActionData::Value(r"C:\Apps\untitled.exe".into())),
             }));
+            context.frame(&mut surface, &mut fixture);
+            invoke(&mut context, Role::Button, &t!("common.continue"));
+            context.frame(&mut surface, &mut fixture);
+            assert!(matches!(
+                fixture.0.limiter_edit.as_ref().unwrap().scope,
+                LimiterEditScope::Add
+            ));
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Tab && node.label() == Some(&t!("cpu_limiter.cpu_time"))
+            }));
+            assert_eq!(fixture.1.cpu_limiter.rules.len(), 2);
             invoke(&mut context, Role::Button, &t!("common.cancel"));
             context.frame(&mut surface, &mut fixture);
             assert!(!fixture.1.has_unsaved_changes());
@@ -730,6 +840,9 @@ mod tests {
                     }
                 }
                 let label = format!("{} (%)", t!("cpu_limiter.focus_allowed_cpu_time"));
+                invoke(&mut context, Role::Tab, &t!("cpu_limiter.cpu_time"));
+                context.frame(&mut surface, &mut fixture);
+                assert_eq!(compact_dialog_geometry(&context), geometry);
                 for (raw, displayed, valid) in [
                     ("abc", "90", true),
                     ("0", "1", true),
@@ -775,6 +888,20 @@ mod tests {
                         fixture.1.cpu_limiter.rules[1].focus_allowed_cpu_time_percent,
                         90
                     );
+                    if !valid {
+                        invoke(&mut context, Role::Tab, &t!("nav.settings"));
+                        context.frame(&mut surface, &mut fixture);
+                        assert_eq!(compact_dialog_geometry(&context), geometry);
+                        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                            node.role() == Role::Button
+                                && node.label() == Some(&save_label)
+                                && node.is_disabled()
+                        }));
+                        let limit_tab =
+                            crate::ui::widgets::tab_label(t!("cpu_limiter.cpu_time"), true);
+                        invoke(&mut context, Role::Tab, &limit_tab);
+                        context.frame(&mut surface, &mut fixture);
+                    }
                 }
                 let command = if save {
                     t!("common.save")

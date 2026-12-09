@@ -24,16 +24,20 @@ use crate::{
     ui::{
         notifications,
         table::{
-            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled,
+            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_target,
             rule_toolbar_with_action, table_fill_width, TableSortKey,
         },
-        widgets::{dialog_footer, settings_heading, stateful_dialog, toggle_card},
+        widgets::{
+            dialog_footer, rule_editor_body_height, rule_editor_tabs, settings_heading,
+            stateful_dialog, toggle_card,
+        },
     },
 };
 
 use super::{
-    apply_rule_action, plan_choices, receive, rule_editor, rule_name_label, rule_table_actions,
-    visible_rule_name, Editor, RuleDraft, RuleTableStatus, PREVIEW,
+    apply_rule_action, plan_choices, plan_field, receive, rule_editor, rule_name_field,
+    rule_name_label, rule_table_actions, visible_rule_name, Editor, RuleDraft, RuleTab,
+    RuleTableStatus, PREVIEW, RULE_EDITOR,
 };
 
 impl Editor {
@@ -117,7 +121,7 @@ impl Editor {
         let guard = (!focus).then(|| &settings.global().advanced.process_guard);
         let selector = self
             .executable
-            .add_rule_dialog(ui, add_rule, false, guard, |selector| {
+            .add_rule_dialog(ui, add_rule, true, guard, |selector| {
                 if focus {
                     process_rules::can_add_by_focus_target(settings, selector)
                 } else {
@@ -125,17 +129,15 @@ impl Editor {
                 }
             });
         if let Some(selector) = selector {
+            let source = settings.selected_power_source();
             if focus {
-                settings
-                    .by_focus
-                    .rules
-                    .push(process_rules::new_by_focus_rule(selector, None));
+                let rule = process_rules::new_by_focus_rule(selector, None);
+                self.focus_rule = Some(RuleDraft::new(source, None, rule));
             } else {
-                settings
-                    .by_running_app
-                    .rules
-                    .push(process_rules::new_by_running_app_rule(selector, None));
+                let rule = process_rules::new_by_running_app_rule(selector, None);
+                self.running_rule = Some(RuleDraft::new(source, None, rule));
             }
+            ui.open_dialog(RULE_EDITOR);
         }
         self.preview(ui, focus, settings);
     }
@@ -626,7 +628,7 @@ fn app_rules<T: Clone + PartialEq>(
             }
         });
     });
-    if rules.is_empty() {
+    if rules.is_empty() && draft.as_ref().is_some_and(|draft| draft.index.is_some()) {
         *draft = None;
     }
     let source = status.source;
@@ -636,16 +638,42 @@ fn app_rules<T: Clone + PartialEq>(
         &mut edited,
         draft,
         source,
-        false,
         |rule| fields(rule).name.as_str(),
-        |ui, rule, _| {
-            let AppRuleFields { name, selector, .. } = fields(rule);
-            ui.text(selector.value()).muted();
-            let label = t!("common.rule_name");
-            ui.field(&label).children(|ui| {
-                ui.text_input(name).aria_label(&label);
-            });
-            Ok(())
+        |ui, open, editing, rule, inputs| {
+            let AppRuleFields {
+                name,
+                selector,
+                plan,
+                ..
+            } = fields(rule);
+            let height = rule_editor_body_height(ui);
+            rule_target(ui, selector);
+            let tabs = [
+                (RuleTab::Setup, t!("common.setup")),
+                (RuleTab::Preview, t!("common.preview_matches")),
+            ];
+            if editing {
+                rule_editor_tabs(
+                    ui,
+                    &mut inputs.tab,
+                    &tabs,
+                    height,
+                    |_| false,
+                    |ui, tab| {
+                        if tab == RuleTab::Preview {
+                            inputs.preview.view(ui, open, selector, height);
+                        } else {
+                            inputs.preview = Default::default();
+                            rule_name_field(ui, name);
+                            plan_field(ui, "common.power_plan", plan, plans, false, false);
+                        }
+                    },
+                );
+            } else {
+                rule_name_field(ui, name);
+                plan_field(ui, "common.power_plan", plan, plans, false, false);
+            }
+            true
         },
     );
     ((edited != rules).then_some(edited), preview, add_rule)

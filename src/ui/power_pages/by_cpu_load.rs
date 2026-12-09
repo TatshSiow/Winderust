@@ -9,12 +9,12 @@ use crate::{
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
         inputs::{restrict_unsigned, slider_stepper},
-        widgets::{setting_row, toggle_card},
+        widgets::{rule_editor_body_height, rule_editor_tabs, setting_row, toggle_card},
     },
 };
 
 use super::{
-    plan_field, rule_name_field, schedule_rules, update_number, Editor, RuleInputs,
+    plan_field, rule_name_field, schedule_rules, update_number, Editor, RuleInputs, RuleTab,
     RuleTableStatus, ScheduleRuleFields,
 };
 
@@ -59,8 +59,54 @@ fn load_rule(
     rule: &mut ByCpuLoadRule,
     plans: &[PowerPlan],
     inputs: &mut RuleInputs,
-) -> Result<(), String> {
+) -> bool {
+    let height = rule_editor_body_height(ui);
     rule_name_field(ui, &mut rule.name);
+    let tabs = [
+        (RuleTab::Setup, t!("common.setup")),
+        (RuleTab::Stability, t!("by_cpu_load.stability")),
+    ];
+    let else_only = rule.is_else();
+    let tabs = if else_only { &tabs[..1] } else { &tabs[..] };
+    let errors = |rule: &ByCpuLoadRule, inputs: &RuleInputs| {
+        [condition_error(rule, inputs), stability_error(rule, inputs)]
+    };
+    let before = errors(rule, inputs);
+    let mut tab = inputs.tab;
+    rule_editor_tabs(
+        ui,
+        &mut tab,
+        tabs,
+        height,
+        |tab| before[usize::from(*tab == RuleTab::Stability)].is_some(),
+        |ui, tab| {
+            let error = if tab == RuleTab::Stability {
+                load_stability(ui, rule, inputs);
+                stability_error(rule, inputs)
+            } else {
+                load_setup(ui, rule, plans, inputs);
+                condition_error(rule, inputs)
+            };
+            if let Some(key) = error {
+                ui.alert(t!(key, maximum = ByCpuLoadRule::MAX_DURATION_SECONDS))
+                    .danger();
+            }
+        },
+    );
+    inputs.tab = tab;
+    let errors = errors(rule, inputs);
+    if errors != before || else_only != rule.is_else() {
+        ui.request_repaint();
+    }
+    errors == [None, None] && rule.validate().is_ok()
+}
+
+fn load_setup(
+    ui: &mut Ui<'_>,
+    rule: &mut ByCpuLoadRule,
+    plans: &[PowerPlan],
+    inputs: &mut RuleInputs,
+) {
     load_condition(ui, rule, inputs);
     ui.separator();
     plan_field(
@@ -88,32 +134,37 @@ fn load_rule(
             rule.else_power_plan_guid = selected;
         }
     }
-    load_stability(ui, rule, inputs);
+}
+
+fn condition_error(rule: &ByCpuLoadRule, inputs: &RuleInputs) -> Option<&'static str> {
     if rule.is_else() {
-        return rule.validate();
+        return None;
     }
     if inputs.threshold.is_some() || inputs.upper.is_some() {
-        return Err(t!("by_cpu_load.invalid_threshold").into_owned());
+        return Some("by_cpu_load.invalid_threshold");
     }
-    if inputs.duration.is_some() || inputs.hold.is_some() {
-        return Err(t!(
-            "by_cpu_load.invalid_duration",
-            maximum = ByCpuLoadRule::MAX_DURATION_SECONDS
-        )
-        .into_owned());
+    if inputs.duration.is_some() {
+        return Some("by_cpu_load.invalid_duration");
     }
     if rule.upper_threshold_percent.is_some_and(|upper| {
         rule.comparison == CpuUsageComparison::Between && rule.threshold_percent > upper
     }) {
-        return Err(t!("by_cpu_load.invalid_range").into_owned());
+        return Some("by_cpu_load.invalid_range");
     }
-    if inputs.release.is_some()
+    None
+}
+
+fn stability_error(rule: &ByCpuLoadRule, inputs: &RuleInputs) -> Option<&'static str> {
+    if rule.is_else() {
+        return None;
+    }
+    if inputs.hold.is_some() {
+        return Some("by_cpu_load.invalid_duration");
+    }
+    (inputs.release.is_some()
         || inputs.release_upper.is_some()
-        || rule.validate_stability().is_err()
-    {
-        return Err(t!("by_cpu_load.invalid_stability").into_owned());
-    }
-    rule.validate()
+        || rule.validate_stability().is_err())
+    .then_some("by_cpu_load.invalid_stability")
 }
 
 fn load_condition(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleInputs) {
@@ -203,35 +254,31 @@ fn load_stability(ui: &mut Ui<'_>, rule: &mut ByCpuLoadRule, inputs: &mut RuleIn
         return;
     };
     let mut stability = previous.clone();
-    ui.collapsible(t!("by_cpu_load.stability"))
-        .open(&mut inputs.show_stability)
-        .children(|ui| {
-            ui.text(t!("by_cpu_load.stability_help")).w_fill().muted();
-            percent_field(
-                ui,
-                if rule.comparison == CpuUsageComparison::AtOrBelow {
-                    "by_cpu_load.release_above"
-                } else {
-                    "by_cpu_load.release_below"
-                },
-                &mut stability.exit_threshold_percent,
-                &mut inputs.release,
-            );
-            if let Some(upper) = &mut stability.exit_upper_threshold_percent {
-                percent_field(
-                    ui,
-                    "by_cpu_load.release_above",
-                    upper,
-                    &mut inputs.release_upper,
-                );
-            }
-            duration_field(
-                ui,
-                "by_cpu_load.minimum_hold",
-                &mut stability.minimum_hold_seconds,
-                &mut inputs.hold,
-            );
-        });
+    ui.text(t!("by_cpu_load.stability_help")).w_fill().muted();
+    percent_field(
+        ui,
+        if rule.comparison == CpuUsageComparison::AtOrBelow {
+            "by_cpu_load.release_above"
+        } else {
+            "by_cpu_load.release_below"
+        },
+        &mut stability.exit_threshold_percent,
+        &mut inputs.release,
+    );
+    if let Some(upper) = &mut stability.exit_upper_threshold_percent {
+        percent_field(
+            ui,
+            "by_cpu_load.release_above",
+            upper,
+            &mut inputs.release_upper,
+        );
+    }
+    duration_field(
+        ui,
+        "by_cpu_load.minimum_hold",
+        &mut stability.minimum_hold_seconds,
+        &mut inputs.hold,
+    );
     if stability != previous {
         rule.stability =
             Some(stability).filter(|value| rule.automatic_stability().as_ref() != Some(value));

@@ -31,7 +31,7 @@ use crate::{
 use super::{
     inputs::restrict_unsigned,
     notifications::{self, Observed},
-    rule_picker::PathField,
+    rule_picker::{MatchPreview, PathField},
     rule_table,
     table::{
         clear_rule_sort, rule_actions, rule_enabled, rule_toolbar, table_fill_width, TableSortKey,
@@ -435,14 +435,35 @@ struct RuleDraft<T> {
     inputs: RuleInputs,
 }
 
+impl<T> RuleDraft<T> {
+    fn new(source: PowerSourceProfile, index: Option<usize>, rule: T) -> Self {
+        Self {
+            source,
+            index,
+            rule,
+            inputs: RuleInputs::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RuleTab {
+    #[default]
+    Setup,
+    Plan,
+    Stability,
+    Preview,
+}
+
 #[derive(Default)]
 struct RuleInputs {
+    tab: RuleTab,
+    preview: MatchPreview,
     start_missing: bool,
     end_missing: bool,
     threshold: Option<String>,
     upper: Option<String>,
     duration: Option<String>,
-    show_stability: bool,
     release: Option<String>,
     release_upper: Option<String>,
     hold: Option<String>,
@@ -541,7 +562,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
     draft: &mut Option<RuleDraft<T>>,
     status: RuleTableStatus<'_>,
     identity: impl Fn(&mut T) -> ScheduleRuleFields<'_>,
-    fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> Result<(), String>,
+    fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> bool,
 ) -> Option<Vec<T>> {
     let source = status.source;
     let mut edited = rules.to_vec();
@@ -552,12 +573,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
     });
     if add_rule {
-        *draft = Some(RuleDraft {
-            source,
-            index: None,
-            rule: T::default(),
-            inputs: RuleInputs::default(),
-        });
+        *draft = Some(RuleDraft::new(source, None, T::default()));
         ui.open_dialog(RULE_EDITOR);
     }
     let [enable, state, name, actions] = [
@@ -608,9 +624,8 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         &mut edited,
         draft,
         source,
-        true,
         |rule| identity(rule).name,
-        fields,
+        |ui, _, _, rule, inputs| fields(ui, rule, inputs),
     );
     (edited != rules).then_some(edited)
 }
@@ -681,12 +696,7 @@ fn apply_rule_action<T: Clone>(
 ) {
     match action {
         Some((index, RuleAction::Edit)) => {
-            *draft = Some(RuleDraft {
-                source,
-                index: Some(index),
-                rule: rules[index].clone(),
-                inputs: RuleInputs::default(),
-            });
+            *draft = Some(RuleDraft::new(source, Some(index), rules[index].clone()));
             ui.open_dialog(RULE_EDITOR);
         }
         Some((index, RuleAction::Remove)) => {
@@ -705,9 +715,8 @@ fn rule_editor<T: Clone>(
     rules: &mut Vec<T>,
     draft: &mut Option<RuleDraft<T>>,
     source: PowerSourceProfile,
-    fixed_height: bool,
     rule_name: impl FnOnce(&mut T) -> &str,
-    fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> Result<(), String>,
+    fields: impl FnOnce(&mut Ui<'_>, bool, bool, &mut T, &mut RuleInputs) -> bool,
 ) {
     if draft.as_ref().is_some_and(|draft| draft.source != source) {
         *draft = None;
@@ -722,26 +731,16 @@ fn rule_editor<T: Clone>(
     } else {
         "common.add_rule"
     });
-    let maximum = (ui.window_size().1 - 152.0).max(100.0);
-    let (save, finished) = stateful_dialog(ui, RULE_EDITOR, title, |ui, _| {
-        let validation = ui
-            .scroll()
-            .w_fill()
-            .max_h(maximum)
-            .when(fixed_height, |body| {
-                body.h(maximum.min(460.0)).scrollbar_gutter()
-            })
-            .gap(8)
-            .children(|ui| {
-                let validation = fields(ui, &mut active_draft.rule, &mut active_draft.inputs);
-                if let Err(error) = &validation {
-                    ui.alert(error).danger();
-                }
-                validation
-            });
+    let (save, finished) = stateful_dialog(ui, RULE_EDITOR, title, |ui, open| {
+        let valid = fields(
+            ui,
+            open,
+            editing,
+            &mut active_draft.rule,
+            &mut active_draft.inputs,
+        );
         let name = rule_name(&mut active_draft.rule);
-        let valid = validation.is_ok() && !name.trim().is_empty();
-        rule_editor_buttons(ui, RULE_EDITOR, valid, editing)
+        rule_editor_buttons(ui, RULE_EDITOR, valid && !name.trim().is_empty(), editing)
     });
     if save == Some(true) {
         if let Some(index) = active_draft.index {
@@ -923,16 +922,6 @@ fn plan_choices<'a>(
         }
     }
     choices
-}
-
-fn rule_title(ui: &mut Ui<'_>, enabled: &mut bool, name: &mut String) {
-    settings_section(ui, &t!("common.rule_details"), |ui| {
-        settings_card(ui).children(|ui| {
-            ui.switch(enabled, t!("common.enabled"));
-            ui.separator();
-            rule_name_field(ui, name);
-        });
-    });
 }
 
 fn rule_name_field(ui: &mut Ui<'_>, name: &mut String) {
