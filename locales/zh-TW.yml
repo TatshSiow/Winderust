@@ -1224,6 +1224,7 @@ power_source:
   unavailable: "無法取得電源來源"
 exit_prompt:
   exiting: "正在結束..."
+  restoring: "正在還原受管理的設定，完成後將結束 Winderust。"
   title: "結束 Winderust？"
   message: "確定要結束 Winderust 嗎？"
   unsaved: "您有尚未儲存的變更。您可以儲存後結束，或不儲存直接結束。"

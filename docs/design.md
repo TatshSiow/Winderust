@@ -720,7 +720,10 @@ hover/press; background shading supplies feedback.
   full path available when a row truncates it. Show the literal filename or
   wildcard pattern and Any path for name rules.
 - Keep the page title anchored at the top left. Power-source selectors stay beneath the title.
-- Quit confirmation is centered over a dimmed window. With unsaved changes show Cancel, Save and quit, and Quit without saving; otherwise show Cancel and Quit. Shutdown errors stay visible.
+- Exit confirmation is centered over a dimmed window. With unsaved changes show
+  Cancel, Save and exit, and Exit without saving. Otherwise show Cancel and Exit.
+  During shutdown, keep the dialog open and change the chosen button to a
+  neutral Exiting button with a spinner. Disable the other actions while cleanup runs.
 
 - CPU triggers and recovery groups the monitored CPU readings and thresholds with the
   Busy app threshold, sample interval, and candidate limit. Its App recovery section groups the

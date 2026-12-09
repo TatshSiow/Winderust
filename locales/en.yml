@@ -1221,6 +1221,7 @@ power_source:
   unavailable: "Power source unavailable"
 exit_prompt:
   exiting: "Exiting..."
+  restoring: "Restoring managed settings before closing Winderust."
   title: "Exit Winderust?"
   message: "Are you sure you want to exit Winderust?"
   unsaved: "You have unsaved changes. Save them before exiting, or exit without saving."

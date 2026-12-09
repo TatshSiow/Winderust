@@ -25,8 +25,8 @@ use crate::config::{AppLanguage, AppThemeMode, KeyboardShortcut, PowerSourceProf
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
-    App, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, IconName, Key, KeyCode,
-    Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
+    App, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome, IconName,
+    Key, KeyCode, Locale, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
 use std::{
@@ -62,6 +62,18 @@ enum PowerPlanTab {
 enum PanelTab {
     Status,
     Presets,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitAction {
+    Exit,
+    SaveAndExit,
+    ExitWithoutSaving,
+}
+
+struct Shutdown {
+    done: mpsc::Receiver<()>,
+    action: ExitAction,
 }
 
 pub(crate) fn run_workspace(
@@ -154,7 +166,7 @@ struct Workspace {
     runtime: Arc<RuntimeHandle>,
     pending_toasts: Vec<(Tone, String)>,
     recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
-    shutdown: Option<mpsc::Receiver<()>>,
+    shutdown: Option<Shutdown>,
     lifecycle: lifecycle::Lifecycle,
     reader: ReaderState,
     metrics_reader: ReaderState,
@@ -192,13 +204,8 @@ impl App for Workspace {
         if let Some(shutdown) = &self.shutdown {
             self.lifecycle
                 .set_maximize_button(cpui::Rect::default(), ui.scale_factor());
-            if shutdown.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                if !ui.is_dialog_open(EXIT_DIALOG) {
-                    ui.open_dialog(EXIT_DIALOG);
-                }
-                ui.dialog(EXIT_DIALOG)
-                    .title(t!("exit_prompt.exiting"))
-                    .children(|_| {});
+            if shutdown.done.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                self.exit_dialog(ui);
             } else {
                 ui.quit();
             }
@@ -1268,7 +1275,7 @@ impl Workspace {
 
     fn finish_save(&mut self, ui: &mut Ui<'_>, exit: bool, apply_tuning: bool) {
         match self.save_settings(apply_tuning) {
-            Ok(()) if exit => self.begin_shutdown(ui),
+            Ok(()) if exit => self.begin_shutdown(ui, ExitAction::SaveAndExit),
             Ok(()) => notifications::success(ui, &t!("settings.saved")),
             Err(error) => {
                 self.advanced_power_plan.cancel_review(ui);
@@ -1415,12 +1422,20 @@ impl Workspace {
     }
 
     fn exit_dialog(&mut self, ui: &mut Ui<'_>) {
+        let action = self.shutdown.as_ref().map(|shutdown| shutdown.action);
+        let exiting = action.is_some();
         if std::mem::take(&mut self.request_exit) {
             self.advanced_power_plan.cancel_review(ui);
             self.exit_after_tuning_review = false;
             ui.open_dialog(EXIT_DIALOG);
         }
-        let pending = self.pending_changes();
+        if exiting && !ui.is_dialog_open(EXIT_DIALOG) {
+            ui.open_dialog(EXIT_DIALOG);
+        }
+        let pending = action.map_or_else(
+            || self.pending_changes(),
+            |action| action != ExitAction::Exit,
+        );
         let blocking = if self.interrupt_timing.export_writing() {
             Some("interrupt_timing.export_saving")
         } else {
@@ -1432,39 +1447,49 @@ impl Workspace {
             .title(t!("exit_prompt.title"))
             .children(|ui| {
                 ui.scroll().w_fill().h(88).gap(8).children(|ui| {
-                    ui.text(t!(blocking.unwrap_or(if pending {
+                    ui.text(t!(if exiting {
+                        "exit_prompt.restoring"
+                    } else if let Some(blocking) = blocking {
+                        blocking
+                    } else if pending {
                         "exit_prompt.unsaved"
                     } else {
                         "exit_prompt.message"
-                    })));
+                    }));
                 });
                 dialog_footer(ui, |ui| {
-                    if ui.button(t!("common.cancel")).outline().clicked() {
+                    if ui
+                        .button(t!("common.cancel"))
+                        .outline()
+                        .disabled(exiting)
+                        .clicked()
+                    {
                         ui.close_dialog(EXIT_DIALOG);
                     }
                     if pending
-                        && ui
-                            .button(t!("exit_prompt.save_and_exit"))
-                            .primary()
-                            .disabled(blocking.is_some() || !self.can_save())
-                            .clicked()
+                        && exit_button(
+                            ui,
+                            ExitAction::SaveAndExit,
+                            action,
+                            blocking.is_some() || !self.can_save(),
+                        )
                     {
                         self.request_save(ui, true);
                     }
-                    if ui
-                        .button(if pending {
-                            t!("exit_prompt.without_saving")
-                        } else {
-                            t!("tray.exit")
-                        })
-                        .danger()
-                        .disabled(blocking.is_some())
-                        .clicked()
-                    {
-                        self.begin_shutdown(ui);
+                    let exit = if pending {
+                        ExitAction::ExitWithoutSaving
+                    } else {
+                        ExitAction::Exit
+                    };
+                    if exit_button(ui, exit, action, blocking.is_some()) {
+                        self.begin_shutdown(ui, exit);
                     }
                 });
             });
+        if exiting && !ui.is_dialog_open(EXIT_DIALOG) {
+            ui.open_dialog(EXIT_DIALOG);
+            ui.request_repaint();
+        }
     }
 
     fn tuning_review(&mut self, ui: &mut Ui<'_>) {
@@ -1479,7 +1504,7 @@ impl Workspace {
         }
     }
 
-    fn begin_shutdown(&mut self, ui: &mut Ui<'_>) {
+    fn begin_shutdown(&mut self, ui: &mut Ui<'_>, action: ExitAction) {
         crate::backend::diagnostics::event(
             "application.exit.requested",
             "Exit requested; restoring managed state.",
@@ -1487,7 +1512,7 @@ impl Workspace {
         let runtime = Arc::clone(&self.runtime);
         let recovery = self.recovery_client.clone();
         let capture = self.interrupt_timing.take_capture();
-        let (done, shutdown) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
         let wake = ui.waker();
         match std::thread::Builder::new()
             .name("winderust-shutdown".into())
@@ -1503,11 +1528,11 @@ impl Workspace {
                         );
                     }
                 }
-                let _ = done.send(());
+                let _ = finished.send(());
                 wake.wake();
             }) {
             Ok(_) => {
-                self.shutdown = Some(shutdown);
+                self.shutdown = Some(Shutdown { done, action });
                 ui.request_repaint();
             }
             Err(error) => {
@@ -1516,6 +1541,29 @@ impl Workspace {
             }
         }
     }
+}
+
+fn exit_button(
+    ui: &mut Ui<'_>,
+    action: ExitAction,
+    shutdown: Option<ExitAction>,
+    blocked: bool,
+) -> bool {
+    let loading = shutdown == Some(action);
+    let (label, variant) = if loading {
+        ("exit_prompt.exiting", ButtonVariant::Secondary)
+    } else {
+        match action {
+            ExitAction::Exit => ("tray.exit", ButtonVariant::Danger),
+            ExitAction::SaveAndExit => ("exit_prompt.save_and_exit", ButtonVariant::Primary),
+            ExitAction::ExitWithoutSaving => ("exit_prompt.without_saving", ButtonVariant::Danger),
+        }
+    };
+    ui.button(t!(label))
+        .variant(variant)
+        .loading(loading)
+        .disabled(shutdown.is_some() || blocked)
+        .clicked()
 }
 
 impl Drop for Workspace {
@@ -2292,6 +2340,106 @@ mod tests {
             assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
                 node.role() == Role::Status && node.label() == Some(unloaded_plan.as_ref())
             }));
+        }
+    }
+
+    #[test]
+    fn shutdown_keeps_the_confirmation_and_replaces_the_chosen_action() {
+        struct Prompt(Workspace);
+
+        impl App for Prompt {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if self.0.shutdown.is_some() {
+                    self.0.ui(ui);
+                } else {
+                    self.0.exit_dialog(ui);
+                }
+            }
+        }
+
+        for (action, label) in [
+            (ExitAction::Exit, t!("tray.exit")),
+            (ExitAction::SaveAndExit, t!("exit_prompt.save_and_exit")),
+            (
+                ExitAction::ExitWithoutSaving,
+                t!("exit_prompt.without_saving"),
+            ),
+        ] {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            let mut settings = SettingsEditor::with_settings(saved);
+            if action != ExitAction::Exit {
+                settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+            }
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let mut app = Prompt(Workspace::new(
+                "Test".into(),
+                settings,
+                runtime,
+                Vec::new(),
+                None,
+            ));
+            app.0.request_exit = true;
+            let mut theme = cpui::Theme::dark();
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+            context.frame(&mut surface, &mut app);
+
+            let title = t!("exit_prompt.title");
+            let dialog = |context: &cpui::Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find_map(|(id, node)| {
+                        (node.role() == Role::Dialog && node.label() == Some(&title))
+                            .then(|| (id, node.bounds().unwrap()))
+                    })
+                    .expect("exit confirmation")
+            };
+            let before = dialog(&context);
+            let button = |context: &cpui::Context, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                    .expect("exit action")
+            };
+            let (action_id, active) = button(&context, &label);
+            assert!(!active.is_disabled());
+            let fill = |surface: &cpui::Offscreen, bounds: cpui::accesskit::Rect| {
+                let snapshot = surface.snapshot();
+                let x = bounds.x0.midpoint(bounds.x1) as usize;
+                let y = bounds.y0 as usize + 4;
+                snapshot.pixels[y * snapshot.width as usize + x]
+            };
+            let color = fill(&surface, active.bounds().unwrap());
+
+            if action == ExitAction::SaveAndExit {
+                app.0.settings.cancel();
+            }
+            let (_finished, done) = mpsc::channel();
+            app.0.shutdown = Some(Shutdown { done, action });
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+
+            assert_eq!(dialog(&context), before);
+            let (exiting_id, exiting) = button(&context, &t!("exit_prompt.exiting"));
+            assert_eq!(exiting_id, action_id);
+            assert_ne!(fill(&surface, exiting.bounds().unwrap()), color);
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .all(|(_, node)| { node.role() != Role::Button || node.is_disabled() }));
+
+            context.input.push_key(Key::Escape);
+            context.frame(&mut surface, &mut app);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog(&context), before);
         }
     }
 
