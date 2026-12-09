@@ -1,72 +1,10 @@
-use super::{detail_row, metric, section, FeatureStatus, StatusRow};
 use crate::{
     control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
-    features::power_plan_control::ByCpuLoadMatch,
     power::{PowerPlan, ADAPTIVE_PLAN_NAME},
     rules::DecisionState,
 };
 use rust_i18n::t;
 use std::borrow::Cow;
-
-pub(super) fn live_status(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-    automation_enabled: bool,
-) -> FeatureStatus {
-    let current = current_plan_guid(status, plans);
-    let mut overview = vec![metric(
-        "common.current_power_plan",
-        current_plan_name(status, plans),
-    )];
-    if let Some((value, failed)) =
-        status_automation_detail(status, plans, current, automation_enabled)
-    {
-        if failed {
-            overview.push(detail_row("feature_status.current_error", value));
-        } else {
-            overview.push(detail_row("power_plan_control.automation", value));
-        }
-    }
-    if let Some(error) = status
-        .active_plan_read_error
-        .as_deref()
-        .map(Cow::Borrowed)
-        .or_else(|| {
-            status
-                .adaptive_processor_power_error
-                .as_ref()
-                .map(adaptive_error_message)
-        })
-    {
-        overview.push(detail_row(
-            "feature_status.current_error",
-            error.into_owned(),
-        ));
-    }
-    let matches: Vec<_> = status
-        .competing_modes
-        .iter()
-        .filter_map(|candidate| {
-            let mode = plan_mode_label(candidate.state)?;
-            let title = indexed_mode_label(mode, candidate.rule_index);
-            let plan = plan_name(plans, &candidate.target_guid);
-            let detail = if let Some(reason) = cpu_load_match_label(candidate.cpu_load_match) {
-                format!("{reason} · {plan}")
-            } else {
-                plan
-            };
-            Some(StatusRow::Pair { title, detail })
-        })
-        .collect();
-    FeatureStatus {
-        overview,
-        sections: (!matches.is_empty())
-            .then(|| section("power_plan_control.other_matches", matches))
-            .into_iter()
-            .collect(),
-        ..FeatureStatus::default()
-    }
-}
 
 pub(crate) fn adaptive_error_message(error: &AdaptiveProcessorPowerError) -> Cow<'_, str> {
     match error {
@@ -157,33 +95,6 @@ pub(crate) fn automation_detail(
     (!detail.is_empty()).then_some((detail, failed))
 }
 
-pub(crate) fn status_automation_detail(
-    status: &PowerPlanStatus,
-    plans: &[PowerPlan],
-    current: Option<&str>,
-    automation_enabled: bool,
-) -> Option<(String, bool)> {
-    if managed_by_adaptive_processor_power(status, plans) {
-        return Some((t!("nav.adaptive_processor_power").to_string(), false));
-    }
-    let (mut detail, failed) = automation_detail(status, plans, current, automation_enabled)?;
-    let cpu_load_match = status.cpu_load_match.filter(|_| automation_enabled);
-    if let Some(reason) = cpu_load_match_label(cpu_load_match) {
-        detail.push_str(&format!(" · {reason}"));
-    }
-    Some((detail, failed))
-}
-
-fn cpu_load_match_label(cpu_load_match: Option<ByCpuLoadMatch>) -> Option<String> {
-    let key = match cpu_load_match? {
-        ByCpuLoadMatch::Condition => return None,
-        ByCpuLoadMatch::MinimumHold => "by_cpu_load.minimum_hold",
-        ByCpuLoadMatch::ReleaseThreshold => "by_cpu_load.within_release_thresholds",
-        ByCpuLoadMatch::Else => "by_cpu_load.else_plan",
-    };
-    Some(t!(key).to_string())
-}
-
 fn rule_description(status: &PowerPlanStatus) -> Option<String> {
     if status.restoring_previous {
         return Some(t!("power_plan_control.previous_plan_restoration").to_string());
@@ -230,14 +141,6 @@ fn indexed_mode_label(mode: String, rule_index: Option<usize>) -> String {
     match rule_index {
         Some(index) => format!("{mode} · {}", t!("common.rule", number = index + 1)),
         None => mode,
-    }
-}
-
-pub(crate) fn power_plan_label(plan: &PowerPlan) -> String {
-    if plan.active {
-        rust_i18n::t!("common.active_plan_name", name = plan.name.as_str()).to_string()
-    } else {
-        plan.name.clone()
     }
 }
 

@@ -31,10 +31,6 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn setup_selected(&self, page: Page) -> bool {
-        self.tab(page) == Tab::Setup
-    }
-
     fn tab(&self, page: Page) -> Tab {
         self.tabs.get(&page).copied().unwrap_or_default()
     }

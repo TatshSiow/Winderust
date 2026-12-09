@@ -10,11 +10,6 @@ use crate::{
     },
 };
 
-pub(super) fn observations_paused(status: &CpuLimiterSnapshot) -> bool {
-    status.waiting_for_power_source
-        || (status.observation_paused && status.active_affinity.is_empty())
-}
-
 pub(crate) fn rule_status(
     settings: &CpuLimiterSettings,
     rule: &CpuLimiterRule,

@@ -250,7 +250,6 @@ unsaved:
   title: "未儲存的設定"
 
 admin_rights:
-  relaunch: "重新啟動"
   relaunch_failed: "Winderust 無法以系統管理員身分重新啟動。%{error}"
 
 dashboard:
@@ -602,7 +601,6 @@ by_cpu_load:
   release_below: "低於此值時釋放"
   release_above: "高於此值時釋放"
   minimum_hold: "最短維持時間"
-  within_release_thresholds: "尚未超出釋放門檻"
   invalid_stability: "釋放門檻必須介於 0% 與 100% 之間，並涵蓋進入條件。"
   comparison_at_or_above: ">= 大於或等於"
   comparison_at_or_below: "<= 小於或等於"
@@ -716,8 +714,6 @@ adaptive_processor_power:
   processor_boost_section: "處理器效能提升"
   enable: "啟用自適應處理器電源"
   enable_help: "透過 Winderust Adaptive 調整此電源來源的處理器效能與效能提升。暫時電源計畫作用期間會暫停手動切換與其他切換規則。關閉後釋出計畫。"
-  waiting_for_power_source: "正在等待 Windows 回報電源來源。"
-  releasing_plan: "正在還原先前的電源計畫。"
   cleanup_retry_failed: "無法清理暫時的電源計畫。%{detail}"
   preset: "預設"
   custom_preset_option: "%{name}（自訂）"
@@ -894,7 +890,6 @@ priority_control:
 
 process_priority:
   enable: "啟用處理程序優先順序"
-  shadowed_by_efficiency_mode: "效率模式優先"
   enable_help: "為符合條件的處理程序套用 CPU 排程的優先順序類別。"
   tier_setting: "優先順序等級"
   priority_default: "預設"
@@ -978,7 +973,6 @@ sleep_prevention:
   keep_display_on: "保持螢幕開啟"
   status_system: "系統防止睡眠要求作用中"
   status_system_and_display: "系統及顯示器防止睡眠要求作用中"
-  status_no_request: "無作用中的要求"
   request_reason: "Winderust 防止睡眠"
   log_system_requested: "系統已接受防止睡眠要求。"
   log_display_requested: "系統已接受防止睡眠及保持螢幕開啟要求。"
@@ -1191,7 +1185,6 @@ power_plan_control:
   fallback_polling_interval: "備用輪詢間隔"
   fallback_polling_interval_help: "適用於兩種電源來源。Windows 事件或排定的切換可提前觸發檢查。"
   invalid_fallback_polling_interval: "請輸入 250 至 60000 毫秒的備用輪詢間隔。"
-  other_matches: "其他符合條件的模式"
   requested_plan: "要求使用 %{plan}"
   automation_switch_failed: "無法切換至 %{plan}"
   previous_plan_restoration: "還原先前的計畫"
@@ -1235,7 +1228,6 @@ feature_status:
   running_help: "執行狀態已確認正在作用或已套用原則。"
   waiting_help: "已啟用；等待符合條件的應用程式、觸發條件或下次評估。"
   paused_help: "已啟用，但其他原則或缺少觀測資料導致暫時無法執行。"
-  blocked_help: "不支援或存取被拒；尚未確認正在作用。"
   error_help: "執行時發生失敗，請查看下方錯誤詳情。"
   inactive_help: "功能或 Winderust 主開關已關閉。"
   unknown_help: "無法確認目前的執行狀態。"

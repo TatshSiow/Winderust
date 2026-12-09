@@ -6,7 +6,7 @@ preview uses its native Windows title bar.
 In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
 controls for workspace, page, editor view, and power source as space requires.
 CPUI Dashboard puts live status and recent activity under the charts. Feature
-editors show live state beside their settings, with history available in Action Log.
+editors place live feedback with the relevant control or rule. Action Log records history.
 Action Log uses its full editor width, with Log Settings and log actions in
 the toolbar above the table.
 CPUI Search anchors results below its centered title-bar field. Process List
@@ -348,8 +348,9 @@ hover/press; background shading supplies feedback.
   the selected source's tuning. List edits and tuning use the shared Save and Discard flow.
   Configuration remains editable while the feature is off.
 - The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab explains automatic profile selection and shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
-- Adaptive Processor Power shows current plan ownership, errors, and restoration. The
-  source profile selected for editing can differ from the live power source.
+- The source profile selected for Adaptive Processor Power can differ from the live
+  power source. Power Plan Control shows the active plan. Report Adaptive Processor
+  Power failures in a toast.
 - The minimum unparked controls for CPU restraint follow the normal core parking control
   in Base Processor Policy. Use separate rows for Windows processor efficiency classes 0
   and 1. Preset previews name the normal policy at 0% and show the configured percentage
@@ -369,11 +370,8 @@ hover/press; background shading supplies feedback.
 
 ### CPU Allocation
 
-- Runtime-backed feature pages show live state in a compact row on Setup. Include relevant
-  process counts, waiting reasons, and current errors when reported. Keep individual rule
-  observations in their tables. Adaptive Engine keeps a dedicated Status tab for process
-  and demand diagnostics. Use View Log to open the Action Log filtered to the feature.
-- Show the current Windows plan and pause reason on the switching-rule pages.
+- Keep live state with the relevant setting or rule row. Adaptive Engine keeps a
+  dedicated Status tab for process and demand diagnostics.
   Power-plan actions are recorded only after the controller verifies the Windows plan transition.
 - The Power Plan Control landing page shows the active Windows plan in a compact
   selector. Show a summary when automation selects, pauses, waits, restores,
@@ -402,9 +400,6 @@ hover/press; background shading supplies feedback.
 - Explain rule priority under the Automation heading above the five switching
   modes, which appear in priority order. Show the current switching status in
   the current-plan card, including the reason when switching is paused.
-  The Automation tab shows the current decision and expands lower-priority matches
-  from the same pass. Switching-rule pages identify a confirmed pause due to
-  Adaptive Processor Power, A/C, or missing observations.
 - By Focus and By Running App use the shared app target form. By Focus evaluates
   the app with input focus. Process List edits individual path rules.
 - By Focus and By Running App put Preview matches beside Add rule in the rules
@@ -423,8 +418,7 @@ hover/press; background shading supplies feedback.
 - Instance Balancing lives under CPU Control and shares one configuration across
   power sources. Use the shared app target form and rule table with activation, edit,
   and delete actions. Keep configuration editable while disabled. The table shows
-  each saved rule's latest live result, with details on hover. The live status
-  above the settings shows the overall scheduling assignment or waiting reason.
+  each saved rule's latest live result, with details on hover.
   When several cohorts are waiting, prioritize insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
 - CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table.
@@ -566,8 +560,8 @@ hover/press; background shading supplies feedback.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
-- Show the active Windows sleep and display requests in a Status card on Sleep
-  Prevention Setup. Use the observed requests from rules and temporary timers.
+- Show active Windows sleep and display requests beside Enable Sleep Prevention.
+  Use the observed requests from rules and temporary timers.
 - Put Custom Rules directly below the Instance Limits enable switch on one
   page. Keep the table focused on the configured maximum and rule controls, and
   edit Maximum processes directly in the row even while the feature is off.
@@ -821,7 +815,7 @@ hover/press; background shading supplies feedback.
   right. Search by process name or exact PID. Search combines with level and
   feature filters before entries are grouped and returns the list to the first
   row. Indicate active filters on the Log Settings button.
-- A feature's View Log link selects its Feature Filter, clears search, and shows
+- Adaptive Engine's View Log link selects its Feature Filter, clears search, and shows
   all recorded levels from the first row in the current sort order. The link
   keeps Capture Mode as configured. Dashboard's View Log opens all features.
 - In Log Settings, group Level Filter and Feature Filter under Filters. Each

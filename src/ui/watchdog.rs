@@ -368,27 +368,24 @@ impl Editor {
     ) {
         let mut draft = settings.global().sleep_prevention.clone();
         if tab == Tab::Setup {
-            enable_card(ui, "sleep_prevention.enable", None, &mut draft.enabled);
             let live = &status.sleep_prevention;
-            let (state, tone) = if live.display_requested {
-                ("sleep_prevention.status_system_and_display", Tone::Success)
+            let detail = if let Some(error) = &live.last_error {
+                Some(error.as_str().into())
+            } else if live.display_requested {
+                Some(t!("sleep_prevention.status_system_and_display"))
             } else if live.system_requested {
-                ("sleep_prevention.status_system", Tone::Success)
-            } else if live.last_error.is_some() {
-                ("common.unavailable", Tone::Warning)
+                Some(t!("sleep_prevention.status_system"))
             } else if live.enabled && !live.observation_known {
-                ("common.unknown", Tone::Neutral)
+                Some(t!("common.unknown"))
             } else {
-                ("sleep_prevention.status_no_request", Tone::Neutral)
+                None
             };
-            settings_card(ui).children(|ui| {
-                setting_row(ui, &t!("common.status"), None, |ui| {
-                    let badge = ui.badge(t!(state)).tone(tone);
-                    if let Some(error) = &live.last_error {
-                        badge.tooltip(error);
-                    }
-                });
-            });
+            toggle_card(
+                ui,
+                &mut draft.enabled,
+                &t!("sleep_prevention.enable"),
+                detail.as_deref(),
+            );
             settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
                 settings_card(ui).children(|ui| {
                     for (index, (kind, title)) in [
@@ -1117,16 +1114,9 @@ mod tests {
         let mut context = cpui::Context::new(cpui::Theme::dark());
         let mut surface = cpui::Offscreen::new(440.0, 500.0, 1.0).expect("setup surface");
         for (key, enabled, known, system, display, error) in [
+            (None, true, true, false, false, None),
             (
-                "sleep_prevention.status_no_request",
-                true,
-                true,
-                false,
-                false,
-                None,
-            ),
-            (
-                "sleep_prevention.status_system",
+                Some("sleep_prevention.status_system"),
                 false,
                 true,
                 true,
@@ -1134,22 +1124,15 @@ mod tests {
                 None,
             ),
             (
-                "sleep_prevention.status_system_and_display",
+                Some("sleep_prevention.status_system_and_display"),
                 false,
                 true,
                 true,
                 true,
                 None,
             ),
-            ("common.unknown", true, false, false, false, None),
-            (
-                "common.unavailable",
-                true,
-                false,
-                false,
-                false,
-                Some("Request rejected"),
-            ),
+            (Some("common.unknown"), true, false, false, false, None),
+            (None, true, true, true, false, Some("Request rejected")),
         ] {
             setup.2.sleep_prevention = SleepPreventionSnapshot {
                 enabled,
@@ -1161,15 +1144,21 @@ mod tests {
             };
             surface.invalidate();
             context.frame(&mut surface, &mut setup);
-            let state = t!(key);
-            let bounds = context
-                .accessibility()
+            let tree = context.accessibility();
+            let status = t!("common.status");
+            assert!(!tree
                 .nodes
-                .into_iter()
-                .find(|(_, node)| node.value() == Some(&state))
-                .and_then(|(_, node)| node.bounds())
-                .unwrap_or_else(|| panic!("missing Sleep Prevention status {state}"));
-            assert!(bounds.x0 >= 0.0 && bounds.x1 <= 440.0);
+                .iter()
+                .any(|(_, node)| node.value() == Some(&status)));
+            if let Some(detail) = key.map(|key| t!(key)).or(error.map(Into::into)) {
+                let bounds = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.value() == Some(&detail))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("missing Sleep Prevention state {detail}"));
+                assert!(bounds.x0 >= 0.0 && bounds.x1 <= 440.0);
+            }
         }
         assert!(!setup.1.has_unsaved_changes());
     }

@@ -250,7 +250,6 @@ unsaved:
   title: "Unsaved settings"
 
 admin_rights:
-  relaunch: "Relaunch"
   relaunch_failed: "Winderust could not restart as administrator. %{error}"
 
 dashboard:
@@ -600,7 +599,6 @@ by_cpu_load:
   release_below: "Release below"
   release_above: "Release above"
   minimum_hold: "Minimum hold"
-  within_release_thresholds: "Within release thresholds"
   invalid_stability: "Release thresholds must be between 0% and 100% and include the entry condition."
   comparison_at_or_above: ">= greater than or equal to"
   comparison_at_or_below: "<= less than or equal to"
@@ -714,8 +712,6 @@ adaptive_processor_power:
   processor_boost_section: "Processor boost"
   enable: "Enable Adaptive Processor Power"
   enable_help: "Adjust processor performance and boost through Winderust Adaptive for this power source. While this temporary plan is active, manual switching and other rules wait. Disabling the feature releases the plan."
-  waiting_for_power_source: "Waiting for Windows to report the power source."
-  releasing_plan: "Restoring the previous power plan."
   cleanup_retry_failed: "Could not clean up the temporary power plan. %{detail}"
   preset: "Preset"
   custom_preset_option: "%{name} (Custom)"
@@ -902,7 +898,6 @@ io_priority:
 
 process_priority:
   enable: "Enable Process Priority"
-  shadowed_by_efficiency_mode: "Yielded to Efficiency Mode"
   enable_help: "Apply a CPU scheduling priority class to eligible processes."
   tier_setting: "priority level"
   priority_default: "Default"
@@ -975,7 +970,6 @@ sleep_prevention:
   keep_display_on: "Keep display on"
   status_system: "System request active"
   status_system_and_display: "System and display requests active"
-  status_no_request: "No active request"
   request_reason: "Winderust Sleep Prevention"
   log_system_requested: "System sleep prevention request accepted."
   log_display_requested: "System and display sleep prevention requests accepted."
@@ -1188,7 +1182,6 @@ power_plan_control:
   fallback_polling_interval: "Fallback polling interval"
   fallback_polling_interval_help: "Applies to both power profiles. Windows events and scheduled changes can trigger checks sooner."
   invalid_fallback_polling_interval: "Enter a fallback polling interval from 250 to 60000 milliseconds."
-  other_matches: "Other matching modes"
   requested_plan: "Requested plan is %{plan}"
   automation_switch_failed: "Could not switch to %{plan}"
   previous_plan_restoration: "Restore previous plan"
@@ -1232,7 +1225,6 @@ feature_status:
   running_help: "Runtime confirms active work or an applied policy."
   waiting_help: "Enabled; waiting for eligible apps, matching conditions, or the next evaluation."
   paused_help: "Enabled, but another policy or missing observation currently prevents execution."
-  blocked_help: "Unsupported or access denied; no active work is confirmed."
   error_help: "Runtime reported a failure. Check the failure details below."
   inactive_help: "The feature or Winderust master switch is off."
   unknown_help: "Current runtime activity cannot be confirmed."

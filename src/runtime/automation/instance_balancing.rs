@@ -117,12 +117,6 @@ impl InstanceBalancingSnapshot {
             }
         }
     }
-
-    pub(crate) fn message(&self) -> Option<String> {
-        self.detail
-            .as_ref()
-            .map(|detail| detail.message(&self.exclusions))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

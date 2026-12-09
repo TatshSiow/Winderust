@@ -516,6 +516,21 @@ impl Workspace {
                 self.pending_toasts.push((Tone::Danger, error.clone()));
             }
         }
+        let power_error = &snapshot.power_plan_status.adaptive_processor_power_error;
+        if power_error != &self.status.power_plan_status.adaptive_processor_power_error {
+            if let Some(error) = power_error {
+                use crate::application::feature_status::power_plan::adaptive_error_message;
+
+                self.pending_toasts.push((
+                    Tone::Danger,
+                    format!(
+                        "{}\n{}",
+                        Page::AdaptiveProcessorPower.label(),
+                        adaptive_error_message(error)
+                    ),
+                ));
+            }
+        }
         self.status = snapshot;
     }
 
@@ -721,16 +736,29 @@ impl Workspace {
                 ui.key(tab, |ui| match tab {
                     cpu_pages::Tab::Presets => self.cpu.presets(ui, page, &mut self.settings),
                     cpu_pages::Tab::Status => {
-                        let action = ui
+                        let view_log = ui
                             .scroll()
                             .w_fill()
                             .h_fill()
                             .pr(SCROLLBAR_GUTTER)
                             .gap(12)
                             .children(|ui| {
-                                self.feature_status(ui, feature_status::Layout::Detailed)
+                                feature_status::view(
+                                    ui,
+                                    &self.settings,
+                                    &self.status,
+                                    crate::backend::power_source::is_plugged_in(),
+                                )
                             });
-                        self.handle_feature_status_action(ui, action);
+                        if view_log {
+                            self.navigate(Page::ActionLog);
+                            if self.page == Page::ActionLog {
+                                self.action_log.open_from_status(Some(
+                                    crate::action_log::ActionLogFeature::AdaptiveEngine,
+                                ));
+                                ui.request_repaint();
+                            }
+                        }
                     }
                     _ => self.editor_content(ui),
                 });
@@ -740,18 +768,12 @@ impl Workspace {
     }
 
     fn editor_content(&mut self, ui: &mut Ui<'_>) {
-        let action = ui
-            .scroll()
+        ui.scroll()
             .w_fill()
             .h_fill()
             .pr(SCROLLBAR_GUTTER)
             .gap(12)
             .children(|ui| {
-                let action = if self.shows_inline_status() {
-                    self.feature_status(ui, feature_status::Layout::Inline)
-                } else {
-                    None
-                };
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
                         ui,
@@ -827,9 +849,7 @@ impl Workspace {
                 {
                     self.links(ui);
                 }
-                action
             });
-        self.handle_feature_status_action(ui, action);
     }
 
     fn links(&mut self, ui: &mut Ui<'_>) {
@@ -915,67 +935,6 @@ impl Workspace {
             if clicked {
                 self.navigate(page);
             }
-        }
-    }
-
-    fn shows_inline_status(&self) -> bool {
-        crate::application::feature_status::supports(self.page)
-            && match self.page.section_landing_page() {
-                Page::CpuControl => self.cpu.tab(self.page) == cpu_pages::Tab::Setup,
-                Page::PriorityControl => self.priority.setup_selected(self.page),
-                _ if self.page == Page::PowerPlanControl => {
-                    self.power_plan_tab == PowerPlanTab::Automation
-                }
-                _ => true,
-            }
-    }
-
-    fn feature_status(
-        &mut self,
-        ui: &mut Ui<'_>,
-        layout: feature_status::Layout,
-    ) -> Option<feature_status::Action> {
-        let plans = if self.page.section_landing_page() == Page::PowerPlanControl {
-            self.power_pages.catalog(ui, &self.status.power_plan_status)
-        } else {
-            &[]
-        };
-        feature_status::view(
-            ui,
-            self.page,
-            &self.settings,
-            &self.status,
-            plans,
-            crate::backend::power_source::is_plugged_in(),
-            layout,
-        )
-    }
-
-    fn handle_feature_status_action(
-        &mut self,
-        ui: &mut Ui<'_>,
-        action: Option<feature_status::Action>,
-    ) {
-        match action {
-            Some(feature_status::Action::ViewLog(feature)) => {
-                self.navigate(Page::ActionLog);
-                if self.page == Page::ActionLog {
-                    self.action_log.open_from_status(Some(feature));
-                    ui.request_repaint();
-                }
-            }
-            Some(feature_status::Action::RelaunchAdmin) => {
-                use crate::privilege::{relaunch_as_admin, RelaunchOutcome};
-
-                match relaunch_as_admin() {
-                    Ok(RelaunchOutcome::Started) => self.request_exit = true,
-                    Ok(RelaunchOutcome::Cancelled) => {}
-                    Err(error) => {
-                        notifications::error(ui, t!("admin_rights.relaunch_failed", error = error));
-                    }
-                }
-            }
-            None => {}
         }
     }
 
@@ -1811,16 +1770,25 @@ mod tests {
     }
 
     #[test]
-    fn runtime_worker_failures_show_once_and_survive_status_updates() {
+    fn runtime_failures_show_once_and_survive_status_updates() {
+        use crate::control::power_plan::{AdaptiveProcessorPowerError, PowerPlanStatus};
+
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         let mut workspace = Workspace::new("Test".into(), settings, runtime, Vec::new(), None);
         let error = "Background automation worker stopped";
+        let cleanup_error = "Could not restore the previous plan";
         let failure = RuntimeStatusSnapshot {
             generation: 1,
             worker_error: Some(error.into()),
+            power_plan_status: Arc::new(PowerPlanStatus {
+                adaptive_processor_power_error: Some(AdaptiveProcessorPowerError::CleanupRetry(
+                    cleanup_error.into(),
+                )),
+                ..Default::default()
+            }),
             ..RuntimeStatusSnapshot::default()
         };
 
@@ -1829,14 +1797,17 @@ mod tests {
             generation: 2,
             ..failure
         });
-        assert_eq!(workspace.pending_toasts, [(Tone::Danger, error.into())]);
+        assert_eq!(workspace.pending_toasts.len(), 2);
+        assert_eq!(workspace.pending_toasts[0], (Tone::Danger, error.into()));
+        assert_eq!(workspace.pending_toasts[1].0, Tone::Danger);
+        assert!(workspace.pending_toasts[1].1.contains(cleanup_error));
         assert_eq!(workspace.status.worker_error.as_deref(), Some(error));
 
         workspace.record_runtime_status(RuntimeStatusSnapshot {
             generation: 3,
             ..RuntimeStatusSnapshot::default()
         });
-        assert_eq!(workspace.pending_toasts, [(Tone::Danger, error.into())]);
+        assert_eq!(workspace.pending_toasts.len(), 2);
         assert_eq!(workspace.status.generation, 3);
         assert!(workspace.status.worker_error.is_none());
     }
@@ -2851,11 +2822,22 @@ mod tests {
                     );
                     if page != Page::Dashboard {
                         let title = page.label();
+                        let status = t!("common.status");
+                        let view_log = t!("dashboard.view_log");
+                        let tree = context.accessibility();
                         assert!(
-                            context.accessibility().nodes.iter().any(|(_, node)| {
+                            tree.nodes.iter().any(|(_, node)| {
                                 node.role() == Role::Heading && node.label() == Some(title.as_str())
                             }),
                             "page heading for {title} at {width}px"
+                        );
+                        assert!(
+                            !tree.nodes.iter().any(|(_, node)| {
+                                (node.role() == Role::Label && node.value() == Some(&status))
+                                    || (node.role() == Role::Button
+                                        && node.label() == Some(&view_log))
+                            }),
+                            "standalone status on {title} at {width}px"
                         );
                     }
                     if matches!(page, Page::ExperimentalFeatures | Page::AdaptiveEngine) {
@@ -3339,9 +3321,15 @@ mod tests {
             context.frame(&mut surface, &mut content);
             assert!(!contains_label(&context, &t!("settings.action_log_mode")));
             assert!(title_search_available(&context));
-            content.0.navigate(Page::ProcessPriority);
+            content.0.navigate(Page::AdaptiveEngine);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("common.status"),
+            );
             activate(
                 &mut context,
                 &mut surface,
@@ -3353,6 +3341,15 @@ mod tests {
                 &context,
                 &t!("action_log.settings_filtered")
             ));
+            content.0.navigate(Page::AdaptiveEngine);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            feature_view(
+                &mut context,
+                &mut surface,
+                &mut content,
+                &t!("common.setup"),
+            );
             content.0.navigate(Page::ExperimentalFeatures);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
