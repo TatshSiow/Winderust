@@ -152,6 +152,7 @@ fn accent_rgb(color: u32) -> [String; 3] {
 #[derive(Default)]
 pub(super) struct Editor {
     failure_threshold: Option<String>,
+    shortcut_scope: shortcuts::ShortcutScope,
     shortcut_capture: Option<ShortcutDraft>,
     accent_expanded: Option<bool>,
     accent_draft: Option<AccentDraft>,

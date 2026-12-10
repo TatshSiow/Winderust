@@ -397,7 +397,7 @@ settings:
   shortcut_assignment_invalid: "Choose F1–F12 or a key combination with Ctrl, Alt, or Shift."
   shortcut_assignment_reserved: "Windows or Winderust reserves this shortcut. Choose a different combination."
   shortcuts_in_winderust: "While Winderust is focused"
-  shortcuts_system_wide: "System-wide while Winderust is running"
+  shortcuts_system_wide: "System-wide"
   toggle_feature_shortcut: "Toggle %{feature}"
   feature_shortcut_changed: "%{feature} · %{state}"
   clear_shortcut: "Clear"

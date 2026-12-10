@@ -2,12 +2,20 @@ use cpui::{accesskit::Role, Key, KeyCode, Shortcut, Ui};
 use rust_i18n::t;
 
 use super::{
-    dialog_footer, notifications, setting_row, settings_card, settings_heading, settings_section,
-    stateful_dialog, Editor, GeneralSettings, Page, SettingsEditor,
+    dialog_footer, notifications, setting_row, settings_card, settings_heading, stateful_dialog,
+    Editor, GeneralSettings, Page, SettingsEditor,
 };
 use crate::config::{KeyboardShortcut, ShortcutAction, ShortcutAssignmentError};
+use crate::ui::widgets::editor_tabs;
 
 pub(super) const ASSIGN_SHORTCUT_DIALOG: &str = "assign_shortcut";
+
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(in crate::ui) enum ShortcutScope {
+    #[default]
+    Focused,
+    SystemWide,
+}
 
 pub(super) struct ShortcutDraft {
     action: ShortcutAction,
@@ -15,6 +23,28 @@ pub(super) struct ShortcutDraft {
 }
 
 impl Editor {
+    pub(in crate::ui) fn shortcut_scope(&self) -> ShortcutScope {
+        self.shortcut_scope
+    }
+
+    pub(in crate::ui) fn shortcut_tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        editor_tabs(
+            ui,
+            &mut self.shortcut_scope,
+            &[
+                (
+                    ShortcutScope::Focused,
+                    t!("settings.shortcuts_in_winderust"),
+                ),
+                (
+                    ShortcutScope::SystemWide,
+                    t!("settings.shortcuts_system_wide"),
+                ),
+            ],
+            compact,
+        );
+    }
+
     pub(super) fn keyboard_shortcuts(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let general = &settings.global().general;
         let restore_defaults = dialog_footer(ui, |ui| {
@@ -22,13 +52,11 @@ impl Editor {
                 .outline()
                 .clicked()
         });
-        settings_section(ui, &t!("settings.shortcuts_system_wide"), |ui| {
-            settings_card(ui).children(|ui| {
+        settings_card(ui).children(|ui| match self.shortcut_scope {
+            ShortcutScope::SystemWide => {
                 self.shortcut_row(ui, general, ShortcutAction::ShowWinderust);
-            });
-        });
-        settings_section(ui, &t!("settings.shortcuts_in_winderust"), |ui| {
-            settings_card(ui).children(|ui| {
+            }
+            ShortcutScope::Focused => {
                 self.shortcut_row(ui, general, ShortcutAction::Search);
                 ui.separator();
                 self.shortcut_row(ui, general, ShortcutAction::MasterAutomation);
@@ -53,7 +81,7 @@ impl Editor {
                         }
                     }
                 }
-            });
+            }
         });
         if restore_defaults {
             let mut defaults = general.clone();
@@ -255,16 +283,6 @@ mod tests {
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("shortcut surface");
         let mut context = Context::new(theme);
         context.frame(&mut surface, &mut fixture);
-        control(
-            &context,
-            Role::Heading,
-            &t!("settings.shortcuts_system_wide"),
-        );
-        control(
-            &context,
-            Role::Heading,
-            &t!("settings.shortcuts_in_winderust"),
-        );
         let action = ShortcutAction::MasterAutomation;
         let row = t!(
             "settings.shortcut_binding",

@@ -760,6 +760,7 @@ impl Workspace {
                             self.adaptive_processor_power.tabs(ui, compact)
                         }
                         Page::AdvancedPowerPlanTuning => self.advanced_power_plan.tabs(ui, compact),
+                        Page::KeyboardShortcuts => self.settings_pages.shortcut_tabs(ui, compact),
                         Page::PowerPlanControl => {
                             let invalid = self.power_pages.invalid_setup();
                             super::widgets::editor_tabs_with_errors(
@@ -890,6 +891,11 @@ impl Workspace {
                         }
                     }
                     _ => self.editor_content(ui),
+                });
+            }
+            Page::KeyboardShortcuts => {
+                ui.key(self.settings_pages.shortcut_scope(), |ui| {
+                    self.editor_content(ui)
                 });
             }
             _ => self.editor_content(ui),
@@ -3566,6 +3572,15 @@ mod tests {
                 surface.invalidate();
                 context.frame(surface, content);
             };
+            let feature_view = |context: &mut cpui::Context,
+                                surface: &mut cpui::Offscreen,
+                                content: &mut Content,
+                                label: &str| {
+                if width == 560.0 {
+                    activate(context, surface, content, &t!("nav.feature_view"));
+                }
+                activate(context, surface, content, label);
+            };
             content.0.navigate(Page::WinderustBehaviour);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
@@ -3584,6 +3599,8 @@ mod tests {
                 if page == Page::KeyboardShortcuts {
                     assert!(contains_label(&context, &reset_shortcuts));
                     assert!(!contains_label(&context, &windows_notifications));
+                    let show_winderust = ShortcutAction::ShowWinderust.label();
+                    assert!(!contains_label(&context, &show_winderust));
                     let shortcut = content
                         .0
                         .settings
@@ -3597,6 +3614,22 @@ mod tests {
                         action = ShortcutAction::Search.label(),
                         shortcut = shortcut,
                     );
+                    feature_view(
+                        &mut context,
+                        &mut surface,
+                        &mut content,
+                        &t!("settings.shortcuts_system_wide"),
+                    );
+                    assert!(contains_label(&context, &show_winderust));
+                    assert!(contains_label(&context, &reset_shortcuts));
+                    assert!(!contains_label(&context, &binding));
+                    feature_view(
+                        &mut context,
+                        &mut surface,
+                        &mut content,
+                        &t!("settings.shortcuts_in_winderust"),
+                    );
+                    assert!(!contains_label(&context, &show_winderust));
                     activate(&mut context, &mut surface, &mut content, &binding);
                     assert!(content.0.settings_pages.recording_shortcut());
                     assert!(contains_label(&context, &t!("settings.assign_shortcut")));
@@ -3611,15 +3644,6 @@ mod tests {
                     assert!(!content.0.settings_pages.recording_shortcut());
                 }
             }
-            let feature_view = |context: &mut cpui::Context,
-                                surface: &mut cpui::Offscreen,
-                                content: &mut Content,
-                                label: &str| {
-                if width == 560.0 {
-                    activate(context, surface, content, &t!("nav.feature_view"));
-                }
-                activate(context, surface, content, label);
-            };
             content.0.navigate(Page::AdvancedPowerPlanTuning);
             let settings_profile = content.0.settings.selected_power_source();
             surface.invalidate();
