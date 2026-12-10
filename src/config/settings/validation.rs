@@ -56,7 +56,7 @@ impl Settings {
             }
             profile
                 .general
-                .validate_feature_shortcuts()
+                .validate_shortcuts()
                 .map_err(ShortcutAssignmentError::localized)?;
             let mut preset_names = HashSet::new();
             for preset in &profile.adaptive_processor_power_presets {

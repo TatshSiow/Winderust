@@ -14,7 +14,7 @@ use super::{
 use super::{ReadRequest, ReaderState, Reading};
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
-    workspace_shortcuts, History, Page,
+    workspace_shortcut_defaults, History, Page,
 };
 use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
@@ -1153,11 +1153,15 @@ impl Workspace {
         {
             self.search.open();
         } else if !repeated {
-            let destination = workspace_shortcuts(
-                self.settings.global().advanced.show_advanced_controls,
-                &saved.general.search_shortcut.primary,
-            )
-            .find_map(|(key, page)| ui.shortcut_pressed(Shortcut::new(key)).then_some(page));
+            let defaults =
+                workspace_shortcut_defaults(self.settings.global().advanced.show_advanced_controls);
+            let destination = defaults.iter().find_map(|&(workspace, _)| {
+                let binding = saved
+                    .general
+                    .shortcut_for_workspace(ShortcutAction::Workspace(workspace), &defaults)?;
+                ui.shortcut_pressed(cpui_shortcut(&binding)?)
+                    .then(|| workspace.page())
+            });
             if let Some(page) = destination {
                 if page != self.page.section_landing_page() {
                     self.navigate(page);
@@ -1172,6 +1176,9 @@ impl Workspace {
         }
         let capturing = self.settings_pages.recording_shortcut() && self.lifecycle.window_focused();
         for action in actions {
+            if !action.is_system_wide() {
+                continue;
+            }
             let Some(binding) = self.settings.persisted().general.shortcut(action) else {
                 continue;
             };
@@ -1784,6 +1791,8 @@ mod tests {
 
     #[test]
     fn shortcut_dispatch_uses_saved_bindings_and_preserves_other_drafts() {
+        use crate::config::WorkspaceShortcut;
+
         struct Fixture(Workspace, bool, bool, String);
 
         impl App for Fixture {
@@ -1810,7 +1819,7 @@ mod tests {
         editor.edit_global(|settings| {
             settings
                 .general
-                .set_shortcut(ShortcutAction::KeepRunning, Some(chord.clone()))
+                .set_shortcut(ShortcutAction::KeepRunning, Some(chord.clone()), &[])
                 .unwrap();
         });
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
@@ -1869,6 +1878,30 @@ mod tests {
         press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
         assert_eq!(app.0.page, Page::KeepRunning);
 
+        let remapped = KeyboardShortcut {
+            key: "0".into(),
+            ctrl: false,
+            ..chord.clone()
+        };
+        app.0.settings.edit_global(|settings| {
+            settings
+                .general
+                .set_shortcut(
+                    ShortcutAction::Workspace(WorkspaceShortcut::Dashboard),
+                    Some(remapped),
+                    &workspace_shortcut_defaults(false),
+                )
+                .unwrap();
+        });
+        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
+        assert_eq!(app.0.page, Page::KeepRunning);
+        app.0.settings.save().unwrap();
+        press(&mut context, &mut surface, &mut app, Shortcut::new('1'));
+        assert_eq!(app.0.page, Page::KeepRunning);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
+        assert_eq!(app.0.page, Page::Dashboard);
+        app.0.navigate(Page::KeepRunning);
+
         context.input.shortcuts.push(Shortcut {
             key: KeyCode::Char('/'),
             mods: Mods::default(),
@@ -1887,9 +1920,9 @@ mod tests {
         app.2 = true;
         surface.invalidate();
         context.frame(&mut surface, &mut app);
-        context.input.text.push('1');
-        press(&mut context, &mut surface, &mut app, Shortcut::new('1'));
-        assert_eq!(app.3, "1");
+        context.input.text.push('0');
+        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
+        assert_eq!(app.3, "0");
         assert_eq!(app.0.page, Page::KeepRunning);
     }
 

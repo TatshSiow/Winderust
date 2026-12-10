@@ -4,8 +4,31 @@ use super::GeneralSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceShortcut {
+    Dashboard,
+    Watchdog,
+    PowerPlanControl,
+    PriorityControl,
+    CpuControl,
+    AdvancedControls,
+    ActionLog,
+    SettingsHome,
+    About,
+}
+
+impl WorkspaceShortcut {
+    fn default_number(self, defaults: &[(Self, char)]) -> Option<char> {
+        defaults
+            .iter()
+            .find_map(|&(workspace, number)| (workspace == self).then_some(number))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ShortcutAction {
     Search,
+    Workspace(WorkspaceShortcut),
     ShowWinderust,
     MasterAutomation,
     ResourceThresholds,
@@ -66,7 +89,11 @@ impl ShortcutAction {
     ];
 
     fn is_feature(self) -> bool {
-        !matches!(self, Self::Search | Self::ShowWinderust)
+        self.is_system_wide() && self != Self::ShowWinderust
+    }
+
+    pub(crate) fn is_system_wide(self) -> bool {
+        !matches!(self, Self::Search | Self::Workspace(_))
     }
 }
 
@@ -81,6 +108,7 @@ impl GeneralSettings {
     pub(crate) fn shortcut(&self, action: ShortcutAction) -> Option<KeyboardShortcut> {
         let binding = match action {
             ShortcutAction::Search => &self.search_shortcut.primary,
+            ShortcutAction::Workspace(workspace) => self.workspace_shortcuts.get(&workspace)?,
             ShortcutAction::ShowWinderust => {
                 return self.show_winderust_shortcut.map(KeyboardShortcut::from)
             }
@@ -89,20 +117,48 @@ impl GeneralSettings {
         binding.enabled.then(|| binding.clone())
     }
 
+    pub(crate) fn shortcut_for_workspace(
+        &self,
+        action: ShortcutAction,
+        defaults: &[(WorkspaceShortcut, char)],
+    ) -> Option<KeyboardShortcut> {
+        let ShortcutAction::Workspace(workspace) = action else {
+            return self.shortcut(action);
+        };
+        let number = workspace.default_number(defaults)?;
+        if let Some(binding) = self.workspace_shortcuts.get(&workspace) {
+            return binding.enabled.then(|| binding.clone());
+        }
+
+        // A saved Search or workspace chord takes precedence if navbar visibility shifts a default.
+        let claimed = self.search_shortcut.primary.uses_number(number)
+            || self.workspace_shortcuts.iter().any(|(&page, binding)| {
+                binding.uses_number(number) && page.default_number(defaults).is_some()
+            });
+        (!claimed).then(|| KeyboardShortcut::unmodified(number))
+    }
+
     pub(crate) fn check_shortcut(
         &self,
         action: ShortcutAction,
         binding: &KeyboardShortcut,
+        defaults: &[(WorkspaceShortcut, char)],
     ) -> Result<(), ShortcutAssignmentError> {
         if action.is_feature() {
             SystemWideShortcut::try_from(binding)?;
-        } else if action == ShortcutAction::Search
-            && !binding.has_modifiers()
-            && matches!(binding.chord_key(), Some(ChordKey::Char('1'..='9')))
-        {
-            return Err(ShortcutAssignmentError::Reserved);
         }
-        self.check_saved_chord(action, binding)
+        self.check_saved_chord(action, binding)?;
+        for &(workspace, number) in defaults {
+            let other = ShortcutAction::Workspace(workspace);
+            if other != action
+                && binding.uses_number(number)
+                && !self.workspace_shortcuts.contains_key(&workspace)
+                && self.shortcut_for_workspace(other, defaults).is_some()
+            {
+                return Err(ShortcutAssignmentError::Conflict(other));
+            }
+        }
+        Ok(())
     }
 
     fn check_saved_chord(
@@ -119,7 +175,7 @@ impl GeneralSettings {
             ShowWinderustShortcut::try_from(binding.clone()).map_err(|_| Invalid)?;
         } else {
             match key {
-                ChordKey::Function(number) if action == ShortcutAction::Search && number > 12 => {
+                ChordKey::Function(number) if !action.is_system_wide() && number > 12 => {
                     return Err(Invalid);
                 }
                 ChordKey::Char(_) if action.is_feature() && !binding.has_modifiers() => {
@@ -138,7 +194,16 @@ impl GeneralSettings {
         }
 
         let predefined = [ShortcutAction::Search, ShortcutAction::ShowWinderust];
-        for other in predefined.into_iter().chain(ShortcutAction::FEATURES) {
+        let workspace = self
+            .workspace_shortcuts
+            .keys()
+            .copied()
+            .map(ShortcutAction::Workspace);
+        for other in predefined
+            .into_iter()
+            .chain(ShortcutAction::FEATURES)
+            .chain(workspace)
+        {
             if other != action
                 && self
                     .shortcut(other)
@@ -154,9 +219,10 @@ impl GeneralSettings {
         &mut self,
         action: ShortcutAction,
         mut binding: Option<KeyboardShortcut>,
+        defaults: &[(WorkspaceShortcut, char)],
     ) -> Result<(), ShortcutAssignmentError> {
         if let Some(binding) = &mut binding {
-            self.check_shortcut(action, binding)?;
+            self.check_shortcut(action, binding, defaults)?;
             binding.key.make_ascii_lowercase();
         }
         match action {
@@ -164,6 +230,17 @@ impl GeneralSettings {
                 Some(binding) => self.search_shortcut.primary = binding,
                 None => self.search_shortcut.primary.enabled = false,
             },
+            ShortcutAction::Workspace(workspace) => {
+                if let Some(binding) = binding {
+                    self.workspace_shortcuts.insert(workspace, binding);
+                } else if let Some(binding) = self.workspace_shortcuts.get_mut(&workspace) {
+                    binding.enabled = false;
+                } else if let Some(number) = workspace.default_number(defaults) {
+                    let mut binding = KeyboardShortcut::unmodified(number);
+                    binding.enabled = false;
+                    self.workspace_shortcuts.insert(workspace, binding);
+                }
+            }
             ShortcutAction::ShowWinderust => {
                 self.show_winderust_shortcut = binding
                     .map(ShowWinderustShortcut::try_from)
@@ -185,6 +262,7 @@ impl GeneralSettings {
         self.search_shortcut = SearchShortcut::default();
         self.show_winderust_shortcut = None;
         self.feature_shortcuts.clear();
+        self.workspace_shortcuts.clear();
     }
 
     pub(crate) fn system_wide_shortcuts(
@@ -205,7 +283,7 @@ impl GeneralSettings {
             )
     }
 
-    pub(super) fn validate_feature_shortcuts(&self) -> Result<(), ShortcutAssignmentError> {
+    pub(super) fn validate_shortcuts(&self) -> Result<(), ShortcutAssignmentError> {
         for (&action, binding) in &self.feature_shortcuts {
             if !action.is_feature() {
                 return Err(ShortcutAssignmentError::Invalid);
@@ -213,6 +291,11 @@ impl GeneralSettings {
             // A saved shortcut can use a key that Windows cannot register system-wide.
             // Keep that binding so the app can show it and let the user reassign it.
             self.check_saved_chord(action, binding)?;
+        }
+        for (&workspace, binding) in &self.workspace_shortcuts {
+            if binding.enabled {
+                self.check_saved_chord(ShortcutAction::Workspace(workspace), binding)?;
+            }
         }
         Ok(())
     }
@@ -238,6 +321,20 @@ pub struct KeyboardShortcut {
 }
 
 impl KeyboardShortcut {
+    fn unmodified(key: char) -> Self {
+        Self {
+            key: key.to_string(),
+            enabled: true,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }
+    }
+
+    fn uses_number(&self, number: char) -> bool {
+        self.enabled && !self.has_modifiers() && self.chord_key() == Some(ChordKey::Char(number))
+    }
+
     fn chord_key(&self) -> Option<ChordKey> {
         let mut characters = self.key.chars();
         let key = characters.next()?;
@@ -480,7 +577,8 @@ mod tests {
                 &KeyboardShortcut {
                     key: "K".into(),
                     ..general.search_shortcut.primary.clone()
-                }
+                },
+                &[],
             ),
             Err(Conflict(Search))
         );
@@ -491,7 +589,8 @@ mod tests {
                     ctrl: false,
                     shift: false,
                     ..shortcut("f2")
-                }
+                },
+                &[],
             ),
             Err(Reserved)
         );
@@ -502,53 +601,45 @@ mod tests {
                     ctrl: false,
                     shift: false,
                     ..shortcut("k")
-                }
+                },
+                &[],
             ),
             Err(Invalid)
         );
-        assert!(general.check_shortcut(MemoryTrim, &shortcut("f13")).is_ok());
+        assert!(general
+            .check_shortcut(MemoryTrim, &shortcut("f13"), &[])
+            .is_ok());
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &shortcut("f12")),
+            general.check_shortcut(MemoryTrim, &shortcut("f12"), &[]),
             Err(Reserved)
         );
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &shortcut("f25")),
+            general.check_shortcut(MemoryTrim, &shortcut("f25"), &[]),
             Err(Invalid)
         );
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &shortcut("/")),
+            general.check_shortcut(MemoryTrim, &shortcut("/"), &[]),
             Err(Invalid)
-        );
-        assert_eq!(
-            general.check_shortcut(
-                Search,
-                &KeyboardShortcut {
-                    ctrl: false,
-                    shift: false,
-                    ..shortcut("1")
-                }
-            ),
-            Err(Reserved)
         );
 
         general
-            .set_shortcut(MemoryTrim, Some(shortcut("F9")))
+            .set_shortcut(MemoryTrim, Some(shortcut("F9")), &[])
             .unwrap();
         assert_eq!(general.shortcut(MemoryTrim), Some(shortcut("f9")));
         assert_eq!(
-            general.check_shortcut(CpuLimiter, &shortcut("f09")),
+            general.check_shortcut(CpuLimiter, &shortcut("f09"), &[]),
             Err(Conflict(MemoryTrim))
         );
         assert_eq!(
-            general.check_shortcut(ShowWinderust, &shortcut("f9")),
+            general.check_shortcut(ShowWinderust, &shortcut("f9"), &[]),
             Err(Conflict(MemoryTrim))
         );
-        general.set_shortcut(MemoryTrim, None).unwrap();
+        general.set_shortcut(MemoryTrim, None, &[]).unwrap();
         general
-            .set_shortcut(ShowWinderust, Some(shortcut("f9")))
+            .set_shortcut(ShowWinderust, Some(shortcut("f9")), &[])
             .unwrap();
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &shortcut("F9")),
+            general.check_shortcut(MemoryTrim, &shortcut("F9"), &[]),
             Err(Conflict(ShowWinderust))
         );
     }
@@ -560,7 +651,7 @@ mod tests {
         let mut settings = Settings::default();
         settings
             .general
-            .set_shortcut(ShowWinderust, Some(shortcut("f9")))
+            .set_shortcut(ShowWinderust, Some(shortcut("f9")), &[])
             .unwrap();
         let prior_binding = shortcut("/");
         settings
@@ -574,7 +665,7 @@ mod tests {
         };
         settings
             .general
-            .set_shortcut(MemoryTrim, Some(native_binding.clone()))
+            .set_shortcut(MemoryTrim, Some(native_binding.clone()), &[])
             .unwrap();
 
         let saved: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
@@ -593,11 +684,14 @@ mod tests {
 
     #[test]
     fn shortcuts_round_trip_and_reset_as_shared_settings() {
-        use ShortcutAction::{KeepRunning, MasterAutomation, Search, ShowWinderust};
+        use ShortcutAction::{KeepRunning, MasterAutomation, Search, ShowWinderust, Workspace};
+        use WorkspaceShortcut::{Dashboard, Watchdog};
 
         let mut settings = Settings::default();
+        let defaults = [(Dashboard, '1'), (Watchdog, '2')];
         let default_text = toml::to_string(&settings).unwrap();
         assert!(!default_text.contains("feature_shortcuts"));
+        assert!(!default_text.contains("workspace_shortcuts"));
         let previous: Settings = toml::from_str(&default_text).unwrap();
         for action in ShortcutAction::FEATURES {
             assert_eq!(previous.general.shortcut(action), None);
@@ -608,16 +702,23 @@ mod tests {
             (KeepRunning, shortcut("f5")),
             (ShowWinderust, shortcut("f6")),
             (Search, shortcut("j")),
+            (Workspace(Dashboard), KeyboardShortcut::unmodified('0')),
         ];
         for (action, binding) in &assigned {
             settings
                 .general
-                .set_shortcut(*action, Some(binding.clone()))
+                .set_shortcut(*action, Some(binding.clone()), &defaults)
                 .unwrap();
         }
+        settings
+            .general
+            .set_shortcut(Workspace(Watchdog), None, &defaults)
+            .unwrap();
         settings.keep_running.enabled = true;
         settings.battery_profile_mut();
-        let saved: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        let serialized = toml::to_string(&settings).unwrap();
+        assert!(serialized.contains("[general.feature_shortcuts.keep_running]"));
+        let saved: Settings = toml::from_str(&serialized).unwrap();
         assert!(saved.validate().is_ok());
         for (action, binding) in assigned {
             assert_eq!(saved.general.shortcut(action).as_ref(), Some(&binding));
@@ -626,11 +727,23 @@ mod tests {
                 Some(binding)
             );
         }
+        assert_eq!(
+            saved
+                .general
+                .shortcut_for_workspace(Workspace(Watchdog), &defaults),
+            None
+        );
 
         settings.general.restore_shortcut_defaults();
         settings.sync_shared_settings_to_battery();
         assert_eq!(settings.general, previous.general);
         assert_eq!(settings.battery_profile().general, previous.general);
+        assert_eq!(
+            settings
+                .general
+                .shortcut_for_workspace(Workspace(Watchdog), &defaults),
+            Some(KeyboardShortcut::unmodified('2'))
+        );
         assert!(settings.keep_running.enabled);
     }
 
@@ -653,6 +766,13 @@ mod tests {
             saved.general.shortcut(ShortcutAction::Search),
             Some(primary)
         );
+        let dashboard = WorkspaceShortcut::Dashboard;
+        assert_eq!(
+            saved
+                .general
+                .shortcut_for_workspace(ShortcutAction::Workspace(dashboard), &[(dashboard, '1')]),
+            None
+        );
         assert!(!toml::to_string(&saved)
             .unwrap()
             .contains("search_hotkeys.secondary"));
@@ -660,7 +780,8 @@ mod tests {
 
     #[test]
     fn persisted_feature_shortcuts_reject_invalid_targets_and_duplicates() {
-        use ShortcutAction::{MemoryTrim, Search, SleepPrevention};
+        use ShortcutAction::{MemoryTrim, Search, SleepPrevention, Workspace};
+        use WorkspaceShortcut::Dashboard;
 
         let mut settings = Settings::default();
         let shortcuts = &mut settings.general.feature_shortcuts;
@@ -672,5 +793,68 @@ mod tests {
         shortcuts.insert(MemoryTrim, shortcut("f6"));
         shortcuts.insert(SleepPrevention, shortcut("F6"));
         assert!(settings.validate().is_err());
+
+        settings.general.feature_shortcuts.remove(&SleepPrevention);
+        settings
+            .general
+            .workspace_shortcuts
+            .insert(Dashboard, shortcut("F6"));
+        assert_eq!(
+            settings.general.validate_shortcuts(),
+            Err(ShortcutAssignmentError::Conflict(Workspace(Dashboard)))
+        );
+    }
+
+    #[test]
+    fn workspace_assignments_require_releasing_an_active_default_number() {
+        use ShortcutAction::{Search, Workspace};
+        use ShortcutAssignmentError::Conflict;
+        use WorkspaceShortcut::{Dashboard, Watchdog};
+
+        let mut general = Settings::default().general;
+        let defaults = [(Dashboard, '1'), (Watchdog, '2')];
+        let one = KeyboardShortcut::unmodified('1');
+        assert_eq!(
+            general.check_shortcut(Workspace(Watchdog), &one, &defaults),
+            Err(Conflict(Workspace(Dashboard)))
+        );
+        assert_eq!(
+            general.check_shortcut(Search, &one, &defaults),
+            Err(Conflict(Workspace(Dashboard)))
+        );
+
+        general
+            .set_shortcut(Workspace(Dashboard), None, &defaults)
+            .unwrap();
+        general
+            .set_shortcut(Search, Some(one.clone()), &defaults)
+            .unwrap();
+        assert_eq!(
+            general.check_shortcut(Workspace(Watchdog), &one, &defaults),
+            Err(Conflict(Search))
+        );
+    }
+
+    #[test]
+    fn explicit_workspace_number_takes_precedence_when_a_default_shifts() {
+        use ShortcutAction::Workspace;
+        use WorkspaceShortcut::{ActionLog, AdvancedControls};
+
+        let mut general = Settings::default().general;
+        let hidden = [(ActionLog, '6')];
+        let visible = [(AdvancedControls, '6'), (ActionLog, '7')];
+        let six = KeyboardShortcut::unmodified('6');
+        general
+            .set_shortcut(Workspace(ActionLog), Some(six.clone()), &hidden)
+            .unwrap();
+        assert!(general.validate_shortcuts().is_ok());
+        assert_eq!(
+            general.shortcut_for_workspace(Workspace(ActionLog), &visible),
+            Some(six)
+        );
+        assert_eq!(
+            general.shortcut_for_workspace(Workspace(AdvancedControls), &visible),
+            None
+        );
     }
 }

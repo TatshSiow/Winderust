@@ -4,6 +4,7 @@ mod keyboard_shortcuts;
 pub use keyboard_shortcuts::{KeyboardShortcut, SearchShortcut, ShowWinderustShortcut};
 pub(crate) use keyboard_shortcuts::{
     ShortcutAction, ShortcutAssignmentError, SystemWideShortcut, SystemWideShortcutKey,
+    WorkspaceShortcut,
 };
 mod rule_time;
 pub use rule_time::RuleTime;

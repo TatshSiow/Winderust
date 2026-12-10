@@ -318,13 +318,16 @@ supplies feedback.
 - In Keyboard Shortcuts, choose a binding to open the Assign shortcut dialog.
   Display the captured combination and any conflict in the dialog. Assign stages
   the combination. Cancel or Esc closes the dialog. Clear removes a binding.
-  Restore defaults stages Ctrl+K for Search and clears other assignments.
+  Restore defaults stages Ctrl+K for Search, restores numbered workspace
+  shortcuts, and clears System-wide assignments.
   Use the shared Save and Discard controls to commit or discard those changes.
-- Open Keyboard Shortcuts on the In App tab, with Search and the fixed number
-  keys for switching workspaces. Number workspaces from 1 in visible top
-  navigation order. Respect the focused text field and open dialogs.
-- Place Show Winderust and all Toggle actions on the System-wide tab. Show
-  Winderust restores the existing app window. A Toggle action immediately
+- Open Keyboard Shortcuts on the In App tab, with editable bindings for Search
+  and each workspace. Default to number keys starting at 1 in visible top
+  navigation order. Keep custom bindings tied to their workspaces. Respect the
+  focused text field and open dialogs.
+- Group Show Winderust and the master toggle in a Winderust card on the
+  System-wide tab. Group feature toggles in cards named for their workspaces.
+  Show Winderust restores the existing app window. A Toggle action immediately
   changes the corresponding switch for the active power source where
   applicable, including from another app or while Winderust is hidden.
   Keep the assignment requirements in the dialog’s validation feedback.

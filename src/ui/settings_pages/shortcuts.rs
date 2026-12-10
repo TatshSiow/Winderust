@@ -2,12 +2,13 @@ use cpui::{accesskit::Role, Key, KeyCode, Shortcut, Ui};
 use rust_i18n::t;
 
 use super::{
-    dialog_footer, notifications, setting_row, settings_card, settings_heading, stateful_dialog,
-    Editor, GeneralSettings, Page, SettingsEditor,
+    dialog_footer, notifications, setting_row, settings_card, settings_section, stateful_dialog,
+    Editor, GeneralSettings, SettingsEditor,
 };
-use crate::application::navigation::workspace_shortcuts;
+use crate::application::navigation::{workspace_sections, workspace_shortcut_defaults};
 use crate::config::{
     KeyboardShortcut, ShortcutAction, ShortcutAssignmentError, SystemWideShortcut,
+    WorkspaceShortcut,
 };
 use crate::ui::widgets::editor_tabs;
 
@@ -52,60 +53,56 @@ impl Editor {
 
     pub(super) fn keyboard_shortcuts(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let general = &settings.global().general;
+        let show_advanced = settings.global().advanced.show_advanced_controls;
+        let workspace_defaults = workspace_shortcut_defaults(show_advanced);
         let restore_defaults = dialog_footer(ui, |ui| {
             ui.button(t!("settings.reset_shortcuts"))
                 .outline()
                 .clicked()
         });
-        settings_card(ui).children(|ui| match self.shortcut_scope {
+        match self.shortcut_scope {
             ShortcutScope::SystemWide => {
-                self.shortcut_row(ui, general, ShortcutAction::ShowWinderust);
-                ui.separator();
-                self.shortcut_row(ui, general, ShortcutAction::MasterAutomation);
-                for section in Page::sections() {
-                    if section.landing_page == Page::AdvancedControls
-                        && !settings.global().advanced.show_advanced_controls
-                    {
-                        continue;
-                    }
-                    let mut actions = ShortcutAction::FEATURES.iter().copied().filter(|action| {
+                self.shortcut_group(
+                    ui,
+                    general,
+                    &workspace_defaults,
+                    &t!("app.name"),
+                    [
+                        ShortcutAction::ShowWinderust,
+                        ShortcutAction::MasterAutomation,
+                    ],
+                );
+                for section in workspace_sections(show_advanced) {
+                    let actions = ShortcutAction::FEATURES.into_iter().filter(|action| {
                         action
                             .page()
                             .is_some_and(|page| page.section_landing_page() == section.landing_page)
                     });
-                    if let Some(first) = actions.next() {
-                        ui.separator();
-                        settings_heading(ui, &section.landing_page.label());
-                        self.shortcut_row(ui, general, first);
-                        for action in actions {
-                            ui.separator();
-                            self.shortcut_row(ui, general, action);
-                        }
-                    }
+                    self.shortcut_group(
+                        ui,
+                        general,
+                        &workspace_defaults,
+                        &section.landing_page.label(),
+                        actions,
+                    );
                 }
             }
             ShortcutScope::InApp => {
-                self.shortcut_row(ui, general, ShortcutAction::Search);
-                ui.separator();
-                settings_heading(ui, &t!("settings.workspace_shortcuts"));
-                let mut key_theme = ui.theme();
-                key_theme.muted_foreground = key_theme.foreground;
-                let workspaces = workspace_shortcuts(
-                    settings.global().advanced.show_advanced_controls,
-                    &settings.persisted().general.search_shortcut.primary,
+                settings_card(ui).children(|ui| {
+                    self.shortcut_row(ui, general, &workspace_defaults, ShortcutAction::Search);
+                });
+                let actions = workspace_defaults
+                    .iter()
+                    .map(|&(workspace, _)| ShortcutAction::Workspace(workspace));
+                self.shortcut_group(
+                    ui,
+                    general,
+                    &workspace_defaults,
+                    &t!("settings.workspace_shortcuts"),
+                    actions,
                 );
-                for (index, (key, page)) in workspaces.enumerate() {
-                    if index > 0 {
-                        ui.separator();
-                    }
-                    setting_row(ui, &page.label(), None, |ui| {
-                        ui.with_theme(key_theme, |ui| {
-                            ui.kbd(key);
-                        });
-                    });
-                }
             }
-        });
+        }
         if restore_defaults {
             let mut defaults = general.clone();
             defaults.restore_shortcut_defaults();
@@ -113,23 +110,50 @@ impl Editor {
                 settings.edit_global(|draft| draft.general = defaults);
             }
         }
-        self.shortcut_dialog(ui, settings);
+        self.shortcut_dialog(ui, settings, &workspace_defaults);
     }
 
-    fn shortcut_row(&mut self, ui: &mut Ui<'_>, general: &GeneralSettings, action: ShortcutAction) {
-        let label = action.label();
-        let chord = general.shortcut(action).map_or_else(
-            || t!("common.none").into_owned(),
-            |binding| {
-                if action != ShortcutAction::Search
-                    && SystemWideShortcut::try_from(&binding).is_err()
-                {
-                    t!("settings.shortcut_needs_reassignment", shortcut = binding).into_owned()
-                } else {
-                    binding.to_string()
+    fn shortcut_group(
+        &mut self,
+        ui: &mut Ui<'_>,
+        general: &GeneralSettings,
+        workspace_defaults: &[(WorkspaceShortcut, char)],
+        title: &str,
+        actions: impl IntoIterator<Item = ShortcutAction>,
+    ) {
+        let mut actions = actions.into_iter();
+        let Some(first) = actions.next() else { return };
+        settings_section(ui, title, |ui| {
+            settings_card(ui).children(|ui| {
+                self.shortcut_row(ui, general, workspace_defaults, first);
+                for action in actions {
+                    ui.separator();
+                    self.shortcut_row(ui, general, workspace_defaults, action);
                 }
-            },
-        );
+            });
+        });
+    }
+
+    fn shortcut_row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        general: &GeneralSettings,
+        workspace_defaults: &[(WorkspaceShortcut, char)],
+        action: ShortcutAction,
+    ) {
+        let label = action.label();
+        let chord = general
+            .shortcut_for_workspace(action, workspace_defaults)
+            .map_or_else(
+                || t!("common.none").into_owned(),
+                |binding| {
+                    if action.is_system_wide() && SystemWideShortcut::try_from(&binding).is_err() {
+                        t!("settings.shortcut_needs_reassignment", shortcut = binding).into_owned()
+                    } else {
+                        binding.to_string()
+                    }
+                },
+            );
         let accessible_label = t!(
             "settings.shortcut_binding",
             action = label,
@@ -160,13 +184,18 @@ impl Editor {
         }
     }
 
-    fn shortcut_dialog(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    fn shortcut_dialog(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        workspace_defaults: &[(WorkspaceShortcut, char)],
+    ) {
         let Some(draft) = &mut self.shortcut_capture else {
             return;
         };
         let general = &settings.global().general;
         let action = draft.action;
-        let current = general.shortcut(action);
+        let current = general.shortcut_for_workspace(action, workspace_defaults);
         let (assignment, finished) = stateful_dialog(
             ui,
             ASSIGN_SHORTCUT_DIALOG,
@@ -189,19 +218,19 @@ impl Editor {
                         .binding
                         .as_ref()
                         .ok_or_else(|| t!("settings.shortcut_unsupported_key").into_owned())?;
-                    general.check_shortcut(action, binding).map_err(|error| {
-                        match (action, error) {
+                    general
+                        .check_shortcut(action, binding, workspace_defaults)
+                        .map_err(|error| match (action, error) {
                             (ShortcutAction::ShowWinderust, ShortcutAssignmentError::Invalid) => {
                                 t!("settings.show_winderust_shortcut_invalid").into_owned()
                             }
                             (action, ShortcutAssignmentError::Invalid)
-                                if action != ShortcutAction::Search =>
+                                if action.is_system_wide() =>
                             {
                                 t!("settings.feature_shortcut_invalid").into_owned()
                             }
                             _ => error.localized(),
-                        }
-                    })?;
+                        })?;
                     Ok(binding.clone())
                 });
                 let display = draft
@@ -254,7 +283,7 @@ impl Editor {
         );
         if let Some(binding) = assignment.flatten() {
             let mut updated = general.clone();
-            match updated.set_shortcut(action, binding) {
+            match updated.set_shortcut(action, binding, workspace_defaults) {
                 Ok(()) => settings.edit_global(|draft| draft.general = updated),
                 Err(error) => notifications::error(ui, error.localized()),
             }
@@ -336,7 +365,11 @@ mod tests {
         let mut settings = crate::config::Settings::default();
         settings
             .general
-            .set_shortcut(ShortcutAction::KeepRunning, Some(registered.clone()))
+            .set_shortcut(
+                ShortcutAction::KeepRunning,
+                Some(registered.clone()),
+                &workspace_shortcut_defaults(false),
+            )
             .expect("valid system-wide shortcut");
         let mut fixture = Fixture(
             Editor {
@@ -411,5 +444,68 @@ mod tests {
             &t!("settings.reset_shortcuts"),
         );
         assert!(fixture.1.global().general.shortcut(action).is_none());
+    }
+
+    #[test]
+    fn workspace_defaults_can_be_reassigned_cleared_and_restored() {
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut fixture = Fixture(
+            Editor::default(),
+            SettingsEditor::with_settings(crate::config::Settings::default()),
+        );
+        let mut surface = Offscreen::new(560.0, 600.0, 1.0).expect("shortcut surface");
+        let mut context = Context::new(theme);
+        context.frame(&mut surface, &mut fixture);
+
+        let action = ShortcutAction::Workspace(WorkspaceShortcut::Dashboard);
+        let row = |shortcut: &str| {
+            t!(
+                "settings.shortcut_binding",
+                action = action.label(),
+                shortcut = shortcut
+            )
+        };
+        let defaults = workspace_shortcut_defaults(false);
+        let assigned = |fixture: &Fixture| {
+            fixture
+                .1
+                .global()
+                .general
+                .shortcut_for_workspace(action, &defaults)
+                .map(|binding| binding.to_string())
+        };
+
+        activate(&mut context, &mut surface, &mut fixture, &row("1"));
+        let assign = t!("settings.assign_shortcut_action");
+        context.input.shortcuts.push(Shortcut::new('2'));
+        context.frame(&mut surface, &mut fixture);
+        assert!(control(&context, Role::Button, &assign).1.is_disabled());
+
+        context.input.shortcuts.push(Shortcut::new('1').ctrl());
+        context.frame(&mut surface, &mut fixture);
+        activate(&mut context, &mut surface, &mut fixture, &assign);
+        assert_eq!(assigned(&fixture).as_deref(), Some("Ctrl+1"));
+        assert!(fixture.1.has_unsaved_changes());
+
+        context.frame(&mut surface, &mut fixture);
+        activate(&mut context, &mut surface, &mut fixture, &row("Ctrl+1"));
+        activate(
+            &mut context,
+            &mut surface,
+            &mut fixture,
+            &t!("settings.clear_shortcut"),
+        );
+        assert_eq!(assigned(&fixture), None);
+
+        context.frame(&mut surface, &mut fixture);
+        activate(
+            &mut context,
+            &mut surface,
+            &mut fixture,
+            &t!("settings.reset_shortcuts"),
+        );
+        assert_eq!(assigned(&fixture).as_deref(), Some("1"));
+        assert!(!fixture.1.has_unsaved_changes());
     }
 }

@@ -321,6 +321,9 @@ pub struct GeneralSettings {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(super) feature_shortcuts:
         std::collections::BTreeMap<super::ShortcutAction, super::KeyboardShortcut>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) workspace_shortcuts:
+        std::collections::BTreeMap<super::WorkspaceShortcut, super::KeyboardShortcut>,
     pub check_interval_ms: u64,
 }
 
@@ -2351,6 +2354,7 @@ impl Default for Settings {
                 search_shortcut: super::SearchShortcut::default(),
                 show_winderust_shortcut: None,
                 feature_shortcuts: Default::default(),
+                workspace_shortcuts: Default::default(),
                 check_interval_ms: 1000,
             },
             advanced: AdvancedSettings::default(),

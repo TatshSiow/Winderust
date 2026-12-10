@@ -397,7 +397,7 @@ settings:
   shortcut_binding: "%{action}，%{shortcut}"
   shortcut_unsupported_key: "無法指派此按鍵。請選擇其他快速鍵。"
   shortcut_assignment_conflict: "「%{action}」已使用此快速鍵。"
-  shortcut_assignment_invalid: "請選用 F1–F12，或搭配 Ctrl、Alt 或 Shift 的按鍵組合。"
+  shortcut_assignment_invalid: "請選用字元鍵或 F1–F12，可搭配 Ctrl、Alt 或 Shift。"
   shortcut_assignment_reserved: "此快速鍵由 Windows 或 Winderust 保留。請選擇其他按鍵組合。"
   shortcuts_in_winderust: "應用程式內"
   shortcuts_system_wide: "系統全域"

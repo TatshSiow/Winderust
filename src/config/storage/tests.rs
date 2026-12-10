@@ -1597,6 +1597,7 @@ fn toml_round_trip_preserves_settings() {
             search_shortcut: crate::config::SearchShortcut::default(),
             show_winderust_shortcut: None,
             feature_shortcuts: Default::default(),
+            workspace_shortcuts: Default::default(),
             check_interval_ms: 2_500,
         },
         advanced: AdvancedSettings {

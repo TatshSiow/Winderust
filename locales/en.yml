@@ -396,7 +396,7 @@ settings:
   shortcut_binding: "%{action}, %{shortcut}"
   shortcut_unsupported_key: "This key cannot be assigned. Choose another shortcut."
   shortcut_assignment_conflict: "%{action} already uses this shortcut."
-  shortcut_assignment_invalid: "Choose F1–F12 or a key combination with Ctrl, Alt, or Shift."
+  shortcut_assignment_invalid: "Choose a character key or F1–F12, optionally with Ctrl, Alt, or Shift."
   shortcut_assignment_reserved: "Windows or Winderust reserves this shortcut. Choose a different combination."
   shortcuts_in_winderust: "In App"
   shortcuts_system_wide: "System-wide"

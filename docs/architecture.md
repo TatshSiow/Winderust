@@ -257,8 +257,9 @@ show views within the selected page.
 - Action Log.
 - Settings includes Winderust Behaviour, Language and Appearance, Keyboard
   Shortcuts, Notifications, and Experimental. Keyboard Shortcuts has In App
-  Search and numbered workspace navigation. System-wide holds Show Winderust
-  and feature toggles. Feature shortcuts use the same settings patch as tray
+  Search and editable workspace shortcuts that default to number keys.
+  System-wide groups Show Winderust and the master toggle separately from the
+  workspace feature toggles. Feature shortcuts use the same settings patch as tray
   switches. The patch saves the targeted flag for its scope and preserves
   unrelated settings drafts. Notifications holds the Windows master switch and
   feature notification switches. Open the Interrupt Timing modal from

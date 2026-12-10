@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::config::{KeyboardShortcut, Settings, ShortcutAction, ShortcutAssignmentError};
+use crate::config::{Settings, ShortcutAction, ShortcutAssignmentError, WorkspaceShortcut};
 use rust_i18n::t;
 
 pub(crate) fn section_enabled_feature_count(settings: &Settings, page: Page) -> Option<usize> {
@@ -86,7 +86,10 @@ impl ShortcutAction {
     pub(crate) fn page(self) -> Option<Page> {
         use ShortcutAction as Action;
         Some(match self {
-            Action::Search | Action::ShowWinderust | Action::MasterAutomation => {
+            Action::Search
+            | Action::Workspace(_)
+            | Action::ShowWinderust
+            | Action::MasterAutomation => {
                 return None;
             }
             Action::ResourceThresholds => Page::ResourceThresholds,
@@ -120,6 +123,7 @@ impl ShortcutAction {
     pub(crate) fn label(self) -> String {
         match self {
             Self::Search => t!("settings.search_shortcut"),
+            Self::Workspace(workspace) => return workspace.page().label(),
             Self::ShowWinderust => t!("settings.show_winderust_shortcut"),
             _ => t!(
                 "settings.toggle_feature_shortcut",
@@ -205,6 +209,7 @@ pub enum Page {
 pub struct PageSection {
     pub landing_page: Page,
     pub pages: &'static [Page],
+    shortcut: WorkspaceShortcut,
 }
 
 const DASHBOARD_PAGES: [Page; 1] = [Page::Dashboard];
@@ -255,38 +260,47 @@ const PAGE_SECTIONS: [PageSection; 9] = [
     PageSection {
         landing_page: Page::Dashboard,
         pages: &DASHBOARD_PAGES,
+        shortcut: WorkspaceShortcut::Dashboard,
     },
     PageSection {
         landing_page: Page::Watchdog,
         pages: &WATCHDOG_PAGES,
+        shortcut: WorkspaceShortcut::Watchdog,
     },
     PageSection {
         landing_page: Page::PowerPlanControl,
         pages: &POWER_PLAN_CONTROL_PAGES,
+        shortcut: WorkspaceShortcut::PowerPlanControl,
     },
     PageSection {
         landing_page: Page::PriorityControl,
         pages: &PRIORITY_CONTROL_PAGES,
+        shortcut: WorkspaceShortcut::PriorityControl,
     },
     PageSection {
         landing_page: Page::CpuControl,
         pages: &CPU_CONTROL_PAGES,
+        shortcut: WorkspaceShortcut::CpuControl,
     },
     PageSection {
         landing_page: Page::ActionLog,
         pages: &ACTION_LOG_PAGES,
+        shortcut: WorkspaceShortcut::ActionLog,
     },
     PageSection {
         landing_page: Page::SettingsHome,
         pages: &SETTINGS_PAGES,
+        shortcut: WorkspaceShortcut::SettingsHome,
     },
     PageSection {
         landing_page: Page::About,
         pages: &ABOUT_PAGES,
+        shortcut: WorkspaceShortcut::About,
     },
     PageSection {
         landing_page: Page::AdvancedControls,
         pages: &ADVANCED_CONTROLS_PAGES,
+        shortcut: WorkspaceShortcut::AdvancedControls,
     },
 ];
 
@@ -441,15 +455,21 @@ pub(crate) fn workspace_sections(
         .chain(sections.filter(|section| is_utility(section.landing_page)))
 }
 
-pub(crate) fn workspace_shortcuts(
-    show_advanced: bool,
-    search: &KeyboardShortcut,
-) -> impl Iterator<Item = (char, Page)> + '_ {
-    let reserved = search.enabled && !search.ctrl && !search.alt && !search.shift;
-    ('1'..='9')
-        .zip(workspace_sections(show_advanced))
-        .filter(move |(key, _)| !reserved || !search.key.chars().eq(std::iter::once(*key)))
-        .map(|(key, section)| (key, section.landing_page))
+impl WorkspaceShortcut {
+    pub(crate) fn page(self) -> Page {
+        PAGE_SECTIONS
+            .iter()
+            .find(|section| section.shortcut == self)
+            .unwrap_or_else(|| unreachable!("Every workspace shortcut has a navigation section"))
+            .landing_page
+    }
+}
+
+pub(crate) fn workspace_shortcut_defaults(show_advanced: bool) -> Vec<(WorkspaceShortcut, char)> {
+    workspace_sections(show_advanced)
+        .zip('1'..='9')
+        .map(|(section, key)| (section.shortcut, key))
+        .collect()
 }
 
 pub(crate) fn search_pages(query: &str, show_advanced_controls: bool) -> Vec<Page> {
@@ -831,32 +851,16 @@ mod tests {
     }
 
     #[test]
-    fn numbered_workspaces_follow_visible_order_and_leave_saved_search_available() {
-        let mut search = Settings::default().general.search_shortcut.primary;
-        assert_eq!(
-            workspace_shortcuts(false, &search).last(),
-            Some(('8', Page::About))
-        );
-        assert_eq!(
-            workspace_shortcuts(true, &search).nth(5),
-            Some(('6', Page::AdvancedControls))
-        );
-        assert_eq!(
-            workspace_shortcuts(true, &search).last(),
-            Some(('9', Page::About))
-        );
-
-        search.key = "1".into();
-        search.ctrl = false;
-        assert_eq!(
-            workspace_shortcuts(false, &search).next(),
-            Some(('2', Page::Watchdog))
-        );
-        search.enabled = false;
-        assert_eq!(
-            workspace_shortcuts(false, &search).next(),
-            Some(('1', Page::Dashboard))
-        );
+    fn default_workspace_shortcuts_follow_visible_navigation_order() {
+        for show_advanced in [false, true] {
+            let defaults = workspace_shortcut_defaults(show_advanced);
+            assert!(defaults
+                .iter()
+                .map(|&(workspace, key)| (workspace.page(), key))
+                .eq(workspace_sections(show_advanced)
+                    .map(|section| section.landing_page)
+                    .zip('1'..='9')));
+        }
     }
 
     #[test]
