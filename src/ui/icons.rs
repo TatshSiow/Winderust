@@ -1,6 +1,6 @@
 use std::{path::Path, sync::LazyLock};
 
-use cpui::{accesskit::Role, Bitmap, Color, IconName, Ui};
+use cpui::{Bitmap, Color, IconName};
 
 use crate::application::navigation::Page;
 
@@ -42,30 +42,6 @@ pub(super) fn about_brand_icons(foreground: Color) -> [Bitmap; 2] {
             .collect();
         Bitmap::from_rgba(mask.width(), mask.height(), rgba).expect("bundled brand mask dimensions")
     })
-}
-
-pub(super) fn about_brand_button(ui: &mut Ui<'_>, label: &str, icon: &Bitmap) -> bool {
-    let theme = ui.theme();
-    let icon_size = theme.font_size + 2.0;
-    // Place the stock button above the bitmap so it owns the entire hit target.
-    ui.stack()
-        .center()
-        .rounded(theme.radius)
-        .bg_surface()
-        .border(1, theme.border_strong)
-        .hover(|style| style.bg(theme.muted))
-        .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
-        .children(|ui| {
-            ui.row()
-                .items_center()
-                .gap(theme.spacing * 0.75)
-                .px(theme.spacing * 1.75)
-                .children(|ui| {
-                    ui.image(icon).size(icon_size, icon_size);
-                    ui.text(label).aria_role(Role::GenericContainer);
-                });
-            ui.button("").aria_label(label).link().w_fill().clicked()
-        })
 }
 
 pub(super) fn page_icon(page: Page) -> IconName {
@@ -121,6 +97,8 @@ fn app_logo_decodes() {
 
 #[test]
 fn about_brand_links_render_inside_their_accessible_click_targets() {
+    use cpui::{accesskit::Role, Ui};
+
     struct Link {
         label: &'static str,
         icon: Bitmap,
@@ -129,7 +107,7 @@ fn about_brand_links_render_inside_their_accessible_click_targets() {
 
     impl cpui::App for Link {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if about_brand_button(ui, self.label, &self.icon) {
+            if ui.button(self.label).outline().icon(&self.icon).clicked() {
                 self.clicks += 1;
             }
         }

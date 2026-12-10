@@ -32,8 +32,7 @@ pub(super) fn quick_edit_trigger(
     target: &str,
     reading: &str,
 ) -> Response {
-    // Leave room for the keyboard focus ring inside the text clip.
-    ui.row().w_fill().p(3).overflow_hidden().children(|ui| {
+    ui.row().w_fill().overflow_hidden().children(|ui| {
         ui.button(reading)
             .small()
             .ghost()

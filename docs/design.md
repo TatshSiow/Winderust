@@ -204,9 +204,7 @@ Prefer visible state, compact controls, and predictable rows. Use neutral chrome
 
 - CPUI uses stock icons for navigation, controls, and status indicators. Page
   icons are mapped in `src/ui/icons.rs`.
-- Draw bundled icons as centered vector paths so their origins follow the same
-  fractional layout coordinates as the surrounding controls.
-- About links use bundled GitHub and Discord marks.
+- About uses outlined buttons with bundled GitHub and Discord bitmap marks.
 - Keep action icons at existing sizes, usually 12-18 px depending on row density.
 
 Use the shared accent foreground for primary button text, checkbox marks, and

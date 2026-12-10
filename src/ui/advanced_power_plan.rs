@@ -648,9 +648,9 @@ impl Editor {
             });
             message
         });
-        let message = message.flatten().or_else(|| {
-            (!ui.is_dialog_open(PRESET) && self.model.preset_open()).then_some(Message::ClosePreset)
-        });
+        let message = message
+            .flatten()
+            .or_else(|| ui.dialog_dismissed(PRESET).then_some(Message::ClosePreset));
         if let Some(message) = message {
             let closing = (!finished
                 && ui.theme().motion > 0.0
@@ -891,7 +891,7 @@ mod tests {
             }
         }
 
-        for review in [false, true] {
+        for (review, click_backdrop) in [(false, false), (false, true), (true, false)] {
             let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
             let editor = Editor::with_pending_fixture(&mut settings);
             let mut fixture = Fixture {
@@ -906,8 +906,16 @@ mod tests {
             let mut surface = cpui::Offscreen::new(640.0, 600.0, 1.0).expect("tuning surface");
             let start = Instant::now();
             for ms in (0..=432).step_by(16) {
-                if ms == 224 {
-                    context.input.push_key(cpui::Key::Escape);
+                match (ms, click_backdrop) {
+                    (208, true) => {
+                        context.input.pointer = Some((4.0, 4.0));
+                        (context.input.pressed, context.input.down) = (true, true);
+                    }
+                    (224, true) => {
+                        (context.input.released, context.input.down) = (true, false);
+                    }
+                    (224, false) => context.input.push_key(cpui::Key::Escape),
+                    _ => {}
                 }
                 context.input.time = Some(start + Duration::from_millis(ms));
                 surface.invalidate();

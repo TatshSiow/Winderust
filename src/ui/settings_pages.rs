@@ -5,13 +5,13 @@ use std::{
 
 use cpui::accesskit::Role;
 use cpui::{
-    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, Response, Shortcut, TableColumn,
-    Theme, Tone, Ui, Waker,
+    Align, Appearance, Bitmap, Color, CursorIcon, IconName, IconSource, Key, Response, Shortcut,
+    TableColumn, Theme, Tone, Ui, Waker,
 };
 use rust_i18n::t;
 
 use super::colors::{contrast_ratio, relative_luminance};
-use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
+use super::icons::{about_brand_icons, APP_LOGO};
 use super::inputs::{restrict, restrict_unsigned, stepper, InputFormat};
 use super::notifications;
 use super::table::{table_search, viewport_table, TableSortKey};
@@ -807,27 +807,27 @@ impl Editor {
             });
             ui.text("Tatsh Siow");
             ui.flow().gap(8).children(|ui| {
-                for ((key, url), icon) in [
-                    ("about.github", "https://github.com/TatshSiow/Winderust"),
-                    ("about.discord", "https://discord.gg/M7nctFZUxX"),
-                ]
-                .into_iter()
-                .zip(icons.iter())
-                {
-                    if about_brand_button(ui, &t!(key), icon) {
-                        open_link(ui, url);
-                    }
-                }
+                let [github, discord] = icons.each_ref();
                 for (key, url, icon) in [
+                    (
+                        "about.github",
+                        "https://github.com/TatshSiow/Winderust",
+                        IconSource::from(github),
+                    ),
+                    (
+                        "about.discord",
+                        "https://discord.gg/M7nctFZUxX",
+                        discord.into(),
+                    ),
                     (
                         "about.documentation",
                         "https://github.com/TatshSiow/Winderust#readme",
-                        IconName::FileText,
+                        IconName::FileText.into(),
                     ),
                     (
                         "about.license",
                         "https://github.com/TatshSiow/Winderust/blob/main/LICENSE",
-                        IconName::FileLicense,
+                        IconName::FileLicense.into(),
                     ),
                 ] {
                     if ui.button(t!(key)).outline().icon(icon).clicked() {

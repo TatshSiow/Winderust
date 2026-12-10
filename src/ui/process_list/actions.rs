@@ -669,9 +669,8 @@ fn immediate(
         {
             action = Some(Action::Suspend(!resume));
         }
-    });
-    if selection.path().is_some() {
-        ui.flow().w_fill().gap(8).children(|ui| {
+        if selection.path().is_some() {
+            ui.line_break();
             if ui
                 .button(t!("process_list.open_process_location"))
                 .outline()
@@ -682,9 +681,8 @@ fn immediate(
             if ui.button(t!("process_list.properties")).outline().clicked() {
                 action = Some(Action::Properties);
             }
-        });
-    }
-    ui.flow().w_fill().gap(8).children(|ui| {
+        }
+        ui.line_break();
         let stop = eligible && selection.can_stop(guard);
         if ui
             .button(t!("process_list.stop_process"))
