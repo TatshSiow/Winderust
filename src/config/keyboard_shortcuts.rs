@@ -94,6 +94,22 @@ impl GeneralSettings {
         action: ShortcutAction,
         binding: &KeyboardShortcut,
     ) -> Result<(), ShortcutAssignmentError> {
+        if action.is_feature() {
+            SystemWideShortcut::try_from(binding)?;
+        } else if action == ShortcutAction::Search
+            && !binding.has_modifiers()
+            && matches!(binding.chord_key(), Some(ChordKey::Char('1'..='9')))
+        {
+            return Err(ShortcutAssignmentError::Reserved);
+        }
+        self.check_saved_chord(action, binding)
+    }
+
+    fn check_saved_chord(
+        &self,
+        action: ShortcutAction,
+        binding: &KeyboardShortcut,
+    ) -> Result<(), ShortcutAssignmentError> {
         use ShortcutAssignmentError::{Conflict, Invalid, Reserved};
 
         let (Some(key), true) = (binding.chord_key(), binding.enabled) else {
@@ -103,7 +119,9 @@ impl GeneralSettings {
             ShowWinderustShortcut::try_from(binding.clone()).map_err(|_| Invalid)?;
         } else {
             match key {
-                ChordKey::Function(number) if number > 12 => return Err(Invalid),
+                ChordKey::Function(number) if action == ShortcutAction::Search && number > 12 => {
+                    return Err(Invalid);
+                }
                 ChordKey::Char(_) if action.is_feature() && !binding.has_modifiers() => {
                     return Err(Invalid);
                 }
@@ -169,12 +187,32 @@ impl GeneralSettings {
         self.feature_shortcuts.clear();
     }
 
+    pub(crate) fn system_wide_shortcuts(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            ShortcutAction,
+            Result<SystemWideShortcut, ShortcutAssignmentError>,
+        ),
+    > + '_ {
+        self.show_winderust_shortcut
+            .into_iter()
+            .map(|shortcut| (ShortcutAction::ShowWinderust, Ok(shortcut.into())))
+            .chain(
+                self.feature_shortcuts
+                    .iter()
+                    .map(|(&action, binding)| (action, SystemWideShortcut::try_from(binding))),
+            )
+    }
+
     pub(super) fn validate_feature_shortcuts(&self) -> Result<(), ShortcutAssignmentError> {
         for (&action, binding) in &self.feature_shortcuts {
             if !action.is_feature() {
                 return Err(ShortcutAssignmentError::Invalid);
             }
-            self.check_shortcut(action, binding)?;
+            // A saved shortcut can use a key that Windows cannot register system-wide.
+            // Keep that binding so the app can show it and let the user reassign it.
+            self.check_saved_chord(action, binding)?;
         }
         Ok(())
     }
@@ -264,64 +302,45 @@ fn shortcut_enabled() -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ShowWinderustShortcutKey {
+pub(crate) enum SystemWideShortcutKey {
     Character(u8),
     Function(u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "KeyboardShortcut", into = "KeyboardShortcut")]
-pub struct ShowWinderustShortcut {
-    key: ShowWinderustShortcutKey,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SystemWideShortcut {
+    key: SystemWideShortcutKey,
     ctrl: bool,
     alt: bool,
     shift: bool,
 }
 
-impl ShowWinderustShortcut {
-    pub(crate) fn key(self) -> ShowWinderustShortcutKey {
+impl SystemWideShortcut {
+    pub(crate) fn key(self) -> SystemWideShortcutKey {
         self.key
     }
 
     pub(crate) fn modifiers(self) -> (bool, bool, bool) {
         (self.ctrl, self.alt, self.shift)
     }
-
-    pub(crate) fn conflicts_with_search(self, search: &KeyboardShortcut) -> bool {
-        Self::try_from(search.clone()) == Ok(self)
-    }
 }
 
-impl TryFrom<KeyboardShortcut> for ShowWinderustShortcut {
-    type Error = &'static str;
+impl TryFrom<&KeyboardShortcut> for SystemWideShortcut {
+    type Error = ShortcutAssignmentError;
 
-    fn try_from(binding: KeyboardShortcut) -> Result<Self, Self::Error> {
-        const INVALID: &str = "Show Winderust requires at least two of Ctrl, Alt, and Shift plus A–Z, a digit, or a function key other than F12.";
-        let modifiers = [binding.ctrl, binding.alt, binding.shift];
-        if !binding.enabled || modifiers.into_iter().filter(|pressed| *pressed).count() < 2 {
-            return Err(INVALID);
+    fn try_from(binding: &KeyboardShortcut) -> Result<Self, Self::Error> {
+        use ShortcutAssignmentError::{Invalid, Reserved};
+
+        if !binding.enabled {
+            return Err(Invalid);
         }
-        let key = match binding.key.as_bytes() {
-            [key] if key.is_ascii_alphanumeric() => {
-                ShowWinderustShortcutKey::Character(key.to_ascii_uppercase())
+        let key = match binding.chord_key() {
+            Some(ChordKey::Char(key)) if key.is_ascii_alphanumeric() && binding.has_modifiers() => {
+                SystemWideShortcutKey::Character(key.to_ascii_uppercase() as u8)
             }
-            _ => {
-                let Some(function) = binding
-                    .key
-                    .strip_prefix(['f', 'F'])
-                    .filter(|number| {
-                        matches!(
-                            number.as_bytes(),
-                            [b'1'..=b'9'] | [b'1'..=b'2', b'0'..=b'9']
-                        )
-                    })
-                    .and_then(|number| number.parse::<u8>().ok())
-                    .filter(|&number| (1..=24).contains(&number) && number != 12)
-                else {
-                    return Err(INVALID);
-                };
-                ShowWinderustShortcutKey::Function(function)
-            }
+            Some(ChordKey::Function(12)) => return Err(Reserved),
+            Some(ChordKey::Function(number)) => SystemWideShortcutKey::Function(number),
+            _ => return Err(Invalid),
         };
         Ok(Self {
             key,
@@ -332,13 +351,49 @@ impl TryFrom<KeyboardShortcut> for ShowWinderustShortcut {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "KeyboardShortcut", into = "KeyboardShortcut")]
+pub struct ShowWinderustShortcut(SystemWideShortcut);
+
+impl ShowWinderustShortcut {
+    pub(crate) fn conflicts_with_search(self, search: &KeyboardShortcut) -> bool {
+        search.enabled && KeyboardShortcut::from(self).same_chord(search)
+    }
+}
+
+impl From<ShowWinderustShortcut> for SystemWideShortcut {
+    fn from(binding: ShowWinderustShortcut) -> Self {
+        binding.0
+    }
+}
+
+impl TryFrom<KeyboardShortcut> for ShowWinderustShortcut {
+    type Error = &'static str;
+
+    fn try_from(binding: KeyboardShortcut) -> Result<Self, Self::Error> {
+        const INVALID: &str = "Show Winderust requires at least two of Ctrl, Alt, and Shift plus A–Z, a digit, or a function key other than F12.";
+        let modifiers = [binding.ctrl, binding.alt, binding.shift];
+        if modifiers.into_iter().filter(|pressed| *pressed).count() < 2 {
+            return Err(INVALID);
+        }
+        let shortcut = SystemWideShortcut::try_from(&binding).map_err(|_| INVALID)?;
+        if let SystemWideShortcutKey::Function(number) = shortcut.key {
+            if !binding.key.eq_ignore_ascii_case(&format!("f{number}")) {
+                return Err(INVALID);
+            }
+        }
+        Ok(Self(shortcut))
+    }
+}
+
 impl From<ShowWinderustShortcut> for KeyboardShortcut {
     fn from(binding: ShowWinderustShortcut) -> Self {
+        let binding = binding.0;
         let key = match binding.key {
-            ShowWinderustShortcutKey::Character(key) => {
+            SystemWideShortcutKey::Character(key) => {
                 char::from(key.to_ascii_lowercase()).to_string()
             }
-            ShowWinderustShortcutKey::Function(number) => format!("f{number}"),
+            SystemWideShortcutKey::Function(number) => format!("f{number}"),
         };
         Self {
             key,
@@ -451,9 +506,29 @@ mod tests {
             ),
             Err(Invalid)
         );
+        assert!(general.check_shortcut(MemoryTrim, &shortcut("f13")).is_ok());
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &shortcut("f13")),
+            general.check_shortcut(MemoryTrim, &shortcut("f12")),
+            Err(Reserved)
+        );
+        assert_eq!(
+            general.check_shortcut(MemoryTrim, &shortcut("f25")),
             Err(Invalid)
+        );
+        assert_eq!(
+            general.check_shortcut(MemoryTrim, &shortcut("/")),
+            Err(Invalid)
+        );
+        assert_eq!(
+            general.check_shortcut(
+                Search,
+                &KeyboardShortcut {
+                    ctrl: false,
+                    shift: false,
+                    ..shortcut("1")
+                }
+            ),
+            Err(Reserved)
         );
 
         general
@@ -475,6 +550,44 @@ mod tests {
         assert_eq!(
             general.check_shortcut(MemoryTrim, &shortcut("F9")),
             Err(Conflict(ShowWinderust))
+        );
+    }
+
+    #[test]
+    fn system_wide_registration_preserves_saved_bindings_that_need_reassignment() {
+        use ShortcutAction::{KeepRunning, MemoryTrim, ShowWinderust};
+
+        let mut settings = Settings::default();
+        settings
+            .general
+            .set_shortcut(ShowWinderust, Some(shortcut("f9")))
+            .unwrap();
+        let prior_binding = shortcut("/");
+        settings
+            .general
+            .feature_shortcuts
+            .insert(KeepRunning, prior_binding.clone());
+        let native_binding = KeyboardShortcut {
+            ctrl: false,
+            shift: false,
+            ..shortcut("f6")
+        };
+        settings
+            .general
+            .set_shortcut(MemoryTrim, Some(native_binding.clone()))
+            .unwrap();
+
+        let saved: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert!(saved.validate().is_ok());
+        assert_eq!(saved.general.shortcut(KeepRunning), Some(prior_binding));
+        let registrations: Vec<_> = saved.general.system_wide_shortcuts().collect();
+        assert_eq!(
+            registrations,
+            [
+                (ShowWinderust, SystemWideShortcut::try_from(&shortcut("f9"))),
+                (MemoryTrim, SystemWideShortcut::try_from(&native_binding)),
+                (KeepRunning, Err(ShortcutAssignmentError::Invalid)),
+            ]
         );
     }
 
@@ -524,13 +637,18 @@ mod tests {
     #[test]
     fn search_shortcut_retains_the_saved_primary_and_omits_secondary() {
         let mut settings = Settings::default();
-        let primary = shortcut("j");
+        let primary = KeyboardShortcut {
+            ctrl: false,
+            shift: false,
+            ..shortcut("1")
+        };
         settings.general.search_shortcut.primary = primary.clone();
         let mut previous = toml::to_string(&settings).unwrap();
         assert!(previous.contains("[general.search_hotkeys.primary]"));
         previous.push_str("\n[general.search_hotkeys.secondary]\nkey = \"/\"\n");
 
         let saved: Settings = toml::from_str(&previous).unwrap();
+        assert!(saved.validate().is_ok());
         assert_eq!(
             saved.general.shortcut(ShortcutAction::Search),
             Some(primary)

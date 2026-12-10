@@ -37,15 +37,14 @@ Read the relevant section before changing feature policy, ownership, restoration
   size, position, and maximized state. Explicit Exit completes managed-state
   restoration before stopping the application. A failed tray registration keeps
   or reopens the GUI for recovery.
-- Show Winderust is an opt-in, system-wide keyboard shortcut shared by both
-  power profiles. It uses the existing tray host and restore path independently
-  of the master automation switch. Save and Import reserve a changed shortcut
-  before persisting settings and release the reservation on failure. A
-  conflicting change leaves the previous settings and binding intact. A saved
-  shortcut uses normal tray recovery when its host is unavailable. A transient
-  failure to reach a live host can retry when Explorer recreates the taskbar.
-  A Windows chord conflict is reported without polling. The tray host releases
-  its registrations on exit.
+- Show Winderust and feature toggles are opt-in, system-wide keyboard shortcuts
+  shared by both power profiles. Show Winderust uses the tray restore path
+  independently of the master automation switch. Toggles use the tray switch
+  settings patch for the active power source where applicable and preserve
+  window visibility and unrelated drafts. Save and Import reserve changed
+  bindings before writing settings and release staged registrations on failure.
+  At startup, a binding conflict leaves other saved registrations available.
+  The tray host releases its registrations on exit.
 
 ## App rule targets
 

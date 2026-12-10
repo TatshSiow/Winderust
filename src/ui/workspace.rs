@@ -14,7 +14,7 @@ use super::{
 use super::{ReadRequest, ReaderState, Reading};
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
-    History, Page,
+    workspace_shortcuts, History, Page,
 };
 use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
@@ -115,6 +115,7 @@ impl Workspace {
                 .into_iter()
                 .map(|warning| (Tone::Warning, warning))
                 .collect(),
+            shortcut_toast: None,
             recovery_client,
             shutdown: None,
             lifecycle: lifecycle::Lifecycle::default(),
@@ -151,6 +152,7 @@ struct Workspace {
     settings: SettingsEditor,
     runtime: Arc<RuntimeHandle>,
     pending_toasts: Vec<(Tone, String)>,
+    shortcut_toast: Option<(Tone, String)>,
     recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     shutdown: Option<Shutdown>,
     lifecycle: lifecycle::Lifecycle,
@@ -234,6 +236,7 @@ impl App for Workspace {
         for action in events.menu_actions {
             self.tray_action(action);
         }
+        self.handle_system_wide_shortcuts(events.shortcut_actions);
         self.apply_auto_exclusions();
     }
 
@@ -1134,6 +1137,9 @@ impl Workspace {
         for (tone, message) in self.pending_toasts.drain(..) {
             notifications::report(ui, &message, tone);
         }
+        if let Some((tone, message)) = self.shortcut_toast.take() {
+            notifications::report(ui, &message, tone);
+        }
     }
 
     fn handle_shortcuts(&mut self, ui: &mut Ui<'_>, repeated: bool) {
@@ -1142,33 +1148,47 @@ impl Workspace {
             return;
         }
         let saved = self.settings.persisted();
-        let pressed = |action| {
-            saved
-                .general
-                .shortcut(action)
-                .as_ref()
-                .and_then(cpui_shortcut)
-                .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
-        };
-        if pressed(ShortcutAction::Search) {
+        if cpui_shortcut(&saved.general.search_shortcut.primary)
+            .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
+        {
             self.search.open();
         } else if !repeated {
-            let action = ShortcutAction::FEATURES
-                .into_iter()
-                .filter(|action| {
-                    saved.advanced.show_advanced_controls
-                        || action.page().is_none_or(|page| {
-                            page.section_landing_page() != Page::AdvancedControls
-                        })
-                })
-                .find(|&action| pressed(action));
-            if let Some(action) = action {
-                self.toggle_shortcut_feature(ui, action);
+            let destination = workspace_shortcuts(
+                self.settings.global().advanced.show_advanced_controls,
+                &saved.general.search_shortcut.primary,
+            )
+            .find_map(|(key, page)| ui.shortcut_pressed(Shortcut::new(key)).then_some(page));
+            if let Some(page) = destination {
+                if page != self.page.section_landing_page() {
+                    self.navigate(page);
+                }
             }
         }
     }
 
-    fn toggle_shortcut_feature(&mut self, ui: &mut Ui<'_>, action: ShortcutAction) {
+    fn handle_system_wide_shortcuts(&mut self, actions: Vec<ShortcutAction>) {
+        if self.request_exit || actions.is_empty() {
+            return;
+        }
+        let capturing = self.settings_pages.recording_shortcut() && self.lifecycle.window_focused();
+        for action in actions {
+            let Some(binding) = self.settings.persisted().general.shortcut(action) else {
+                continue;
+            };
+            if capturing {
+                self.settings_pages.capture_registered_shortcut(binding);
+            } else if action != ShortcutAction::ShowWinderust
+                && (self.settings.persisted().advanced.show_advanced_controls
+                    || action
+                        .page()
+                        .is_none_or(|page| page.section_landing_page() != Page::AdvancedControls))
+            {
+                self.toggle_shortcut_feature(action);
+            }
+        }
+    }
+
+    fn toggle_shortcut_feature(&mut self, action: ShortcutAction) {
         let saved = self.settings.persisted();
         let (command, enabled) = if let Some(page) = action.page() {
             let (scope, config) = if page.supports_power_source_profiles() {
@@ -1179,7 +1199,10 @@ impl Workspace {
                         saved.battery_profile(),
                     ),
                     None => {
-                        notifications::warning(ui, t!("dashboard.power_source_unavailable"));
+                        self.shortcut_toast = Some((
+                            Tone::Warning,
+                            t!("dashboard.power_source_unavailable").into_owned(),
+                        ));
                         return;
                     }
                 }
@@ -1208,17 +1231,18 @@ impl Workspace {
                 } else {
                     t!("common.disabled")
                 };
-                notifications::success(
-                    ui,
-                    &t!(
+                self.shortcut_toast = Some((
+                    Tone::Success,
+                    t!(
                         "settings.feature_shortcut_changed",
                         feature = action.feature_name(),
                         state = state
-                    ),
-                );
+                    )
+                    .into_owned(),
+                ));
             }
             Ok(false) => {}
-            Err(error) => notifications::error(ui, error.to_string()),
+            Err(error) => self.shortcut_toast = Some((Tone::Danger, error.to_string())),
         }
     }
 
@@ -1397,15 +1421,13 @@ impl Workspace {
             self.advanced_power_plan.preflight_save()?;
         }
         let settings_changed = self.settings.has_unsaved_changes();
+        let saved_shortcuts = lifecycle::system_wide_shortcuts(self.settings.persisted()).collect();
         let prepared = self
             .lifecycle
-            .prepare_shortcut(
-                self.settings.persisted().general.show_winderust_shortcut,
-                self.settings.global().general.show_winderust_shortcut,
-            )
+            .prepare_shortcuts(&saved_shortcuts, self.settings.global())
             .map_err(|error| error.localized())?;
         let outcome = self.settings.save().map_err(|error| error.to_string())?;
-        self.lifecycle.commit_shortcut(prepared);
+        self.lifecycle.commit_shortcuts(prepared);
         self.publish_settings();
         let windows_warning =
             outcome.saved_warning(self.settings.persisted().general.language.locale());
@@ -1457,15 +1479,16 @@ impl Workspace {
 
     fn file_results(&mut self, ui: &mut Ui<'_>) {
         if let Some([path]) = ui.file_dialog_result(SETTINGS_IMPORT) {
-            let saved = self.settings.persisted().general.show_winderust_shortcut;
+            let saved_shortcuts =
+                lifecycle::system_wide_shortcuts(self.settings.persisted()).collect();
             let lifecycle = &mut self.lifecycle;
             match self.settings.import_toml_from(path, |next: &Settings| {
                 lifecycle
-                    .prepare_shortcut(saved, next.general.show_winderust_shortcut)
+                    .prepare_shortcuts(&saved_shortcuts, next)
                     .map_err(|error| error.localized())
             }) {
                 Ok((outcome, prepared)) => {
-                    self.lifecycle.commit_shortcut(prepared);
+                    self.lifecycle.commit_shortcuts(prepared);
                     self.publish_settings();
                     self.reset_editors();
                     if let Some(warning) =
@@ -1761,10 +1784,14 @@ mod tests {
 
     #[test]
     fn shortcut_dispatch_uses_saved_bindings_and_preserves_other_drafts() {
-        struct Fixture(Workspace, bool);
+        struct Fixture(Workspace, bool, bool, String);
 
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
+                let input = ui.text_input(&mut self.3).response();
+                if std::mem::take(&mut self.2) {
+                    ui.focus(&input);
+                }
                 self.0.handle_shortcuts(ui, self.1);
             }
         }
@@ -1787,18 +1814,25 @@ mod tests {
                 .unwrap();
         });
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut app = Fixture(Workspace::new(editor, runtime, Vec::new(), None), false);
+        let mut app = Fixture(
+            Workspace::new(editor, runtime, Vec::new(), None),
+            false,
+            false,
+            String::new(),
+        );
         let mut context = cpui::Context::new(cpui::Theme::dark());
         context.set_window_focused(true);
         let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
-        let shortcut = cpui_shortcut(&chord).unwrap();
-        let press =
-            |context: &mut cpui::Context, surface: &mut cpui::Offscreen, app: &mut Fixture| {
-                context.input.shortcuts.push(shortcut);
-                surface.invalidate();
-                context.frame(surface, app);
-            };
-        press(&mut context, &mut surface, &mut app);
+        let press = |context: &mut cpui::Context,
+                     surface: &mut cpui::Offscreen,
+                     app: &mut Fixture,
+                     shortcut| {
+            context.input.shortcuts.push(shortcut);
+            surface.invalidate();
+            context.frame(surface, app);
+        };
+        app.0
+            .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
         assert!(!app.0.settings.persisted().keep_running.enabled);
         app.0.settings.save().unwrap();
         app.0
@@ -1806,21 +1840,34 @@ mod tests {
             .edit_global(|settings| settings.memory_trim.enabled = true);
         assert!(!app.0.settings.persisted().memory_trim.enabled);
 
-        press(&mut context, &mut surface, &mut app);
+        press(
+            &mut context,
+            &mut surface,
+            &mut app,
+            cpui_shortcut(&chord).unwrap(),
+        );
+        assert!(!app.0.settings.persisted().keep_running.enabled);
+        context.set_window_focused(false);
+        app.0
+            .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
         assert!(app.0.settings.persisted().keep_running.enabled);
         assert!(app.0.settings.global().memory_trim.enabled);
         assert!(!app.0.settings.persisted().memory_trim.enabled);
 
         app.1 = true;
-        press(&mut context, &mut surface, &mut app);
-        assert!(app.0.settings.persisted().keep_running.enabled);
+        context.set_window_focused(true);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
+        assert_eq!(app.0.page, Page::Dashboard);
         app.1 = false;
         context.set_window_focused(false);
-        press(&mut context, &mut surface, &mut app);
-        assert!(app.0.settings.persisted().keep_running.enabled);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
+        assert_eq!(app.0.page, Page::Dashboard);
         context.set_window_focused(true);
-        press(&mut context, &mut surface, &mut app);
-        assert!(!app.0.settings.persisted().keep_running.enabled);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
+        assert_eq!(app.0.page, Page::Watchdog);
+        app.0.navigate(Page::KeepRunning);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
+        assert_eq!(app.0.page, Page::KeepRunning);
 
         context.input.shortcuts.push(Shortcut {
             key: KeyCode::Char('/'),
@@ -1835,6 +1882,15 @@ mod tests {
         surface.invalidate();
         context.frame(&mut surface, &mut app);
         assert!(app.0.search.is_open());
+
+        app.0.search = search::Editor::default();
+        app.2 = true;
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        context.input.text.push('1');
+        press(&mut context, &mut surface, &mut app, Shortcut::new('1'));
+        assert_eq!(app.3, "1");
+        assert_eq!(app.0.page, Page::KeepRunning);
     }
 
     #[test]
@@ -3600,7 +3656,13 @@ mod tests {
                     assert!(contains_label(&context, &reset_shortcuts));
                     assert!(!contains_label(&context, &windows_notifications));
                     let show_winderust = ShortcutAction::ShowWinderust.label();
+                    let toggle = ShortcutAction::MasterAutomation.label();
                     assert!(!contains_label(&context, &show_winderust));
+                    assert!(!contains_label(&context, &toggle));
+                    assert!(contains_label(
+                        &context,
+                        &t!("settings.workspace_shortcuts")
+                    ));
                     let shortcut = content
                         .0
                         .settings
@@ -3621,6 +3683,7 @@ mod tests {
                         &t!("settings.shortcuts_system_wide"),
                     );
                     assert!(contains_label(&context, &show_winderust));
+                    assert!(contains_label(&context, &toggle));
                     assert!(contains_label(&context, &reset_shortcuts));
                     assert!(!contains_label(&context, &binding));
                     feature_view(

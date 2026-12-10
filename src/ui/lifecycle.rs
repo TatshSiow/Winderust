@@ -27,13 +27,14 @@ use crate::{
         SettingsEditor,
     },
     backend::tray,
-    config::{Settings, ShowWinderustShortcut},
+    config::{Settings, ShortcutAction, SystemWideShortcut},
     platform::windows::window_dpi,
 };
 
 pub(super) struct Events {
     pub(super) exit: bool,
     pub(super) menu_actions: Vec<tray::MenuAction>,
+    pub(super) shortcut_actions: Vec<ShortcutAction>,
     pub(super) error: Option<String>,
 }
 
@@ -61,6 +62,7 @@ impl Lifecycle {
         let mut events = Events {
             error: self.sync_icon(editor),
             menu_actions: tray::take_menu_actions(),
+            shortcut_actions: tray::take_shortcut_actions(),
             exit: tray::take_exit_requested(),
         };
         let saved = editor.persisted();
@@ -146,15 +148,21 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn prepare_shortcut(
+    pub(super) fn window_focused(&self) -> bool {
+        // SAFETY: only reads the current foreground window.
+        !self.hwnd.is_null() && unsafe { GetForegroundWindow() } == self.hwnd
+    }
+
+    pub(super) fn prepare_shortcuts(
         &mut self,
-        saved: Option<ShowWinderustShortcut>,
-        requested: Option<ShowWinderustShortcut>,
-    ) -> Result<Option<tray::PreparedShortcut>, tray::ShortcutError> {
-        if saved == requested {
+        saved: &tray::GlobalShortcuts,
+        requested: &Settings,
+    ) -> Result<Option<tray::PreparedShortcuts>, tray::ShortcutError> {
+        let requested: tray::GlobalShortcuts = system_wide_shortcuts(requested).collect();
+        if *saved == requested {
             return Ok(None);
         }
-        if requested.is_some() {
+        if !requested.is_empty() {
             self.ensure_icon().map_err(|error| {
                 crate::backend::diagnostics::error("tray.shortcut.icon_failed", &error);
                 tray::ShortcutError::Unavailable
@@ -162,17 +170,17 @@ impl Lifecycle {
         }
         self.icon
             .as_ref()
-            .filter(|icon| requested.is_some() || icon.has_live_owner())
-            .map(|icon| icon.prepare_show_shortcut(requested))
+            .filter(|icon| !requested.is_empty() || icon.has_live_owner())
+            .map(|icon| icon.prepare_shortcuts(requested))
             .transpose()
     }
 
-    pub(super) fn commit_shortcut(&mut self, prepared: Option<tray::PreparedShortcut>) {
+    pub(super) fn commit_shortcuts(&mut self, prepared: Option<tray::PreparedShortcuts>) {
         if let Some(prepared) = prepared {
             let Some(icon) = &mut self.icon else {
-                unreachable!("The tray still owns the prepared Show Winderust shortcut");
+                unreachable!("The tray still owns the prepared shortcuts");
             };
-            icon.commit_show_shortcut(prepared);
+            icon.commit_shortcuts(prepared);
         }
     }
 
@@ -183,6 +191,9 @@ impl Lifecycle {
     }
 
     fn ensure_icon(&mut self) -> Result<(), String> {
+        if !self.registered() {
+            self.menu_synced = false;
+        }
         match &mut self.icon {
             Some(icon) if icon.is_registered() => Ok(()),
             Some(icon) if icon.has_live_owner() => icon.register(),
@@ -192,7 +203,6 @@ impl Lifecycle {
 
     fn sync_icon(&mut self, editor: &SettingsEditor) -> Option<String> {
         let saved = editor.persisted();
-        let shortcut = saved.general.show_winderust_shortcut;
         let notifications = saved.general.enabled
             && saved.general.windows_notifications
             && (saved.resource_thresholds.notifications_required()
@@ -201,11 +211,12 @@ impl Lifecycle {
                     && saved.keep_running.notifications_required());
         if !editor.global().general.hide_to_tray
             && !saved.general.start_minimized
-            && shortcut.is_none()
+            && system_wide_shortcuts(saved).next().is_none()
             && !notifications
             && !tray::is_hidden_to_tray()
         {
             self.icon = None;
+            self.menu_synced = false;
             self.registration_attempt = None;
             return None;
         }
@@ -213,6 +224,7 @@ impl Lifecycle {
             if let Some(icon) = &mut self.icon {
                 icon.invalidate();
             }
+            self.menu_synced = false;
             self.registration_attempt = None;
         }
         if !self.registered() {
@@ -230,10 +242,29 @@ impl Lifecycle {
             }
         }
         self.icon
-            .as_mut()?
-            .sync_show_shortcut(shortcut)
+            .as_mut()
+            .filter(|_| !self.menu_synced)
+            .and_then(|icon| icon.sync_shortcuts(system_wide_shortcuts(saved).collect()))
             .map(tray::ShortcutError::localized)
     }
+}
+
+pub(super) fn system_wide_shortcuts(
+    settings: &Settings,
+) -> impl Iterator<Item = (ShortcutAction, SystemWideShortcut)> + '_ {
+    settings
+        .general
+        .system_wide_shortcuts()
+        .filter_map(|(action, binding)| {
+            if !settings.advanced.show_advanced_controls
+                && action
+                    .page()
+                    .is_some_and(|page| page.section_landing_page() == Page::AdvancedControls)
+            {
+                return None;
+            }
+            binding.ok().map(|chord| (action, chord))
+        })
 }
 
 fn tray_menu_state(saved: &Settings) -> tray::MenuState {

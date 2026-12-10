@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     sync::{mpsc, Arc, OnceLock},
     time::Duration,
 };
@@ -17,28 +18,54 @@ use windows_sys::Win32::{
 
 use crate::{
     backend::diagnostics,
-    config::{ShowWinderustShortcut, ShowWinderustShortcutKey},
+    config::{ShortcutAction, SystemWideShortcut, SystemWideShortcutKey},
 };
 
-pub(super) const WM_UPDATE_SHOW_SHORTCUT: u32 = WM_APP + 3;
+pub(super) const WM_UPDATE_SHORTCUTS: u32 = WM_APP + 3;
 pub(super) const FIRST_REGISTRATION_ID: i32 = 1;
+const LAST_REGISTRATION_ID: i32 = 0xbfff;
 const PREPARE_TIMEOUT: Duration = Duration::from_millis(250);
+
+pub(crate) type GlobalShortcuts = BTreeMap<ShortcutAction, SystemWideShortcut>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortcutError {
-    Conflict,
+    Conflict(ShortcutAction),
     Unavailable,
-    Windows(u32),
+    Windows(ShortcutAction, u32),
 }
 
 impl ShortcutError {
     pub(crate) fn localized(self) -> String {
         match self {
-            Self::Conflict => t!("settings.show_winderust_shortcut_conflict"),
-            Self::Unavailable => t!("settings.show_winderust_shortcut_unavailable"),
-            Self::Windows(code) => t!("settings.show_winderust_shortcut_failed", code = code),
+            Self::Conflict(action) => t!(
+                "settings.system_wide_shortcut_conflict",
+                action = action.label()
+            ),
+            Self::Unavailable => t!("settings.system_wide_shortcut_unavailable"),
+            Self::Windows(action, code) => {
+                t!(
+                    "settings.system_wide_shortcut_failed",
+                    action = action.label(),
+                    code = code
+                )
+            }
         }
         .into_owned()
+    }
+}
+
+pub(super) enum RegistrationMode {
+    Atomic { previous: GlobalShortcuts },
+    BestEffort,
+}
+
+impl RegistrationMode {
+    fn tolerates_failure(&self, action: ShortcutAction, shortcut: SystemWideShortcut) -> bool {
+        match self {
+            Self::Atomic { previous } => previous.get(&action) == Some(&shortcut),
+            Self::BestEffort => true,
+        }
     }
 }
 
@@ -49,18 +76,20 @@ enum Decision {
 }
 
 pub(super) struct Prepare {
-    shortcut: Option<ShowWinderustShortcut>,
+    requested: GlobalShortcuts,
+    mode: RegistrationMode,
     decision: Arc<OnceLock<Decision>>,
-    reply: mpsc::SyncSender<Result<(), ShortcutError>>,
+    reply: mpsc::SyncSender<Result<Option<ShortcutError>, ShortcutError>>,
 }
 
-pub(crate) struct PreparedShortcut {
+pub(crate) struct PreparedShortcuts {
     hwnd: HWND,
     decision: Arc<OnceLock<Decision>>,
-    pub(super) shortcut: Option<ShowWinderustShortcut>,
+    pub(super) requested: GlobalShortcuts,
+    pub(super) warning: Option<ShortcutError>,
 }
 
-impl PreparedShortcut {
+impl PreparedShortcuts {
     pub(crate) fn commit(self) {
         self.finish(Decision::Commit);
     }
@@ -70,13 +99,13 @@ impl PreparedShortcut {
         if self.decision.set(decision).is_ok() && !wake(self.hwnd) {
             diagnostics::error(
                 "tray.shortcut.wake_failed",
-                "Could not wake the tray window to reconcile the Show Winderust shortcut.",
+                "Could not wake the tray window to reconcile system-wide shortcuts.",
             );
         }
     }
 }
 
-impl Drop for PreparedShortcut {
+impl Drop for PreparedShortcuts {
     fn drop(&mut self) {
         self.finish(Decision::Cancel);
     }
@@ -85,17 +114,20 @@ impl Drop for PreparedShortcut {
 pub(super) fn prepare(
     hwnd: HWND,
     inbox: &mpsc::SyncSender<Prepare>,
-    shortcut: Option<ShowWinderustShortcut>,
-) -> Result<PreparedShortcut, ShortcutError> {
+    requested: GlobalShortcuts,
+    mode: RegistrationMode,
+) -> Result<PreparedShortcuts, ShortcutError> {
     let (reply, response) = mpsc::sync_channel(1);
-    let pending = PreparedShortcut {
+    let mut pending = PreparedShortcuts {
         hwnd,
         decision: Arc::default(),
-        shortcut,
+        requested,
+        warning: None,
     };
     inbox
         .try_send(Prepare {
-            shortcut,
+            requested: pending.requested.clone(),
+            mode,
             decision: Arc::clone(&pending.decision),
             reply,
         })
@@ -103,7 +135,7 @@ pub(super) fn prepare(
     if !wake(hwnd) {
         return Err(ShortcutError::Unavailable);
     }
-    response
+    pending.warning = response
         .recv_timeout(PREPARE_TIMEOUT)
         .map_err(|_| ShortcutError::Unavailable)??;
     Ok(pending)
@@ -111,36 +143,41 @@ pub(super) fn prepare(
 
 fn wake(hwnd: HWND) -> bool {
     // SAFETY: this wake posts no pointers. Windows rejects an invalid window handle.
-    unsafe { PostMessageW(hwnd, WM_UPDATE_SHOW_SHORTCUT, 0, 0) != 0 }
+    unsafe { PostMessageW(hwnd, WM_UPDATE_SHORTCUTS, 0, 0) != 0 }
 }
 
 struct Registration {
     hwnd: HWND,
     id: i32,
-    shortcut: ShowWinderustShortcut,
+    shortcut: SystemWideShortcut,
     modifiers: u32,
     key: u32,
 }
 
 impl Registration {
-    fn new(hwnd: HWND, id: i32, shortcut: ShowWinderustShortcut) -> Result<Self, ShortcutError> {
+    fn new(
+        hwnd: HWND,
+        id: i32,
+        action: ShortcutAction,
+        shortcut: SystemWideShortcut,
+    ) -> Result<Self, ShortcutError> {
         let (ctrl, alt, shift) = shortcut.modifiers();
         let modifiers = [(ctrl, MOD_CONTROL), (alt, MOD_ALT), (shift, MOD_SHIFT)]
             .into_iter()
             .filter_map(|(enabled, modifier)| enabled.then_some(modifier))
             .fold(0, |combined, modifier| combined | modifier);
         let key = match shortcut.key() {
-            ShowWinderustShortcutKey::Character(value) => u32::from(value),
-            ShowWinderustShortcutKey::Function(value) => u32::from(VK_F1) + u32::from(value) - 1,
+            SystemWideShortcutKey::Character(value) => u32::from(value),
+            SystemWideShortcutKey::Function(value) => u32::from(VK_F1) + u32::from(value) - 1,
         };
         // SAFETY: the tray thread owns hwnd, and the identifier and chord use Win32's allowed range.
         if unsafe { RegisterHotKey(hwnd, id, modifiers | MOD_NOREPEAT, key) } == 0 {
             // SAFETY: GetLastError immediately follows the failed registration on its caller thread.
             let error = unsafe { GetLastError() };
             return Err(if error == ERROR_HOTKEY_ALREADY_REGISTERED {
-                ShortcutError::Conflict
+                ShortcutError::Conflict(action)
             } else {
-                ShortcutError::Windows(error)
+                ShortcutError::Windows(action, error)
             });
         }
         Ok(Self {
@@ -168,61 +205,106 @@ impl Drop for Registration {
             let error = unsafe { GetLastError() };
             diagnostics::error(
                 "tray.shortcut.unregister_failed",
-                format_args!("Could not release the Show Winderust shortcut: {error}."),
+                format_args!("Could not release shortcut {}: {error}.", self.id),
             );
         }
     }
 }
 
-struct StagedShortcut {
-    candidate: Option<Registration>,
+struct StagedShortcuts {
+    accepted: GlobalShortcuts,
+    additions: Vec<Registration>,
     decision: Arc<OnceLock<Decision>>,
 }
 
 struct Owner {
     inbox: mpsc::Receiver<Prepare>,
-    active: Option<Registration>,
-    staged: Option<StagedShortcut>,
+    active: Vec<(ShortcutAction, Registration)>,
+    staged: Option<StagedShortcuts>,
     next_id: i32,
 }
 
 impl Owner {
     fn reconcile(&mut self) {
-        let Some(pending) = self
+        let Some(mut pending) = self
             .staged
             .take_if(|pending| pending.decision.get().is_some())
         else {
             return;
         };
         if matches!(pending.decision.get(), Some(Decision::Commit)) {
-            self.active = pending.candidate;
+            pending
+                .additions
+                .extend(self.active.drain(..).map(|(_, registration)| registration));
+            for (action, shortcut) in pending.accepted {
+                let Some(index) = pending
+                    .additions
+                    .iter()
+                    .position(|item| item.shortcut == shortcut)
+                else {
+                    unreachable!("The accepted shortcut must have a native registration");
+                };
+                self.active
+                    .push((action, pending.additions.swap_remove(index)));
+            }
         }
     }
 
-    fn stage(&mut self, hwnd: HWND, request: &Prepare) -> Result<(), ShortcutError> {
+    fn stage(
+        &mut self,
+        hwnd: HWND,
+        request: &Prepare,
+    ) -> Result<Option<ShortcutError>, ShortcutError> {
         if self.staged.is_some() {
             return Err(ShortcutError::Unavailable);
         }
-        if self.active.as_ref().map(|active| active.shortcut) == request.shortcut {
-            return Ok(());
+        let mut accepted = GlobalShortcuts::new();
+        let mut additions = Vec::new();
+        let mut warning = None;
+        for (&action, &shortcut) in &request.requested {
+            if accepted.values().any(|accepted| *accepted == shortcut) {
+                return Err(ShortcutError::Conflict(action));
+            }
+            // Reuse live chords when their action changes, so swapping bindings needs no gap.
+            if !self
+                .active
+                .iter()
+                .any(|(_, active)| active.shortcut == shortcut)
+            {
+                let id = self.next_registration_id(&additions);
+                match Registration::new(hwnd, id, action, shortcut) {
+                    Ok(registration) => additions.push(registration),
+                    Err(error) if request.mode.tolerates_failure(action, shortcut) => {
+                        warning.get_or_insert(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            accepted.insert(action, shortcut);
         }
-        let candidate = request
-            .shortcut
-            .map(|shortcut| {
-                let id = self.next_id;
-                self.next_id = if id == 0xbfff {
-                    FIRST_REGISTRATION_ID
-                } else {
-                    id + 1
-                };
-                Registration::new(hwnd, id, shortcut)
-            })
-            .transpose()?;
-        self.staged = Some(StagedShortcut {
-            candidate,
+        self.staged = Some(StagedShortcuts {
+            accepted,
+            additions,
             decision: Arc::clone(&request.decision),
         });
-        Ok(())
+        Ok(warning)
+    }
+
+    fn next_registration_id(&mut self, additions: &[Registration]) -> i32 {
+        loop {
+            let id = self.next_id;
+            self.next_id = if id == LAST_REGISTRATION_ID {
+                FIRST_REGISTRATION_ID
+            } else {
+                id + 1
+            };
+            if self.active.iter().all(|(_, active)| active.id != id)
+                && additions.iter().all(|item| item.id != id)
+            {
+                return id;
+            }
+        }
     }
 
     fn process(&mut self, hwnd: HWND) {
@@ -245,7 +327,7 @@ pub(super) fn start(inbox: mpsc::Receiver<Prepare>) {
     OWNER.with_borrow_mut(|owner| {
         *owner = Some(Owner {
             inbox,
-            active: None,
+            active: Vec::new(),
             staged: None,
             next_id: FIRST_REGISTRATION_ID,
         });
@@ -275,15 +357,13 @@ pub(super) fn reconcile_pending() {
     });
 }
 
-pub(super) fn should_restore(id: WPARAM, chord: LPARAM) -> bool {
+pub(super) fn action_for_message(id: WPARAM, chord: LPARAM) -> Option<ShortcutAction> {
     OWNER.with_borrow_mut(|owner| {
-        let Some(owner) = owner else {
-            return false;
-        };
+        let owner = owner.as_mut()?;
         owner.reconcile();
         owner
             .active
-            .as_ref()
-            .is_some_and(|active| active.matches_message(id, chord))
+            .iter()
+            .find_map(|(action, active)| active.matches_message(id, chord).then_some(*action))
     })
 }

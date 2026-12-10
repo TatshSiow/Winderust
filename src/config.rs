@@ -3,7 +3,7 @@ pub use adaptive_engine_exclusion::AdaptiveEngineExclusionRule;
 mod keyboard_shortcuts;
 pub use keyboard_shortcuts::{KeyboardShortcut, SearchShortcut, ShowWinderustShortcut};
 pub(crate) use keyboard_shortcuts::{
-    ShortcutAction, ShortcutAssignmentError, ShowWinderustShortcutKey,
+    ShortcutAction, ShortcutAssignmentError, SystemWideShortcut, SystemWideShortcutKey,
 };
 mod rule_time;
 pub use rule_time::RuleTime;

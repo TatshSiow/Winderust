@@ -256,10 +256,10 @@ show views within the selected page.
 - Advanced Controls includes Timer Resolution and Win32 Priority Separation.
 - Action Log.
 - Settings includes Winderust Behaviour, Language and Appearance, Keyboard
-  Shortcuts, Notifications, and Experimental. Keyboard Shortcuts uses tabs for
-  focused Search and feature toggles and for system-wide Show Winderust.
-  Feature shortcuts use the same settings patch as tray switches. The patch
-  saves the targeted flag for its scope and preserves
+  Shortcuts, Notifications, and Experimental. Keyboard Shortcuts has In App
+  Search and numbered workspace navigation. System-wide holds Show Winderust
+  and feature toggles. Feature shortcuts use the same settings patch as tray
+  switches. The patch saves the targeted flag for its scope and preserves
   unrelated settings drafts. Notifications holds the Windows master switch and
   feature notification switches. Open the Interrupt Timing modal from
   Diagnostics on the Experimental page.

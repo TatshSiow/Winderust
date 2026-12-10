@@ -320,13 +320,14 @@ supplies feedback.
   the combination. Cancel or Esc closes the dialog. Clear removes a binding.
   Restore defaults stages Ctrl+K for Search and clears other assignments.
   Use the shared Save and Discard controls to commit or discard those changes.
-- Open Keyboard Shortcuts on the While Winderust is focused tab, with Search
-  and the Toggle actions. Use F1–F12 or a key combination with Ctrl, Alt, or
-  Shift. An invoked shortcut immediately changes the corresponding switch for
-  the active power source where applicable and reports the new state.
-- Place Show Winderust on the System-wide tab. Its registered shortcut keeps
-  the notification area icon available and restores the app window from other
-  apps. Keep the assignment requirements in the dialog’s validation feedback.
+- Open Keyboard Shortcuts on the In App tab, with Search and the fixed number
+  keys for switching workspaces. Number workspaces from 1 in visible top
+  navigation order. Respect the focused text field and open dialogs.
+- Place Show Winderust and all Toggle actions on the System-wide tab. Show
+  Winderust restores the existing app window. A Toggle action immediately
+  changes the corresponding switch for the active power source where
+  applicable, including from another app or while Winderust is hidden.
+  Keep the assignment requirements in the dialog’s validation feedback.
 - Keep Restore defaults available in both tabs and apply it to all shortcuts.
 - Experimental keeps Process Guard settings in an expandable card that starts
   collapsed. Its searchable table shows the guard switch, executable name, and

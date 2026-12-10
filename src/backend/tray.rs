@@ -41,13 +41,14 @@ use windows_sys::Win32::{
 
 use super::{diagnostics, power_source};
 use crate::{
-    config::{PowerSourceProfile, ShowWinderustShortcut},
+    config::{PowerSourceProfile, ShortcutAction},
     platform::windows::message_loop::MessageLoop,
     win_util::wide_null,
 };
 
-mod show_winderust_shortcut;
-pub(crate) use show_winderust_shortcut::{PreparedShortcut, ShortcutError};
+mod system_wide_shortcuts;
+use system_wide_shortcuts::RegistrationMode;
+pub(crate) use system_wide_shortcuts::{GlobalShortcuts, PreparedShortcuts, ShortcutError};
 
 const TRAY_UID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -142,6 +143,7 @@ fn wake_ui() {
 
 static MENU_STATE: Mutex<Option<MenuState>> = Mutex::new(None);
 static MENU_ACTIONS: Mutex<Vec<MenuAction>> = Mutex::new(Vec::new());
+static SHORTCUT_ACTIONS: Mutex<Vec<ShortcutAction>> = Mutex::new(Vec::new());
 
 pub fn set_menu_state(state: MenuState) {
     *MENU_STATE
@@ -152,6 +154,14 @@ pub fn set_menu_state(state: MenuState) {
 pub fn take_menu_actions() -> Vec<MenuAction> {
     std::mem::take(
         &mut *MENU_ACTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+pub(crate) fn take_shortcut_actions() -> Vec<ShortcutAction> {
+    std::mem::take(
+        &mut *SHORTCUT_ACTIONS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
@@ -264,7 +274,7 @@ impl Drop for TrayVisibilityWatcher {
 pub struct TrayIcon {
     window: TrayWindow,
     registered: bool,
-    shortcut_attempt: Option<(Option<ShowWinderustShortcut>, Result<(), ShortcutError>)>,
+    shortcut_attempt: Option<(GlobalShortcuts, Option<ShortcutError>)>,
 }
 
 impl TrayIcon {
@@ -301,41 +311,59 @@ impl TrayIcon {
         self.registered = false;
         if matches!(
             self.shortcut_attempt,
-            Some((_, Err(ShortcutError::Unavailable)))
+            Some((_, Some(ShortcutError::Unavailable)))
         ) {
             self.shortcut_attempt = None;
         }
     }
 
-    pub(crate) fn prepare_show_shortcut(
+    pub(crate) fn prepare_shortcuts(
         &self,
-        shortcut: Option<ShowWinderustShortcut>,
-    ) -> Result<PreparedShortcut, ShortcutError> {
-        show_winderust_shortcut::prepare(self.window.hwnd, &self.window.shortcut_requests, shortcut)
+        requested: GlobalShortcuts,
+    ) -> Result<PreparedShortcuts, ShortcutError> {
+        let previous = self
+            .shortcut_attempt
+            .as_ref()
+            .filter(|(_, warning)| warning.is_some())
+            .map(|(previous, _)| previous.clone())
+            .unwrap_or_default();
+        self.stage_shortcuts(requested, RegistrationMode::Atomic { previous })
     }
 
-    pub(crate) fn commit_show_shortcut(&mut self, prepared: PreparedShortcut) {
-        self.shortcut_attempt = Some((prepared.shortcut, Ok(())));
+    fn stage_shortcuts(
+        &self,
+        requested: GlobalShortcuts,
+        mode: RegistrationMode,
+    ) -> Result<PreparedShortcuts, ShortcutError> {
+        system_wide_shortcuts::prepare(
+            self.window.hwnd,
+            &self.window.shortcut_requests,
+            requested,
+            mode,
+        )
+    }
+
+    pub(crate) fn commit_shortcuts(&mut self, mut prepared: PreparedShortcuts) {
+        self.shortcut_attempt = Some((std::mem::take(&mut prepared.requested), prepared.warning));
         prepared.commit();
     }
 
-    pub(crate) fn sync_show_shortcut(
-        &mut self,
-        shortcut: Option<ShowWinderustShortcut>,
-    ) -> Option<ShortcutError> {
+    pub(crate) fn sync_shortcuts(&mut self, requested: GlobalShortcuts) -> Option<ShortcutError> {
         if self
             .shortcut_attempt
-            .map_or(shortcut.is_none(), |(previous, _)| previous == shortcut)
+            .as_ref()
+            .map_or(requested.is_empty(), |(previous, _)| *previous == requested)
         {
             return None;
         }
-        match self.prepare_show_shortcut(shortcut) {
+        match self.stage_shortcuts(requested.clone(), RegistrationMode::BestEffort) {
             Ok(prepared) => {
-                self.commit_show_shortcut(prepared);
-                None
+                let warning = prepared.warning;
+                self.commit_shortcuts(prepared);
+                warning
             }
             Err(error) => {
-                self.shortcut_attempt = Some((shortcut, Err(error)));
+                self.shortcut_attempt = Some((requested, Some(error)));
                 Some(error)
             }
         }
@@ -476,7 +504,7 @@ fn load_app_icon() -> HICON {
 struct TrayWindow {
     hwnd: HWND,
     worker: Option<JoinHandle<()>>,
-    shortcut_requests: mpsc::SyncSender<show_winderust_shortcut::Prepare>,
+    shortcut_requests: mpsc::SyncSender<system_wide_shortcuts::Prepare>,
     message_loop: Arc<MessageLoop>,
 }
 
@@ -575,7 +603,7 @@ fn start_tray_window() -> Result<TrayWindow, String> {
 
 fn tray_window_thread(
     sender: mpsc::SyncSender<Result<usize, String>>,
-    shortcut_requests: mpsc::Receiver<show_winderust_shortcut::Prepare>,
+    shortcut_requests: mpsc::Receiver<system_wide_shortcuts::Prepare>,
     message_loop: Arc<MessageLoop>,
 ) {
     TRAY_MESSAGE_LOOP.with(|slot| {
@@ -593,7 +621,7 @@ fn tray_window_thread(
             return;
         }
     };
-    show_winderust_shortcut::start(shortcut_requests);
+    system_wide_shortcuts::start(shortcut_requests);
     if sender.send(Ok(hwnd as usize)).is_ok() {
         if let Err(error) = message_loop.run() {
             diagnostics::error(
@@ -603,7 +631,7 @@ fn tray_window_thread(
             request_restore();
         }
     }
-    show_winderust_shortcut::stop();
+    system_wide_shortcuts::stop();
     // SAFETY: this thread owns the hidden tray window and will not use it after destruction.
     unsafe { DestroyWindow(hwnd) };
 }
@@ -684,17 +712,25 @@ unsafe extern "system" fn tray_wnd_proc(
         // SAFETY: the owner forwards native lifecycle messages with their original arguments.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
-    if message == show_winderust_shortcut::WM_UPDATE_SHOW_SHORTCUT {
-        show_winderust_shortcut::update(hwnd);
+    if message == system_wide_shortcuts::WM_UPDATE_SHORTCUTS {
+        system_wide_shortcuts::update(hwnd);
         return 0;
     }
     if message == WM_HOTKEY {
-        if show_winderust_shortcut::should_restore(wparam, lparam) {
-            request_restore();
+        if let Some(action) = system_wide_shortcuts::action_for_message(wparam, lparam) {
+            SHORTCUT_ACTIONS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(action);
+            if action == ShortcutAction::ShowWinderust {
+                request_restore();
+            } else {
+                wake_ui();
+            }
             return 0;
         }
     } else {
-        show_winderust_shortcut::reconcile_pending();
+        system_wide_shortcuts::reconcile_pending();
     }
     if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
         TASKBAR_RECREATED.store(true, Ordering::Relaxed);
@@ -1139,87 +1175,139 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Uses three system-wide function-key shortcuts on the current Windows desktop"]
-    fn show_winderust_shortcut_owner_delivers_and_releases_registrations() {
-        use crate::config::KeyboardShortcut;
+    #[ignore = "Uses four system-wide function-key shortcuts on the current Windows desktop"]
+    fn system_wide_shortcut_owner_delivers_and_releases_registrations() {
+        use crate::config::{KeyboardShortcut, SystemWideShortcut};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F22, VK_F23, VK_F24,
+            MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F21, VK_F22, VK_F23, VK_F24,
         };
+        use ShortcutAction::{MemoryTrim, ShowWinderust};
 
-        struct Host(TrayWindow);
+        fn bindings(actions: &[(ShortcutAction, &str)]) -> GlobalShortcuts {
+            actions
+                .iter()
+                .map(|&(action, key)| {
+                    let shortcut = SystemWideShortcut::try_from(&KeyboardShortcut {
+                        key: key.into(),
+                        enabled: true,
+                        ctrl: true,
+                        alt: true,
+                        shift: true,
+                    })
+                    .unwrap();
+                    (action, shortcut)
+                })
+                .collect()
+        }
+
+        struct Host(TrayIcon);
         impl Host {
             fn start() -> Self {
-                Self(start_tray_window().unwrap())
-            }
-
-            fn prepare(&self, key: &str) -> Result<PreparedShortcut, ShortcutError> {
-                let shortcut = ShowWinderustShortcut::try_from(KeyboardShortcut {
-                    key: key.into(),
-                    enabled: true,
-                    ctrl: true,
-                    alt: true,
-                    shift: true,
+                Self(TrayIcon {
+                    window: start_tray_window().unwrap(),
+                    registered: false,
+                    shortcut_attempt: None,
                 })
-                .unwrap();
-                show_winderust_shortcut::prepare(
-                    self.0.hwnd,
-                    &self.0.shortcut_requests,
-                    Some(shortcut),
-                )
             }
 
-            fn dispatch(&self, id: usize, key: u16) -> bool {
+            fn prepare(
+                &self,
+                actions: &[(ShortcutAction, &str)],
+            ) -> Result<PreparedShortcuts, ShortcutError> {
+                self.0.prepare_shortcuts(bindings(actions))
+            }
+
+            fn commit(&mut self, actions: &[(ShortcutAction, &str)]) {
+                let prepared = self.prepare(actions).unwrap();
+                self.0.commit_shortcuts(prepared);
+            }
+
+            fn dispatch(&self, id: usize, key: u16) -> (bool, Vec<ShortcutAction>) {
                 let _ = take_restore_requested();
+                let _ = take_shortcut_actions();
                 let combination = (u32::from(key) << 16) | MOD_ALT | MOD_CONTROL | MOD_SHIFT;
                 // SAFETY: hwnd is this live test's tray window; WM_HOTKEY carries only numbers.
-                unsafe { SendMessageW(self.0.hwnd, WM_HOTKEY, id, combination as LPARAM) };
-                take_restore_requested()
+                unsafe { SendMessageW(self.0.window.hwnd, WM_HOTKEY, id, combination as LPARAM) };
+                (take_restore_requested(), take_shortcut_actions())
             }
 
             fn close(mut self) {
-                let worker = self.0.worker.as_ref().unwrap();
+                let worker = self.0.window.worker.as_ref().unwrap();
                 // SAFETY: the owned test window is live and WM_CLOSE carries no pointers.
-                assert_ne!(unsafe { PostMessageW(self.0.hwnd, WM_CLOSE, 0, 0) }, 0);
+                let posted = unsafe { PostMessageW(self.0.window.hwnd, WM_CLOSE, 0, 0) };
+                assert_ne!(posted, 0);
                 // SAFETY: the owned JoinHandle keeps the native thread handle open while waiting.
                 let wait = unsafe { WaitForSingleObject(worker.as_raw_handle(), 5_000) };
                 assert_eq!(wait, WAIT_OBJECT_0, "WM_CLOSE did not stop the tray owner");
-                self.0.stop().unwrap();
+                self.0.window.stop().unwrap();
             }
         }
 
-        let app = Host::start();
-        let blocker = Host::start();
-        blocker.prepare("f24").unwrap().commit();
-        app.prepare("f23").unwrap().commit();
-        assert!(app.dispatch(1, VK_F23));
-        assert!(!app.dispatch(2, VK_F23));
-        assert!(!app.dispatch(1, VK_F22));
-        assert_eq!(app.prepare("f24").err(), Some(ShortcutError::Conflict));
-        assert!(app.dispatch(1, VK_F23));
+        let mut app = Host::start();
+        let mut blocker = Host::start();
+        let none = (false, vec![]);
+        let show = (true, vec![ShowWinderust]);
+        let trim = (false, vec![MemoryTrim]);
+        let conflict = Some(ShortcutError::Conflict(ShowWinderust));
+        blocker.commit(&[(ShowWinderust, "f24")]);
+        app.commit(&[(ShowWinderust, "f23"), (MemoryTrim, "f22")]);
+        assert_eq!(app.dispatch(1, VK_F23), show);
+        assert_eq!(app.dispatch(2, VK_F22), trim);
+        assert_eq!(app.dispatch(1, VK_F22), none);
 
-        let staged = app.prepare("f22").unwrap();
-        assert_eq!(blocker.prepare("f22").err(), Some(ShortcutError::Conflict));
-        assert!(!app.dispatch(3, VK_F22));
+        // Failure after reserving a candidate releases it and keeps both active actions.
+        assert_eq!(
+            app.prepare(&[(ShowWinderust, "f21"), (MemoryTrim, "f24")])
+                .err(),
+            Some(ShortcutError::Conflict(MemoryTrim))
+        );
+        drop(
+            blocker
+                .prepare(&[(ShowWinderust, "f24"), (MemoryTrim, "f21")])
+                .unwrap(),
+        );
+        assert_eq!(app.dispatch(1, VK_F23), show);
+        assert_eq!(app.dispatch(2, VK_F22), trim);
+
+        // Moving the same live chords between actions neither duplicates nor releases them.
+        let swapped = app
+            .prepare(&[(ShowWinderust, "f22"), (MemoryTrim, "f23")])
+            .unwrap();
+        assert_eq!(app.dispatch(1, VK_F23), show);
+        assert_eq!(app.dispatch(2, VK_F22), trim);
+        app.0.commit_shortcuts(swapped);
+        assert_eq!(app.dispatch(1, VK_F23), trim);
+        assert_eq!(app.dispatch(2, VK_F22), show);
+
+        let staged = app
+            .prepare(&[(ShowWinderust, "f21"), (MemoryTrim, "f23")])
+            .unwrap();
+        assert_eq!(app.dispatch(5, VK_F21), none);
         drop(staged);
-        assert!(app.dispatch(1, VK_F23));
-        drop(blocker.prepare("f22").unwrap());
-        assert!(blocker.dispatch(1, VK_F24));
+        assert_eq!(app.dispatch(2, VK_F22), show);
 
-        app.prepare("f22").unwrap().commit();
-        assert!(!app.dispatch(1, VK_F23));
-        assert!(app.dispatch(4, VK_F22));
-        drop(blocker.prepare("f23").unwrap());
+        let startup = bindings(&[(ShowWinderust, "f24"), (MemoryTrim, "f21")]);
+        assert_eq!(app.0.sync_shortcuts(startup.clone()), conflict);
+        assert_eq!(app.0.sync_shortcuts(startup), None);
+        assert_eq!(app.dispatch(2, VK_F22), none);
+        assert_eq!(app.dispatch(7, VK_F21), trim);
+        assert_eq!(blocker.dispatch(1, VK_F24), show);
 
-        show_winderust_shortcut::prepare(app.0.hwnd, &app.0.shortcut_requests, None)
-            .unwrap()
-            .commit();
-        assert!(!app.dispatch(4, VK_F22));
-        drop(blocker.prepare("f22").unwrap());
-        assert!(blocker.dispatch(1, VK_F24));
+        // A saved conflict does not block an unrelated new shortcut.
+        app.commit(&[(ShowWinderust, "f24"), (MemoryTrim, "f22")]);
+        assert_eq!(app.dispatch(7, VK_F21), none);
+        assert_eq!(app.dispatch(9, VK_F22), trim);
+        app.commit(&[]);
+        assert_eq!(app.dispatch(9, VK_F22), none);
+        drop(
+            blocker
+                .prepare(&[(ShowWinderust, "f24"), (MemoryTrim, "f22")])
+                .unwrap(),
+        );
 
-        app.prepare("f22").unwrap().commit();
+        app.commit(&[(MemoryTrim, "f21")]);
         app.close();
-        blocker.prepare("f22").unwrap().commit();
+        blocker.commit(&[(ShowWinderust, "f24"), (MemoryTrim, "f21")]);
     }
 
     #[test]

@@ -1470,15 +1470,19 @@ intervals, recreates a failed host, and permits closing the workspace to the
 tray only while the icon is registered. Tray actions enqueue restore or quit
 requests. The tray host stays alive while the workspace is hidden.
 
-`src/backend/tray/show_winderust_shortcut.rs` owns the optional Show Winderust
-registration on that same window thread. [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
-uses `MOD_NOREPEAT` and a distinct identifier for a staged replacement.
+`src/backend/tray/system_wide_shortcuts.rs` owns registration for Show Winderust
+and feature toggles on that same window thread.
+[RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
+uses `MOD_NOREPEAT`. Save and Import stage new chords with distinct identifiers
+and reuse registered chords when an assignment moves between actions.
 [WM_HOTKEY](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-hotkey)
-must match the active identifier, virtual key, and modifiers before requesting
-the existing UI restore. [UnregisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unregisterhotkey)
-releases cancelled and replaced bindings, and the owner drains its remaining
-registrations before destroying the tray window. Hiding or restoring the
-workspace leaves registration intact. Windows controls foreground activation under
+must match the active identifier, virtual key, and modifiers before queuing
+an action. Only Show Winderust requests a window restore. The app update loop
+handles feature toggles even when no window frame is drawn.
+[UnregisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unregisterhotkey)
+releases cancelled, replaced, or cleared bindings. The owner releases its
+remaining registrations before destroying the tray window. Hiding or restoring
+the workspace leaves registration intact. Windows controls foreground activation under
 [SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
 
 ## Dashboard network rates

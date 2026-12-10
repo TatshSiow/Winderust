@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::config::{Settings, ShortcutAction, ShortcutAssignmentError};
+use crate::config::{KeyboardShortcut, Settings, ShortcutAction, ShortcutAssignmentError};
 use rust_i18n::t;
 
 pub(crate) fn section_enabled_feature_count(settings: &Settings, page: Page) -> Option<usize> {
@@ -441,6 +441,17 @@ pub(crate) fn workspace_sections(
         .chain(sections.filter(|section| is_utility(section.landing_page)))
 }
 
+pub(crate) fn workspace_shortcuts(
+    show_advanced: bool,
+    search: &KeyboardShortcut,
+) -> impl Iterator<Item = (char, Page)> + '_ {
+    let reserved = search.enabled && !search.ctrl && !search.alt && !search.shift;
+    ('1'..='9')
+        .zip(workspace_sections(show_advanced))
+        .filter(move |(key, _)| !reserved || !search.key.chars().eq(std::iter::once(*key)))
+        .map(|(key, section)| (key, section.landing_page))
+}
+
 pub(crate) fn search_pages(query: &str, show_advanced_controls: bool) -> Vec<Page> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -817,6 +828,35 @@ mod tests {
             .into_iter()
             .filter_map(ShortcutAction::page);
         assert!(pages.eq(shortcut_pages));
+    }
+
+    #[test]
+    fn numbered_workspaces_follow_visible_order_and_leave_saved_search_available() {
+        let mut search = Settings::default().general.search_shortcut.primary;
+        assert_eq!(
+            workspace_shortcuts(false, &search).last(),
+            Some(('8', Page::About))
+        );
+        assert_eq!(
+            workspace_shortcuts(true, &search).nth(5),
+            Some(('6', Page::AdvancedControls))
+        );
+        assert_eq!(
+            workspace_shortcuts(true, &search).last(),
+            Some(('9', Page::About))
+        );
+
+        search.key = "1".into();
+        search.ctrl = false;
+        assert_eq!(
+            workspace_shortcuts(false, &search).next(),
+            Some(('2', Page::Watchdog))
+        );
+        search.enabled = false;
+        assert_eq!(
+            workspace_shortcuts(false, &search).next(),
+            Some(('1', Page::Dashboard))
+        );
     }
 
     #[test]

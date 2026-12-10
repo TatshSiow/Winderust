@@ -5,7 +5,10 @@ use super::{
     dialog_footer, notifications, setting_row, settings_card, settings_heading, stateful_dialog,
     Editor, GeneralSettings, Page, SettingsEditor,
 };
-use crate::config::{KeyboardShortcut, ShortcutAction, ShortcutAssignmentError};
+use crate::application::navigation::workspace_shortcuts;
+use crate::config::{
+    KeyboardShortcut, ShortcutAction, ShortcutAssignmentError, SystemWideShortcut,
+};
 use crate::ui::widgets::editor_tabs;
 
 pub(super) const ASSIGN_SHORTCUT_DIALOG: &str = "assign_shortcut";
@@ -13,13 +16,18 @@ pub(super) const ASSIGN_SHORTCUT_DIALOG: &str = "assign_shortcut";
 #[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
 pub(in crate::ui) enum ShortcutScope {
     #[default]
-    Focused,
+    InApp,
     SystemWide,
 }
 
 pub(super) struct ShortcutDraft {
     action: ShortcutAction,
-    captured: Option<Shortcut>,
+    captured: Option<RecordedShortcut>,
+}
+
+struct RecordedShortcut {
+    display: String,
+    binding: Option<KeyboardShortcut>,
 }
 
 impl Editor {
@@ -32,10 +40,7 @@ impl Editor {
             ui,
             &mut self.shortcut_scope,
             &[
-                (
-                    ShortcutScope::Focused,
-                    t!("settings.shortcuts_in_winderust"),
-                ),
+                (ShortcutScope::InApp, t!("settings.shortcuts_in_winderust")),
                 (
                     ShortcutScope::SystemWide,
                     t!("settings.shortcuts_system_wide"),
@@ -55,9 +60,6 @@ impl Editor {
         settings_card(ui).children(|ui| match self.shortcut_scope {
             ShortcutScope::SystemWide => {
                 self.shortcut_row(ui, general, ShortcutAction::ShowWinderust);
-            }
-            ShortcutScope::Focused => {
-                self.shortcut_row(ui, general, ShortcutAction::Search);
                 ui.separator();
                 self.shortcut_row(ui, general, ShortcutAction::MasterAutomation);
                 for section in Page::sections() {
@@ -82,6 +84,27 @@ impl Editor {
                     }
                 }
             }
+            ShortcutScope::InApp => {
+                self.shortcut_row(ui, general, ShortcutAction::Search);
+                ui.separator();
+                settings_heading(ui, &t!("settings.workspace_shortcuts"));
+                let mut key_theme = ui.theme();
+                key_theme.muted_foreground = key_theme.foreground;
+                let workspaces = workspace_shortcuts(
+                    settings.global().advanced.show_advanced_controls,
+                    &settings.persisted().general.search_shortcut.primary,
+                );
+                for (index, (key, page)) in workspaces.enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    setting_row(ui, &page.label(), None, |ui| {
+                        ui.with_theme(key_theme, |ui| {
+                            ui.kbd(key);
+                        });
+                    });
+                }
+            }
         });
         if restore_defaults {
             let mut defaults = general.clone();
@@ -97,7 +120,15 @@ impl Editor {
         let label = action.label();
         let chord = general.shortcut(action).map_or_else(
             || t!("common.none").into_owned(),
-            |binding| binding.to_string(),
+            |binding| {
+                if action != ShortcutAction::Search
+                    && SystemWideShortcut::try_from(&binding).is_err()
+                {
+                    t!("settings.shortcut_needs_reassignment", shortcut = binding).into_owned()
+                } else {
+                    binding.to_string()
+                }
+            },
         );
         let accessible_label = t!(
             "settings.shortcut_binding",
@@ -120,6 +151,15 @@ impl Editor {
         });
     }
 
+    pub(in crate::ui) fn capture_registered_shortcut(&mut self, binding: KeyboardShortcut) {
+        if let Some(draft) = &mut self.shortcut_capture {
+            draft.captured = Some(RecordedShortcut {
+                display: binding.to_string(),
+                binding: Some(binding),
+            });
+        }
+    }
+
     fn shortcut_dialog(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let Some(draft) = &mut self.shortcut_capture else {
             return;
@@ -138,26 +178,36 @@ impl Editor {
                         KeyCode::Named(Key::Escape | Key::Tab | Key::Enter | Key::Space)
                     )
                 });
-                if open && incoming.is_some() {
-                    draft.captured = incoming;
+                if let Some(chord) = incoming.filter(|_| open) {
+                    draft.captured = Some(RecordedShortcut {
+                        display: chord.to_string(),
+                        binding: shortcut_binding(chord),
+                    });
                 }
-                let chord = draft.captured.map(|chord| -> Result<_, String> {
-                    let binding = shortcut_binding(chord)
+                let chord = draft.captured.as_ref().map(|chord| -> Result<_, String> {
+                    let binding = chord
+                        .binding
+                        .as_ref()
                         .ok_or_else(|| t!("settings.shortcut_unsupported_key").into_owned())?;
-                    general.check_shortcut(action, &binding).map_err(|error| {
-                        if action == ShortcutAction::ShowWinderust
-                            && error == ShortcutAssignmentError::Invalid
-                        {
-                            t!("settings.show_winderust_shortcut_invalid").into_owned()
-                        } else {
-                            error.localized()
+                    general.check_shortcut(action, binding).map_err(|error| {
+                        match (action, error) {
+                            (ShortcutAction::ShowWinderust, ShortcutAssignmentError::Invalid) => {
+                                t!("settings.show_winderust_shortcut_invalid").into_owned()
+                            }
+                            (action, ShortcutAssignmentError::Invalid)
+                                if action != ShortcutAction::Search =>
+                            {
+                                t!("settings.feature_shortcut_invalid").into_owned()
+                            }
+                            _ => error.localized(),
                         }
                     })?;
-                    Ok(binding)
+                    Ok(binding.clone())
                 });
                 let display = draft
                     .captured
-                    .map(|chord| chord.to_string())
+                    .as_ref()
+                    .map(|chord| chord.display.clone())
                     .or_else(|| current.as_ref().map(ToString::to_string))
                     .unwrap_or_else(|| t!("common.none").into_owned());
                 ui.text(action.label()).w_fill().font_medium();
@@ -276,9 +326,24 @@ mod tests {
     fn assignment_previews_clashes_and_stages_changes_only_after_confirmation() {
         let mut theme = Theme::dark();
         theme.motion = 0.0;
+        let registered = KeyboardShortcut {
+            key: "f24".to_owned(),
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        let mut settings = crate::config::Settings::default();
+        settings
+            .general
+            .set_shortcut(ShortcutAction::KeepRunning, Some(registered.clone()))
+            .expect("valid system-wide shortcut");
         let mut fixture = Fixture(
-            Editor::default(),
-            SettingsEditor::with_settings(crate::config::Settings::default()),
+            Editor {
+                shortcut_scope: ShortcutScope::SystemWide,
+                ..Editor::default()
+            },
+            SettingsEditor::with_settings(settings),
         );
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("shortcut surface");
         let mut context = Context::new(theme);
@@ -305,6 +370,11 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.role() == Role::Alert));
+        fixture.0.capture_registered_shortcut(registered);
+        surface.invalidate();
+        context.frame(&mut surface, &mut fixture);
+        control(&context, Role::Label, "Ctrl+Shift+F24");
+        assert!(control(&context, Role::Button, &assign).1.is_disabled());
         context.input.push_key(Key::Escape);
         context.frame(&mut surface, &mut fixture);
         assert!(!fixture.0.recording_shortcut());
