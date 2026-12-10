@@ -1,5 +1,6 @@
 //! CPUI composition root for the interactive Windows application.
 
+use super::colors::{contrast_ratio, relative_luminance};
 use super::widgets::{
     dialog_footer, power_profile_control, reveal_progress_with_exit, selection_surface, CARD_RADIUS,
 };
@@ -39,6 +40,8 @@ const SETTINGS_IMPORT: &str = "workspace-settings-import";
 const SETTINGS_EXPORT: &str = "workspace-settings-export";
 const LOG_EXPORT: &str = "workspace-action-log-export";
 const PAGE_LIST_WIDTH: i32 = 232;
+const FEATURE_DOT_SIZE: i32 = 6;
+const FEATURE_DOT_INSET: f32 = 9.0;
 const WORKSPACE_TABS_MIN_WIDTH: f32 = 1100.0;
 const TITLE_SEARCH_MAX_WIDTH: f32 = 420.0;
 const TITLE_SIDE_SPACE: f32 = 148.0;
@@ -666,20 +669,49 @@ impl Workspace {
                 let large_text = theme.text_scale > 1.0;
                 let mut selected_theme = theme;
                 selected_theme.muted = selection_surface(theme);
+                let indicator = if self.settings_pages.contrast_theme_active {
+                    theme.foreground
+                } else {
+                    let accent = relative_luminance(theme.accent);
+                    let backgrounds = [theme.background, theme.muted, selected_theme.muted];
+                    if backgrounds
+                        .map(relative_luminance)
+                        .into_iter()
+                        .all(|background| contrast_ratio(accent, background) >= 3.05)
+                    {
+                        theme.accent
+                    } else {
+                        theme.ring.alpha(1.0)
+                    }
+                };
                 for page in std::iter::once(section).chain(pages.iter().copied()) {
                     let label = page.label();
+                    let enabled = feature_page_enabled(self.settings.global(), page) == Some(true);
                     let row_theme = if selected == page {
                         selected_theme
                     } else {
                         theme
                     };
-                    ui.with_theme(row_theme, |ui| {
-                        let item = ui
-                            .sidebar_item(&mut selected, page, &label)
-                            .icon(page_icon(page))
-                            .when(large_text, |item| item.tooltip(&label));
-                        if feature_page_enabled(self.settings.global(), page) == Some(true) {
-                            item.badge("●");
+                    ui.stack().w_fill().children(|ui| {
+                        ui.with_theme(row_theme, |ui| {
+                            ui.sidebar_item(&mut selected, page, &label)
+                                .icon(page_icon(page))
+                                .when(large_text, |item| item.tooltip(&label))
+                                .when(enabled, |item| {
+                                    // Reserve CPUI's badge slot so long page names clear the dot.
+                                    item.badge("\u{2002}")
+                                        .aria_description(t!("common.enabled"))
+                                });
+                        });
+                        if enabled {
+                            ui.row()
+                                .size(FEATURE_DOT_SIZE, FEATURE_DOT_SIZE)
+                                .rounded(FEATURE_DOT_SIZE / 2)
+                                .bg(indicator)
+                                .self_center()
+                                .justify_self_end()
+                                .offset(-FEATURE_DOT_INSET, 0)
+                                .children(|_| {});
                         }
                     });
                 }
@@ -965,6 +997,12 @@ impl Workspace {
             ui.text(t!("power_plan_control.rule_priority")).muted();
         }
         let theme = ui.theme();
+        let pressed_surface = theme.muted.mix(theme.foreground, 0.06);
+        // CPUI measures badge text against the theme background. Use the card's pressed fill.
+        let badge_theme = cpui::Theme {
+            background: pressed_surface,
+            ..theme
+        };
         let show_status = self.settings.global().general.show_feature_status_on_cards;
         for &page in pages.iter().filter(|&&page| page != current) {
             if current == Page::PowerPlanControl
@@ -977,17 +1015,16 @@ impl Workspace {
                 continue;
             }
             let label = page.label();
-            let status = if show_status {
-                feature_page_enabled(self.settings.global(), page).map(|enabled| {
+            let status = show_status
+                .then(|| feature_page_enabled(self.settings.global(), page))
+                .flatten()
+                .map(|enabled| {
                     if enabled {
-                        t!("common.enabled")
+                        (t!("common.enabled"), Tone::Accent)
                     } else {
-                        t!("common.disabled")
+                        (t!("common.disabled"), Tone::Neutral)
                     }
-                })
-            } else {
-                None
-            };
+                });
             let clicked = ui.key(page, |ui| {
                 ui.stack()
                     .w_fill()
@@ -996,7 +1033,7 @@ impl Workspace {
                     .bg_surface()
                     .border(1, theme.border)
                     .hover(|style| style.bg(theme.muted))
-                    .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
+                    .active(|style| style.bg(pressed_surface))
                     .children(|ui| {
                         ui.row()
                             .w_fill()
@@ -1011,13 +1048,17 @@ impl Workspace {
                                     .truncate()
                                     .font_semibold()
                                     .aria_role(Role::GenericContainer);
-                                if let Some(status) = &status {
-                                    ui.text(status).text_sm().aria_role(Role::GenericContainer);
+                                if let Some((status, tone)) = &status {
+                                    ui.with_theme(badge_theme, |ui| {
+                                        ui.badge(status)
+                                            .tone(*tone)
+                                            .aria_role(Role::GenericContainer);
+                                    });
                                 }
                                 ui.icon(IconName::ChevronRight).size(18);
                             });
                         let accessible_label = match status {
-                            Some(status) => format!("{label}, {status}"),
+                            Some((status, _)) => format!("{label}, {status}"),
                             None => label,
                         };
                         // Give the entire card one focus and click target.
@@ -2007,6 +2048,78 @@ mod tests {
     }
 
     #[test]
+    fn enabled_sidebar_dot_uses_readable_ink_and_preserves_link_hit_target() {
+        struct Sidebar(Workspace);
+
+        impl App for Sidebar {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.section_links(ui);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.resource_thresholds.enabled = true;
+        saved.keep_running.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut app = Sidebar(Workspace::new(settings, runtime, Vec::new(), None));
+        for (contrast, accent, ink) in [
+            (false, 0x66ddaa, 0x66ddaa),
+            (false, 0x121212, 0xefb747),
+            (true, 0x66ddaa, 0xffffff),
+        ] {
+            app.0.navigate(Page::Watchdog);
+            app.0.settings_pages.contrast_theme_active = contrast;
+            let mut theme = cpui::Theme::dark();
+            theme.motion = 0.0;
+            theme.foreground = Color::hex(0xffffff);
+            theme.accent = Color::hex(accent);
+            theme.ring = Color::hex(0xefb747);
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(340.0, 450.0, 1.0).expect("sidebar surface");
+            context.frame(&mut surface, &mut app);
+            let item = |page: Page| {
+                let label = page.label();
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Link && node.label() == Some(&label))
+                    .expect("sidebar link")
+                    .1
+            };
+            let enabled = item(Page::ResourceThresholds);
+            let disabled = item(Page::KeepRunning);
+            assert_eq!(enabled.description(), Some(t!("common.enabled").as_ref()));
+            assert_eq!(disabled.description(), None);
+
+            let dot_center = |bounds: cpui::accesskit::Rect| {
+                (
+                    bounds.x1 - f64::from(FEATURE_DOT_INSET) - f64::from(FEATURE_DOT_SIZE) / 2.0,
+                    bounds.y0.midpoint(bounds.y1),
+                )
+            };
+            let pixel = |(x, y): (f64, f64)| {
+                let snapshot = surface.snapshot();
+                snapshot.pixels[y as usize * snapshot.width as usize + x as usize] & 0x00ff_ffff
+            };
+            let center = dot_center(enabled.bounds().expect("enabled link bounds"));
+            assert_eq!(pixel(center), ink);
+            assert_ne!(
+                pixel(dot_center(disabled.bounds().expect("disabled link bounds"))),
+                ink
+            );
+            context.input.pointer = Some((center.0 as f32, center.1 as f32));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut app);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.0.page, Page::ResourceThresholds);
+        }
+    }
+
+    #[test]
     fn destination_cards_navigate_from_the_full_card_and_keyboard() {
         struct Links(Workspace);
 
@@ -2020,6 +2133,7 @@ mod tests {
         saved.general.enabled = false;
         saved.general.show_feature_status_on_cards = true;
         saved.resource_thresholds.enabled = true;
+        saved.keep_running.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         let mut app = Links(Workspace::new(settings, runtime, Vec::new(), None));
@@ -2034,6 +2148,11 @@ mod tests {
         app.0.navigate(Page::Watchdog);
         context.frame(&mut surface, &mut app);
         let tree = context.accessibility();
+        let disabled = format!("{}, {}", Page::KeepRunning.label(), t!("common.disabled"));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button && node.label() == Some(&disabled)));
         let (id, node) = tree
             .nodes
             .iter()
@@ -2085,6 +2204,19 @@ mod tests {
             context.frame(&mut surface, &mut app);
             assert_eq!(app.0.page, target);
         }
+
+        app.0
+            .settings
+            .edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+        app.0.navigate(Page::Watchdog);
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        let tree = context.accessibility();
+        let plain_label = target.label();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button && node.label() == Some(&plain_label)));
     }
 
     #[test]

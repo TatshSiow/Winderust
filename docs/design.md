@@ -71,7 +71,7 @@ Prefer visible state, compact controls, and predictable rows. Use neutral chrome
 - Put text-only workspace tabs in one row under the title bar. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
 - The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs and compact workspace selector vertically within that row.
 - Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the full width of the content canvas.
-- When Show enabled feature counts is on in Language and Appearance, show a circled count beside Watchdog, Power Plan Control, Priority Control, and CPU Control when they contain enabled features. Use the same count in the compact workspace selector. Mark enabled features with a dot beside their names in the left page list.
+- When Show enabled feature counts is on in Language and Appearance, show a circled count beside Watchdog, Power Plan Control, Priority Control, and CPU Control when they contain enabled features. Use the same count in the compact workspace selector. Mark enabled features with an accent dot in the left page list. Use the system foreground for the dot in Windows contrast themes.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
 - Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
@@ -154,6 +154,7 @@ Prefer visible state, compact controls, and predictable rows. Use neutral chrome
 - Keep primary settings visible and put related controls in one card. Use
   disclosure for optional detail and settings subordinate to a visible toggle.
   Destination cards share a height and use a right chevron to open a page.
+  When Show feature status on cards is on, use an accent badge for Enabled and a neutral badge for Disabled.
   Expandable groups use a down chevron when closed and an up chevron when open.
   Settings rows and collapsed group headers use a 40px minimum content height.
   With 16px insets, standard one-row cards and destination cards are 72px tall.
