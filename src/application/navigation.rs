@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::config::Settings;
+use crate::config::{Settings, ShortcutAction, ShortcutAssignmentError};
 use rust_i18n::t;
 
 pub(crate) fn section_enabled_feature_count(settings: &Settings, page: Page) -> Option<usize> {
@@ -80,6 +80,75 @@ pub(crate) fn feature_toggle(page: Page) -> Option<fn(&mut Settings) -> &mut boo
         Page::TimerResolution => |settings| &mut settings.timer_resolution.enabled,
         _ => return None,
     })
+}
+
+impl ShortcutAction {
+    pub(crate) fn page(self) -> Option<Page> {
+        use ShortcutAction as Action;
+        Some(match self {
+            Action::Search
+            | Action::AlternateSearch
+            | Action::ShowWinderust
+            | Action::MasterAutomation => {
+                return None;
+            }
+            Action::ResourceThresholds => Page::ResourceThresholds,
+            Action::MemoryTrim => Page::MemoryTrim,
+            Action::KeepRunning => Page::KeepRunning,
+            Action::SleepPrevention => Page::SleepPrevention,
+            Action::InstanceLimits => Page::InstanceLimits,
+            Action::AppSuspension => Page::AppSuspension,
+            Action::ByFocus => Page::ByFocus,
+            Action::ByRunningApp => Page::ByRunningApp,
+            Action::ByCpuLoad => Page::ByCpuLoad,
+            Action::ByActivity => Page::ByActivity,
+            Action::ByTime => Page::ByTime,
+            Action::AdaptiveProcessorPower => Page::AdaptiveProcessorPower,
+            Action::ProcessPriority => Page::ProcessPriority,
+            Action::EfficiencyMode => Page::EfficiencyMode,
+            Action::ThreadPriority => Page::ThreadPriority,
+            Action::DynamicPriorityBoost => Page::DynamicPriorityBoost,
+            Action::IoPriority => Page::IoPriority,
+            Action::GpuPriority => Page::GpuPriority,
+            Action::MemoryPriority => Page::MemoryPriority,
+            Action::AdaptiveEngine => Page::AdaptiveEngine,
+            Action::CpuLimiter => Page::CpuLimiter,
+            Action::CpuSetsSoft => Page::CpuSetsSoft,
+            Action::ProcessorAffinityHard => Page::ProcessorAffinityHard,
+            Action::InstanceBalancing => Page::InstanceBalancing,
+            Action::TimerResolution => Page::TimerResolution,
+        })
+    }
+
+    pub(crate) fn label(self) -> String {
+        if let Some(page) = self.page() {
+            return page.label();
+        }
+        match self {
+            Self::Search => t!("settings.search_shortcut"),
+            Self::AlternateSearch => t!("settings.search_alternate_shortcut"),
+            Self::ShowWinderust => t!("settings.show_winderust_shortcut"),
+            Self::MasterAutomation => t!("settings.master_switch"),
+            _ => unreachable!("Every feature action has a page"),
+        }
+        .into_owned()
+    }
+}
+
+impl ShortcutAssignmentError {
+    pub(crate) fn localized(self) -> String {
+        match self {
+            Self::Invalid => t!("settings.shortcut_assignment_invalid"),
+            Self::Reserved => t!("settings.shortcut_assignment_reserved"),
+            Self::Conflict(action) => {
+                t!(
+                    "settings.shortcut_assignment_conflict",
+                    action = action.label()
+                )
+            }
+        }
+        .into_owned()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -731,6 +800,18 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn every_feature_toggle_has_one_shortcut_action_in_navigation_order() {
+        let pages = Page::sections()
+            .iter()
+            .flat_map(|section| section.pages.iter().copied())
+            .filter(|page| feature_toggle(*page).is_some());
+        let shortcut_pages = ShortcutAction::FEATURES
+            .into_iter()
+            .filter_map(ShortcutAction::page);
+        assert!(pages.eq(shortcut_pages));
+    }
 
     #[test]
     fn history_skips_hidden_advanced_pages_without_losing_the_cursor() {

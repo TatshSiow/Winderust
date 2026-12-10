@@ -6,7 +6,7 @@ use super::{
     ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
     NESTED_BATTERY_PROFILE_ERROR,
 };
-use crate::config::{is_valid_executable_name, ExecutableSelector};
+use crate::config::{is_valid_executable_name, ExecutableSelector, ShortcutAssignmentError};
 use std::collections::HashSet;
 
 impl Settings {
@@ -54,6 +54,10 @@ impl Settings {
                     rust_i18n::t!("settings.show_winderust_shortcut_search_conflict").into_owned(),
                 );
             }
+            profile
+                .general
+                .validate_feature_shortcuts()
+                .map_err(ShortcutAssignmentError::localized)?;
             let mut preset_names = HashSet::new();
             for preset in &profile.adaptive_processor_power_presets {
                 preset.validate()?;

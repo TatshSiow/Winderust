@@ -74,12 +74,7 @@ Prefer visible state, compact controls, and predictable rows. Use neutral chrome
 - When Show enabled feature counts is on in Language and Appearance, show a circled count beside Watchdog, Power Plan Control, Priority Control, and CPU Control when they contain enabled features. Use the same count in the compact workspace selector. Mark enabled features with an accent dot in the left page list. Use the system foreground for the dot in Windows contrast themes.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
-- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Keyboard Shortcuts provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
-- The Keyboard Shortcuts page includes the optional system-wide
-  Show Winderust shortcut. Use the same keyboard recording and Clear controls as
-  Search. Help explains the valid combinations and that enabling the shortcut
-  keeps Winderust in the notification area. Show conflicts and registration
-  failures in text. Save commits the selection and Esc cancels recording.
+- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus.
 - Center the shared header and content canvas in the available editor area, with
   shared padding and a 1440px width cap. Use one 48px header
   row for the page title on the left and any feature tabs and power-source
@@ -320,6 +315,16 @@ supplies feedback.
 - Settings and its Winderust Behaviour, Language and Appearance, Keyboard
   Shortcuts, Notifications, and Experimental pages keep help inline in the
   editor beside the Settings page list.
+- In Keyboard Shortcuts, choose a binding to open the Assign shortcut dialog.
+  Display the captured combination and any conflict in the dialog. Assign stages
+  the combination. Cancel or Esc closes the dialog. Clear removes a binding.
+  Restore defaults stages Ctrl+K and / for Search and clears other assignments.
+  Use the shared Save and Discard controls to commit or discard those changes.
+- Feature shortcuts act while Winderust is focused. Use F1–F12 or a key
+  combination with Ctrl, Alt, or Shift. An invoked shortcut immediately changes
+  the corresponding switch for the active power source where applicable and
+  reports the new state. Show Winderust works system-wide after registration.
+  Its help explains the valid combinations and notification area behavior.
 - Experimental keeps Process Guard settings in an expandable card that starts
   collapsed. Its searchable table shows the guard switch, executable name, and
   a description of what each process does. Each column is sortable, and search

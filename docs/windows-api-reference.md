@@ -1518,6 +1518,13 @@ CPUI, forwards the message through
 [DefSubclassProc](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-defsubclassproc),
 and removes itself on native window destruction.
 
+The same `src/ui/lifecycle.rs` subclass reads the previous key state in bit 30
+of `lParam` on [WM_KEYDOWN](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown)
+and [WM_SYSKEYDOWN](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-syskeydown).
+The workspace uses the first key press for feature shortcuts so a held key
+applies one settings change. Both messages continue through DefSubclassProc for
+normal CPUI keyboard input.
+
 While Dashboard is visible, `src/backend/dashboard_metrics.rs` uses
 `src/backend/power_source.rs` to read `ACLineStatus` for the Enabled Features
 profile. Enabled Features shows an unavailable state if Windows cannot

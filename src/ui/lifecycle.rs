@@ -15,7 +15,8 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GetForegroundWindow, IsIconic, IsWindowVisible, WM_DWMCOLORIZATIONCOLORCHANGED,
-            WM_KEYUP, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+            WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
+            WM_THEMECHANGED,
         },
     },
 };
@@ -293,6 +294,7 @@ pub(super) fn feature_page_for_id(id: usize) -> Option<Page> {
 pub(super) struct WindowEvents {
     pub(super) context_menu_key: bool,
     pub(super) appearance_changed: bool,
+    pub(super) repeated_key_press: bool,
 }
 
 #[derive(Default)]
@@ -304,7 +306,11 @@ struct WindowSubclass {
 thread_local! {
     static WINDOW_SUBCLASS: RefCell<WindowSubclass> = const { RefCell::new(WindowSubclass {
         waker: None,
-        events: WindowEvents { context_menu_key: false, appearance_changed: false },
+        events: WindowEvents {
+            context_menu_key: false,
+            appearance_changed: false,
+            repeated_key_press: false,
+        },
     }) };
 }
 
@@ -333,6 +339,11 @@ unsafe extern "system" fn window_subclass(
         WINDOW_SUBCLASS.with_borrow_mut(|window| *window = WindowSubclass::default());
         // SAFETY: remove this subclass from its live window before destruction.
         unsafe { RemoveWindowSubclass(hwnd, Some(window_subclass), id) };
+    } else if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        // The previous key state in bit 30 distinguishes auto-repeat from a new press.
+        WINDOW_SUBCLASS.with_borrow_mut(|window| {
+            window.events.repeated_key_press = lparam & (1 << 30) != 0;
+        });
     } else if message == WM_KEYUP && wparam == usize::from(VK_APPS) {
         // SAFETY: this only reads the foreground window.
         if unsafe { GetForegroundWindow() } == hwnd {
@@ -368,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appearance_messages_refresh_visible_windows_and_defer_hidden_windows() {
+    fn native_window_events_track_repeat_and_refresh_visible_appearance() {
         use std::{
             ptr::{null, null_mut},
             sync::atomic::{AtomicUsize, Ordering},
@@ -417,6 +428,14 @@ mod tests {
         }
         let visible_change = take_window_events().appearance_changed;
         let consumed = !take_window_events().appearance_changed;
+        for message in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+            // SAFETY: send keyboard message data only to the owned test window.
+            unsafe { SendMessageW(hwnd, message, usize::from(b'A'), (1 << 30) | 1) };
+            assert!(take_window_events().repeated_key_press);
+            // SAFETY: this models a separate key press on the same test window.
+            unsafe { SendMessageW(hwnd, message, usize::from(b'A'), 1) };
+            assert!(!take_window_events().repeated_key_press);
+        }
         // SAFETY: release the owned window on the creating thread.
         unsafe { DestroyWindow(hwnd) };
 

@@ -5,8 +5,8 @@ use std::{
 
 use cpui::accesskit::Role;
 use cpui::{
-    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Response, Shortcut,
-    TableColumn, Theme, Tone, Ui, Waker,
+    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, Response, Shortcut, TableColumn,
+    Theme, Tone, Ui, Waker,
 };
 use rust_i18n::t;
 
@@ -34,51 +34,30 @@ use crate::{
     },
     config::{
         AccentColorSource, AccentSettings, AnimationMode, AppLanguage, AppThemeMode,
-        GeneralSettings, KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut, UpdateChannel,
+        GeneralSettings, UpdateChannel,
     },
     platform::windows::appearance,
 };
 
 mod accent_picker;
+mod shortcuts;
 
 use accent_picker::AccentPicker;
+use shortcuts::{ShortcutDraft, ASSIGN_SHORTCUT_DIALOG};
 
 const REPLACE_DIALOG: &str = "replace_settings";
 const ACCENT_DIALOG: &str = "custom_accent";
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
-    ui.is_dialog_open(REPLACE_DIALOG) || ui.is_dialog_open(ACCENT_DIALOG)
+    ui.is_dialog_open(REPLACE_DIALOG)
+        || ui.is_dialog_open(ACCENT_DIALOG)
+        || ui.is_dialog_open(ASSIGN_SHORTCUT_DIALOG)
 }
 
 pub(super) enum Action {
     Import,
     Export,
     ReplaceSettings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ShortcutSlot {
-    Search,
-    AlternateSearch,
-    ShowWinderust,
-}
-
-impl ShortcutSlot {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Search => "settings.search_shortcut",
-            Self::AlternateSearch => "settings.search_alternate_shortcut",
-            Self::ShowWinderust => "settings.show_winderust_shortcut",
-        }
-    }
-
-    fn search_binding(self, search: &mut SearchHotkeys) -> Option<&mut KeyboardShortcut> {
-        match self {
-            Self::Search => Some(&mut search.primary),
-            Self::AlternateSearch => Some(&mut search.secondary),
-            Self::ShowWinderust => None,
-        }
-    }
 }
 
 struct PendingCheck {
@@ -173,7 +152,7 @@ fn accent_rgb(color: u32) -> [String; 3] {
 #[derive(Default)]
 pub(super) struct Editor {
     failure_threshold: Option<String>,
-    shortcut_capture: Option<ShortcutSlot>,
+    shortcut_capture: Option<ShortcutDraft>,
     accent_expanded: Option<bool>,
     accent_draft: Option<AccentDraft>,
     appearance: Option<AppearanceOptions>,
@@ -239,7 +218,6 @@ impl Editor {
         self.sync_appearance(ui, general);
         self.set_channel(general.update_channel);
         self.receive_check(ui);
-        self.capture_shortcut(ui, settings);
     }
 
     pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
@@ -449,120 +427,6 @@ impl Editor {
                 draft.resource_thresholds.notify = resource_thresholds;
                 draft.instance_limits.notify = instance_limits;
             });
-        }
-    }
-
-    fn keyboard_shortcuts(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        let mut general = settings.global().general.clone();
-        settings_card(ui).children(|ui| {
-            for slot in [ShortcutSlot::Search, ShortcutSlot::AlternateSearch] {
-                self.shortcut_row(ui, &mut general, slot);
-                ui.separator();
-            }
-            if ui
-                .button(t!("settings.reset_shortcuts"))
-                .outline()
-                .clicked()
-            {
-                general.search_hotkeys = SearchHotkeys::default();
-                self.cancel_shortcut_capture();
-            }
-        });
-        settings_card(ui).children(|ui| {
-            self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
-        });
-        if general != settings.global().general {
-            settings.edit_global(|draft| draft.general = general);
-        }
-    }
-
-    fn shortcut_row(&mut self, ui: &mut Ui<'_>, general: &mut GeneralSettings, slot: ShortcutSlot) {
-        let (display, has_binding) = match slot.search_binding(&mut general.search_hotkeys) {
-            Some(binding) => (binding.to_string(), binding.enabled),
-            None => general
-                .show_winderust_shortcut
-                .map_or_else(|| (String::new(), false), |key| (key.to_string(), true)),
-        };
-        let button_label = if self.shortcut_capture == Some(slot) {
-            t!("settings.shortcut_record_prompt")
-        } else if has_binding {
-            display.into()
-        } else {
-            t!("common.none")
-        };
-        let help = (slot == ShortcutSlot::ShowWinderust)
-            .then(|| t!("settings.show_winderust_shortcut_help"));
-        setting_row(ui, &t!(slot.label()), help.as_deref(), |ui| {
-            ui.row().gap(8.0).children(|ui| {
-                if ui.button(button_label).outline().clicked() {
-                    self.shortcut_capture = Some(slot);
-                }
-                if ui
-                    .button(t!("settings.clear_shortcut"))
-                    .ghost()
-                    .disabled(!has_binding)
-                    .clicked()
-                {
-                    if let Some(binding) = slot.search_binding(&mut general.search_hotkeys) {
-                        binding.enabled = false;
-                    } else {
-                        general.show_winderust_shortcut = None;
-                    }
-                    self.cancel_shortcut_capture();
-                }
-            });
-        });
-    }
-
-    fn capture_shortcut(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        let Some(slot) = self.shortcut_capture else {
-            return;
-        };
-        if ui.input().keys.contains(&Key::Escape) {
-            self.cancel_shortcut_capture();
-            return;
-        }
-        let Some(&shortcut) = ui.input().shortcuts.last() else {
-            return;
-        };
-        let Some(binding) = shortcut_binding(shortcut) else {
-            return;
-        };
-        self.cancel_shortcut_capture();
-        let general = &settings.global().general;
-        match slot {
-            ShortcutSlot::ShowWinderust => {
-                let Ok(binding) = ShowWinderustShortcut::try_from(binding) else {
-                    notifications::error(ui, t!("settings.show_winderust_shortcut_invalid"));
-                    return;
-                };
-                if binding.conflicts_with_search(&general.search_hotkeys) {
-                    notifications::error(
-                        ui,
-                        t!("settings.show_winderust_shortcut_search_conflict"),
-                    );
-                } else if Some(binding) != general.show_winderust_shortcut {
-                    settings
-                        .edit_global(|draft| draft.general.show_winderust_shortcut = Some(binding));
-                }
-            }
-            _ => {
-                let mut search = general.search_hotkeys.clone();
-                if let Some(current) = slot.search_binding(&mut search) {
-                    *current = binding;
-                }
-                if general
-                    .show_winderust_shortcut
-                    .is_some_and(|key| key.conflicts_with_search(&search))
-                {
-                    notifications::error(
-                        ui,
-                        t!("settings.show_winderust_shortcut_search_conflict"),
-                    );
-                } else if general.search_hotkeys != search {
-                    settings.edit_global(|draft| draft.general.search_hotkeys = search);
-                }
-            }
         }
     }
 
@@ -1367,28 +1231,6 @@ fn parse_failure_threshold(value: &str) -> Option<u8> {
     let threshold = value.trim().parse().ok()?;
     (crate::rules::normalize_execution_failure_suppression_threshold(threshold) == threshold)
         .then_some(threshold)
-}
-
-fn shortcut_binding(shortcut: Shortcut) -> Option<KeyboardShortcut> {
-    if shortcut.mods.cmd {
-        return None;
-    }
-    let key = match shortcut.key {
-        KeyCode::Char(key) if !key.is_whitespace() => key.to_lowercase().to_string(),
-        KeyCode::Named(key) => {
-            let label = format!("{key:?}").to_ascii_lowercase();
-            label.strip_prefix('f')?.parse::<u8>().ok()?;
-            label
-        }
-        _ => return None,
-    };
-    Some(KeyboardShortcut {
-        key,
-        enabled: true,
-        ctrl: shortcut.mods.ctrl,
-        alt: shortcut.mods.alt,
-        shift: shortcut.mods.shift,
-    })
 }
 
 fn theme_label(value: AppThemeMode) -> std::borrow::Cow<'static, str> {

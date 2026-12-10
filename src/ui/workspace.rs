@@ -16,11 +16,12 @@ use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
     History, Page,
 };
+use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
 use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
 use crate::backend::power_source;
 use crate::backend::tray::{FeatureScope, MenuAction};
-use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
+use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings, ShortcutAction};
 use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
@@ -190,22 +191,13 @@ impl App for Workspace {
             }
             return;
         }
-        self.refresh(ui);
+        let window_events = self.refresh(ui);
         self.settings_pages.update(ui, &mut self.settings);
         self.power_pages.poll_switch(ui);
         self.interrupt_timing.poll(ui);
         self.watchdog.poll_actions(ui);
         self.processes.poll_action(ui);
-        if self.navigation_available(ui) {
-            let keys = &self.settings.global().general.search_hotkeys;
-            if [&keys.primary, &keys.secondary]
-                .into_iter()
-                .filter_map(search_shortcut)
-                .any(|shortcut| ui.shortcut_pressed(shortcut))
-            {
-                self.search.open();
-            }
-        }
+        self.handle_shortcuts(ui, window_events.repeated_key_press);
         self.file_results(ui);
         self.workspace(ui);
         self.settings_notice(ui);
@@ -488,7 +480,7 @@ impl Workspace {
             .preset_dialog(ui, &mut self.settings);
     }
 
-    fn refresh(&mut self, ui: &mut Ui<'_>) {
+    fn refresh(&mut self, ui: &mut Ui<'_>) -> lifecycle::WindowEvents {
         if let Some(error) = self.lifecycle.attach_window(ui) {
             self.pending_toasts.push((Tone::Danger, error));
         }
@@ -536,6 +528,7 @@ impl Workspace {
         {
             self.processes.record_live(processes);
         }
+        window_events
     }
 
     fn apply_auto_exclusions(&mut self) {
@@ -1137,15 +1130,104 @@ impl Workspace {
         }
     }
 
-    fn tray_action(&mut self, action: MenuAction) {
+    fn handle_shortcuts(&mut self, ui: &mut Ui<'_>, repeated: bool) {
+        if ui.input().shortcuts.is_empty() || !ui.window_focused() || !self.navigation_available(ui)
+        {
+            return;
+        }
+        let saved = self.settings.persisted();
+        let pressed = |action| {
+            saved
+                .general
+                .shortcut(action)
+                .as_ref()
+                .and_then(cpui_shortcut)
+                .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
+        };
+        if [ShortcutAction::Search, ShortcutAction::AlternateSearch]
+            .into_iter()
+            .any(pressed)
+        {
+            self.search.open();
+        } else if !repeated {
+            let action = ShortcutAction::FEATURES
+                .into_iter()
+                .filter(|action| {
+                    saved.advanced.show_advanced_controls
+                        || action.page().is_none_or(|page| {
+                            page.section_landing_page() != Page::AdvancedControls
+                        })
+                })
+                .find(|&action| pressed(action));
+            if let Some(action) = action {
+                self.toggle_shortcut_feature(ui, action);
+            }
+        }
+    }
+
+    fn toggle_shortcut_feature(&mut self, ui: &mut Ui<'_>, action: ShortcutAction) {
+        let saved = self.settings.persisted();
+        let (command, enabled) = if let Some(page) = action.page() {
+            let (scope, config) = if page.supports_power_source_profiles() {
+                match power_source::is_plugged_in() {
+                    Some(true) => (FeatureScope::Profile(PowerSourceProfile::PluggedIn), saved),
+                    Some(false) => (
+                        FeatureScope::Profile(PowerSourceProfile::OnBattery),
+                        saved.battery_profile(),
+                    ),
+                    None => {
+                        notifications::warning(ui, t!("dashboard.power_source_unavailable"));
+                        return;
+                    }
+                }
+            } else {
+                (FeatureScope::Shared, saved)
+            };
+            let Some(enabled) = feature_page_enabled(config, page).map(|enabled| !enabled) else {
+                unreachable!("Feature shortcut has no feature switch");
+            };
+            (
+                MenuAction::Feature {
+                    id: page as usize,
+                    scope,
+                    enabled,
+                },
+                enabled,
+            )
+        } else {
+            let enabled = !saved.general.enabled;
+            (MenuAction::MasterSwitch(enabled), enabled)
+        };
+        match self.apply_switch(command) {
+            Ok(true) => {
+                let state = if enabled {
+                    t!("common.enabled")
+                } else {
+                    t!("common.disabled")
+                };
+                notifications::success(
+                    ui,
+                    &t!(
+                        "settings.feature_shortcut_changed",
+                        feature = action.label(),
+                        state = state
+                    ),
+                );
+            }
+            Ok(false) => {}
+            Err(error) => notifications::error(ui, error.to_string()),
+        }
+    }
+
+    fn apply_switch(&mut self, action: MenuAction) -> SettingsResult<bool> {
         let changed = match action {
             MenuAction::MasterSwitch(enabled) => self.settings.set_master_enabled(enabled),
             MenuAction::Feature { id, scope, enabled } => {
                 let Some(page) = lifecycle::feature_page_for_id(id) else {
-                    return;
+                    return Ok(false);
                 };
                 let Some(field) = feature_toggle(page) else {
-                    return;
+                    return Ok(false);
                 };
                 match scope {
                     FeatureScope::Profile(profile) if page == Page::AdaptiveEngine => {
@@ -1161,14 +1243,17 @@ impl Workspace {
                     }
                 }
             }
-        };
-        match changed {
-            Ok(true) => self.publish_settings(),
-            Ok(false) => {}
-            Err(error) => {
-                self.pending_toasts.push((Tone::Danger, error.to_string()));
-                crate::backend::tray::request_restore();
-            }
+        }?;
+        if changed {
+            self.publish_settings();
+        }
+        Ok(changed)
+    }
+
+    fn tray_action(&mut self, action: MenuAction) {
+        if let Err(error) = self.apply_switch(action) {
+            self.pending_toasts.push((Tone::Danger, error.to_string()));
+            crate::backend::tray::request_restore();
         }
     }
 
@@ -1622,7 +1707,7 @@ fn appearance(theme: AppThemeMode) -> Appearance {
     }
 }
 
-fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
+fn cpui_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
     const FUNCTION_KEYS: [Key; 12] = [
         Key::F1,
         Key::F2,
@@ -1670,6 +1755,70 @@ fn search_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 mod tests {
     use super::*;
     use crate::ui::widgets::tab_bar;
+
+    #[test]
+    fn feature_shortcuts_use_saved_bindings_and_preserve_other_drafts() {
+        struct Fixture(Workspace, bool);
+
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.handle_shortcuts(ui, self.1);
+            }
+        }
+
+        let mut settings = Settings::default();
+        settings.general.enabled = false;
+        settings.keep_running.enabled = false;
+        let mut editor = SettingsEditor::with_memory_storage(settings);
+        let chord = KeyboardShortcut {
+            key: "f8".into(),
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: false,
+        };
+        editor.edit_global(|settings| {
+            settings
+                .general
+                .set_shortcut(ShortcutAction::KeepRunning, Some(chord.clone()))
+                .unwrap();
+        });
+        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
+        let mut app = Fixture(Workspace::new(editor, runtime, Vec::new(), None), false);
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        context.set_window_focused(true);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        let shortcut = cpui_shortcut(&chord).unwrap();
+        let press =
+            |context: &mut cpui::Context, surface: &mut cpui::Offscreen, app: &mut Fixture| {
+                context.input.shortcuts.push(shortcut);
+                surface.invalidate();
+                context.frame(surface, app);
+            };
+        press(&mut context, &mut surface, &mut app);
+        assert!(!app.0.settings.persisted().keep_running.enabled);
+        app.0.settings.save().unwrap();
+        app.0
+            .settings
+            .edit_global(|settings| settings.memory_trim.enabled = true);
+        assert!(!app.0.settings.persisted().memory_trim.enabled);
+
+        press(&mut context, &mut surface, &mut app);
+        assert!(app.0.settings.persisted().keep_running.enabled);
+        assert!(app.0.settings.global().memory_trim.enabled);
+        assert!(!app.0.settings.persisted().memory_trim.enabled);
+
+        app.1 = true;
+        press(&mut context, &mut surface, &mut app);
+        assert!(app.0.settings.persisted().keep_running.enabled);
+        app.1 = false;
+        context.set_window_focused(false);
+        press(&mut context, &mut surface, &mut app);
+        assert!(app.0.settings.persisted().keep_running.enabled);
+        context.set_window_focused(true);
+        press(&mut context, &mut surface, &mut app);
+        assert!(!app.0.settings.persisted().keep_running.enabled);
+    }
 
     #[test]
     fn title_bar_update_badge_stays_reachable_and_opens_about() {
@@ -3432,8 +3581,19 @@ mod tests {
                         .search_hotkeys
                         .primary
                         .to_string();
-                    activate(&mut context, &mut surface, &mut content, &shortcut);
+                    let binding = t!(
+                        "settings.shortcut_binding",
+                        action = ShortcutAction::Search.label(),
+                        shortcut = shortcut,
+                    );
+                    activate(&mut context, &mut surface, &mut content, &binding);
                     assert!(content.0.settings_pages.recording_shortcut());
+                    assert!(contains_label(&context, &t!("settings.assign_shortcut")));
+                    context.input.push_key(Key::Escape);
+                    context.frame(&mut surface, &mut content);
+                    surface.invalidate();
+                    context.frame(&mut surface, &mut content);
+                    assert!(!content.0.settings_pages.recording_shortcut());
                 } else {
                     assert!(contains_label(&context, &windows_notifications));
                     assert!(!contains_label(&context, &reset_shortcuts));
