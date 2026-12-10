@@ -416,7 +416,7 @@ pub(super) fn rule_editor_tabs<T: Copy + PartialEq, R>(
     ui: &mut Ui<'_>,
     selected: &mut T,
     tabs: &[(T, impl Display)],
-    body_height: f32,
+    body_height: impl Into<Sizing>,
     invalid: impl Fn(&T) -> bool,
     body: impl FnOnce(&mut Ui<'_>, T) -> R,
 ) -> R {

@@ -1,22 +1,18 @@
 use std::{path::Path, sync::Arc};
 
-use cpui::{IconName, Tone, Ui};
+use cpui::{IconName, Sizing, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
     application::{
-        priority_control::{Kind, Tier, Value},
+        priority_control::{Kind, Value},
         process_list_values::{
             is_default, live_action_available, read_current, snapshot_target, value_kind,
             CurrentControls,
         },
-        process_rules::{new_process_exclusion_rule, selector_path_matches},
         SettingsEditor,
     },
-    config::{
-        AdaptiveEngineExclusionRule, EfficiencyModeRule, ProcessDynamicPriorityBoostSetting,
-        ProcessGuardSettings, ProcessRuleMode,
-    },
+    config::{ProcessDynamicPriorityBoostSetting, ProcessGuardSettings},
     control::dynamic_priority_boost::DynamicPriorityBoostState,
     foreground::{self, ProcessInfo},
     runtime::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
@@ -26,10 +22,14 @@ use super::{
     super::{
         job::Job,
         notifications,
-        widgets::{dialog_footer, setting_row, settings_heading, stateful_dialog, tab_bar},
+        table::ExecutableIcons,
+        widgets::{
+            dialog_footer, rule_editor_tabs, setting_row, settings_card, stateful_dialog,
+            table_settings_select_width,
+        },
     },
     menu::{MenuItem, Submenu},
-    rulesets::Controls,
+    rule_details::Controls,
 };
 
 const DETAILS: &str = "cpui-process-details";
@@ -117,7 +117,9 @@ impl Selection {
 enum Tab {
     #[default]
     Actions,
-    Rulesets,
+    Priority,
+    Cpu,
+    PowerPlans,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +129,7 @@ pub(super) enum Action {
     Trim,
     Priority(Value),
     Details,
-    Rulesets,
+    RuleDetails,
     CopyPath,
     Location,
     Properties,
@@ -201,7 +203,7 @@ impl Panel {
     ) {
         match action {
             Action::Details => self.open(ui, selection, Tab::Actions),
-            Action::Rulesets => self.open(ui, selection, Tab::Rulesets),
+            Action::RuleDetails => self.open(ui, selection, Tab::Priority),
             Action::CopyPath => {
                 if let Some(path) = selection.path().and_then(Path::to_str) {
                     ui.copy_text(path);
@@ -285,9 +287,13 @@ impl Panel {
             }
         }
         items.push(
-            MenuItem::action(t!("process_list.open_rule_details"), Action::Rulesets, true)
-                .icon(IconName::Settings)
-                .separated(),
+            MenuItem::action(
+                t!("process_list.open_rule_details"),
+                Action::RuleDetails,
+                true,
+            )
+            .icon(IconName::Settings)
+            .separated(),
         );
         for (key, icon, enabled, action) in [
             (
@@ -331,6 +337,7 @@ impl Panel {
         status: &RuntimeFeatureStatus,
         settings: &mut SettingsEditor,
         processes: &[ProcessInfo],
+        icons: &mut ExecutableIcons,
     ) -> Option<String> {
         let mut launch_path = None;
         if let Some(selection) = &mut self.selection {
@@ -342,88 +349,108 @@ impl Panel {
                 self.readback.update(ui, selection, settings);
             }
             let tabs = [
-                (Tab::Actions, t!("process_list.immediate_actions")),
-                (Tab::Rulesets, t!("process_list.rulesets")),
+                (Tab::Priority, t!("process_list.details_priority")),
+                (Tab::Cpu, t!("process_list.details_cpu")),
+                (Tab::PowerPlans, t!("process_list.details_power")),
+                (Tab::Actions, t!("common.actions")),
             ];
-            let body_height = (ui.window_size().1 - 248.0).clamp(100.0, 360.0);
-            let (action, finished) = stateful_dialog(ui, DETAILS, &selection.name, |ui, open| {
-                if let Some(path) = selection.path() {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        let text = path.to_string_lossy();
-                        ui.text(&text).w_fill().muted().truncate().tooltip(&text);
-                        let label = t!("process_list.copy_executable_path");
-                        if let Some(path) = path.to_str() {
-                            if ui
-                                .button(&label)
-                                .icon(IconName::Copy)
-                                .icon_only()
-                                .ghost()
-                                .aria_label(&label)
-                                .tooltip(&label)
-                                .clicked()
-                                && open
-                            {
-                                ui.copy_text(path);
-                            }
-                        }
-                    });
-                }
-                tab_bar(ui, &mut self.tab, &tabs);
-                let action = ui.key(self.tab == Tab::Actions, |ui| {
-                    ui.scroll()
-                        .w_fill()
-                        .h(body_height)
-                        .gap(8)
-                        .children(|ui| match self.tab {
-                            Tab::Actions => immediate(
-                                ui,
-                                selection,
-                                status,
-                                settings,
-                                processes,
-                                eligible && !self.job.pending(),
-                                if current {
-                                    &self.readback.current
-                                } else {
-                                    &unavailable
-                                },
-                            ),
-                            Tab::Rulesets => {
-                                let path = selection.path().and_then(Path::to_str);
-                                if let Some(path) =
-                                    path.filter(|path| current && Path::new(path).is_absolute())
-                                {
-                                    ui.column().w_fill().disabled(!open).children(|ui| {
-                                        if ui
-                                            .button(t!("process_priority.at_launch_open"))
-                                            .clicked()
-                                            && open
-                                        {
-                                            launch_path = Some(path.to_owned());
-                                            ui.close_dialog(DETAILS);
+            let path = selection
+                .path()
+                .filter(|path| current && path.is_absolute())
+                .and_then(Path::to_str);
+            // Leave room for CPUI's dialog margins, padding, and scaled title.
+            let theme = ui.theme();
+            let title_height = theme.font_size + theme.font_size_heading;
+            let height =
+                (ui.window_size().1 - 32.0 - 7.0 * theme.spacing - title_height).clamp(0.0, 500.0);
+            let (action, finished) =
+                stateful_dialog(ui, DETAILS, t!("process_list.rule_details"), |ui, open| {
+                    ui.column().w_fill().h(height).gap(8).children(|ui| {
+                        details_target(ui, selection, icons, open);
+                        let previous_tab = self.tab;
+                        super::rule_details::select_profile(
+                            ui,
+                            settings,
+                            !open || previous_tab == Tab::Actions || path.is_none(),
+                        );
+                        let action = rule_editor_tabs(
+                            ui,
+                            &mut self.tab,
+                            &tabs,
+                            Sizing::FILL,
+                            |_| false,
+                            |ui, tab| {
+                                if tab == Tab::Actions {
+                                    return immediate(
+                                        ui,
+                                        selection,
+                                        status,
+                                        settings,
+                                        processes,
+                                        eligible && !self.job.pending(),
+                                        if current {
+                                            &self.readback.current
+                                        } else {
+                                            &unavailable
+                                        },
+                                    );
+                                }
+                                if let Some(path) = path {
+                                    if settings.global().advanced.process_guard.excludes(path) {
+                                        ui.text(t!(
+                                            "settings.process_guard_rule_blocked",
+                                            name = selection.name
+                                        ))
+                                        .muted();
+                                    }
+                                    ui.column().w_fill().gap(8).disabled(!open).children(|ui| {
+                                        match tab {
+                                            Tab::Priority => {
+                                                self.rules.priority(ui, settings, path)
+                                            }
+                                            Tab::Cpu => self.rules.cpu(ui, settings, path, open),
+                                            Tab::PowerPlans => {
+                                                self.rules.power(ui, settings, path, open)
+                                            }
+                                            Tab::Actions => {}
                                         }
-                                        super::rulesets::select_profile(ui, settings);
-                                        rulesets(ui, settings, path);
-                                        self.rules.view(ui, settings, path, open);
                                     });
                                 } else {
                                     ui.text(t!(if current {
-                                        "process_list.rulesets_unsupported_path"
+                                        "process_list.rule_details_unsupported_path"
                                     } else {
                                         "common.unavailable"
                                     }))
                                     .muted();
                                 }
                                 None
-                            }
-                        })
+                            },
+                        );
+                        if self.tab != previous_tab {
+                            ui.request_repaint();
+                        }
+                        let (launch, close) = dialog_footer(ui, |ui| {
+                            let launch = self.tab == Tab::Priority
+                                && path.is_some()
+                                && ui.key("at-launch", |ui| {
+                                    ui.button(t!("process_priority.at_launch_open"))
+                                        .link()
+                                        .clicked()
+                                });
+                            let close = ui.key("close", |ui| {
+                                ui.button(t!("common.close")).outline().clicked()
+                            });
+                            (launch, close)
+                        });
+                        if launch && open {
+                            launch_path = path.map(str::to_owned);
+                        }
+                        if (launch || close) && open {
+                            ui.close_dialog(DETAILS);
+                        }
+                        action
+                    })
                 });
-                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) && open
-                {
-                    ui.close_dialog(DETAILS);
-                }
-                action
-            });
             if let Some(action) = action.flatten() {
                 match action {
                     Action::Stop(tree) => {
@@ -578,6 +605,37 @@ pub(super) fn suspended(process: &ProcessInfo, status: &RuntimeFeatureStatus) ->
     })
 }
 
+fn details_target(ui: &mut Ui<'_>, selection: &Selection, icons: &mut ExecutableIcons, open: bool) {
+    let Some(path) = selection.path() else {
+        ui.text(&selection.name)
+            .w_fill()
+            .truncate()
+            .tooltip(&selection.name);
+        return;
+    };
+    let target = path.to_string_lossy().into_owned().into();
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.column()
+            .w_fill()
+            .children(|ui| icons.target(ui, &target));
+        if let Some(path) = path.to_str() {
+            let label = t!("process_list.copy_executable_path");
+            if ui
+                .button(&label)
+                .icon(IconName::Copy)
+                .icon_only()
+                .ghost()
+                .disabled(!open)
+                .aria_label(&label)
+                .tooltip(&label)
+                .clicked()
+            {
+                ui.copy_text(path);
+            }
+        }
+    });
+}
+
 fn immediate(
     ui: &mut Ui<'_>,
     selection: &Selection,
@@ -589,9 +647,10 @@ fn immediate(
 ) -> Option<Action> {
     let mut action = None;
     let guard = &settings.persisted().advanced.process_guard;
-    ui.row().gap(8).children(|ui| {
+    ui.flow().w_fill().gap(8).children(|ui| {
         if ui
             .button(t!("process_list.trim_memory"))
+            .outline()
             .disabled(!eligible)
             .clicked()
         {
@@ -600,6 +659,7 @@ fn immediate(
         let (resume, suspend) = suspend_options(selection, status, eligible, guard);
         if ui
             .button(suspend_label(resume))
+            .outline()
             .disabled(!suspend)
             .clicked()
         {
@@ -607,19 +667,20 @@ fn immediate(
         }
     });
     if selection.path().is_some() {
-        ui.row().gap(8).children(|ui| {
+        ui.flow().w_fill().gap(8).children(|ui| {
             if ui
                 .button(t!("process_list.open_process_location"))
+                .outline()
                 .clicked()
             {
                 action = Some(Action::Location);
             }
-            if ui.button(t!("process_list.properties")).clicked() {
+            if ui.button(t!("process_list.properties")).outline().clicked() {
                 action = Some(Action::Properties);
             }
         });
     }
-    ui.row().gap(8).children(|ui| {
+    ui.flow().w_fill().gap(8).children(|ui| {
         let stop = eligible && selection.can_stop(guard);
         if ui
             .button(t!("process_list.stop_process"))
@@ -672,12 +733,15 @@ fn immediate(
         (Some(true), t!("common.enabled")),
         (Some(false), t!("common.disabled")),
     ];
-    ui.text(&label);
-    if ui
-        .select(&mut selected, &options)
-        .aria_label(&label)
-        .changed()
-    {
+    let select_width = table_settings_select_width(ui);
+    if settings_card(ui).children(|ui| {
+        setting_row(ui, &label, None, |ui| {
+            ui.select(&mut selected, &options)
+                .w(select_width)
+                .aria_label(&label)
+                .changed()
+        })
+    }) {
         if let Some(enabled) = selected {
             action = Some(Action::Efficiency(enabled));
         }
@@ -698,16 +762,18 @@ fn immediate(
             .copied()
             .find(|&value| value_kind(value) == kind);
         ui.key(index, |ui| {
-            ui.text(&label);
-            if ui
-                .select(&mut chosen, &options)
-                .aria_label(&label)
-                .changed()
-            {
-                if let Some(value) = chosen {
-                    action = Some(Action::Priority(value));
+            settings_card(ui).children(|ui| {
+                if setting_row(ui, &label, None, |ui| {
+                    ui.select(&mut chosen, &options)
+                        .w(select_width)
+                        .aria_label(&label)
+                        .changed()
+                }) {
+                    if let Some(value) = chosen {
+                        action = Some(Action::Priority(value));
+                    }
                 }
-            }
+            })
         });
     }
     action
@@ -801,150 +867,12 @@ fn request(
     .map_err(|error| error.to_string())
 }
 
-fn rulesets(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
-    let guarded = settings.global().advanced.process_guard.excludes(path);
-    if guarded {
-        let name = Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(path);
-        ui.text(t!("settings.process_guard_rule_blocked", name = name))
-            .muted();
-    }
-    let excluded_by_name = Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            settings
-                .adaptive_engine_process
-                .excludes_executable_name(name)
-        });
-    let exact = |rule: &AdaptiveEngineExclusionRule| selector_path_matches(&rule.selector, path);
-    let mut adaptive = !excluded_by_name
-        && !settings
-            .adaptive_engine_process
-            .custom_rules
-            .iter()
-            .any(|rule| rule.enabled && exact(rule));
-    let excludes_efficiency = |rule: &EfficiencyModeRule| {
-        [
-            rule.focus_efficiency_mode,
-            rule.visible_window_efficiency_mode,
-            rule.background_efficiency_mode,
-        ]
-        .into_iter()
-        .all(|mode| mode == ProcessRuleMode::Disabled)
-    };
-    let efficiency_exists = settings
-        .efficiency_mode
-        .custom_rules
-        .iter()
-        .any(|rule| selector_path_matches(&rule.selector, path));
-    let mut efficiency = !settings
-        .efficiency_mode
-        .custom_rule_for(path)
-        .is_some_and(excludes_efficiency);
-    ui.card().children(|ui| {
-        if ui
-            .switch(&mut adaptive, t!("nav.adaptive_engine"))
-            .disabled(excluded_by_name)
-            .changed()
-        {
-            let rules = &mut settings.adaptive_engine_process.custom_rules;
-            rules.retain(|rule| !exact(rule));
-            if !adaptive {
-                rules.push(AdaptiveEngineExclusionRule::exact_path(path));
-            }
-        }
-        if ui
-            .switch(&mut efficiency, t!("nav.efficiency_mode"))
-            .disabled(guarded && !efficiency_exists)
-            .changed()
-        {
-            let rules = &mut settings.efficiency_mode.custom_rules;
-            rules.retain(|rule| !selector_path_matches(&rule.selector, path));
-            let covered_by_exclusion = rules
-                .iter()
-                .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(path)))
-                .min_by_key(|rule| rule.selector.specificity())
-                .is_some_and(excludes_efficiency);
-            if !efficiency || covered_by_exclusion {
-                let mode = if efficiency {
-                    ProcessRuleMode::Default
-                } else {
-                    ProcessRuleMode::Disabled
-                };
-                rules.push(EfficiencyModeRule {
-                    selector: path.into(),
-                    enabled: true,
-                    focus_efficiency_mode: mode,
-                    visible_window_efficiency_mode: mode,
-                    background_efficiency_mode: mode,
-                });
-            }
-        }
-    });
-
-    for (index, kind) in PRIORITY_KINDS.into_iter().enumerate() {
-        ui.key(index, |ui| {
-            ui.card().children(|ui| {
-                settings_heading(ui, &t!(priority_label(kind)));
-                let existing = kind
-                    .rules(settings)
-                    .iter()
-                    .position(|rule| selector_path_matches(&rule.selector, path));
-                let mut draft = existing.map_or_else(
-                    || new_process_exclusion_rule(path),
-                    |index| kind.rules(settings)[index].clone(),
-                );
-                let options: Vec<_> = kind
-                    .choices(settings.advanced.expose_all_priority_values)
-                    .into_iter()
-                    .map(|value| (value, value.to_string()))
-                    .collect();
-                let mut changed = false;
-                for tier in Tier::ALL {
-                    let mut value = kind.rule_value(&draft, tier);
-                    let label = t!(tier.label_key());
-                    ui.text(&label);
-                    if ui
-                        .select(&mut value, &options)
-                        .aria_label(&label)
-                        .disabled(guarded && existing.is_none())
-                        .changed()
-                    {
-                        value.set_rule(&mut draft, tier);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    draft.enabled = true;
-                    let rules = kind.rules_mut(settings);
-                    if let Some(index) = existing {
-                        rules[index] = draft;
-                    } else {
-                        rules.push(draft);
-                    }
-                }
-                if ui
-                    .button(t!("common.remove"))
-                    .disabled(existing.is_none())
-                    .clicked()
-                {
-                    kind.rules_mut(settings)
-                        .retain(|rule| !selector_path_matches(&rule.selector, path));
-                }
-            });
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn process_action_failure_shows_a_top_toast_without_moving_the_details_dialog() {
+    fn process_action_failure_shows_a_toast_without_moving_the_details_dialog() {
         use cpui::accesskit::{Action as AccessAction, ActionRequest, Role, TreeId};
         use cpui::{App, Context, Offscreen, Theme};
         use std::time::{Duration, Instant};
@@ -974,6 +902,7 @@ mod tests {
                     &RuntimeFeatureStatus::default(),
                     &mut self.settings,
                     &[],
+                    &mut ExecutableIcons::default(),
                 );
             }
         }
@@ -983,7 +912,6 @@ mod tests {
         let mut settings = SettingsEditor::with_settings(settings);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         let process = worker();
-        let name = process.name.clone();
         let mut fixture = Fixture {
             panel: Panel {
                 selection: Selection::new(vec![process], false),
@@ -1012,7 +940,9 @@ mod tests {
         let close_button = node(&context, Role::Button, &close).0;
         let bounds = |context: &Context| {
             (
-                node(context, Role::Dialog, &name).1.bounds(),
+                node(context, Role::Dialog, &t!("process_list.rule_details"))
+                    .1
+                    .bounds(),
                 context
                     .accessibility()
                     .nodes
@@ -1051,8 +981,10 @@ mod tests {
         assert!(initial.1.is_some_and(|button| button.y1 <= 454.0));
 
         for (tab, label) in [
-            (Tab::Rulesets, t!("process_list.rulesets")),
-            (Tab::Actions, t!("process_list.immediate_actions")),
+            (Tab::Priority, t!("process_list.details_priority")),
+            (Tab::Cpu, t!("process_list.details_cpu")),
+            (Tab::PowerPlans, t!("process_list.details_power")),
+            (Tab::Actions, t!("common.actions")),
         ] {
             assert!(context.accessibility_action(ActionRequest {
                 action: AccessAction::Click,

@@ -496,7 +496,6 @@ pub(in crate::ui) fn limiter_rule(
     topology: Option<&CpuTopology>,
     presets: &[CpuAllocationPreset],
 ) -> bool {
-    rule_target(ui, &rule.selector);
     let mut changed = switch(ui, "common.enabled", &mut rule.enabled);
     changed |= limiter_method(ui, rule, topology);
     changed |= limiter_values(ui, rule, topology, presets, None, false);

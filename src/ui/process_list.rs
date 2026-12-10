@@ -1,7 +1,7 @@
 mod actions;
 mod live;
 mod menu;
-mod rulesets;
+mod rule_details;
 
 use std::{borrow::Cow, sync::Arc};
 

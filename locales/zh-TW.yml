@@ -347,11 +347,12 @@ process_list:
   dedicated_gpu_memory: "專用 GPU 記憶體"
   shared_gpu_memory: "共用 GPU 記憶體"
 
+  rule_details: "處理程序規則詳細資料"
+  details_priority: "優先順序"
+  details_cpu: "CPU"
   details_power: "電源計畫"
-
-  immediate_actions: "即時操作"
-  rulesets: "規則集"
-  rulesets_unsupported_path: "規則集需要 Winderust 可顯示的執行檔絕對路徑。"
+  priority_type: "優先順序類型"
+  rule_details_unsupported_path: "規則需要 Winderust 可讀取的完整執行檔路徑。"
 
 settings:
   control_visibility: "控制項顯示"

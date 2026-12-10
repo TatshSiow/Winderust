@@ -508,7 +508,6 @@ impl List {
             if rows.is_empty() {
                 table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
             }
-            icons.start_queued(ui);
             let table = result.response();
             if table_interactive {
                 // Buttons and icons own their clicks instead of forwarding them to the row.
@@ -641,7 +640,11 @@ impl List {
             self.sort = sort;
             ui.request_repaint();
         }
-        self.actions.view(ui, runtime, status, settings, processes)
+        let launch_path =
+            self.actions
+                .view(ui, runtime, status, settings, processes, &mut self.icons);
+        self.icons.start_queued(ui);
+        launch_path
     }
 
     fn tools(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> bool {
@@ -1607,6 +1610,10 @@ mod interaction_tests {
 
     impl Harness {
         fn new(width: f32, height: f32) -> Self {
+            Self::with_theme(width, height, Theme::dark())
+        }
+
+        fn with_theme(width: f32, height: f32, mut theme: Theme) -> Self {
             let mut settings = crate::config::Settings::default();
             settings.general.enabled = false;
             let mut settings = SettingsEditor::with_memory_storage(settings);
@@ -1618,7 +1625,6 @@ mod interaction_tests {
                 launch_path: None,
             };
             fixture.list.record(grouped_fixture());
-            let mut theme = Theme::dark();
             theme.motion = 0.0;
             let mut test = Self {
                 surface: Offscreen::new(width, height, 1.0).expect("create process list surface"),
@@ -1682,13 +1688,58 @@ mod interaction_tests {
     }
 
     #[test]
-    fn process_rulesets_open_at_launch_with_the_selected_exact_path() {
+    fn process_rule_details_open_at_launch_with_the_selected_exact_path() {
         let mut test = Harness::new(560.0, 470.0);
         test.move_to(Role::Label, "grouped.exe (2)");
         test.context.input.secondary = true;
         test.frame();
         test.move_to(Role::MenuItem, &t!("process_list.open_rule_details"));
         test.click();
+        let title = t!("process_list.rule_details");
+        let close = t!("common.close");
+        let copy = t!("process_list.copy_executable_path");
+        let dialog = test.bounds(Role::Dialog, &title);
+        let footer = test.bounds(Role::Button, &close).expect("visible Close");
+        let identity = test
+            .bounds(Role::Button, &copy)
+            .expect("visible executable");
+
+        test.move_to(Role::ComboBox, &t!("process_list.priority_type"));
+        test.click();
+        test.move_to(Role::ListBoxOption, &t!("nav.io_priority"));
+        test.click();
+        assert!(test
+            .bounds(Role::ComboBox, &t!("nav.io_priority"))
+            .is_some());
+
+        for (tab, role, control) in [
+            (
+                "process_list.details_cpu",
+                Role::Switch,
+                "nav.adaptive_engine",
+            ),
+            (
+                "process_list.details_power",
+                Role::Button,
+                "settings.refresh",
+            ),
+            ("common.actions", Role::Button, "process_list.trim_memory"),
+            (
+                "process_list.details_priority",
+                Role::ComboBox,
+                "process_list.priority_type",
+            ),
+        ] {
+            test.move_to(Role::Tab, &t!(tab));
+            test.click();
+            assert!(
+                test.bounds(role, &t!(control)).is_some(),
+                "missing {control}"
+            );
+            assert_eq!(test.bounds(Role::Dialog, &title), dialog);
+            assert_eq!(test.bounds(Role::Button, &close), Some(footer));
+            assert_eq!(test.bounds(Role::Button, &copy), Some(identity));
+        }
         test.move_to(Role::Button, &t!("process_priority.at_launch_open"));
         test.click();
         assert_eq!(
@@ -1696,6 +1747,32 @@ mod interaction_tests {
             Some(r"C:\Apps\grouped.exe")
         );
         assert!(!test.fixture.settings.has_unsaved_changes());
+        test.stop();
+    }
+
+    #[test]
+    fn process_rule_details_keep_close_visible_with_large_text() {
+        let mut test = Harness::with_theme(560.0, 470.0, Theme::dark().with_text_scale(2.25));
+        test.move_to(Role::Label, "grouped.exe (2)");
+        test.context.input.secondary = true;
+        test.frame();
+        test.move_to(Role::MenuItem, &t!("process_list.open_rule_details"));
+        test.click();
+        let dialog = test
+            .bounds(Role::Dialog, &t!("process_list.rule_details"))
+            .expect("visible dialog");
+        let footer = test
+            .bounds(Role::Button, &t!("common.close"))
+            .expect("visible Close at maximum text scaling");
+        assert!(
+            footer.y1 <= dialog.y1,
+            "Close {footer:?}, dialog {dialog:?}"
+        );
+        test.move_to(Role::Button, &t!("common.close"));
+        test.click();
+        assert!(test
+            .bounds(Role::Dialog, &t!("process_list.rule_details"))
+            .is_none());
         test.stop();
     }
 
@@ -1715,7 +1792,7 @@ mod interaction_tests {
                 .bounds(Role::Label, &t!("process_list.count", count = 2))
                 .is_none());
             assert!(test
-                .bounds(Role::Button, &t!("process_list.immediate_actions"))
+                .bounds(Role::Dialog, &t!("process_list.rule_details"))
                 .is_none());
 
             let title = t!("process_list.settings");
@@ -1963,7 +2040,9 @@ mod interaction_tests {
             assert!(test.fixture.list.expanded.is_empty());
 
             test.press(Key::Enter);
-            assert!(test.bounds(Role::Dialog, "grouped.exe").is_some());
+            assert!(test
+                .bounds(Role::Dialog, &t!("process_list.rule_details"))
+                .is_some());
             test.stop();
         }
     }

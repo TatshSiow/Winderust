@@ -412,13 +412,15 @@ Read the relevant section before changing feature policy, ownership, restoration
   at the configured check interval and can read the current plan and detect
   external changes. It retains the temporary restore point. Explicit automation
   disable, removal of all ordinary plan rules, and Exit can still restore the plan.
-- Visible Power Plan Control pages and Process List Rulesets refresh the plan
+- Visible Power Plan Control pages refresh the plan
   catalog on window focus and when a changed active GUID is absent from the
   catalog. Refocus or an active-plan change during a query queues a fresh read
   and discards the older result.
   Advanced Power Plan Tuning retains unsaved edits during catalog refresh.
   If the selected plan disappears while edits are pending, the page reports it
   as unavailable and disables Apply.
+  Process Rule Details loads the plan catalog on demand in Power plans and
+  offers a manual refresh.
 - Power Plan Control Status shows up to one qualified alternative per
   lower-priority mode from the same ordinary decision pass. It does not make
   additional Windows queries or evaluate ordinary alternatives while paused
@@ -696,7 +698,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Process List groups executable paths by normalized text or, for paths with
   unpaired UTF-16 units, by their original native spelling. Live actions require
   an exact observed identity, and Stop requires one for every selected root.
-  Rulesets require an executable path representable in settings. Properties and
+  Rule editors in Process Rule Details require an executable path representable
+  in settings. Properties and
   Open process location use the original native path. Creation time is optional
   for these views and file commands.
 - Automatic rules and Suspend on the App Suspension page require an absolute

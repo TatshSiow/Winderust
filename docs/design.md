@@ -252,8 +252,9 @@ hover/press; background shading supplies feedback.
   at the end of the row.
 - Show Process List action results in a bottom-center toast. Use the same toast
   for actions in process details.
-- Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
-- Rulesets shows the power profile that receives its edits.
+- Page visits and periodic ticks share the same refresh deadline; quick returns
+  reuse the current rows. Load the power-plan catalog when the Power plans tab
+  first opens in Process Rule Details.
 - Copy executable path is available in the context menu and details header when
   the selected path can be represented as text. Copy the path exactly as observed.
 - Keep process icon, grouped process row, PID/count, and policy columns visible and stable.
@@ -290,6 +291,10 @@ hover/press; background shading supplies feedback.
   statuses. Show all columns by default and hide Access denied and Unavailable
   processes. Display choices apply immediately and persist in portable settings.
   Open process rule details from the row's context menu.
+- Process Rule Details shows the executable and editing profile above the
+  Priority, CPU, Power plans, and Actions tabs. The Actions tab shows live process
+  controls and disables the editing profile. Keep Close outside the scrolling
+  body and stage rule edits for the workspace Save action.
 - Working Set shows resident RAM in MiB or as a percentage of physical RAM. Private Commit shows privately committed memory in MiB. Sort both columns by bytes and keep missing measurements distinct from zero.
 - CPU Time shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
 - GPU Usage samples only while enabled on the visible Process List. Show the busiest GPU engine
@@ -333,8 +338,8 @@ hover/press; background shading supplies feedback.
   that do not use the editing profile. The shared **At launch** tab on Process Priority, I/O
   Priority, and Memory Priority uses the Custom Rules table for enabled state,
   full executable path, and the three independently selected values. The table
-  edits one machine-wide set of rules across both power profiles. Process List
-  Rulesets opens this table with the selected executable's full path.
+  edits one machine-wide set of rules across both power profiles. The At launch
+  shortcut in Process Rule Details opens this table with the full executable path.
   Reserve a Status tab for Adaptive Engine diagnostics.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan

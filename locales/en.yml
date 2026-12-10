@@ -346,10 +346,12 @@ process_list:
   user: "User"
   mixed_accounts_or_sessions: "Mixed accounts or sessions"
   user_unavailable: "Unavailable"
+  rule_details: "Process Rule Details"
+  details_priority: "Priority"
+  details_cpu: "CPU"
   details_power: "Power plans"
-  immediate_actions: "Immediate Action"
-  rulesets: "Rulesets"
-  rulesets_unsupported_path: "Rulesets require an absolute executable path that Winderust can display."
+  priority_type: "Priority type"
+  rule_details_unsupported_path: "Rules require a full executable path that Winderust can read."
 
 settings:
   control_visibility: "Control visibility"
