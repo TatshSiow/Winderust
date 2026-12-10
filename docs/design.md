@@ -329,7 +329,8 @@ hover/press; background shading supplies feedback.
   power profile.
 - Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
   Render the tabs each feature supports. Keep the power-source selector in the header
-  for profiled settings. The shared **At launch** tab on Process Priority, I/O
+  across tabs on profiled pages. Dim and disable it on shared tabs and live diagnostics
+  that do not use the editing profile. The shared **At launch** tab on Process Priority, I/O
   Priority, and Memory Priority uses the Custom Rules table for enabled state,
   full executable path, and the three independently selected values. The table
   edits one machine-wide set of rules across both power profiles. Process List

@@ -744,16 +744,27 @@ impl Workspace {
             );
             return;
         }
-        if !self.page.supports_power_source_profiles() || self.priority.at_launch(self.page) {
+        if !self.page.supports_power_source_profiles() {
             return;
         }
+        let disabled = match self.page {
+            Page::AdaptiveEngine => self.cpu.tab(self.page) == cpu_pages::Tab::Status,
+            Page::CpuSetsSoft | Page::ProcessorAffinityHard => {
+                self.cpu.tab(self.page) == cpu_pages::Tab::Presets
+            }
+            _ => self.priority.at_launch(self.page),
+        };
         let mut profile = self.settings.selected_power_source();
         let invalid = match self.page {
             Page::ByActivity => self.power_pages.invalid_activity_profiles(),
             _ => self.cpu.invalid_profiles(self.page),
         };
-        power_profile_control(ui, &mut profile, compact, invalid, power_source::read());
-        self.settings.select_power_source(profile);
+        ui.row().disabled(disabled).children(|ui| {
+            power_profile_control(ui, &mut profile, compact, invalid, power_source::read());
+        });
+        if !disabled {
+            self.settings.select_power_source(profile);
+        }
     }
 
     fn content(&mut self, ui: &mut Ui<'_>) {
@@ -2563,6 +2574,117 @@ mod tests {
         let (_, save) = find(&context, Role::Button, Some(&t!("common.save")));
         let save = save.bounds().expect("compact save action bounds");
         assert!(save.y0 >= notice.y1, "the actions wrap below the title");
+    }
+
+    #[test]
+    fn power_profile_selector_stays_in_place_on_tabs_that_ignore_the_profile() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        struct Header(Workspace, bool);
+
+        impl App for Header {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.page_header(ui, self.1);
+            }
+        }
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut fixture = Header(Workspace::new(settings, runtime, Vec::new(), None), false);
+        let profile_label = t!("power_source.editing_profile");
+        let find_profile = |context: &cpui::Context, role| {
+            context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == role
+                        && node
+                            .label()
+                            .is_some_and(|label| label.starts_with(profile_label.as_ref()))
+                })
+                .expect("visible power source control")
+                .1
+        };
+        for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1280.0, cpui::Theme::light())] {
+            let compact = width < 720.0;
+            fixture.1 = compact;
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(width, 220.0, 1.0).expect("editor header");
+            let role = if compact {
+                Role::ComboBox
+            } else {
+                Role::RadioGroup
+            };
+            for (page, shared_view) in [
+                (Page::ProcessPriority, "process_priority.at_launch"),
+                (Page::IoPriority, "process_priority.at_launch"),
+                (Page::MemoryPriority, "process_priority.at_launch"),
+                (Page::CpuSetsSoft, "common.presets"),
+                (Page::ProcessorAffinityHard, "common.presets"),
+                (Page::AdaptiveEngine, "common.status"),
+            ] {
+                fixture.0.navigate(page);
+                fixture
+                    .0
+                    .settings
+                    .select_power_source(PowerSourceProfile::OnBattery);
+                surface.invalidate();
+                context.frame(&mut surface, &mut fixture);
+                let initial = find_profile(&context, role)
+                    .bounds()
+                    .expect("profile bounds");
+                let selected = fixture.0.settings.selected_power_source();
+                for (view, disabled) in [(shared_view, true), ("common.setup", false)] {
+                    let mut click = |role, label: &str| {
+                        let target_node = context
+                            .accessibility()
+                            .nodes
+                            .into_iter()
+                            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                            .unwrap_or_else(|| panic!("{label} at {width}px"))
+                            .0;
+                        assert!(context.accessibility_action(ActionRequest {
+                            action: Action::Click,
+                            target_tree: TreeId::ROOT,
+                            target_node,
+                            data: None,
+                        }));
+                        context.frame(&mut surface, &mut fixture);
+                    };
+                    if compact {
+                        click(Role::ComboBox, &t!("nav.feature_view"));
+                        click(Role::ListBoxOption, &t!(view));
+                    } else {
+                        click(Role::Tab, &t!(view));
+                    }
+                    let profile = find_profile(&context, role);
+                    assert_eq!(profile.bounds(), Some(initial), "{view} at {width}px");
+                    assert_eq!(fixture.0.settings.selected_power_source(), selected);
+                    if compact {
+                        assert_eq!(profile.is_disabled(), disabled);
+                    } else {
+                        let tree = context.accessibility();
+                        for key in ["power_source.plugged_in", "power_source.on_battery"] {
+                            let label = t!(key);
+                            let (_, segment) = tree
+                                .nodes
+                                .iter()
+                                .find(|(_, node)| {
+                                    node.role() == Role::RadioButton && node.label() == Some(&label)
+                                })
+                                .expect("visible power source segment");
+                            let battery_blocked = key == "power_source.on_battery"
+                                && power_source::read().no_system_battery;
+                            assert_eq!(segment.is_disabled(), disabled || battery_blocked);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
