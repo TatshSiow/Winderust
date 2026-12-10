@@ -1,346 +1,355 @@
+//! CPUI workspace and read-only preview for Winderust.
+
 mod action_log;
-mod adaptive_engine;
 mod adaptive_processor_power;
-#[cfg(feature = "runtime-benchmark")]
-pub(crate) use adaptive_engine::benchmark as runtime_benchmark;
-mod advanced_power_plan_tuning;
-mod animated_controls;
-mod app_picker;
-mod app_suspension;
-mod by_activity;
-mod cpu_allocation;
-mod cpu_limiter;
+mod advanced_controls;
+mod advanced_power_plan;
+mod cpu_pages;
 mod dashboard;
-mod design;
-mod efficiency_mode;
-mod feature_tabs;
-mod hotkeys;
-mod instance_balancing;
-mod instance_limits;
+mod feature_status;
+mod icons;
+mod inputs;
 mod interrupt_timing;
-mod keep_running;
-mod keyboard_focus;
-mod memory_trim;
-mod modal;
-mod motion;
-mod navigation;
-mod pickers;
-mod popover;
-mod power_plan_control;
-mod power_rules;
-mod priority_control;
+mod job;
+mod lifecycle;
+mod notifications;
+mod power_pages;
+mod preview;
+mod priority_pages;
 mod process_list;
-mod process_power_plans;
-mod resource_thresholds;
-mod scrolling;
-mod select;
+mod rule_picker;
+mod search;
 mod settings_pages;
-mod sleep_prevention;
-mod status_rail;
-mod tasks;
-mod timer_resolution;
+mod table;
+mod watchdog;
 mod widgets;
-mod win32_priority_separation;
-mod window_frame;
+mod workspace;
+
+pub(super) use preview::run_preview;
+pub(super) use workspace::run_workspace;
+
+use table::rule_table;
+
+use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
+use crate::config::AppLanguage;
+use crate::runtime::automation::RuntimeHandle;
+use cpui::{Locale, Ui, Waker};
 use rust_i18n::t;
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+        Arc, Weak,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-pub(crate) mod app;
-pub(crate) mod assets;
-pub(crate) mod process_rules;
+const READ_INTERVAL: Duration = Duration::from_secs(1);
+// A fallback also refreshes system observations that have no runtime generation.
+const STATUS_REFRESH_FALLBACK: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Page {
-    Dashboard,
-    PowerPlanControl,
-    Watchdog,
-    CpuControl,
-    PriorityControl,
-    SettingsHome,
-    AdvancedControls,
-    ByActivity,
-    ByCpuLoad,
-    AdaptiveProcessorPower,
-    AdvancedPowerPlanTuning,
-    ProcessPriority,
-    ThreadPriority,
-    DynamicPriorityBoost,
-    CpuLimiter,
-    CpuSetsSoft,
-    AdaptiveEngine,
-    EfficiencyMode,
-    AppSuspension,
-    SleepPrevention,
-    KeepRunning,
-    InstanceLimits,
-    ByRunningApp,
-    IoPriority,
-    GpuPriority,
-    MemoryPriority,
-    MemoryTrim,
-    ResourceThresholds,
-    ProcessorAffinityHard,
-    InstanceBalancing,
-    ByFocus,
-    ByTime,
-    ActionLog,
-    WinderustBehaviour,
-    LanguageAndAppearance,
-    ExperimentalFeatures,
-    TimerResolution,
-    Win32PrioritySeparation,
-    About,
+fn locale(language: AppLanguage) -> Locale {
+    let mut locale = match language {
+        AppLanguage::English => Locale::en(),
+        AppLanguage::ZhTw => Locale::zh_tw(),
+    };
+    locale.twelve_hour_clock = false;
+    locale
 }
 
-pub struct PageSection {
-    pub landing_page: Page,
-    pub pages: &'static [Page],
+#[cfg(test)]
+fn test_both_languages(run: impl FnOnce(AppLanguage)) {
+    // rust-i18n changes the process-wide locale. Isolate the Chinese render from other tests.
+    const CHINESE: &str = "WINDERUST_TEST_UI_ZH";
+    if std::env::var_os(CHINESE).is_some() {
+        rust_i18n::set_locale(AppLanguage::ZhTw.locale());
+        run(AppLanguage::ZhTw);
+        return;
+    }
+    run(AppLanguage::English);
+    let current = thread::current();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", current.name().expect("named test thread")])
+        .env(CHINESE, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
-const DASHBOARD_PAGES: [Page; 1] = [Page::Dashboard];
-const POWER_PLAN_CONTROL_PAGES: [Page; 7] = [
-    Page::ByFocus,
-    Page::ByRunningApp,
-    Page::ByCpuLoad,
-    Page::ByActivity,
-    Page::ByTime,
-    Page::AdaptiveProcessorPower,
-    Page::AdvancedPowerPlanTuning,
-];
-const CPU_CONTROL_PAGES: [Page; 5] = [
-    Page::AdaptiveEngine,
-    Page::CpuLimiter,
-    Page::CpuSetsSoft,
-    Page::ProcessorAffinityHard,
-    Page::InstanceBalancing,
-];
-const PRIORITY_CONTROL_PAGES: [Page; 7] = [
-    Page::ProcessPriority,
-    Page::EfficiencyMode,
-    Page::ThreadPriority,
-    Page::DynamicPriorityBoost,
-    Page::IoPriority,
-    Page::GpuPriority,
-    Page::MemoryPriority,
-];
-const WATCHDOG_PAGES: [Page; 6] = [
-    Page::ResourceThresholds,
-    Page::MemoryTrim,
-    Page::KeepRunning,
-    Page::SleepPrevention,
-    Page::InstanceLimits,
-    Page::AppSuspension,
-];
-const ACTION_LOG_PAGES: [Page; 1] = [Page::ActionLog];
-const SETTINGS_PAGES: [Page; 3] = [
-    Page::WinderustBehaviour,
-    Page::LanguageAndAppearance,
-    Page::ExperimentalFeatures,
-];
-const ABOUT_PAGES: [Page; 1] = [Page::About];
-const ADVANCED_CONTROLS_PAGES: [Page; 2] = [Page::TimerResolution, Page::Win32PrioritySeparation];
-const PAGE_SECTIONS: [PageSection; 9] = [
-    PageSection {
-        landing_page: Page::Dashboard,
-        pages: &DASHBOARD_PAGES,
-    },
-    PageSection {
-        landing_page: Page::Watchdog,
-        pages: &WATCHDOG_PAGES,
-    },
-    PageSection {
-        landing_page: Page::PowerPlanControl,
-        pages: &POWER_PLAN_CONTROL_PAGES,
-    },
-    PageSection {
-        landing_page: Page::PriorityControl,
-        pages: &PRIORITY_CONTROL_PAGES,
-    },
-    PageSection {
-        landing_page: Page::CpuControl,
-        pages: &CPU_CONTROL_PAGES,
-    },
-    PageSection {
-        landing_page: Page::ActionLog,
-        pages: &ACTION_LOG_PAGES,
-    },
-    PageSection {
-        landing_page: Page::SettingsHome,
-        pages: &SETTINGS_PAGES,
-    },
-    PageSection {
-        landing_page: Page::About,
-        pages: &ABOUT_PAGES,
-    },
-    PageSection {
-        landing_page: Page::AdvancedControls,
-        pages: &ADVANCED_CONTROLS_PAGES,
-    },
-];
+#[derive(Clone, Copy)]
+enum ReadRequest {
+    Preview,
+    Metrics,
+    Dashboard { gpu_usage: bool, gpu_memory: bool },
+    Status { generation: u64 },
+}
 
-impl Page {
-    pub const fn supports_power_source_profiles(self) -> bool {
-        matches!(
-            self,
-            Self::ByActivity
-                | Self::ByCpuLoad
-                | Self::AdaptiveProcessorPower
-                | Self::ProcessPriority
-                | Self::ThreadPriority
-                | Self::DynamicPriorityBoost
-                | Self::CpuLimiter
-                | Self::CpuSetsSoft
-                | Self::AdaptiveEngine
-                | Self::EfficiencyMode
-                | Self::ByRunningApp
-                | Self::IoPriority
-                | Self::GpuPriority
-                | Self::MemoryPriority
-                | Self::ProcessorAffinityHard
-                | Self::ByFocus
-                | Self::ByTime
-                | Self::TimerResolution
-        )
+enum Reading {
+    Preview(process_list::Snapshot),
+    Metrics(Sample),
+    Dashboard(process_list::LiveSnapshot),
+    Status,
+}
+
+struct Reader {
+    request: Sender<(ReadRequest, Waker)>,
+    readings: Receiver<Reading>,
+    in_flight: Option<ReadRequest>,
+    status_urgent: Arc<AtomicBool>,
+}
+
+impl Reader {
+    fn start(runtime: Option<Weak<RuntimeHandle>>) -> io::Result<Self> {
+        let (request, requests) = mpsc::channel::<(ReadRequest, Waker)>();
+        let (readings, response) = mpsc::channel();
+        let status_urgent = Arc::new(AtomicBool::new(false));
+        let worker_status_urgent = Arc::downgrade(&status_urgent);
+        thread::Builder::new()
+            .name("winderust-cpui-readings".into())
+            .spawn(move || {
+                let mut metrics = DashboardMetrics::default();
+                let mut live_processes = process_list::LiveSampler::default();
+                let mut next_sample = Instant::now();
+                let mut next_status = next_sample;
+                for (request, waker) in requests {
+                    // Status waits must not delay the first Dashboard reading when navigating back.
+                    let status_request = matches!(request, ReadRequest::Status { .. });
+                    let next = if status_request {
+                        &mut next_status
+                    } else {
+                        &mut next_sample
+                    };
+                    thread::sleep(next.saturating_duration_since(Instant::now()));
+                    if worker_status_urgent.strong_count() == 0 {
+                        break;
+                    }
+                    let started = Instant::now();
+                    *next = started + READ_INTERVAL;
+                    let mut wake = true;
+                    let reading = match request {
+                        ReadRequest::Preview => Reading::Preview(process_list::sample()),
+                        ReadRequest::Metrics => Reading::Metrics(metrics.sample()),
+                        ReadRequest::Dashboard {
+                            gpu_usage,
+                            gpu_memory,
+                        } => Reading::Dashboard(live_processes.sample(gpu_usage, gpu_memory)),
+                        ReadRequest::Status { generation } => {
+                            let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
+                            wake = wait_for_status(fallback, || {
+                                let Some(urgent) = worker_status_urgent.upgrade() else {
+                                    return StatusPoll::Hidden;
+                                };
+                                if crate::backend::tray::is_hidden_to_tray() {
+                                    StatusPoll::Hidden
+                                } else if urgent.load(Ordering::Relaxed)
+                                    || runtime.as_ref().and_then(Weak::upgrade).is_none_or(
+                                        |runtime| runtime.status_generation() != generation,
+                                    )
+                                {
+                                    StatusPoll::Ready
+                                } else {
+                                    StatusPoll::Unchanged
+                                }
+                            });
+                            *next = Instant::now() + READ_INTERVAL;
+                            Reading::Status
+                        }
+                    };
+                    if readings.send(reading).is_err() {
+                        break;
+                    }
+                    if wake && (!status_request || !crate::backend::tray::is_hidden_to_tray()) {
+                        waker.wake();
+                    }
+                }
+            })?;
+        Ok(Self {
+            request,
+            readings: response,
+            in_flight: None,
+            status_urgent,
+        })
     }
 
-    pub fn label(self) -> String {
-        match self {
-            Self::Dashboard => t!("nav.dashboard"),
-            Self::PowerPlanControl => t!("nav.power_plan_control"),
-            Self::Watchdog => t!("nav.watchdog"),
-            Self::CpuControl => t!("nav.cpu_control"),
-            Self::PriorityControl => t!("nav.priority_control"),
-            Self::SettingsHome => t!("nav.settings"),
-            Self::AdvancedControls => t!("nav.advanced"),
-            Self::ByActivity => t!("nav.by_activity"),
-            Self::ByCpuLoad => t!("nav.by_cpu_load"),
-            Self::AdaptiveProcessorPower => t!("nav.adaptive_processor_power"),
-            Self::AdvancedPowerPlanTuning => t!("nav.advanced_power_plan_tuning"),
-            Self::ProcessPriority => t!("nav.process_priority"),
-            Self::ThreadPriority => t!("nav.thread_priority"),
-            Self::DynamicPriorityBoost => t!("nav.dynamic_priority_boost"),
-            Self::CpuLimiter => t!("nav.cpu_limiter"),
-            Self::CpuSetsSoft => t!("nav.cpu_sets_soft"),
-            Self::AdaptiveEngine => t!("nav.adaptive_engine"),
-            Self::EfficiencyMode => t!("nav.efficiency_mode"),
-            Self::AppSuspension => t!("nav.app_suspension"),
-            Self::SleepPrevention => t!("nav.sleep_prevention"),
-            Self::KeepRunning => t!("nav.keep_running"),
-            Self::InstanceLimits => t!("nav.instance_limits"),
-            Self::ByRunningApp => t!("nav.by_running_app"),
-            Self::IoPriority => t!("nav.io_priority"),
-            Self::GpuPriority => t!("nav.gpu_priority"),
-            Self::MemoryPriority => t!("nav.memory_priority"),
-            Self::MemoryTrim => t!("nav.memory_trim"),
-            Self::ResourceThresholds => t!("nav.resource_thresholds"),
-            Self::ProcessorAffinityHard => t!("nav.processor_affinity_hard"),
-            Self::InstanceBalancing => t!("nav.instance_balancing"),
-            Self::ByFocus => t!("nav.by_focus"),
-            Self::ByTime => t!("nav.by_time"),
-            Self::ActionLog => t!("nav.action_log"),
-            Self::WinderustBehaviour => t!("settings.winderust_behaviour"),
-            Self::LanguageAndAppearance => t!("settings.language_and_appearance"),
-            Self::ExperimentalFeatures => t!("settings.experimental_features"),
-            Self::TimerResolution => t!("nav.timer_resolution"),
-            Self::Win32PrioritySeparation => t!("nav.win32_priority_separation"),
-            Self::About => t!("nav.about"),
+    fn refresh(
+        &mut self,
+        request: ReadRequest,
+        waker: Waker,
+    ) -> Result<Option<Reading>, TryRecvError> {
+        let reading = match self.readings.try_recv() {
+            Ok(reading) => {
+                self.in_flight = None;
+                Some(reading)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(error) => return Err(error),
+        };
+        // Only a UI frame can renew the request. When CPUI stops drawing a minimized
+        // window, a final response may arrive, then the worker waits without sampling.
+        if self.in_flight.is_none() {
+            if matches!(request, ReadRequest::Status { .. }) {
+                self.status_urgent.store(false, Ordering::Relaxed);
+            }
+            self.request
+                .send((request, waker))
+                .map_err(|_| TryRecvError::Disconnected)?;
+            self.in_flight = Some(request);
         }
-        .to_string()
+        Ok(reading)
     }
 
-    pub fn section_label(self) -> String {
-        self.section_landing_page().label()
+    fn expedite_status(&self) {
+        if matches!(self.in_flight, Some(ReadRequest::Status { .. })) {
+            self.status_urgent.store(true, Ordering::Relaxed);
+        }
     }
+}
 
-    pub const fn section_landing_page(self) -> Page {
-        match self {
-            Self::Dashboard => Self::Dashboard,
-            Self::Watchdog
-            | Self::ResourceThresholds
-            | Self::MemoryTrim
-            | Self::KeepRunning
-            | Self::SleepPrevention
-            | Self::InstanceLimits
-            | Self::AppSuspension => Self::Watchdog,
-            Self::PowerPlanControl
-            | Self::ByActivity
-            | Self::ByTime
-            | Self::ByFocus
-            | Self::ByRunningApp
-            | Self::ByCpuLoad
-            | Self::AdaptiveProcessorPower
-            | Self::AdvancedPowerPlanTuning => Self::PowerPlanControl,
-            Self::CpuControl
-            | Self::AdaptiveEngine
-            | Self::CpuLimiter
-            | Self::CpuSetsSoft
-            | Self::InstanceBalancing
-            | Self::ProcessorAffinityHard => Self::CpuControl,
-            Self::PriorityControl
-            | Self::ProcessPriority
-            | Self::EfficiencyMode
-            | Self::ThreadPriority
-            | Self::DynamicPriorityBoost
-            | Self::IoPriority
-            | Self::GpuPriority
-            | Self::MemoryPriority => Self::PriorityControl,
-            Self::ActionLog => Self::ActionLog,
-            Self::SettingsHome
-            | Self::WinderustBehaviour
-            | Self::LanguageAndAppearance
-            | Self::ExperimentalFeatures => Self::SettingsHome,
-            Self::About => Self::About,
-            Self::AdvancedControls | Self::TimerResolution | Self::Win32PrioritySeparation => {
-                Self::AdvancedControls
+enum ReaderState {
+    Parked,
+    Active(Reader),
+    Unavailable,
+}
+
+impl ReaderState {
+    fn refresh(
+        &mut self,
+        ui: &mut Ui<'_>,
+        request: ReadRequest,
+        runtime: Option<Weak<RuntimeHandle>>,
+    ) -> Option<Reading> {
+        if matches!(self, Self::Parked) {
+            match Reader::start(runtime) {
+                Ok(reader) => *self = Self::Active(reader),
+                Err(error) => {
+                    crate::backend::diagnostics::error("ui.readings.start_failed", &error);
+                    *self = Self::Unavailable;
+                    notifications::error(ui, t!("status.readings_unavailable"));
+                }
+            }
+        }
+        let Self::Active(reader) = self else {
+            return None;
+        };
+        match reader.refresh(request, ui.waker()) {
+            Ok(reading) => reading,
+            Err(_) => {
+                *self = Self::Unavailable;
+                notifications::error(ui, t!("status.readings_unavailable"));
+                None
             }
         }
     }
 
-    pub fn child_pages(self) -> Option<&'static [Page]> {
-        PAGE_SECTIONS
-            .iter()
-            .find(|section| section.landing_page == self)
-            .map(|section| section.pages)
+    fn park(&mut self) {
+        if matches!(self, Self::Active(_)) {
+            *self = Self::Parked;
+        }
     }
+}
 
-    pub const fn sections() -> &'static [PageSection] {
-        &PAGE_SECTIONS
+enum StatusPoll {
+    Unchanged,
+    Ready,
+    Hidden,
+}
+
+fn wait_for_status(fallback: Instant, mut poll: impl FnMut() -> StatusPoll) -> bool {
+    loop {
+        match poll() {
+            StatusPoll::Ready => return true,
+            StatusPoll::Hidden => return false,
+            StatusPoll::Unchanged => {}
+        }
+        let wait = fallback.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return true;
+        }
+        thread::sleep(wait.min(READ_INTERVAL));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]
-    fn page_sections_are_consistent() {
-        let mut pages = HashSet::new();
+    fn ui_frames_allow_only_one_outstanding_reading() {
+        let (request, requests) = mpsc::channel();
+        let (samples, readings) = mpsc::channel();
+        let mut reader = Reader {
+            request,
+            readings,
+            in_flight: None,
+            status_urgent: Arc::new(AtomicBool::new(false)),
+        };
+        let waker = Waker::new(|| {});
+        assert!(reader
+            .refresh(ReadRequest::Status { generation: 7 }, waker.clone())
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok((ReadRequest::Status { generation: 7 }, _))
+        ));
 
-        for section in Page::sections() {
-            assert_eq!(section.landing_page.child_pages(), Some(section.pages));
-            for page in section.pages {
-                assert_eq!(page.section_landing_page(), section.landing_page);
-                assert!(pages.insert(*page), "{page:?} belongs to multiple sections");
-            }
-        }
+        let dashboard = || ReadRequest::Dashboard {
+            gpu_usage: false,
+            gpu_memory: true,
+        };
+        assert!(reader
+            .refresh(dashboard(), waker.clone())
+            .unwrap()
+            .is_none());
+        reader.expedite_status();
+        assert!(reader.status_urgent.load(Ordering::Relaxed));
+        assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
+        assert!(samples.send(Reading::Status).is_ok());
+
+        assert!(matches!(
+            reader.refresh(dashboard(), waker),
+            Ok(Some(Reading::Status))
+        ));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok((
+                ReadRequest::Dashboard {
+                    gpu_usage: false,
+                    gpu_memory: true
+                },
+                _
+            ))
+        ));
     }
 
     #[test]
-    fn power_source_profiles_are_limited_to_configurable_feature_pages() {
-        assert!(Page::AdaptiveEngine.supports_power_source_profiles());
-        assert!(Page::AdaptiveProcessorPower.supports_power_source_profiles());
-        assert!(Page::ByFocus.supports_power_source_profiles());
-        assert!(Page::TimerResolution.supports_power_source_profiles());
-        assert!(!Page::Dashboard.supports_power_source_profiles());
-        assert!(!Page::Watchdog.supports_power_source_profiles());
-        for page in WATCHDOG_PAGES {
-            assert!(!page.supports_power_source_profiles(), "{page:?}");
-        }
-        assert!(!Page::InstanceBalancing.supports_power_source_profiles());
-        assert!(!Page::PowerPlanControl.supports_power_source_profiles());
-        assert!(!Page::ActionLog.supports_power_source_profiles());
-        assert!(!Page::WinderustBehaviour.supports_power_source_profiles());
-        assert!(!Page::About.supports_power_source_profiles());
+    fn unchanged_status_waits_but_a_change_wakes_before_the_fallback() {
+        let started = Instant::now();
+        let fallback = started + STATUS_REFRESH_FALLBACK;
+        let mut polls = 0;
+        assert!(wait_for_status(fallback, || {
+            polls += 1;
+            if polls == 1 {
+                StatusPoll::Unchanged
+            } else {
+                StatusPoll::Ready
+            }
+        }));
+        assert_eq!(polls, 2);
+        assert!(started.elapsed() >= READ_INTERVAL);
+    }
+
+    #[test]
+    fn status_fallback_wakes_a_visible_workspace_and_skips_a_tray_window() {
+        let fallback = Instant::now();
+        assert!(wait_for_status(fallback, || StatusPoll::Unchanged));
+        assert!(!wait_for_status(fallback, || StatusPoll::Hidden));
     }
 }

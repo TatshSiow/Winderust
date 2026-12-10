@@ -6,10 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::{
-    SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-    Threading::GetCurrentProcessId,
-};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -23,12 +20,13 @@ use crate::{
         executable_grouping_key, is_foreground_process, process_executable_path,
         process_list::catalog_process_executable_path, same_executable_path, ProtectedProcesses,
     },
+    memory_units::capacity_label,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
     win_util::last_error,
 };
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 const MB: u64 = 1_000_000;
 const CPU_IDLE_THRESHOLD_PERCENT: f32 = 1.0;
@@ -147,17 +145,16 @@ impl MemoryTrimManager {
     pub fn update(
         &mut self,
         controller: &mut MemoryTrimController,
-        settings: &MemoryTrimSettings,
-        automation_enabled: bool,
-        allow_cross_session_process_control: bool,
+        settings: &crate::config::Settings,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> MemoryTrimSnapshot {
         self.update_with_mode(
             controller,
-            settings,
-            automation_enabled,
-            allow_cross_session_process_control,
+            &settings.memory_trim,
+            &settings.advanced.process_guard,
+            settings.general.enabled,
+            settings.general.allow_cross_session_process_control,
             MemoryTrimMode::Automatic,
             observations,
             action_log,
@@ -168,17 +165,16 @@ impl MemoryTrimManager {
     pub fn trim_now(
         &mut self,
         controller: &mut MemoryTrimController,
-        settings: &MemoryTrimSettings,
-        automation_enabled: bool,
-        allow_cross_session_process_control: bool,
+        settings: &crate::config::Settings,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> MemoryTrimSnapshot {
         self.update_with_mode(
             controller,
-            settings,
-            automation_enabled,
-            allow_cross_session_process_control,
+            &settings.memory_trim,
+            &settings.advanced.process_guard,
+            settings.general.enabled,
+            settings.general.allow_cross_session_process_control,
             MemoryTrimMode::Manual,
             observations,
             action_log,
@@ -194,6 +190,7 @@ impl MemoryTrimManager {
         &mut self,
         controller: &mut MemoryTrimController<P>,
         settings: &MemoryTrimSettings,
+        guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         mode: MemoryTrimMode,
@@ -201,23 +198,20 @@ impl MemoryTrimManager {
         action_log: &mut ActionLog,
         read_memory_load: impl FnOnce() -> Result<u8, String>,
     ) -> MemoryTrimSnapshot {
-        if !automation_enabled {
+        let enabled = automation_enabled && settings.enabled;
+        if !enabled {
             self.clear_tracking();
-            self.clear_failure_suppression();
-            return MemoryTrimSnapshot {
-                enabled: false,
-                status: MemoryTrimStatus::AutomationDisabled,
-                ..Default::default()
-            };
-        }
-
-        if !settings.enabled {
-            self.clear_tracking();
-            self.clear_failure_suppression();
-            return MemoryTrimSnapshot {
-                enabled: false,
-                ..Default::default()
-            };
+            if mode == MemoryTrimMode::Automatic {
+                self.clear_failure_suppression();
+                return MemoryTrimSnapshot {
+                    status: if automation_enabled {
+                        MemoryTrimStatus::Disabled
+                    } else {
+                        MemoryTrimStatus::AutomationDisabled
+                    },
+                    ..Default::default()
+                };
+            }
         }
 
         let foreground_process_id = if settings.exclude_foreground {
@@ -228,7 +222,7 @@ impl MemoryTrimManager {
         if settings.exclude_foreground && foreground_process_id.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
-                enabled: true,
+                enabled,
                 status: MemoryTrimStatus::ForegroundUnknown,
                 ..Default::default()
             };
@@ -239,7 +233,7 @@ impl MemoryTrimManager {
             Err(err) => {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: true,
+                    enabled,
                     status: MemoryTrimStatus::Error(err.clone()),
                     last_error: Some(err),
                     ..Default::default()
@@ -254,7 +248,7 @@ impl MemoryTrimManager {
         }
         if mode == MemoryTrimMode::Automatic && below_threshold {
             return MemoryTrimSnapshot {
-                enabled: true,
+                enabled,
                 memory_load_percent: Some(memory_load_percent),
                 status: MemoryTrimStatus::WaitingForMemoryLoad {
                     threshold_percent: threshold,
@@ -263,15 +257,14 @@ impl MemoryTrimManager {
             };
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
 
         let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(err) => {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: true,
+                    enabled,
                     memory_load_percent: Some(memory_load_percent),
                     status: MemoryTrimStatus::Error(err.clone()),
                     last_error: Some(err),
@@ -286,7 +279,7 @@ impl MemoryTrimManager {
         if settings.exclude_foreground && foreground_executable_path.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
-                enabled: true,
+                enabled,
                 memory_load_percent: Some(memory_load_percent),
                 status: MemoryTrimStatus::ForegroundUnknown,
                 ..Default::default()
@@ -296,7 +289,7 @@ impl MemoryTrimManager {
             let Ok(process_ids) = observations.visible_window_process_ids() else {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: true,
+                    enabled,
                     memory_load_percent: Some(memory_load_percent),
                     status: MemoryTrimStatus::VisibleWindowsUnknown,
                     ..Default::default()
@@ -340,7 +333,7 @@ impl MemoryTrimManager {
             if process.id == 0
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
-                || is_builtin_process_excluded(&process.name)
+                || guard.excludes(&process.name)
                 || !process.is_interactive_non_service(&service_process_ids)
             {
                 continue;
@@ -359,7 +352,7 @@ impl MemoryTrimManager {
                 continue;
             }
             // Window state can change between passes. Preserve failures for running apps.
-            active_target_paths.insert(executable_grouping_key(&executable_path));
+            active_target_paths.insert(executable_grouping_key(&executable_path).into_owned());
             if is_foreground_process(
                 process.id,
                 &executable_path,
@@ -379,7 +372,8 @@ impl MemoryTrimManager {
                     process.name.clone(),
                     executable_path,
                     creation_time,
-                ),
+                )
+                .with_process_guard(guard),
             );
         }
 
@@ -476,7 +470,7 @@ impl MemoryTrimManager {
                 }
                 Err(ProcessControlError::AccessDenied(_)) => {
                     skipped_processes += 1;
-                    self.failure_suppression.suppress_key_failure(&path_key);
+                    self.failure_suppression.suppress_key_failure(&*path_key);
                     unresolved_trim_paths.insert(path_key);
                     action_log.record(
                         ActionLogFeature::MemoryTrim,
@@ -487,7 +481,7 @@ impl MemoryTrimManager {
                     );
                 }
                 Err(err) => {
-                    self.failure_suppression.record_key_failure(&path_key);
+                    self.failure_suppression.record_key_failure(&*path_key);
                     unresolved_trim_paths.insert(path_key);
                     failures.record(process_id, process_name, err, action_log);
                 }
@@ -495,11 +489,11 @@ impl MemoryTrimManager {
         }
         // A successful trim cannot clear an unresolved attempt from a same-path sibling.
         for key in successful_trim_paths.difference(&unresolved_trim_paths) {
-            self.failure_suppression.clear_key_failure(key);
+            self.failure_suppression.clear_key_failure(&**key);
         }
 
         MemoryTrimSnapshot {
-            enabled: true,
+            enabled,
             scanned_processes,
             candidate_processes,
             has_deferred_candidates,
@@ -714,7 +708,7 @@ fn trim_reason(mode: MemoryTrimMode, working_set_reduction_bytes: Option<u64>) -
         MemoryTrimMode::Manual => "Manually trimmed working set",
     };
     match working_set_reduction_bytes {
-        Some(bytes) => format!("{action}; working-set reduction {}.", size_label(bytes)),
+        Some(bytes) => format!("{action}; working-set reduction {}.", capacity_label(bytes)),
         None => format!("{action}; working-set reduction unavailable."),
     }
 }
@@ -765,16 +759,6 @@ fn system_memory_load_percent() -> Result<u8, String> {
         ))
     } else {
         Ok(status.dwMemoryLoad.min(100) as u8)
-    }
-}
-
-pub(crate) fn size_label(bytes: u64) -> String {
-    if bytes >= MB {
-        format!("{} MB", bytes / MB)
-    } else if bytes >= 1_000 {
-        format!("{} KB", bytes / 1_000)
-    } else {
-        format!("{bytes} B")
     }
 }
 

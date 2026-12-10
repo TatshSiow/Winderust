@@ -20,24 +20,25 @@ window rendering and infrastructure calls are not duplicated here.
 | Product surface | Implementation | Windows boundary |
 | --- | --- | --- |
 | Power Plan Control and Advanced Power Plan Tuning | `src/rules/decision_engine.rs`, `src/control/power_plan.rs`, `src/application/advanced_power_plan_tuning.rs`, `src/power/powercfg.rs`, and `src/platform/windows/power_plan.rs` | Power policy, automatic lifecycle/recovery, typed persistent tuning, domain façade, and the sole native power-scheme boundary |
-| Automation event wake handling | `src/backend/automation.rs`, `src/activity/input_hook.rs`, and `src/backend/windows_events.rs` | Runtime-owned low-level input hooks, foreground/window WinEvent hooks, power, suspend/resume, and session notifications |
+| Automation event wake handling | `src/runtime/automation.rs`, `src/activity/input_hook.rs`, and `src/backend/windows_events.rs` | Runtime-owned low-level input hooks, foreground/window WinEvent hooks, power, suspend/resume, and session notifications |
 | Winderust self-power | `src/backend/self_power.rs` and `src/platform/windows/self_power.rs` | Strict baseline/composition lifecycle plus the sole raw current-process priority and Power Throttling adapter |
-| System tray lifecycle | `src/backend/tray.rs`, `src/ui/app.rs` | Independent hidden native host, notification-area icon, popup menu, restore/quit messages, and bounded install failure |
+| System tray lifecycle | `src/backend/tray.rs` and `src/ui/lifecycle.rs` | Independent hidden native host, notification-area icon, popup menu, restore/quit messages, and bounded install failure |
 | Administrator relaunch and single-instance handoff | `src/backend/privilege.rs` and `src/main.rs` | Synchronous UAC process creation plus an explicit mutex handoff from the closing standard instance to its elevated replacement |
+| Start with Windows | `src/backend/startup.rs` and `src/application/settings.rs` | Per-user Run key with the quoted executable path |
 | Crash recovery watchdog | `src/backend/crash_recovery.rs` | Private inherited stdin journal, process/thread identity validation, reversible state replay, retained App Suspension and CPU Limiter freeze jobs, and automatic power-plan recovery |
 | Adaptive Engine | `src/features/cpu_control/adaptive_engine_process.rs`, `adaptive_engine_process/policy.rs`, `adaptive_engine_process/process_control.rs`, and `src/control/priority_efficiency.rs` | CPU scheduling decisions, read-only process sampling, and temporary Process Priority claims; processor placement routes through the CPU allocation coordinator |
 | Interrupt Timing | `src/platform/windows/interrupt_timing.rs` and `src/platform/windows/interrupt_timing/` | On-demand real-time ETW session, DPC and ISR timing, and kernel image attribution |
 | Efficiency Mode | `src/features/priority_control/efficiency_mode.rs` and `src/control/priority_efficiency.rs` | Policy-only target selection plus shared compound Process Priority and process Power Throttling ownership |
 | Memory Trim | `src/features/watchdog/memory_trim.rs`, `src/control/memory_trim.rs`, and `src/platform/windows/memory_trim.rs` | Memory-pressure policy, typed exact-process command, and raw working-set adapter |
 | Stop Process / Stop Process Tree | `src/foreground/process_list.rs`, `src/control/process_termination.rs`, and `src/platform/windows/process_termination.rs` | Read-side tree capture, typed batch command, and raw termination adapter |
-| Keep Running | `src/features/watchdog/keep_running.rs`, `src/backend/automation/keep_running/`, `src/control/keep_running.rs`, and `src/platform/windows/keep_running.rs` | Current shell context, retained process membership, provisional-launch ownership, atomic Job List creation, and one-shot native acceptance |
+| Keep Running | `src/features/watchdog/keep_running.rs`, `src/runtime/automation/keep_running/`, `src/control/keep_running.rs`, and `src/platform/windows/keep_running.rs` | Current shell context, retained process membership, provisional-launch ownership, atomic Job List creation, and one-shot native acceptance |
 | CPU Control | `src/features/cpu_control/`, `src/control/cpu_allocation.rs`, `src/control/cpu_limiter.rs`, `src/control/suspension.rs`, and the CPU allocation, CPU Limiter timing, and shared Job Object adapters under `src/platform/windows/` | Policy, shared affinity/CPU Set ownership, wall-clock duty-cycle scheduling, shared freeze/thaw ownership, and narrow raw Windows adapters |
 | Priority Control | `src/features/priority_control/`, `src/control/process.rs`, `src/control/priority_efficiency.rs`, `src/control/thread_priority.rs`, `src/control/dynamic_priority_boost.rs`, `src/control/io_priority.rs`, `src/control/gpu_priority.rs`, `src/control/memory_priority.rs`, and mechanism adapters in `src/platform/windows/` | Policy-only feature routes, typed property ownership/transactions, and narrow raw Windows adapters, including the compound Process Priority / Power Throttling adapter |
 | Shared process-control acquisition | `src/control/process.rs` and `src/platform/windows/process.rs` | Typed exact identity/safety validation plus the sole operation-specific `OpenProcess` adapter for control commands |
 | App Suspension | `src/features/watchdog/app_suspension.rs`, `src/control/suspension.rs`, `src/platform/windows/job.rs`, `src/platform/windows/suspension.rs`, and `app_suspension/wake_activity.rs` | Policy, shared App Suspension / CPU Limiter lifecycle controller, named Job Object primitives, compatibility-sensitive freeze information class, and audio/network wake detection |
 | Timer Resolution | `src/features/advanced_controls/timer_resolution.rs`, `src/control/timer_resolution.rs`, and `src/platform/windows/timer_resolution.rs` | Foreground-rule policy, process-lifetime ownership, and the sole raw WinMM adapter |
-| Win32 Priority Separation | `src/application/win32_priority_separation.rs`, `src/backend/win_registry.rs`, and `src/ui/win32_priority_separation.rs` | Typed persistent backup/apply/restore service, narrow registry adapter, and UI presentation for the `Win32PrioritySeparation` value |
-| Update checks | `src/backend/update_checker.rs`, `src/ui/app.rs` | Synchronous HTTPS WinHTTP requests on a background task, bounded response parsing, and typed diagnostic errors |
+| Win32 Priority Separation | `src/application/win32_priority_separation.rs`, `src/backend/win_registry.rs`, and `src/ui/advanced_controls.rs` | Typed persistent backup/apply/restore service, narrow registry adapter, and UI presentation for the `Win32PrioritySeparation` value |
+| Update checks | `src/backend/update_checker.rs` and `src/ui/settings_pages.rs` | Synchronous HTTPS WinHTTP requests on a background task, bounded response parsing, and typed diagnostic errors |
 
 ## Interrupt Timing
 
@@ -58,6 +59,7 @@ memory. Users can export the summarized report after the capture finishes.
 | `GetLogicalProcessorInformationEx` | Reuses the Windows CPU topology query to confirm the same single processor group with contiguous active CPU numbers at both ends of the capture. | https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex |
 | `ControlTraceW` | Queries the exact name, verifies the returned name and logger GUID, then stops the capture by name and reads loss counters. | https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-controltracew |
 | `RegCreateKeyExW`, `RegOpenKeyExW` and `GetSecurityInfo` | Create and reopen a volatile key in the 64-bit `HKLM\SOFTWARE` view. Check the owner and protected access list before trusting a reopened key's capture ID. | https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeyexw, https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regopenkeyexw, https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo |
+| `GetAclInformation`, `ACL_SIZE_INFORMATION`, `ACCESS_ALLOWED_ACE` | `src/platform/windows/interrupt_timing/lease.rs` reads only the bytes in use in the retained DACL. Both access-allowed entries must contain a complete aligned SID within their own declared size before the code checks for SYSTEM and Administrators. | [GetAclInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getaclinformation), [ACL_SIZE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-acl_size_information), [ACCESS_ALLOWED_ACE](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-access_allowed_ace) |
 | `CreateMutexW`, `WaitForSingleObject`, `ReleaseMutex` | Serialize capture and cleanup across Winderust instances and Windows sessions. A zero-timeout wait skips a live owner and an abandoned mutex can be acquired. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw, https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject, https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasemutex |
 | Classic `PerfInfo` and `Image_Load` events | Computes inclusive routine duration from QPC timestamps and resolves routine addresses against timestamped kernel image lifetimes. | https://learn.microsoft.com/en-us/windows/win32/etw/dpc, https://learn.microsoft.com/en-us/windows/win32/etw/isr, https://learn.microsoft.com/en-us/windows/win32/etw/image-load |
 
@@ -126,7 +128,7 @@ Winderust switches Windows power plans through the native Win32 power management
 Implementation paths:
 
 - `src/rules/decision_engine.rs`: unchanged ordinary power-plan precedence and page/rule selections.
-- `src/backend/automation/runner.rs`: automatic decisions and validation of manual selections against installed schemes.
+- `src/runtime/automation/runner.rs`: automatic decisions and validation of manual selections against installed schemes.
 - `src/control/power_plan.rs`: automatic baseline, expected state, recovery transaction, verification, compensation, retry suppression, external and manual rebase, and Adaptive-plan lifecycle.
 - `src/power/powercfg.rs`: typed plan enumeration/tuning semantics and exact managed-plan recognition.
 - `src/platform/windows/power_plan.rs`: GUID conversion, native power-scheme enumeration/mutation,
@@ -152,7 +154,7 @@ User-facing behavior:
   The foreground observation reads the image path and critical state from the
   same query handle in `src/foreground/process_list.rs`. By Focus and Timer
   Resolution require a confirmed noncritical process. [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew), [IsProcessCritical](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocesscritical)
-- The global Restore previous plan when no rule selects a plan policy belongs to
+- The global Automatic power plan restoration policy belongs to
   the Power Plan Control landing page and `src/control/power_plan.rs`. Capture the
   actual active GUID before the first verified automatic switch, preserve it
   across all ordinary feature, CPU Else, and Activity Active plan handoffs, and
@@ -201,13 +203,20 @@ User-facing behavior:
 | `PowerUnregisterFromEffectivePowerModeNotifications` | Unregisters the callback and waits for active callbacks to complete. If it returns failure, Winderust retains the callback context for process lifetime because Windows may still reference it. | https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powerunregisterfromeffectivepowermodenotifications |
 
 `src/backend/power_source.rs` reports an unknown source for a failed read or
-an unknown `ACLineStatus`. `src/backend/automation/requirements.rs` uses that
+an unknown `ACLineStatus`. `src/runtime/automation/requirements.rs` uses that
 result to defer ordinary plan rules when their policy depends on the source.
+`src/ui/widgets.rs` disables On Battery profile editing when the same read
+reports `BATTERY_FLAG_NO_BATTERY`. A failed read or `BATTERY_FLAG_UNKNOWN`
+keeps both editing profiles available.
 [GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus), [SYSTEM_POWER_STATUS](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-system_power_status).
 
 ## Automation Event Watcher
 
 `RuntimeHandle` owns `src/backend/windows_events.rs` as an RAII event source. The watcher retains one dedicated hidden-window thread for event-driven automation wakes. Full coverage requires the hidden window, foreground hook, window-creation hook, every configured power-setting notification, suspend/resume notification, and current-session notification. Adaptive CPU Pressure Restraint, Limit Background Processors, and Dynamic Resource Zones can request a hidden window with only the suspend/resume registration. Event-driven safety gates still require full watcher coverage. Each mode releases partial registrations on startup failure. Runtime mode changes join the previous watcher before starting a replacement. Runtime shutdown joins the watcher before joining the automation worker.
+
+When only Windows appearance matters, the hidden top-level window handles theme,
+system-color, and DWM colorization messages without installing global hooks or
+registering for power or session events. [Settings-change broadcast](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) · [DWM colorization broadcast](https://learn.microsoft.com/en-us/windows/win32/dwm/wm-dwmcolorizationcolorchanged).
 
 When A/C and Battery differ in whether Adaptive Engine CPU policies, System
 Bottleneck, or Adaptive Processor Power run, the worker requests full coverage
@@ -219,14 +228,17 @@ The watcher also notifies its owner when its thread stops, including startup
 failure or unwinding. Its exit guard marks liveness false before invoking that
 notification, so `is_running` cannot report an already-stopping source as active
 while the thread finishes. The owner checks liveness again after publishing
-startup availability. Losing full watcher coverage wakes automation to release Sleep
-Prevention requests. Ordinary feature polling remains available.
+startup availability. If a subscriber panics during native dispatch, the watcher
+removes it immediately and posts a quit message to its own queue. It publishes
+lost coverage before unregistering its event sources. Losing full coverage wakes
+automation to release Sleep Prevention requests. Ordinary feature polling
+remains available.
 
 The watcher classifies A/C source and power-scheme personality notifications and
 suspend/resume broadcasts without dereferencing their payloads. These events
-wake automation to recheck the active plan. `src/backend/automation.rs` samples
+wake automation to recheck the active plan. `src/runtime/automation.rs` samples
 the power source for profile selection. `RuntimeCore::note_settings` in
-`src/backend/automation/runner.rs` resets CPU qualification, holds, cached usage,
+`src/runtime/automation/runner.rs` resets CPU qualification, holds, cached usage,
 and the sampling baseline on actual source transitions or suspend/resume. Rules
 then wait for a fresh CPU interval. This preserves a CPU rule across notifications
 generated by its own successful plan switch. External plan changes invalidate
@@ -236,31 +248,49 @@ held state through the controller's active-GUID observation.
 | API | Used for | Reference |
 | --- | --- | --- |
 | `SetWinEventHook` | Receives foreground changes, including transitions to a Winderust window. The top-level window creation hook excludes events from Winderust's own process. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook |
+| `PostQuitMessage` | Shuts down the watcher message loop after a subscriber panic. The hidden window and out-of-context hooks dispatch on the watcher thread, so the quit request affects only that thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage |
 | `RegisterPowerSettingNotification` | Delivers A/C source and power-scheme personality changes to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerpowersettingnotification |
 | `RegisterSuspendResumeNotification` | Delivers suspend and resume notifications to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification |
 | `WTSRegisterSessionNotification` | Delivers current-session lock, unlock, logon, logoff, and related session changes. | https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification |
-| `GetMessageW` | The watcher dispatches positive results and exits for quit (`0`) or failure (`-1`), then reports lost availability. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagew |
+| `CreateEventW`, `SetEvent`, `MsgWaitForMultipleObjectsEx`, `PeekMessageW` | `src/platform/windows/message_loop.rs` lets the watcher and input hook wait for a private stop event or Windows messages. Shutdown wakes a blocked worker independently of message queue capacity. Each worker checks the stop request while processing queued messages. The watcher publishes lost availability on exit, including on a failed native wait. | [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw), [SetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex), [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew) |
 
 ## By Time clock invalidation
 
-`src/backend/windows_events.rs` forwards [WM_TIMECHANGE](https://learn.microsoft.com/en-us/windows/win32/sysinfo/wm-timechange) and [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) as `ClockChanged`. All setting-change broadcasts conservatively recheck By Time, including time-zone changes, without dereferencing the optional message string. `src/backend/automation.rs` wakes configured By Time rules in either power profile and `src/runtime/scheduler.rs` invalidates only the power-plan deadline. Policy and the next local-time boundary are recomputed; elapsed-time domains retain monotonic deadlines. Ambiguous local boundaries consider both clock occurrences and select the earliest one still in the future; nonexistent boundaries are skipped. Scheduled checks wait at most 60 seconds so local offset transitions can change rule applicability without a broadcast or a representable endpoint. Earlier rule endpoints and clock events still wake immediately when due.
+`src/backend/windows_events.rs` forwards [WM_TIMECHANGE](https://learn.microsoft.com/en-us/windows/win32/sysinfo/wm-timechange) and [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) as `ClockChanged`. All setting-change broadcasts conservatively recheck By Time, including time-zone changes, without dereferencing the optional message string. `src/runtime/automation.rs` wakes configured By Time rules in either power profile and `src/runtime/scheduler.rs` invalidates only the power-plan deadline. Policy and the next local-time boundary are recomputed; elapsed-time domains retain monotonic deadlines. Ambiguous local boundaries consider both clock occurrences and select the earliest one still in the future; nonexistent boundaries are skipped. Scheduled checks wait at most 60 seconds so local offset transitions can change rule applicability without a broadcast or a representable endpoint. Earlier rule endpoints and clock events still wake immediately when due.
+
+`src/platform/windows/local_clock.rs` supplies the captured Windows time zone shared by a By Time decision and its deadline scan. `src/features/power_plan_control/by_time.rs` reuses annual offsets for the bounded scan. Timing conversion failures retry at the configured polling interval, capped at 60 seconds. An unreadable local clock alone does not release the current plan, and higher-priority rules and explicit pause or disable still take effect.
+
+| API | Used for | Reference |
+| --- | --- | --- |
+| `GetDynamicTimeZoneInformation` | Captures the active Windows zone and daylight saving configuration. | [GetDynamicTimeZoneInformation](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-getdynamictimezoneinformation) |
+| `GetTimeZoneInformationForYear` | Retrieves the standard and daylight offsets for a local calendar year. | [GetTimeZoneInformationForYear](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-gettimezoneinformationforyear) |
+| `SystemTimeToTzSpecificLocalTimeEx`, `SystemTimeToTzSpecificLocalTime` | Projects UTC to the selected local time and verifies candidate rule boundaries by round trip. A zone with dynamic rules disabled or without a registry key uses its captured static rules. Static rules may still include daylight transitions. | [Dynamic conversion](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex), [Static conversion](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltime), [Dynamic time-zone information](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-dynamic_time_zone_information) |
 
 ## Automation Input Hook
 
-`RuntimeHandle` owns `src/activity/input_hook.rs` as an RAII event source. The low-level keyboard and mouse hooks retain their dedicated Windows message-loop thread so hook installation, callback dispatch, unhooking, and thread exit remain paired. Callbacks ignore injected input, recognize activity and app-switch intent, coalesce one typed notification path, and never run feature policy or a Windows mutation. Dropping the source posts `WM_QUIT` and joins the thread.
+`RuntimeHandle` owns `src/activity/input_hook.rs` as an RAII event source. The low-level keyboard and mouse hooks retain their dedicated Windows message-loop thread so hook installation, callback dispatch, unhooking, and thread exit remain paired. Callbacks ignore injected input, recognize activity and app-switch intent, coalesce one typed notification path, and never run feature policy or a Windows mutation. Dropping the source signals its private stop event and joins the thread.
+
+If the subscriber panics, the hook retires it and requests shutdown of its own
+message loop. Events still pass to the next native hook. The runtime clears the
+retired generation's input timestamps and pending app-switch events, then
+rechecks By Activity. Selected devices with no observation remain Unknown.
+Late notifications from a previous generation cannot change a replacement.
 
 | API | Used for | Reference |
 | --- | --- | --- |
 | `SetWindowsHookExW` | Installs low-level keyboard and mouse hooks on their owning message-loop thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw |
 | `UnhookWindowsHookEx` | Removes each installed hook exactly once before the source thread exits. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unhookwindowshookex |
-| `GetMessageW` | Runs the hook thread's message loop required for callback delivery. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagew |
-| `PostThreadMessageW` | Posts `WM_QUIT` to stop the hook thread during runtime shutdown. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postthreadmessagew |
+| `CallNextHookEx`, `PostQuitMessage` | Forwards native event arguments unchanged, including when a failed subscriber has been retired. Low-level callbacks run on their installing thread, whose message loop exits on the quit request. | [CallNextHookEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callnexthookex), [PostQuitMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage), [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [LowLevelMouseProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc) |
+| `PeekMessageW`, `MsgWaitForMultipleObjectsEx` | Creates the thread's message queue before installing hooks. The shared message loop dispatches callbacks until the stop event is signaled. | [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) |
 
-By Activity uses per-source physical keyboard/mouse timestamps from `src/activity/input_tracker.rs` and controller polling in `src/backend/automation/runner.rs`. Classification and idle deadlines use only selected sources. Observation starts with a full idle grace period and unavailable selected sources remain Unknown. Home uses the runtime observation for the matching power source, enabled input devices, and idle timeout.
+By Activity uses per-source physical keyboard/mouse timestamps from `src/activity/input_tracker.rs` and controller polling in `src/runtime/automation/runner.rs`. Classification and idle deadlines use only selected sources. Observation starts with a full idle grace period and unavailable selected sources remain Unknown. Home uses the runtime observation for the matching power source, enabled input devices, and idle timeout.
 
 By Activity requests the selected physical input hooks only from enabled power
 profiles with a configured plan that can run. App Suspension requests both hooks
 while enabled so switch and click events can release manually suspended apps.
+Windows can silently remove a low-level hook after a callback timeout. The
+documented API provides no removal notification. Worker liveness and generation
+tracking cover exits observed by Winderust.
 
 ### CPU Pressure Restraint Idle Detection
 
@@ -277,28 +307,32 @@ and can include input submitted through SendInput.
 
 `src/platform/windows/menu_theme.rs` prepares the native tray menu before each opening. It follows Windows' app light/dark preference using private UxTheme ordinals 135 (`SetPreferredAppMode`, Default=0 / AllowDark=1), 133 (`AllowDarkModeForWindow`), 104 (`RefreshImmersiveColorPolicyState`), and 136 (`FlushMenuThemes`), as used by [Microsoft PowerToys](https://github.com/microsoft/PowerToys/blob/main/src/modules/ZoomIt/ZoomIt/Utility.cpp). These are undocumented exports, not stable SDK contracts. [RtlGetVersion](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlgetversion) gates the changed ordinal-135 signature to Windows 10 build 18362 or later; all exports must resolve from a System32-only `LoadLibraryExW` load retained for the process lifetime. Missing support preserves the standard menu. [SystemParametersInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow) with `SPI_GETHIGHCONTRAST` preserves native high-contrast rendering; failed accessibility queries also select Default. No owner-drawn menu or persistent Windows preference change is used.
 
-`src/ui/app.rs` assigns the executable's embedded Winderust icon when the native window becomes available, independently of tray installation. `src/backend/tray.rs::set_window_icon` reuses the shared resource loaded by [LoadImageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagew) and sets both `ICON_SMALL` (caption) and `ICON_BIG` (Alt+Tab) with [WM_SETICON](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-seticon). Shared icon handles remain valid for the process lifetime and must not be destroyed by the caller.
+`src/ui/lifecycle.rs` assigns the executable's embedded Winderust icon when the native window becomes available, independently of tray installation. `src/backend/tray.rs::set_window_icon` reuses the shared resource loaded by [LoadImageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagew) and sets both `ICON_SMALL` (caption) and `ICON_BIG` (Alt+Tab) with [WM_SETICON](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-seticon). Shared icon handles remain valid for the process lifetime and must not be destroyed by the caller.
 
 `src/backend/tray.rs` uses a separate native host for tray callbacks. Each successful `NIM_ADD` is followed by `NIM_SETVERSION` with `NOTIFYICON_VERSION_4`, including after Explorer restarts. Failed version negotiation removes the incomplete registration so the existing tray retry can recover. `NIF_SHOWTIP` retains the standard tooltip. The low word of the callback's `lParam` contains the event and the high word identifies the icon. Keyboard activation (`NIN_KEYSELECT`), selection (`NIN_SELECT`), and balloon clicks request Show Winderust. Keyboard and mouse context requests both arrive as `WM_CONTEXTMENU`. See [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) and [NOTIFYICONDATAW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw).
 
 For `WM_CONTEXTMENU`, the callback's `wParam` has no documented coordinates. [Shell_NotifyIconGetRect](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect) supplies signed screen coordinates and an exclusion rectangle for [TrackPopupMenuEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenuex). [GetCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos) supplies a fallback if the shell cannot locate the icon. The tray host requests foreground before tracking and posts `WM_NULL` afterwards for normal repeated popup dismissal. `NIM_SETFOCUS` returns focus to the notification area when the menu closes without opening Winderust or its Exit prompt. See [TrackPopupMenu remarks](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenu#remarks).
 
-Tray toggle items use native [AppendMenuW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-appendmenuw) `MF_CHECKED` flags and `MF_POPUP` submenus grouped by navigation section. Attached submenus are owned by the root menu; unattached menus are destroyed on failure. The callback queues typed actions for the UI tick instead of mutating runtime settings. Checkmarks reflect persisted settings for the actual power-source profile, captured with each action; the UI's preview profile does not determine tray targets. `SettingsEditor` persists only the chosen master/feature flag, preserving other drafts and the other power-source profile, and rolling back on save failure. Dashboard/process pause controls are not tray actions.
+The hidden tray host runs the stop-event message loop in `src/platform/windows/message_loop.rs`. `src/backend/tray.rs` also sends a pointer-free stop message with [SendNotifyMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendnotifymessagew) so the owner can call [EndMenu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endmenu) during nested popup tracking. The owner releases shortcuts and destroys its own window after tracking returns. The caller uses a bounded [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) on the thread handle and records a shutdown error if the owner stalls.
 
-Tray Exit publishes one quit request. `WinderustApp` restores the window and owns confirmation and shutdown; do not post a second native `WM_CLOSE`. Cancelling preserves Hide to tray behavior.
+Tray toggle items use native [AppendMenuW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-appendmenuw) `MF_CHECKED` flags and `MF_POPUP` submenus grouped by navigation section. Attached submenus are owned by the root menu; unattached menus are destroyed on failure. The callback queues typed actions for the UI tick instead of mutating runtime settings. The tray reads the power source when the menu opens and uses that observation for persisted checkmarks and the queued action. When Windows cannot report the source, the menu keeps the master switch and shared feature toggles available and omits profile-specific toggles. `SettingsEditor` persists only the chosen master/feature flag, preserving other drafts and the other power-source profile, and rolling back on save failure. Dashboard/process pause controls are not tray actions.
+
+Tray Exit publishes one quit request. The lifecycle restores the window and
+`Workspace` owns confirmation and shutdown. Cancelling preserves Hide to tray
+behavior.
 
 
 | API | Used for | Reference |
 | --- | --- | --- |
 | `Shell_NotifyIconW` | Adds and removes the icon, enables version-4 callbacks, and returns focus to the notification area after tracking. | https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw |
-| `ShowWindow` | Hides the window with `SW_HIDE` and shows it with `SW_RESTORE` only when `IsIconic` confirms it is minimized; otherwise `SW_SHOW` preserves its current size and maximized state. Background or minimized `WM_CLOSE` requests route to the quit prompt; foreground closes retain hide-to-tray behavior. This uses window state, not a guaranteed taskbar-origin identifier. See https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic and https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow |
+| `GetForegroundWindow`, `IsIconic` | Route background or minimized close requests to the quit prompt and foreground close requests through Hide to tray. The decision uses the current window state. | [GetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow), [IsIconic](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) |
 
 ## External Web Links
 
 `src/backend/win_util.rs::open_url` opens About and update links through `ShellExecuteW`.
 It accepts HTTPS URLs only, rejects credentials and control/whitespace characters, passes
 no shell command or parameters, and reports return codes at or below 32 as failures.
-`src/ui/app.rs` handles the result as a UI message. This is separate from administrator relaunch.
+`src/ui/settings_pages.rs` reports failures in the workspace.
 
 | API | Used for | Reference |
 | --- | --- | --- |
@@ -309,12 +343,15 @@ no shell command or parameters, and reports return codes at or below 32 as failu
 `src/main.rs` acquires the session-local single-instance mutex before its administrator check. A fresh
 normal launch therefore requests elevation immediately through `src/backend/privilege.rs`, then
 exits while the elevated replacement waits for its mutex ownership to end. `ShellExecuteExW` uses
-the private elevated-relaunch argument, `SEE_MASK_NOASYNC` completes process creation before the
+the private elevated-relaunch argument. `SEE_MASK_NOASYNC` completes process creation before the
 standard process exits, and `SEE_MASK_NOCLOSEPROCESS` confirms that Windows returned a live
 replacement-process handle. If an instance already owns the mutex, an ordinary duplicate instead
-signals the session-local auto-reset event that restores the existing Iced window through
+signals the session-local auto-reset event that restores the existing window through
 `src/backend/tray.rs`; it does not open another UAC prompt or elevated waiter. The primary waits on
-that event from a blocked listener thread, so the handoff adds no polling wake source.
+that event from a blocked listener thread, so the handoff adds no polling wake source. A failed
+mutex wait is reported separately from an occupied mutex. The relaunch code treats
+`ERROR_CANCELLED` from `ShellExecuteExW` as the user's response to the elevation prompt and
+reports other launch failures.
 
 | API | Used for | Reference |
 | --- | --- | --- |
@@ -322,7 +359,15 @@ that event from a blocked listener thread, so the handoff adds no polling wake s
 | `SEE_MASK_NOASYNC` | Keeps shell activation synchronous because the standard instance exits immediately after a successful launch. | https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow |
 | `SEE_MASK_NOCLOSEPROCESS` | Requests the replacement process handle used to distinguish accepted shell execution from an actual process launch. | https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow |
 | Named mutex / `WaitForSingleObject` | Keeps normal launches single-instance and protects watchdog recovery from startup cleanup. `src/backend/win_util.rs` releases ownership on the acquiring thread. | https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject |
-| `CreateEventW` / `OpenEventW` / `SetEvent` | Carries a duplicate normal launch to the existing process as a coalescing restore request without polling. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openeventw / https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent |
+| `CreateEventW` / `OpenEventW` / `SetEvent` | Carries a duplicate normal launch to the existing process as a coalescing restore request without polling. A failure to create the event or start its listener appears as a startup warning. An unexpected event wait failure stops the listener and records the native error. | [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw), [OpenEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openeventw), [SetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent), [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) |
+
+## Start with Windows
+
+`src/backend/startup.rs` registers Winderust in the
+[per-user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys).
+The command quotes the resolved executable path. Launching the executable from the Run key
+opens the same CPUI workspace as a normal launch. Registration checks the full command
+against the documented 260-character limit before opening the key for writing.
 
 ## Winderust Self-Power
 
@@ -434,7 +479,7 @@ before recovery.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GetProcessId`, `GetProcessTimes`, and `QueryFullProcessImageNameW` | Bind recovery entries to a process instance and prevent PID-reuse restoration. | [ID](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessid) / [Times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) / [Path](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) |
+| `GetProcessId`, `GetProcessTimes`, and `QueryFullProcessImageNameW` | Bind recovery entries to a process instance and prevent PID-reuse restoration. Recovery reads the image through the shared adapter in `src/platform/windows/process.rs` and keeps its existing lossy Unicode journal representation. | [ID](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessid) / [Times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) / [Path](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) |
 | `GetThreadTimes` and `GetProcessIdOfThread` | Revalidate a recorded thread instance and owner before restoring thread priority. | [Times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes) / [Owner](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessidofthread) |
 | `OpenJobObjectW` | Reopens a named App Suspension or CPU Limiter freeze job so the watchdog can retain and thaw it. | https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-openjobobjectw |
 
@@ -469,7 +514,7 @@ User-facing behavior:
   and preserves all protected-process and access checks. CPU Pressure Restraint
   protects the focused process group, visible-window apps, and active audio.
   Efficiency Mode uses its own foreground and window protection policy.
-- It skips Winderust itself, built-in Windows shell/input/system processes,
+- It skips Winderust itself, executables whose Process Guard is on,
   protected processes, inaccessible processes, exclusions, and any process
   protected by the active feature's tier policy.
 - The runtime worker reopens and revalidates PID, creation time, and exact
@@ -521,9 +566,9 @@ The Process Path picker uses query handles for observed images and
 [`GetSystemWindowsDirectoryW`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemwindowsdirectoryw)
 in `src/foreground/process_list.rs` to look for installed executables whose
 Process Guard switch is off. A path can be available for selection before a
-process runs or when only query access is available. For supported explicit
-rules, `src/control/process.rs` verifies the live executable path and creation
-time before granting the operation-specific exception. The retained handle
+process runs or when only query access is available. All process control
+features use the saved guard for their target. `src/control/process.rs` verifies
+the live executable path and creation time on acquisition. The retained handle
 still needs the Windows access for the operation and verified noncritical,
 unprotected status. The controller retains the exact identity for restoration.
 
@@ -532,13 +577,13 @@ unprotected status. The controller retains the exact identity for restoration.
 | `CreateToolhelp32Snapshot` / `PROCESSENTRY32W` | `src/runtime/observations.rs` keeps raw process rows from `src/foreground/process_list.rs` for the current catalog. Scoped path matching uses executable filenames and prior PIDs to select rows before opening query handles. A full consumer can finish reading the same rows without recapturing the snapshot or repeating earlier metadata attempts. A raw filename or PID only selects a candidate. Exact identity, path, and protection checks use the existing query paths. | [Toolhelp snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [Process row](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w) |
 | `OpenProcess` | `src/platform/windows/process.rs` maps each typed control operation to its minimal access profile and owns raw acquisition for process-control commands. `src/control/process.rs` then validates PID, creation time, absolute executable path, session policy, process name, critical/protected state, and operation-specific capability on that same retained handle. Other read-only discovery and recovery paths keep their independently justified openers. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess |
 | `GetProcessTimes` | Captures creation time when the shared process catalog reads a row's metadata using its existing query handle. Adaptive Engine samples candidate CPU counters in `src/foreground/process_list.rs` and requires creation time to match the catalog row's generation. Without an exact-path exclusion, a candidate that still needs its executable path can use the same `PROCESS_QUERY_LIMITED_INFORMATION` handle for both `GetProcessTimes` and `QueryFullProcessImageNameW`. Typed controls revalidate creation time and exact path immediately before mutation. `src/runtime/observations.rs` sums verified foreground descendant CPU counters. When Adaptive Processor Power is the sole consumer, `src/foreground/process_list.rs` supplies an ancestry snapshot using query access only. By Running App checks the captured creation time before accepting a candidate path. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes |
-| `QueryFullProcessImageNameW` | Reads executable paths through `src/foreground/process_list.rs` for process discovery, foreground/cursor identification, and exact executable-path matching. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Built-in Windows safety exclusions remain filename-based. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
-| `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/foreground/process_list.rs::same_executable_path` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), and Resource Thresholds (`src/features/watchdog/resource_thresholds.rs`, `src/ui/resource_thresholds/preview.rs`) also use it to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts the match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
+| `QueryFullProcessImageNameW` | `src/platform/windows/process.rs` shares a checked image-path read across the Process List, Keep Running, Instance Limits, and crash recovery. It starts with 512 UTF-16 units on the stack, grows on `ERROR_INSUFFICIENT_BUFFER` up to 32,768 units including the terminator, and checks the returned count before converting it to a Windows `OsString`. The Process List and Keep Running preserve those code units in paths. Instance Limits rejects invalid Unicode. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Process Guard selects listed executable names across locations. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
+| `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/foreground/process_list.rs::same_executable_path` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), Resource Thresholds (`src/features/watchdog/resource_thresholds.rs`), and the shared match preview (`src/ui/rule_picker.rs`) use ordinal name matching to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts a path match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
 | `GetExitCodeProcess` | After an identity-query failure, `src/control/process.rs` asks `src/platform/windows/process.rs::exit_confirmed` for positive termination evidence on the same handle. Confirmed exits enter existing restoration cleanup; `STILL_ACTIVE` (including explicit exit code 259) and failed queries preserve the original identity error. Existing query rights suffice; no debug privilege or additional access is requested. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess |
 | Process handles and identifiers | Documents that a process ID is valid only until process termination and can be reused, while an open handle continues to identify that process object. Winderust pairs executable-path checks with creation-time checks wherever sampled state crosses into a later mutation. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers |
 | Process Security and Access Rights | Documents the query-only `PROCESS_QUERY_LIMITED_INFORMATION` right and the `PROCESS_SET_INFORMATION` right required by `SetProcessInformation`. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights |
 
-Winderust does not enable debug privilege. Elevated process access continues to follow the target process's Windows access checks alongside Winderust's critical-process, built-in, identity, minimal-access, and protected-process barriers.
+Winderust does not enable debug privilege. Elevated process access continues to follow the target process's Windows access checks alongside Winderust's Process Guard, identity, minimal-access, critical-process and protected-process checks.
 
 Exact executable-path comparisons and Process List grouping in
 `src/foreground/process_list.rs` preserve whitespace in the native filename.
@@ -562,7 +607,7 @@ for this system-wide tuning.
 
 Implementation paths:
 
-- `src/ui/advanced_power_plan_tuning.rs`: plan selection,
+- `src/ui/advanced_power_plan.rs`: plan selection,
   presets, separate A/C and battery controls, and apply/reset UI.
 - `src/application/advanced_power_plan_tuning.rs`: typed persistent read,
   staged apply, and mandatory post-attempt readback service. The Windows store
@@ -627,7 +672,7 @@ Optional setting details:
   battery. `ERROR_FILE_NOT_FOUND` becomes missing, other read failures become
   unreadable, and unrecognized indices retain their raw value for display and
   stale review checks.
-- `src/ui/advanced_power_plan_tuning.rs` shows the availability of each control.
+- `src/ui/advanced_power_plan.rs` shows the availability of each control.
   Presets can only edit controls with recognized values. Apply and Restore skip
   unavailable settings and re-read the plan after an attempted write.
 - [SchedulingPolicy](https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/configuration-for-hetero-power-scheduling-schedulingpolicy): long-running threads, alias `SCHEDPOLICY`, indices 0 All / 1 Performance / 2 Prefer performance / 3 Efficiency / 4 Prefer efficiency / 5 Automatic.
@@ -635,6 +680,53 @@ Optional setting details:
 - [Microsoft SDK declarations](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/winnt.h): direct source for the two scheduling GUIDs.
 
 ## Priority Control
+
+**At launch priorities.** The adapter in
+`src/application/process_priority_at_launch.rs` uses the 64-bit
+HKLM Image File Execution Options (IFEO) registry view. The image key contains
+`UseFilter=1` and an ownership record. Each Winderust filter has the exact
+`FilterFullPath` and one or more `PerfOptions` DWORDs. Windows reads the policy
+during process creation. Process Lasso documents registry enforcement for the
+same three priority types. IFEO's public documentation identifies the image key.
+The priority encoding and full-path lookup are Windows implementation details.
+[Microsoft IFEO reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/xperf/image-file-execution-options) · [Process Lasso priority enforcement](https://bitsum.com/apps/process-lasso/docs/rules/priorities/#enforce-by-windows-registry) · [FilterFullPath lookup](https://www.geoffchappell.com/studies/windows/win32/ntdll/api/rtl/rtlexec/openimagefileoptionskey.htm)
+
+| `PerfOptions` DWORD | Supported values |
+| --- | --- |
+| `CpuPriorityClass` | Idle 1, Below Normal 5, Normal 2, Above Normal 6, High 3 |
+| `IoPriority` | Very Low 0, Low 1, Normal 2 |
+| `PagePriority` | Very Low 1, Low 2, Medium 3, Below Normal 4, Normal 5 |
+
+Windows 11 build 26300.9974 honored these values on suspended test processes.
+With a Below Normal parent, `CpuPriorityClass=4` left the child at Below Normal.
+`IoPriority=3` left I/O Priority at Normal. A same-name executable outside the
+selected path retained its baseline. Process Priority readback uses
+`GetPriorityClass`. Memory Priority uses `GetProcessInformation` with
+`ProcessMemoryPriority`, and I/O Priority uses the existing NT query class 33.
+[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [Memory Priority information](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-memory_priority_information)
+
+Winderust writes only fresh image keys or keys whose entire contents match its
+recorded filters. Each image update uses a registry transaction and committed
+readback. A conflict leaves that image intact and allows independent updates.
+Removing the last filter removes the owned image key. Windows resumes its own
+initial priority selection on the next launch.
+[Transacted registry creation](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeytransactedw) · [Transacted registry deletion](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regdeletekeytransactedw)
+
+Immediate Action uses `src/control/process.rs::open_process_for_property_query`
+to verify creation time, executable identity and session on a handle opened
+with `PROCESS_QUERY_LIMITED_INFORMATION`. Priority and Efficiency Mode use the
+existing priority and power-throttling readers. The affinity reader verifies
+the supported processor group before displaying its mask.
+[GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [GetProcessAffinityMask](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask)
+
+Dynamic Priority Boost, I/O Priority and Memory Priority use the same identified
+query handle. Thread Priority opens query-only thread handles and verifies the
+owning process. GPU Priority uses the saved guard and the existing set-information
+access profile. The D3DKMT getter does not document its required access mask.
+A disposable Direct3D process on the tested Windows system returned
+`STATUS_ACCESS_DENIED` for both limited and full query-only handles and
+succeeded with `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION`.
+[GetProcessPriorityBoost](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesspriorityboost) · [GetThreadPriority](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority) · [D3DKMTGetProcessSchedulingPriorityClass](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtgetprocessschedulingpriorityclass)
 
 Implementation entry points:
 
@@ -672,7 +764,7 @@ Implementation entry points:
 | Process Priority: `GetPriorityClass` / `SetPriorityClass` | `src/platform/windows/priority_efficiency.rs` is the sole live query/set adapter. The typed controller owns exact-process baselines, owner arbitration, Begin/apply/verify/Commit, compensation, relinquishment, and clean release. Process Priority, Efficiency Mode, CPU Pressure Restraint, and Process List commands share it. Crash recovery retains a separate replay-only setter. | [Get](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) / [Set](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setpriorityclass) |
 | Process Power Throttling: `GetProcessInformation` / `SetProcessInformation` | `src/platform/windows/priority_efficiency.rs` is the sole live `ProcessPowerThrottling` adapter and initializes the required current-version field before reads. `src/control/priority_efficiency.rs` owns the raw baseline, Efficiency Mode transaction, verification, compensation, and restoration. Adaptive Engine can independently set the execution-speed bit pair during verified CPU restraint and preserves timer-resolution bits. Crash recovery retains a separate replay-only setter. | [Get](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessinformation) / [Set](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessinformation) / [Windows QoS](https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service) |
 | Thread Priority: `WaitForSingleObject` | `src/platform/windows/thread_priority.rs` opens threads with `THREAD_SYNCHRONIZE` and checks the retained handle with a zero timeout. `src/control/thread_priority.rs` validates liveness before identity checks, queries, journaling, and writes so exited threads follow typed cleanup instead of restoration failure. Real access and journal errors remain failures. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject |
-| Thread Priority: `CreateToolhelp32Snapshot`, `Thread32First`, and `Thread32Next` | `src/platform/windows/thread_priority.rs` enumerates the current threads of an exact process claim on each applicable reconciliation. The controller discovers new threads and relinquishes missing exact identities without targeting replacements. Grouped Process List readback passes one fresh inventory to `src/control/thread_priority.rs` for the selected processes. | [Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [First](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-thread32first) / [Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-thread32next) |
+| Thread Priority and CPU Limiter: `CreateToolhelp32Snapshot`, `Thread32First`, and `Thread32Next` | `src/platform/windows/thread_inventory.rs` owns the snapshot for both features. It checks the returned `dwSize` against the full thread and owner ID fields and rejects an incomplete inventory. Thread Priority preserves snapshot order and shares one fresh inventory for grouped Process List readback. CPU Limiter collects threads only for its selected processes. Before acting on a candidate, each controller verifies its exact thread identity. | [Snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [First](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-thread32first) / [Next](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-thread32next) |
 | Thread Priority: `GetThreadPriority` / `SetThreadPriority` | The same adapter is the sole live query/set boundary. The typed controller reads, applies, verifies, compensates, and restores per-thread state; static policy, Adaptive replacement policy, and Process List commands share exact baseline/expected chains. Crash recovery retains a separate replay-only setter. Before new mutations, the controller preserves baselines outside the seven ordinary Win32 priority values, including realtime-only offsets. Background mode was locally observed returning -4 from GetThreadPriority, which SetThreadPriority rejected with error 87; that raw offset is not a documented portable restoration contract. Do not clamp it or treat error 87 as proof of exit. | [Get](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority) / [Set](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority) |
 | Thread Priority: `GetThreadTimes` | The adapter reads creation time; the controller binds ownership and recovery to it so a recycled thread ID cannot receive or restore another thread's state. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes |
 | Thread Priority: `GetProcessIdOfThread` | The adapter reads the owning PID immediately before a controller query, journal transaction, or write; the controller rejects any mismatch with the verified process identity. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessidofthread |
@@ -707,7 +799,7 @@ Implementation entry points:
 - `src/features/watchdog/memory_trim.rs`
 - `src/control/memory_trim.rs`
 - `src/platform/windows/memory_trim.rs`
-- `src/backend/automation/runner.rs` dispatches both the Resource Thresholds
+- `src/runtime/automation/runner.rs` dispatches both the Resource Thresholds
   memory response and the Process List command through the same controller.
 
 | API | Used for | Reference |
@@ -818,9 +910,9 @@ Implementation paths:
 - `src/control/cpu_allocation/instance_balancing.rs` and `eligibility.rs`:
   guarded Instance Balancing backend requests, exact-process drift suppression,
   confirmed original-state eligibility, and whole-core/unallocated-Set validation.
-  The automatic producer in `src/backend/automation/instance_balancing.rs` uses
+  The automatic producer in `src/runtime/automation/instance_balancing.rs` uses
   retained membership and owner-aware preflight; the feature module owns whole-core
-  planning and qualification. Configuration defaults off and is edited in `src/ui/instance_balancing.rs`.
+  planning and qualification. Configuration defaults off and is edited in `src/ui/cpu_pages/instance_balancing.rs`.
 - `src/platform/windows/cpu_allocation.rs`: sole live affinity/CPU Set query and setter adapter,
   including packed `GetSystemCpuSetInformation` conversion and new-claim processor-group validation.
 - `src/platform/windows/cpu_allocation/topology.rs`: read-only `RelationAll` capture and
@@ -886,7 +978,7 @@ retain restoration ownership.
 | --- | --- | --- |
 | `GetProcessAffinityMask` | `src/platform/windows/cpu_allocation.rs` reads the current process and system affinity masks before the coordinator changes them. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessaffinitymask |
 | `SetProcessAffinityMask` | The same adapter is the sole live writer for the coordinator's configured hard affinity mask; crash recovery retains a separate replay-only writer. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessaffinitymask |
-| `GetSystemCpuSetInformation` | The adapter converts the packed variable-length buffer into group-qualified CPU Set mappings with the documented `Allocated` flag. The null process argument leaves target-specific reservation ownership unclassified. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemcpusetinformation |
+| `GetSystemCpuSetInformation` | `src/platform/windows/cpu_allocation.rs` uses aligned storage and checks Windows' returned byte count before parsing variable-length records into group-qualified CPU Set mappings. It skips unknown record types and retains the documented `Allocated` flag. The null process argument leaves target-specific reservation ownership unclassified. | [GetSystemCpuSetInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemcpusetinformation), [SYSTEM_CPU_SET_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_cpu_set_information) |
 | `GetProcessGroupAffinity` | The adapter verifies new hard-affinity targets belong only to group 0 before releasing another allocation. Unknown, multiple, or nonzero groups decline new claims without preventing owned-state restoration. | https://learn.microsoft.com/en-us/windows/win32/api/processtopologyapi/nf-processtopologyapi-getprocessgroupaffinity |
 | `GetProcessDefaultCpuSets` | The adapter reads existing process default CPU Set IDs so the coordinator can capture and restore the exact baseline. The runtime benchmark helper also reads generated workers' IDs to verify real-runtime allocation. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessdefaultcpusets |
 | `SetProcessDefaultCpuSets` | The adapter is the sole live writer that applies or clears process default CPU Set IDs; crash recovery retains a separate replay-only writer. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdefaultcpusets |
@@ -938,7 +1030,7 @@ multi-object wait. `src/control/suspension.rs` owns exact-process Job Object acq
 CPU Limiter and App Suspension owner phases into one effective frozen state. Recovery stays armed
 across limiter duty cycles and is forgotten only after the last owner releases the job.
 
-The opt-in mechanism comparison in `src/ui/runtime_benchmark/cpu_limiter.rs`
+The opt-in mechanism comparison in `src/runtime/benchmark/cpu_limiter.rs`
 uses these production controllers and the CPU allocation coordinator on disposable
 child processes. It reads process CPU time through the existing
 [`GetProcessTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
@@ -977,6 +1069,7 @@ can apply beyond the queried job. Diagnostics neither change nor bypass them.
 | Nested Jobs | Documents that assigning a process already in a job can create a nested hierarchy, which CPU Limiter avoids for an already-covered child. | https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs |
 | `PssCaptureSnapshot`, `PssWalkSnapshot`, and `PSS_THREAD_ENTRY` | Captures exact thread identity and baseline suspend counts when preparing or extending a fallback target. The fallback opens the exact process through `open_process_for_thread_snapshot` with `PROCESS_QUERY_INFORMATION`; limited query access returned access denied in a disposable-process integration test. The watchdog already uses full query access for suspend-count recovery. | [Capture](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psscapturesnapshot) / [Walk](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psswalksnapshot) / [Entry](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ns-processsnapshot-pss_thread_entry) |
 | `SuspendThread` / `ResumeThread` | Adds and removes exactly one CPU Limiter-owned suspend-count increment after recovery is armed. | [Suspend](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-suspendthread) / [Resume](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-resumethread) |
+| `OpenThread` / `WaitForSingleObject` | `src/platform/windows/thread_suspension.rs` opens each exact CPU Limiter fallback thread with `THREAD_SYNCHRONIZE` after selecting its captured identity. A zero-timeout wait on the retained handle detects exit even when a thread returns 259. Crash recovery opens its exact thread with query and suspend/resume rights. | [OpenThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openthread) / [Wait](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) / [Exit code 259](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread) |
 
 ## App Suspension
 
@@ -991,25 +1084,35 @@ Implementation paths:
 - `src/features/watchdog/app_suspension/wake_activity.rs`: audio and IP Helper wake detection.
 - `src/backend/crash_recovery.rs`: independent helper-held recovery mirror.
 
+Network wake reads [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)
+into aligned storage with bounded size and growth retries. It checks the
+declared entry count against the available bytes and uses the first-row offset
+and stride from the [IPv4 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcptable_owner_pid)
+or [IPv6 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcp6table_owner_pid)
+layout. An incomplete table reports network detection unavailable.
+
 User-facing behavior:
 
-- Winderust finds selected background apps from `Suspendable Apps`.
+- Winderust finds selected apps from the App Suspension custom rules.
 - Automatic rules and Suspend on the App Suspension page require a foreground
   image for the catalog generation. `catalog_process_executable_path` in
   `src/foreground/process_list.rs` uses the cached native path when available or
   checks creation time and reads the image on one handle. If the image cannot be
   established, new freezes pause.
   [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes), [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew)
+- When an enabled rule has different actions for Visible Window and Background,
+  App Suspension uses the shared visible-window observation described in the
+  CPU Allocation APIs table above. Unavailable visibility pauses new freezes.
 - When a rule candidate lacks a catalog image, `verified_process_executable_path`
   checks creation time and reads the executable path on the same query handle.
   A candidate whose image cannot be verified remains unresolved.
-- After the configured background delay, Winderust opens and revalidates PID, creation time, executable path, session, service account, critical/PPL state, and job-assignment rights on the same target handle before assigning an instance-bound named Windows Job Object.
-- It freezes that job with `SetInformationJobObject`. The default Auto resume when focused option also releases app suspensions on focus or detected restore intent. Rule withdrawal, feature shutdown, explicit Resume, Exit, and crash recovery retain their ownership and cleanup checks.
+- After the configured suspension delay, Winderust opens and revalidates PID, creation time, executable path, session, service account, critical/PPL state, and job-assignment rights on the same target handle before assigning an instance-bound named Windows Job Object.
+- It freezes that job with `SetInformationJobObject`. App Suspension releases the freeze when the app gains focus and can temporarily thaw it on detected restore intent. Rule withdrawal, feature shutdown, explicit Resume, Exit, and crash recovery retain their ownership and cleanup checks.
 - Automatic rules, Suspend on the App Suspension page, and Process List Suspend/Resume all use typed RuntimeCore commands and the same controller. New acquisition honors the current cross-session setting; restoration of an already-owned exact job does not reapply that acquisition gate.
 - Process List Resume treats a group member without an App Suspension claim as already resumed after verifying its live identity and eligibility. That read-only check leaves other suspension owners and manual thaw timers alone.
 - Windows keeps a Job Object alive until both its last handle is closed and all associated processes exit. A released live process therefore remains in its exact named, thawed job. A later Suspend may reuse that existing name only after `IsProcessInJob` proves the exact target is already a member; an unrelated name collision fails closed.
 - A failed thaw retains the frozen job for bounded retry. If thaw succeeds but recovery-journal cleanup fails, status changes to thawed while a cleanup-only record remains; later App Suspension passes reconcile both pending states without another user action. The controller does not falsely report the process as frozen or reapply the OS mutation during cleanup retry, and the feature prunes its exact record once compensation removes controller ownership.
-- With Auto resume when focused enabled, app-switch shortcuts temporarily thaw suspended processes that own top-level windows. Taskbar and tray shell interaction can temporarily thaw all App Suspension freezes so apps with no enumerated window can restore. Repeated shell interaction keeps the existing thaw window.
+- App-switch shortcuts temporarily thaw suspended processes that own top-level windows. Taskbar and tray shell interaction can temporarily thaw all App Suspension freezes so apps with no enumerated window can restore. Repeated shell interaction keeps the existing thaw window.
 
 Network wake in `src/features/watchdog/app_suspension/wake_activity.rs`
 enumerates IPv4 and IPv6 TCP connections with their owning PIDs. It compares the
@@ -1038,13 +1141,13 @@ constant, structure, freeze/thaw call sites, and layout test aligned between
 `platform/windows/suspension.rs` and `backend/crash_recovery.rs`; revalidate
 this boundary against supported Windows versions when it changes.
 
-Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. The shared built-in process list also blocks Windows shell, input, and UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if they are added to Suspendable Apps.
+Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. The shared built-in process list also blocks Windows shell, input, and UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if App Suspension custom rules match them.
 
 ### Safety And Filtering APIs
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GetCurrentProcessId` | Gets Winderust's own process ID so Winderust never suspends itself. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid |
+| `std::process::id` | Gets Winderust's own process ID so Winderust never suspends itself. | https://doc.rust-lang.org/std/process/fn.id.html |
 | `ProcessIdToSessionId` | Captures the session suffix/fallback shown in the Process List User column, enforces same-session targeting when Allow cross-session process control is disabled, and keeps Session 0 outside App Suspension. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-processidtosessionid |
 | `WaitForSingleObject` | `src/platform/windows/process.rs` polls the verified process handle with `PROCESS_SYNCHRONIZE` and a zero timeout before Process List Resume accepts an already-unmanaged target. A signaled handle establishes exit even when the process returns `STILL_ACTIVE` as its exit code. | https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject |
 | `IsProcessCritical` | Marks Windows-critical processes as `Protected system process`, excludes them from rule candidates and automation targets, and makes unverifiable targets fail closed. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocesscritical |
@@ -1052,10 +1155,10 @@ Winderust keeps App Suspension opt-in and limited to explicitly selected apps be
 | `GetProcessInformation(ProcessProtectionLevelInfo)` | Reads `PROCESS_PROTECTION_LEVEL_INFORMATION` during process discovery. Any level other than `PROTECTION_LEVEL_NONE` identifies a Protected Process Light target and makes it inaccessible to Winderust controls. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-process_protection_level_information |
 | `NtQueryObject(ObjectBasicInformation)` | Reads `PUBLIC_OBJECT_BASIC_INFORMATION.GrantedAccess` from Winderust's own opened process handle so kernel security callbacks that silently strip requested rights are detected. Discovery probes `PROCESS_SET_INFORMATION`; action validation probes the operation-specific mask (`PROCESS_TERMINATE`, `PROCESS_SET_INFORMATION`, or job-assignment rights) while retaining critical/PPL checks. This API is documented by Microsoft but explicitly compatibility-sensitive; failure is treated as inaccessible. | https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryobject |
 | `OpenProcessToken` | Opens each queryable process token once per enrichment with `TOKEN_QUERY` for service-account safety. Full Process List enrichment also uses the same captured SID for its User column. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocesstoken |
-| `GetTokenInformation(TokenUser)` | Reads the SID of the account associated with the process token. | https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation |
+| `GetTokenInformation(TokenUser)` | The Process List, Instance Limits, and Keep Running share a one-call account SID read into aligned stack storage sized for the documented maximum `SE_TOKEN_USER` response. They use the SID only after checking it within the exact returned bytes. | [GetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation), [SE_TOKEN_USER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_se_token_user) |
 | `IsWellKnownSid` | Makes App Suspension automation, Process List actions, and process-picker eligibility fail closed for LocalSystem, LocalService, and NetworkService process tokens while leaving unrelated process controls available. | https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-iswellknownsid |
 | `LookupAccountSidW` | Full Process List enrichment resolves the process token SID to its account name. Each refresh reuses successful lookups by the validated SID bytes. Missing names keep the `Unavailable · S#` fallback and can be retried. Runtime and picker enrichment omit this display-only lookup. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-lookupaccountsidw |
-| `IsValidSid`, `GetLengthSid` | `src/platform/windows.rs` checks that the complete, aligned SID lies within retained token storage before borrowing its bytes for Process List account-name lookups or copying its bytes for Keep Running token identity. | [IsValidSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-isvalidsid), [GetLengthSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getlengthsid) |
+| `IsValidSid`, `GetLengthSid` | `src/platform/windows.rs` checks the complete, aligned SID within the returned token bytes before lending it for account lookup or comparing token identities. | [IsValidSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-isvalidsid), [GetLengthSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getlengthsid) |
 | `CloseHandle` | Closes process and job handles after use. | https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle |
 | `SetLastError` / `GetLastError` | Clears the thread error slot immediately before `CreateJobObjectW`, then captures it immediately afterward so `ERROR_ALREADY_EXISTS` cannot be confused with a stale success-path value; other failures likewise capture their error before another Win32 call. | [Set](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror) / [Get](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror) |
 
@@ -1065,8 +1168,11 @@ using one `PROCESS_QUERY_LIMITED_INFORMATION` handle per process. The existing
 `PROCESS_SET_INFORMATION` access probe uses a separate handle while the query
 handle remains open. Windows retains the process ID until all handles close and
 the process object is freed. [Process IDs and handle lifetime](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-process_information)
-The running-app picker uses the same query handle for image and service-account
-checks after process discovery confirms non-critical status and control access.
+The running-app picker in `src/foreground/process_list.rs::list_process_candidates`
+uses the same query handle for image and service-account checks. The picker
+shows a live PID only when the process is non-critical and unprotected, has a
+known creation time, and its image path agrees with the snapshot filename.
+Control access determines which apps the picker offers as suggestions.
 `list_processes_with` keeps the query handle open while reading the session by
 PID so a returned session belongs to the same process as the handle metadata.
 A failed query open still allows a best-effort session lookup for display.
@@ -1124,26 +1230,28 @@ WinMM here because this feature is explicit timer-resolution control.
 Implementation entry points:
 
 - `src/application/win32_priority_separation.rs`
-- `src/ui/win32_priority_separation.rs`
+- `src/ui/advanced_controls.rs`
 - `src/backend/win_registry.rs`
 
 Winderust reads and writes the machine-wide `Win32PrioritySeparation` DWORD
 under the Windows PriorityControl key and stores the original value as a
-Winderust-owned per-user backup before the first change. The typed application
-service owns current/backup reads, never overwrites an existing automatic
-backup, blocks the machine write when backup creation fails, and reports the
-exact read/backup/machine-write stage. The UI owns only edit values, localized
-messages, and rendering. Missing registry values remain distinct from access or
-type errors.
+Winderust-owned per-user backup before the first change. Apply keeps an existing
+backup and verifies a new one before changing the machine value. Apply and
+Restore Backup verify the written DWORD with a fresh read. Restore compares
+the complete backed-up value, including bits outside the editor's supported
+fields. Missing values, access or type errors, and mismatched readback remain
+distinct. After a failed verification, the editor refreshes current and backup
+values and keeps the user's pending selection for review.
 
 | API / Contract | Used for | Reference |
 | --- | --- | --- |
 | Windows Registry functions | Defines registry key/value access, access rights, and Win32 error handling. The Rust `winreg` wrapper is isolated in `src/backend/win_registry.rs`; persistent transaction ordering is in `src/application/win32_priority_separation.rs`. | https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-functions |
-| `Win32PrioritySeparation` value and bit layout | Decodes quantum duration, quantum behavior, and foreground boost for the Advanced page. | No stable public Microsoft API reference; project contract is in `src/ui/win32_priority_separation.rs` and its tests. |
+| `RegSetValueExW` and `RegQueryValueExW` | `winreg` writes each DWORD and queries the stored value for separate readback verification. | [Value writes](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexw), [value reads](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw) |
+| `Win32PrioritySeparation` value and bit layout | Decodes quantum duration, quantum behavior, and foreground boost for the Advanced page. | The compatibility-sensitive project contract and its tests live in `src/application/win32_priority_separation.rs`. |
 
 Treat the value layout as compatibility-sensitive. Keep reading, backup,
-writing, bit decoding, and tests aligned, and fail visibly if the machine value
-cannot be read or written.
+writing, bit decoding, and tests aligned. Registry verification confirms stored
+data. Windows may require a restart to apply the scheduler settings.
 
 ## Process List Resource Usage
 
@@ -1152,6 +1260,12 @@ tree capture and `src/control/process_termination.rs` for the sole mutation
 adapter. Sampling runs on
 the existing Process List background refresh and treats inaccessible or exited
 processes as unavailable rather than failing the complete refresh.
+With GPU columns off, `list_processes_with_resources` samples CPU, memory,
+and Efficiency Mode on the same limited-query handle as the catalog entry.
+One `GetProcessTimes` call supplies creation time and CPU counters. GPU sampling
+still checks the captured process generation after collecting the GPU counters.
+The image path query starts with a stack buffer and grows on
+`ERROR_INSUFFICIENT_BUFFER` up to the Windows extended-path limit.
 
 | API | Used for | Reference |
 | --- | --- | --- |
@@ -1179,6 +1293,13 @@ memory column is visible. The query uses
 [PdhCollectQueryData](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
 and [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
 to read byte counts without opening GPU memory handles or enabling debug privilege.
+A single aligned buffer holds each formatted array in turn. The sampler
+aggregates each array before reusing the buffer for the next counter.
+The reader retains the query after all three formatted arrays are available.
+A partial reading reports available metrics and reopens the query at the next
+sample. Hiding both GPU memory columns drops the query. A focused Windows
+fixture confirmed the retained wildcard includes a process when it first uses
+GPU memory after the query opens.
 
 The provider's instance convention, observed with `typeperf -qx "GPU Process Memory"`,
 is `pid_<pid>_luid_<high>_<low>_phys_<index>`. The sampler totals distinct
@@ -1199,8 +1320,12 @@ including Task Manager's Details pane.
 ## GPU Engine utilization
 
 `src/platform/windows/gpu_usage.rs` owns the English PDH wildcard query for
-`\GPU Engine(*)\Utilization Percentage`, formatted-array parsing, and query
-cleanup. PDH uses successive collections to calculate a rate.
+`\GPU Engine(*)\Utilization Percentage` and query cleanup. PDH uses successive
+collections to calculate a rate. GPU Usage and GPU Memory share the reader in
+`src/platform/windows/pdh_counter_array.rs`. Each read starts with a zero-byte
+sizing call, then clears and reuses aligned storage. The reader bounds item
+counts and only borrows NUL-terminated names after the returned item array.
+Per-process GPU Usage reads the decimal PID directly from each UTF-16 name.
 [PdhAddEnglishCounterW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw),
 [PdhCollectQueryData](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
 [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
@@ -1222,18 +1347,18 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 - `src/backend/windows_events.rs` routes WM_SETTINGCHANGE, WM_THEMECHANGED,
   WM_DWMCOLORIZATIONCOLORCHANGED, and WM_SYSCOLORCHANGE through AppearanceChanged.
-  The runtime generation makes `src/ui/app.rs` rebuild the shared Iced theme
-  using the current preferences. [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange),
+  The runtime generation makes the workspace refresh its CPUI themes through
+  `src/ui/settings_pages.rs`. [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange),
   [WM_THEMECHANGED](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-themechanged),
   [WM_DWMCOLORIZATIONCOLORCHANGED](https://learn.microsoft.com/en-us/windows/win32/dwm/wm-dwmcolorizationcolorchanged),
   [WM_SYSCOLORCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange).
-- `src/platform/windows/appearance.rs` reads UISettings Foreground and AccentLight2 via
+- `src/platform/windows/appearance.rs` reads UISettings AccentLight2 via
   [GetColorValue](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.getcolorvalue).
-  Dark system foreground indicates light mode. Each successful
+  CPUI handles system light and dark mode. Each successful
   [RoInitialize](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-roinitialize)
   is balanced after the UISettings object is released. Explicit theme/custom accent
-  preferences override system values. API failure is reported and uses the app default palette;
-  no undocumented appearance registry fallback is retained.
+  preferences override system values. The workspace uses the default palette
+  if the native accent read fails.
 - System appearance also checks `SPI_GETHIGHCONTRAST` independently of the
   WinRT appearance read. If active, `src/platform/windows/appearance.rs` reads
   `COLOR_WINDOW`/`COLOR_WINDOWTEXT` and `COLOR_HIGHLIGHT`/`COLOR_HIGHLIGHTTEXT`
@@ -1272,7 +1397,10 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 ## UI animation preference
 
-- src/platform/windows/appearance.rs::read reads UISettings.AnimationsEnabled alongside theme/accent values. src/ui/settings_pages.rs::theme passes this preference to shared Iced transitions in src/ui/motion.rs; failed reads disable motion. Existing Windows appearance-change notifications refresh it. No undocumented Windows contract is used; UI transitions use `iced_anim`.
+- `src/platform/windows/appearance.rs::read` reads `UISettings.AnimationsEnabled`
+  alongside the accent color. `src/ui/settings_pages.rs` applies the
+  saved motion preference to CPUI themes. Follow system disables motion if the
+  native read fails. Windows appearance-change notifications refresh it.
 - Official reference: https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.animationsenabled
 
 ### Power scheme deletion during cleanup
@@ -1282,18 +1410,18 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 ## Resource Thresholds notifications and termination
 
-- `src/backend/tray.rs::show_notification` uses [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) with `NIM_MODIFY` and `NIF_INFO | NIF_SHOWTIP` on the existing `(HWND, uID)` registration. [NOTIFYICONDATAW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw) uses `NIIF_WARNING` for Warning and `NIIF_ERROR` for Critical; these are severity styles, not an alarm or a bypass of Windows notification preferences. Fixed UTF-16 fields stay terminated without splitting surrogate pairs. `NIN_BALLOONUSERCLICK` requests GUI restoration or recreation through the daemon. An atomic published tray-host HWND is cleared on invalidation/drop; Shell failure is returned and logged. No undocumented Windows contract is used.
+- `src/backend/tray.rs::show_notification` uses [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) with `NIM_MODIFY` and `NIF_INFO | NIF_SHOWTIP` on the existing `(HWND, uID)` registration. [NOTIFYICONDATAW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw) uses `NIIF_WARNING` for Warning and `NIIF_ERROR` for Critical; these are severity styles, not an alarm or a bypass of Windows notification preferences. Fixed UTF-16 fields stay terminated without splitting surrogate pairs. `NIN_BALLOONUSERCLICK` requests restoration of the workspace. An atomic published tray-host HWND is cleared on invalidation/drop; Shell failure is returned and logged. No undocumented Windows contract is used.
 - Resource Thresholds, Instance Limits, and Keep Running share this adapter.
-  `src/ui/app.rs::notifications_required` derives tray registration from saved,
+  `src/ui/lifecycle.rs::sync_icon` derives tray registration from saved,
   enabled rules that can send alerts. Each feature checks its rule's notification
   policy before requesting delivery.
-- `src/features/watchdog/resource_thresholds.rs` reuses process resource samples and creation timestamps. Resource Thresholds sums eligible instances by executable path and uses observed paths for name rules. CPU uses per-instance deltas. Summed working sets may count shared pages more than once. `src/backend/automation/runner.rs::run_resource_thresholds_update` routes explicitly configured automatic termination for exact-path rules through `src/control/process_termination.rs` and its sole [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) adapter. PID/name/path/creation-time validation, critical/PPL and recovery-helper protection, cross-session settings, and Windows access checks remain authoritative immediately before mutation. Each actionable incident captures a batch of exact matching instances; controller preflight validates every target before any termination. Threshold observation does not authorize a raw process mutation.
+- `src/features/watchdog/resource_thresholds.rs` reuses process resource samples and creation timestamps. Resource Thresholds sums eligible instances by executable path and uses observed paths for name rules. CPU uses per-instance deltas. Summed working sets may count shared pages more than once. `src/runtime/automation/runner.rs::run_resource_thresholds_update` routes explicitly configured automatic termination for exact-path rules through `src/control/process_termination.rs` and its sole [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) adapter. PID/name/path/creation-time validation, critical/PPL and recovery-helper protection, cross-session settings, and Windows access checks remain authoritative immediately before mutation. Each actionable incident captures a batch of exact matching instances; controller preflight validates every target before any termination. Threshold observation does not authorize a raw process mutation.
 
 ## Resource Thresholds app restart
 
 `src/control/process_restart.rs` owns restart preflight, exact-instance termination, bounded exit waits, and one replacement. `src/control/process.rs` reuses identity/protection/Windows access checks with query/terminate/synchronize/create-process rights and additionally requires a known current Windows session and non-service account. Restart deliberately rejects other sessions even when cross-session process control is enabled.
 
-Before reserving a restart cooldown, `src/backend/automation/runner.rs` checks the
+Before reserving a restart cooldown, `src/runtime/automation/runner.rs` checks the
 incident's targets through `src/control/suspension.rs`. The controller verifies
 each target's identity with an observation handle and uses the existing
 [IsProcessInJob](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)
@@ -1316,28 +1444,28 @@ mechanism and remains subject to Windows job and process restrictions.
 
 Parent-token inheritance does not preserve the new token object's security descriptor. An elevated creator can produce a high-label token object for an unelevated browser, which was verified to make Vivaldi exit after a successful resume. Before stopping originals, the restart adapter reads the source token's DACL and mandatory label with [GetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getkernelobjectsecurity), confirms a distinct replacement TOKEN_STATISTICS.TokenId, and applies only those fields to the owned suspended replacement's primary token with [SetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-setkernelobjectsecurity). The original token is never modified. [SECURITY_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information) specifies READ_CONTROL for both queries, WRITE_DAC for the DACL update, and WRITE_OWNER for the mandatory-label update; LABEL_SECURITY_INFORMATION does not request the full audit SACL. Failure cancels the replacement before any original is stopped. This token-object security behavior is an empirically validated Windows boundary, not an additional guarantee of PROC_THREAD_ATTRIBUTE_PARENT_PROCESS. The native regression compares both fields using owned suspended test processes with a lower token-object label; neither test child executes.
 
-## Tray recreation
+## Tray restoration
 
-`src/platform/windows/window_dpi.rs::ensure_visible` checks a recreated GUI window's physical
+`src/platform/windows/window_dpi.rs::ensure_visible` checks a restored GUI window's physical
 screen rectangle with [GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
 and [MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect)
 on Winit's DPI-aware UI thread. A wholly off-screen window is moved to the nearest connected
 monitor's work-area origin from [GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
 [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 uses `SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`. Visible placements and window dimensions
-remain unchanged. The check runs before restoring maximization so the normal restore rectangle
-is reachable too; failures are reported. No undocumented Windows contract is used.
+remain unchanged. CPUI checks after bringing the existing window back from the tray, once Windows
+reports it as restored. Failures are reported. No undocumented Windows contract is used.
 
 `src/backend/tray.rs` owns a hidden native top-level window and message thread independently of
-the Iced GUI. It registers [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)
+the application window. It registers [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)
 and re-adds the notification icon after Explorer restarts. A top-level host is required because
 [message-only windows do not receive broadcasts](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows).
 [ChangeWindowMessageFilterEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changewindowmessagefilterex)
 allows only that payload-free shell notification through UIPI for elevated execution.
-`src/ui/app.rs` retries failed registration at five-second intervals, recreates a failed host,
-and permits closing the GUI to the tray only while the icon is registered. Tray actions enqueue
-restore/quit intent without capturing a GUI HWND. The daemon destroys/recreates its Iced window;
-the native tray host remains alive in background mode. No undocumented Windows contract is used.
+`src/ui/lifecycle.rs` retries failed registration at five-second
+intervals, recreates a failed host, and permits closing the workspace to the
+tray only while the icon is registered. Tray actions enqueue restore or quit
+requests. The tray host stays alive while the workspace is hidden.
 
 `src/backend/tray/show_winderust_shortcut.rs` owns the optional Show Winderust
 registration on that same window thread. [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
@@ -1346,44 +1474,59 @@ uses `MOD_NOREPEAT` and a distinct identifier for a staged replacement.
 must match the active identifier, virtual key, and modifiers before requesting
 the existing UI restore. [UnregisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unregisterhotkey)
 releases cancelled and replaced bindings, and the owner drains its remaining
-registrations before destroying the tray window. Recreating only the Iced
-window leaves registration intact. Windows controls foreground activation under
+registrations before destroying the tray window. Hiding or restoring the
+workspace leaves registration intact. Windows controls foreground activation under
 [SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
-
-The opt-in `src/ui/window_lifecycle_smoke.rs` fixture uses
-[SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
-only after its disposable window owns the foreground and
-[GetAsyncKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
-finds no pressed chord keys. The feature-gated test sends balanced key presses
-and releases and checks the native restore path across Iced window teardown.
 
 ## Dashboard network rates
 
 `src/backend/dashboard_metrics.rs` keys network baselines by `MIB_IF_ROW2.InterfaceLuid.Value` and sums comparable per-interface `InOctets`/`OutOctets` deltas. Newly observed or reset interfaces establish a baseline; missing interfaces and failed/empty samples discard stale baselines. Loopback, down, and disconnected interfaces remain excluded. The interface index is not used because Windows can change it when an adapter is disabled/re-enabled. Reference: [MIB_IF_ROW2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2).
 
+[GetIfTable2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2)
+returns an owned [MIB_IF_TABLE2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_table2)
+allocation. The adapter reads the reported number of rows through the native
+flexible array and releases the allocation with
+[FreeMibTable](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-freemibtable).
+
 ### Single-instance window restoration
 
-The restore listener requests restoration through the daemon without retaining a GUI HWND,
-so duplicate launches also work before the first window opens or after one is destroyed.
+The restore listener sends a window-independent event, so duplicate launches also work before
+the first application window opens and while the workspace is in the tray.
 
 `src/main.rs` uses `Local\Winderust.SingleInstance` and `Local\Winderust.RestoreWindow` for every build and executable location. The session-local mutex prevents debug, release, and separate portable copies from running automation together; duplicate launches signal the shared restore event. The watchdog bypasses this mutex so it can finish after the app exits. Its separate `Local\Winderust.RecoveryHandoff` mutex protects journal replay and Adaptive plan cleanup from the next startup. Reference: [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces).
 
 ## Tray UI wakeups
 
-src/backend/tray.rs wakes the Iced daemon on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus; idle windowless operation needs no UI polling. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
+`src/backend/tray.rs` wakes the workspace on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
 
-While Dashboard is visible, `src/ui/dashboard.rs` uses `src/backend/power_source.rs` to read
-`ACLineStatus` for the Enabled Features profile. Enabled Features shows an
-unavailable state if Windows cannot determine the source.
+`src/ui/lifecycle.rs` gets the window's HWND from CPUI's `Ui::window_handle`.
+Tray and duplicate-launch restore requests signal CPUI's waker. The CPUI update
+callback drains the requests while the workspace window is hidden or minimized.
+[`AppControl`](https://docs.rs/cpui/0.2.0/cpui/struct.AppControl.html) hides the native
+window and restores and focuses the same window. Start minimized verifies the
+tray registration before leaving the window hidden.
+
+CPUI delivers Back and Forward input. The owner-thread
+[subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+handles [WM_KEYUP](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keyup)
+with [VK_APPS](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+for the focused Process List menu when the window is in the foreground. It wakes
+CPUI, forwards the message through
+[DefSubclassProc](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-defsubclassproc),
+and removes itself on native window destruction.
+
+While Dashboard is visible, `src/backend/dashboard_metrics.rs` uses
+`src/backend/power_source.rs` to read `ACLineStatus` for the Enabled Features
+profile. Enabled Features shows an unavailable state if Windows cannot
+determine the source.
 [GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus).
 
 
 ## Accent color picker
 
-- Accent color selection uses the shared in-app editor in `src/ui/pickers.rs`,
-  opened by `src/ui/settings_pages.rs`; it has no native common-dialog boundary. Cancel,
-  Escape, focus loss, and navigation discard the picker selection. Submit edits
-  the settings draft; the existing Save button owns saved palette additions.
+- `src/ui/settings_pages.rs` uses an in-app color picker and hex field.
+  The controls edit the settings draft. Save persists the selected accent and
+  palette changes.
 
 ## Adaptive plan CPU idle states
 
@@ -1396,12 +1539,13 @@ unavailable state if Windows cannot determine the source.
 `src/features/cpu_control/adaptive_engine_process.rs` and `src/features/cpu_control/cpu_allocation.rs` compose complementary foreground/background CPU Sets (Soft) through the existing coordinator. Zoning declines topology unless `GetActiveProcessorGroupCount` returns exactly one and native topology discovery succeeds; it does not use fallback topology. Existing baseline restoration preserves an empty process-default list as empty, rather than an explicit All list. No new native setter or undocumented contract is introduced.
 
 `src/platform/windows/cpu_allocation/topology.rs` queries `RelationAll` with a
-bounded buffer retry. It advances by each record's declared size, validates
-relationship-specific array extents before unaligned reads, and rejects partial,
-empty, duplicate, or inconsistent core/group membership. Unknown relationship
-records are skipped only after their bounds are verified. Group-qualified
-processor numbers are retained; Processor Affinity (Hard) and Adaptive Engine
-mask consumers receive an explicit group-0 projection, never flattened indices.
+bounded buffer retry and checks the returned byte count. Unaligned reads are
+limited to native structures whose integer fields accept every byte pattern.
+The parser advances by each record's declared size, checks variable arrays, and
+rejects partial, empty, duplicate, or inconsistent core/group membership. Unknown
+relationship records are skipped only after their bounds are verified. Processor
+numbers stay group-qualified. Processor Affinity (Hard) and Adaptive Engine mask
+consumers receive an explicit group-0 projection.
 
 Cache records supply cache level, byte size, type, and full processor membership.
 CPU Sets (Soft) offers complete L3 unified/data cache domains across discovered
@@ -1416,6 +1560,15 @@ not specify this version transition: this is an explicit ABI assumption, not an
 inferred multi-group cache or CCD contract. Malformed data is unavailable rather
 than a partial successful discovery.
 
+The processor picker shows cache sizes and sharing from those same validated
+records. `src/cpu.rs::processor_reported_clocks` reuses the read-only
+`ProcessorInformation` query and snapshots `MaxMhz` once for the picker. This
+field reports the clock specification Windows exposes. It can match the nominal
+base clock even on processors with higher turbo limits. The record carries
+only a system processor number, so the picker uses it only for a verified single
+group 0 with a complete, unique match to its active processor IDs. Missing or
+zero readings and ambiguous group mappings leave the frequency unavailable.
+
 Official references:
 
 - [GetLogicalProcessorInformationEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex)
@@ -1423,6 +1576,8 @@ Official references:
 - [PROCESSOR_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship)
 - [GROUP_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-group_relationship)
 - [CACHE_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-cache_relationship)
+- [CallNtPowerInformation](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation)
+- [PROCESSOR_POWER_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/power/processor-power-information-str)
 - [NUMA_NODE_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-numa_node_relationship)
 - [Microsoft SDK cache layout](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/winnt.h)
 
@@ -1467,14 +1622,36 @@ and recovery ownership. Missing-PID classification stays at the separate
 
 ## Mixed-DPI window geometry
 
-`src/platform/windows/window_dpi.rs::install`, called by `src/ui/app.rs` when the native window is acquired, installs a UI-thread [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) callback independent of tray settings. During [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged), it forwards the message through DefSubclassProc so Winit still updates its DPI and emits events. For restored windows, a thread-local, window-specific scope retains Windows' suggested outer rectangle; nested [WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging) messages that both move and resize use that rectangle. Ordinary resizing, position-only/style changes, minimized/maximized handling and the remaining message chain remain unchanged. The scope restores its predecessor after forwarding; WM_NCDESTROY removes the callback.
+`src/platform/windows/window_dpi.rs::install` installs a UI-thread
+[SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
+callback when `src/ui/lifecycle.rs` acquires its native window. During
+[WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged),
+it forwards the message through DefSubclassProc so Winit updates its DPI and
+emits events. For a restored window, nested
+[WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging)
+messages use the suggested outer dimensions for same-window resizes, including
+CPUI's frame adjustment. A resize that also moves the window uses the suggested
+position. CPUI handles maximized windows and the taskbar work area. The DPI scope
+restores its predecessor after forwarding and WM_NCDESTROY removes the callback.
 
 This application workaround addresses [Winit 0.30.13 mixed-DPI growth issue #4600](https://github.com/rust-windowing/winit/issues/4600). It relies on that version's synchronous SetWindowPos call during DPI processing, including WM_WINDOWPOSCHANGING delivery; it does not access Winit internals or change upstream sources. Reassess the workaround when upgrading Winit. All native APIs are documented; no undocumented Windows contract is introduced.
 
 
 ## Themed window chrome
 
-src/ui/window_frame.rs renders the themed title bar and restored-window resize targets; src/ui/app.rs disables Iced window decorations and routes its events through Iced 0.14 [drag](https://docs.rs/iced/0.14.0/iced/window/fn.drag.html), [drag_resize](https://docs.rs/iced/0.14.0/iced/window/fn.drag_resize.html), minimize, and toggle_maximize tasks. Window resize events refresh the native maximized state; no polling or new raw Windows adapter is introduced. Winit retains native size constraints and maximized work-area handling. Caption close and native close requests share the existing WindowClose lifecycle. The mixed-DPI subclass above remains unchanged.
+`src/ui/workspace.rs` uses CPUI 0.2's `Options::decorations(false)` for the
+custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/frame.rs)
+handles the native resize border and uses the current monitor's work area when
+maximized. Winderust retains its separate restored-window DPI workaround above.
+
+Winderust uses CPUI's `Ui::maximize_button` for the Windows 11
+[Snap Layouts hit target](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu).
+[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/caption.rs)
+returns `HTMAXBUTTON` during
+[WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest).
+The caption's Close button calls `Ui::request_close`, which routes through
+CPUI's close callback and Winderust's tray or exit handling. No undocumented
+Windows contract.
 
 ## Sleep Prevention
 
@@ -1516,7 +1693,7 @@ request, undocumented information class, or persistent timeout change is used.
 ## Keep Running
 
 Policy lives in `src/features/watchdog/keep_running.rs`; the bounded
-worker and intake ordering live in `src/backend/automation/keep_running.rs`.
+worker and intake ordering live in `src/runtime/automation/keep_running.rs`.
 `src/control/keep_running.rs` applies the shared protected-process and exact-target
 acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
 
@@ -1528,8 +1705,10 @@ acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
   establish which desktop each observed app originally used.
 - [GetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation)
   supplies SID, authentication ID, session, integrity, elevation, AppContainer,
-  UIAccess, groups, privileges, and restricting SIDs. An elevated caller's
-  `TokenLinkedToken` must bind to the selected ordinary shell. This conservative
+  UIAccess, groups, privileges, and restricting SIDs. Fixed queries use their
+  specific native output types. Counted data and SIDs must fit within the exact
+  response length. An elevated caller's [linked token](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_linked_token)
+  must bind to the selected ordinary shell. This conservative
   comparison does not prove arbitrary token equivalence. It changes no token
   privileges and calls no token-based process-creation API.
 - [CreateEnvironmentBlock](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createenvironmentblock)
@@ -1545,6 +1724,10 @@ acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
   with `KILL_ON_JOB_CLOSE | BREAKAWAY_OK`. The root requests no breakaway and does
   not modify inherited jobs. Native verification covers its token object DACL
   and mandatory label, executable, retained identity, context, priority, and job.
+- Keep Running compares the DACL and mandatory-label ACL as borrowed bytes from
+  the self-relative [GetKernelObjectSecurity](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getkernelobjectsecurity)
+  response. The [ACL](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-acl)
+  header and full byte length must fit the returned descriptor size.
 - `ResumeThread` runs once. Successful clearing of the private job's kill flag is
   irreversible acceptance; later readback or publication failure cannot authorize
   termination. Explicit disposal targets only the exact unaccepted created root,
@@ -1557,7 +1740,10 @@ acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
   while armed; it cannot make native disarm and result publication atomic.
 - Toolhelp enumeration inspects accessible candidates and uses
   [CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
-  on the original UTF-16 filenames. Inspection failures for a possible match
+  on the original UTF-16 filenames for path rules. Name rules use the shared
+  filename matcher on the candidate and require agreement with the verified
+  image basename. The explicit launch path still receives the pinned file-identity
+  check. Inspection failures for a possible match
   leave absence unknown. Resolved aliases use volume serial
   plus [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
   file ID. The control layer checks retained members against the same verified
@@ -1583,8 +1769,9 @@ compatibility evidence; unsupported contexts fail closed.
 and liveness queries. `src/control/instance_limits.rs` applies shared protected-process
 checks on the same retained handle. The native result retains exact PID, creation
 time, observed image path and observation handle after a final liveness check;
-`collect_members` preserves those observations, while `collect` projects them to
-counts and releases the handles. Scope is sampled during acquisition, so retained
+`collect_selector_members` preserves those observations, while
+`collect_selectors` projects them to counts per verified image path and releases
+the handles. Scope is sampled during acquisition, so retained
 membership alone does not authorize a later process mutation. `member_state`
 refreshes retained-handle liveness and current SID/session scope for Instance Balancing,
 distinguishing confirmed exit from a known scope mismatch or unavailable evidence.
@@ -1592,7 +1779,7 @@ The balancing producer repeats complete catalog/topology/eligibility preparation
 before a group plan and rechecks each retained member before the shared mutation
 preflight. These sampled reads do not make a native group update atomic. Policy lives in
 `src/features/watchdog/instance_limits.rs`; runtime intake and notification
-ordering live in `src/backend/automation/instance_limits.rs`.
+ordering live in `src/runtime/automation/instance_limits.rs`.
 
 - [PROCESSENTRY32W](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w)
   supplies a candidate executable filename. Missing, malformed, unterminated or
@@ -1604,7 +1791,8 @@ ordering live in `src/backend/automation/instance_limits.rs`.
   with flags zero supplies the Win32 full image path, using limited-query access.
   [CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
   compares explicit UTF-16 lengths with ordinal case ignoring; zero is an error.
-  Slash normalization does not resolve aliases or identify files.
+  Name selectors match the verified image basename. Slash normalization does not
+  resolve aliases or identify files.
 - [GetFinalPathNameByHandleW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
   checks the selected file's normalized DOS path through a read-attributes handle
   shared for read, write and deletion. Only documented extended DOS/UNC prefixes

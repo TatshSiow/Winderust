@@ -6,10 +6,11 @@ use the shared automation runtime and foreground demand observations.
 
 ## Components
 
-- `src/ui/adaptive_presets.rs` defines the visible Adaptive Engine presets and Adaptive Engine
+- `src/application/adaptive_presets.rs` defines the visible Adaptive Engine presets and Adaptive Engine
   preset values.
-- `src/ui/adaptive_processor_power/presets.rs` defines the built-in Adaptive Processor Power presets.
-- `src/backend/automation/runner.rs` collects demand signals, selects the active processor-power
+- `src/application/adaptive_processor_power_presets.rs` defines the built-in
+  Adaptive Processor Power presets.
+- `src/runtime/automation/runner.rs` collects demand signals, selects the active processor-power
   profile, and coordinates feature policies and controllers.
 - `src/features/cpu_control/adaptive_engine_process.rs` implements pressure
   detection, temporary background priority restraint, and placement policy.
@@ -19,7 +20,7 @@ use the shared automation runtime and foreground demand observations.
   `src/platform/windows/power_plan.rs`.
 - `src/backend/self_power.rs` manages Winderust's own priority and Power Throttling state, while
   `src/backend/audio_activity.rs` provides the shared active-audio safety guard.
-- `src/backend/automation.rs` owns worker scheduling, status publication, and shutdown.
+- `src/runtime/automation.rs` owns worker scheduling, status publication, and shutdown.
 
 The System Bottleneck rail is diagnostic. It uses total CPU, busiest logical processor, and
 busiest GPU engine readings. The diagnostic pauses in the tray and starts a fresh observation
@@ -30,9 +31,10 @@ when the window returns. Adaptive Engine policies and power-plan rules keep thei
 Setup contains the enable switch, CPU preset, and expandable controls for CPU
 triggers, app recovery, and the individual policies. Enabling a power source with
 factory tuning stages Balanced. Choose a preset to replace the selected source's
-tuning, then Save to apply. Exclusions and Interrupt Timing have their own tabs.
+tuning, then Save to apply. Open the Exclusions tab to edit exclusions.
 
-The preset definitions live in `src/ui/adaptive_presets.rs`.
+The editor and runtime benchmark use the preset definitions in
+`src/application/adaptive_presets.rs`.
 
 Power Save, Balanced, Performance, and Speed select scheduling values. Custom
 presets capture tuning, including the three policy switches, both allocation
@@ -40,8 +42,7 @@ configurations, and Exclude service hosts. Applying a preset leaves Adaptive
 Processor Power, the master switch, and per-app exclusions under their own
 controls. Preset matching also uses those tuning values. Older nested Priority
 Control fields retain their settings-file representation and have no effect on
-preset selection or application. Existing custom preset records retain their
-stored power values when tuning is edited.
+preset selection or application.
 
 | Preset | Pressure source and threshold | Sample interval | Minimum hot duration | CPU policy |
 | --- | --- | ---: | ---: | --- |
@@ -148,7 +149,7 @@ background count is `ceil(N * (100 - foreground_share_percent) / 100)`; the fore
 complement. P/E strategies apply the share within their candidate pool, so realized totals can
 differ. Missing pools and invalid custom selections do not fall back to All. CPU Sets control
 placement, not exclusive physical-core reservation, and can reduce foreground multi-thread throughput.
-The status rail reports eligibility, effective foreground/background counts, and incomplete recovery.
+The Status tab reports eligibility, effective foreground/background counts, and incomplete recovery.
 
 ### Independent zone settings
 

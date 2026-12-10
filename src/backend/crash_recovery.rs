@@ -9,7 +9,7 @@ use std::{
     ptr::null_mut,
     sync::{
         atomic::{AtomicU32, Ordering},
-        mpsc, Mutex, MutexGuard, OnceLock,
+        mpsc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -32,9 +32,9 @@ use windows_sys::{
                 GetProcessDefaultCpuSets, GetProcessId, GetProcessInformation,
                 GetProcessPriorityBoost, GetProcessTimes, GetThreadId, GetThreadPriority,
                 GetThreadTimes, OpenProcess, OpenThread, ProcessMemoryPriority,
-                ProcessPowerThrottling, QueryFullProcessImageNameW, SetPriorityClass,
-                SetProcessAffinityMask, SetProcessDefaultCpuSets, SetProcessInformation,
-                SetProcessPriorityBoost, SetThreadPriority, MEMORY_PRIORITY_INFORMATION,
+                ProcessPowerThrottling, SetPriorityClass, SetProcessAffinityMask,
+                SetProcessDefaultCpuSets, SetProcessInformation, SetProcessPriorityBoost,
+                SetThreadPriority, MEMORY_PRIORITY_INFORMATION,
                 PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE,
                 PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
                 PROCESS_SET_INFORMATION, THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
@@ -46,6 +46,7 @@ use windows_sys::{
 use crate::{
     foreground::same_executable_path,
     platform::windows::{
+        process::image_path_from_handle,
         suspension::{JobObjectFreezeInformation, JOB_OBJECT_FREEZE_INFORMATION_CLASS},
         thread_suspension::{self, CapturedThread, ThreadSuspensionError},
     },
@@ -425,34 +426,51 @@ fn thread_suspension_recovery_key(
     )
 }
 
-pub(crate) fn acquire_watchdog_handoff() -> std::io::Result<NamedMutexGuard> {
-    NamedMutexGuard::acquire(WATCHDOG_HANDOFF_MUTEX, 5_000)?
-        .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+pub(crate) fn with_watchdog_handoff<T>(work: impl FnOnce() -> T) -> std::io::Result<T> {
+    with_named_watchdog_handoff(WATCHDOG_HANDOFF_MUTEX, 5_000, work)
+}
+
+fn with_named_watchdog_handoff<T>(
+    name: &str,
+    wait_ms: u32,
+    work: impl FnOnce() -> T,
+) -> std::io::Result<T> {
+    let _handoff = NamedMutexGuard::acquire(name, wait_ms)?.ok_or(std::io::ErrorKind::TimedOut)?;
+    Ok(work())
 }
 
 pub(crate) fn run_watchdog_if_requested() -> bool {
-    if std::env::args().nth(1).as_deref() != Some(WATCHDOG_ARGUMENT) {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|argument| argument != WATCHDOG_ARGUMENT)
+    {
         return false;
     }
     super::diagnostics::initialize("winderust-recovery");
     // Take ownership before acknowledging any mutation, and hold it through recovery.
-    let recovery = acquire_watchdog_handoff()
-        .map_err(|error| format!("Could not acquire the recovery handoff: {error}"))
-        .and_then(|_handoff| {
-            run_watchdog_loop(
-                BufReader::new(std::io::stdin()),
-                std::io::stdout(),
-                |_| Ok(()),
-                restore_stale_adaptive_plans,
-            )
-        });
+    let recovery = match with_watchdog_handoff(|| {
+        run_watchdog_loop(
+            BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+            |_| Ok(()),
+            restore_stale_adaptive_plans,
+        )
+    }) {
+        Ok(outcome) => outcome,
+        Err(error) => Err(format!("Could not acquire the recovery handoff: {error}")),
+    };
     if let Err(error) = recovery {
-        super::diagnostics::error(&format!("Crash recovery failed: {error}"));
-        eprintln!("Winderust crash recovery failed: {error}");
+        super::diagnostics::error(
+            "recovery.watchdog.failed",
+            format_args!("Crash recovery failed: {error}"),
+        );
         super::diagnostics::finish();
         std::process::exit(2);
     }
-    super::diagnostics::event("Recovery helper finished restoration.");
+    super::diagnostics::event(
+        "recovery.watchdog.finished",
+        "Recovery helper finished restoration.",
+    );
     super::diagnostics::finish();
     true
 }
@@ -480,7 +498,7 @@ fn run_watchdog_loop(
         let response = match result {
             Ok(()) => "ok".to_owned(),
             Err(error) => {
-                super::diagnostics::error(&error);
+                super::diagnostics::error("recovery.protocol.rejected", &error);
                 format!("error:{error}")
             }
         };
@@ -656,6 +674,20 @@ impl RecoveryClient {
         self.active = false;
         runtime.map_or(Ok(()), finish_recovery_runtime)
     }
+}
+
+pub(crate) fn shutdown_runtime_and_recovery(
+    runtime: &crate::runtime::automation::RuntimeHandle,
+    recovery: Option<&Mutex<RecoveryClient>>,
+) -> Result<(), String> {
+    // The runtime reports its own shutdown failure. The helper can still restore its journal.
+    let _ = runtime.shutdown();
+    recovery.map_or(Ok(()), |recovery| {
+        recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .finish()
+    })
 }
 
 fn finish_recovery_runtime(mut runtime: RecoveryRuntime) -> Result<(), String> {
@@ -1684,18 +1716,15 @@ fn process_creation_time(handle: HANDLE) -> Result<u64, String> {
 }
 
 fn process_executable_path(handle: HANDLE) -> Result<String, String> {
-    let mut buffer = vec![0_u16; 32_768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: buffer provides length writable UTF-16 units for this live process handle.
-    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
-    if ok == 0 {
-        return Err(format!(
+    let path = image_path_from_handle(handle).map_err(|error| {
+        format!(
             "QueryFullProcessImageNameW failed with error {}.",
-            last_error()
-        ));
-    }
-    buffer.truncate(length as usize);
-    Ok(String::from_utf16_lossy(&buffer))
+            error.code()
+        )
+    })?;
+    Ok(path
+        .into_string()
+        .unwrap_or_else(|non_unicode| non_unicode.to_string_lossy().into_owned()))
 }
 
 fn thread_id(handle: HANDLE) -> Result<u32, String> {
@@ -1872,7 +1901,7 @@ impl RecoveryTransport {
             Err(RecoveryTransportError::Uncertain(error)) => {
                 let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
                 self.failed = Some(error.clone());
-                super::diagnostics::error(&error);
+                super::diagnostics::error("recovery.transport.uncertain", &error);
                 Err(error)
             }
         }
@@ -1937,7 +1966,7 @@ fn fnv1a64(input: impl IntoIterator<Item = u16>) -> u64 {
 }
 
 fn set_startup_error(error: String) {
-    super::diagnostics::error(&error);
+    super::diagnostics::error("recovery.watchdog.start_failed", &error);
     let _ = STARTUP_ERROR.set(error);
 }
 

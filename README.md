@@ -9,7 +9,7 @@
   An engine to improve your Windows experience.
 </p>
 
-<p align="center">Powered by <strong>Rust</strong> and <strong>Iced</strong>.</p>
+<p align="center">Powered by <strong>Rust</strong> and <strong>CPUI</strong>.</p>
 
 <p align="center">
   <a href="https://github.com/TatshSiow/Winderust/releases"><strong>Download the latest release</strong></a>
@@ -42,7 +42,7 @@
 - CPU Control - CPU Limiter, CPU Sets (Soft), Processor Affinity (Hard), and Cache Domain presets.
 - Priority Control - Process Priority, Thread Priority, Dynamic Priority Boost, I/O Priority, GPU Priority, and Memory Priority. Efficiency Mode sets power-efficiency preferences by app and window state.
 - Watchdog groups app automation features.
-  - Resource Thresholds - alert on sustained CPU or working-set usage combined by executable path. Trim memory, Terminate, and Restart require an exact executable path. Trim memory is available for working-set rules.
+  - Resource Thresholds - monitor sustained CPU or working-set usage per executable path. Alert, restart, or terminate matching apps. Working-set rules can also trim memory.
   - Memory Trim - trim idle process working sets with optional focus and visible-window exclusions.
   - Keep Running - relaunch selected desktop apps after their last instance exits. Start the app yourself once to arm its rule.
   - Sleep Prevention - ask Windows to stay awake while selected apps run, with an option to keep the display on.
@@ -53,7 +53,7 @@
 - Dashboard - monitor CPU, memory, disk, and network, inspect running processes, and edit per-app rules.
 - Action Log - review action history and export it to CSV.
 - Win32 Priority Separation - adjust Windows scheduler time slices and foreground boost, with backup and restore.
-- Interrupt Timing - capture DPC and ISR activity in Adaptive Engine. View the capture timeline or export the report to JSON.
+- Interrupt Timing - capture DPC and ISR activity in the Diagnostics section of Settings → Experimental. View the capture timeline or export the report to JSON.
 
 ## Getting started
 
@@ -68,12 +68,12 @@ Efficiency Mode uses `[efficiency_mode]` in `settings.toml`. When upgrading from
 
 Debug build
 ```powershell
-cargo run
+cargo run --locked
 ```
 
 Release build
 ```powershell
-cargo build --release
+cargo build --locked --release
 ```
 
 The release build is in `target\release\winderust.exe`.
@@ -96,8 +96,8 @@ Using developer **End Task**, system crash or power loss may not generate the lo
 ## Contributions
 
 Check:
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
+- [CONTRIBUTING.md](https://github.com/TatshSiow/Winderust/blob/main/CONTRIBUTING.md)
+- [SECURITY.md](https://github.com/TatshSiow/Winderust/blob/main/SECURITY.md)
 
 ## License
 

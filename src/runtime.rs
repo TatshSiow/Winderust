@@ -1,3 +1,6 @@
+pub(crate) mod automation;
+#[cfg(feature = "runtime-benchmark")]
+pub(crate) mod benchmark;
 pub(crate) mod observations;
 #[cfg(feature = "runtime-benchmark")]
 pub(crate) mod pressure_trace;

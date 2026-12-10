@@ -1,33 +1,28 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr::null_mut,
 };
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS,
-        FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, FILETIME, HANDLE,
+        WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::{
-        Diagnostics::{
-            ProcessSnapshotting::{
-                PssCaptureSnapshot, PssFreeSnapshot, PssWalkMarkerCreate, PssWalkMarkerFree,
-                PssWalkSnapshot, HPSS, HPSSWALK, PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY,
-                PSS_WALK_THREADS,
-            },
-            ToolHelp::{
-                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
-                THREADENTRY32,
-            },
+        Diagnostics::ProcessSnapshotting::{
+            PssCaptureSnapshot, PssFreeSnapshot, PssWalkMarkerCreate, PssWalkMarkerFree,
+            PssWalkSnapshot, HPSS, HPSSWALK, PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY,
+            PSS_WALK_THREADS,
         },
         Threading::{
-            GetCurrentProcess, GetExitCodeThread, GetProcessIdOfThread, GetThreadTimes, OpenThread,
-            ResumeThread, SuspendThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+            GetCurrentProcess, GetProcessIdOfThread, GetThreadTimes, OpenThread, ResumeThread,
+            SuspendThread, WaitForSingleObject, THREAD_ACCESS_RIGHTS,
+            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE,
         },
     },
 };
 
+use super::thread_inventory::visit_threads;
 use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,47 +133,42 @@ pub(crate) fn exact_suspend_count(
 pub(crate) fn thread_ids_by_process(
     process_ids: &BTreeSet<u32>,
 ) -> Result<BTreeMap<u32, BTreeSet<u32>>, ThreadSuspensionError> {
-    // SAFETY: TH32CS_SNAPTHREAD ignores the process id argument and returns an owned handle.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(capture_error("CreateToolhelp32Snapshot", None));
-    }
-    let snapshot = WinHandle::new(snapshot);
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..THREADENTRY32::default()
-    };
     let mut result = BTreeMap::<u32, BTreeSet<u32>>::new();
-
-    // SAFETY: snapshot is live and entry declares its size and remains writable.
-    let mut present = unsafe { Thread32First(snapshot.raw(), &mut entry) };
-    while present != 0 {
-        if process_ids.contains(&entry.th32OwnerProcessID) {
+    visit_threads(|ids| {
+        if process_ids.contains(&ids.process_id) {
             result
-                .entry(entry.th32OwnerProcessID)
+                .entry(ids.process_id)
                 .or_default()
-                .insert(entry.th32ThreadID);
+                .insert(ids.thread_id);
         }
-        entry.dwSize = size_of::<THREADENTRY32>() as u32;
-        // SAFETY: snapshot remains live and entry remains writable for the next record.
-        present = unsafe { Thread32Next(snapshot.raw(), &mut entry) };
-    }
-    let code = last_error();
-    if code == ERROR_NO_MORE_FILES {
-        Ok(result)
-    } else {
-        Err(error_from_code("Thread enumeration", None, code))
-    }
+    })
+    .map_err(|error| error_from_code(error.operation, None, error.code))?;
+    Ok(result)
 }
 
 pub(crate) fn open_exact_thread(
     process_id: u32,
     thread: CapturedThread,
 ) -> Result<ThreadHandle, ThreadSuspensionError> {
+    open_exact_thread_with_access(process_id, thread, 0)
+}
+
+pub(crate) fn open_exact_thread_for_limiter(
+    process_id: u32,
+    thread: CapturedThread,
+) -> Result<ThreadHandle, ThreadSuspensionError> {
+    open_exact_thread_with_access(process_id, thread, THREAD_SYNCHRONIZE)
+}
+
+fn open_exact_thread_with_access(
+    process_id: u32,
+    thread: CapturedThread,
+    extra_access: THREAD_ACCESS_RIGHTS,
+) -> Result<ThreadHandle, ThreadSuspensionError> {
     // SAFETY: thread.id came from a captured process snapshot and the handle is not inheritable.
     let raw = unsafe {
         OpenThread(
-            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
+            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME | extra_access,
             0,
             thread.id,
         )
@@ -249,27 +239,16 @@ pub(crate) fn resume_once(thread: &ThreadHandle) -> Result<u32, ThreadSuspension
 }
 
 pub(crate) fn is_active(thread: &ThreadHandle) -> Result<bool, ThreadSuspensionError> {
-    let mut exit_code = 0;
-    // SAFETY: thread owns a live query-limited handle and exit_code is writable for the call.
-    let succeeded = unsafe { GetExitCodeThread(thread.raw(), &mut exit_code) } != 0;
-    let error_code = (!succeeded).then(last_error).unwrap_or_default();
-    thread_active_from_result(succeeded, exit_code, error_code, thread.id())
-}
-
-fn thread_active_from_result(
-    succeeded: bool,
-    exit_code: u32,
-    error_code: u32,
-    thread_id: u32,
-) -> Result<bool, ThreadSuspensionError> {
-    if succeeded {
-        Ok(exit_code == STILL_ACTIVE as u32)
-    } else {
-        Err(error_from_code(
-            "GetExitCodeThread",
-            Some(thread_id),
-            error_code,
-        ))
+    // SAFETY: the retained handle is a thread object, and a zero-duration wait cannot block.
+    match unsafe { WaitForSingleObject(thread.raw(), 0) } {
+        WAIT_TIMEOUT => Ok(true),
+        WAIT_OBJECT_0 => Ok(false),
+        WAIT_FAILED => Err(capture_error("WaitForSingleObject", Some(thread.id()))),
+        status => Err(ThreadSuspensionError::Failed {
+            operation: "WaitForSingleObject returned an unexpected status",
+            thread_id: Some(thread.id()),
+            code: status,
+        }),
     }
 }
 
@@ -376,17 +355,60 @@ mod tests {
     }
 
     #[test]
-    fn thread_liveness_distinguishes_active_exit_and_query_failure() {
-        assert_eq!(
-            thread_active_from_result(true, STILL_ACTIVE as u32, 0, 41),
-            Ok(true)
-        );
-        assert_eq!(thread_active_from_result(true, 0, 0, 41), Ok(false));
-        assert_eq!(
-            thread_active_from_result(false, 0, ERROR_ACCESS_DENIED, 41),
-            Err(ThreadSuspensionError::AccessDenied {
-                thread_id: Some(41)
+    fn thread_liveness_reports_exit_even_with_status_259() {
+        use std::ffi::c_void;
+
+        use windows_sys::Win32::{
+            Foundation::STILL_ACTIVE,
+            System::Threading::{CreateThread, GetExitCodeThread, CREATE_SUSPENDED},
+        };
+
+        extern "system" fn return_exit_code(_: *mut c_void) -> u32 {
+            STILL_ACTIVE as u32
+        }
+
+        let mut id = 0;
+        // SAFETY: the fixture thread executes a static function without data; id is writable.
+        let raw = unsafe {
+            CreateThread(
+                std::ptr::null(),
+                0,
+                Some(return_exit_code),
+                null_mut(),
+                CREATE_SUSPENDED,
+                &mut id,
+            )
+        };
+        assert!(!raw.is_null(), "CreateThread failed: {}", last_error());
+        let creator = WinHandle::new(raw);
+        // SAFETY: the current process pseudo-handle is valid for this synchronous capture.
+        let observed = capture_threads(unsafe { GetCurrentProcess() })
+            .and_then(|threads| {
+                let captured = threads
+                    .into_iter()
+                    .find(|thread| thread.id == id)
+                    .ok_or(ThreadSuspensionError::ThreadExited { thread_id: id })?;
+                open_exact_thread_for_limiter(std::process::id(), captured)
             })
-        );
+            .map(|thread| {
+                let active = is_active(&thread);
+                (thread, active)
+            });
+
+        // SAFETY: this is the owned fixture thread, still held at its creation suspend count.
+        let count = unsafe { ResumeThread(creator.raw()) };
+        assert_eq!(count, 1, "ResumeThread failed: {}", last_error());
+        let (observed, before_exit) = observed.expect("observe the exact private thread");
+        assert_eq!(before_exit, Ok(true));
+        // SAFETY: the retained, synchronize-capable private thread handle outlives the wait.
+        let wait = unsafe { WaitForSingleObject(observed.raw(), 5_000) };
+        assert_eq!(wait, WAIT_OBJECT_0);
+
+        let mut exit_code = 0;
+        // SAFETY: the private thread handle has query access and exit_code is writable.
+        let queried = unsafe { GetExitCodeThread(observed.raw(), &mut exit_code) };
+        assert_ne!(queried, 0);
+        assert_eq!(exit_code, STILL_ACTIVE as u32);
+        assert_eq!(is_active(&observed), Ok(false));
     }
 }

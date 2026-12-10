@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, cpui-port]
   pull_request:
   workflow_dispatch:
 
@@ -50,5 +50,8 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-      - name: Check benchmark preset parity
-        run: cargo test --locked --features runtime-benchmark ui::adaptive_engine::benchmark::tests
+      - name: Run Clippy with optional features
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings -D unsafe-op-in-unsafe-fn
+
+      - name: Run tests with optional features
+        run: cargo test --locked --all-features

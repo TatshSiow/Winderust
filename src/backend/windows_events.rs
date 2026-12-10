@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     panic::{catch_unwind, AssertUnwindSafe},
-    ptr::null,
+    ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -10,7 +10,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
     System::{
         LibraryLoader::GetModuleHandleW,
         Power::{
@@ -22,24 +22,26 @@ use windows_sys::Win32::{
             NOTIFY_FOR_THIS_SESSION,
         },
         SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_POWERSCHEME_PERSONALITY},
-        Threading::GetCurrentThreadId,
     },
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-            PeekMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage,
-            DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND, MSG,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW,
+            DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND,
             OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESTANDBY,
-            PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE,
-            WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DWMCOLORIZATIONCOLORCHANGED,
-            WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-            WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
+            PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, WINEVENT_OUTOFCONTEXT,
+            WINEVENT_SKIPOWNPROCESS, WM_DWMCOLORIZATIONCOLORCHANGED, WM_POWERBROADCAST,
+            WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+            WM_WTSSESSION_CHANGE, WNDCLASSW,
         },
     },
 };
 
-use crate::win_util::wide_null;
+use super::diagnostics;
+use crate::{
+    platform::windows::message_loop::MessageLoop,
+    win_util::{last_error, wide_null},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowsAutomationEvent {
@@ -63,11 +65,25 @@ pub enum WindowsEventWatcherMode {
     Full,
     SuspendResumeAndSession,
     SuspendResumeOnly,
+    AppearanceOnly,
+}
+
+impl WindowsEventWatcherMode {
+    fn accepts(self, event: WindowsAutomationEvent) -> bool {
+        use WindowsAutomationEvent::{AppearanceChanged, SessionChanged, SuspendResume};
+
+        match self {
+            Self::Full => true,
+            Self::SuspendResumeAndSession => matches!(event, SessionChanged | SuspendResume),
+            Self::SuspendResumeOnly => event == SuspendResume,
+            Self::AppearanceOnly => event == AppearanceChanged,
+        }
+    }
 }
 
 pub struct WindowsEventWatcher {
     mode: WindowsEventWatcherMode,
-    thread_id: u32,
+    message_loop: Arc<MessageLoop>,
     thread: Option<JoinHandle<()>>,
     stopped: Arc<AtomicBool>,
 }
@@ -84,6 +100,7 @@ impl Drop for WatcherStopped {
     }
 }
 
+#[derive(Default)]
 struct PowerNotifications {
     settings: Vec<HPOWERNOTIFY>,
     suspend_resume: HPOWERNOTIFY,
@@ -97,20 +114,29 @@ impl WindowsEventWatcher {
         on_stopped: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
+        let message_loop = Arc::new(MessageLoop::new().map_err(|error| {
+            format!("CreateEventW for the Windows event watcher failed: {error}")
+        })?);
+        let worker_loop = Arc::clone(&message_loop);
         let stopped = Arc::new(AtomicBool::new(false));
-        let notification = WatcherStopped {
-            stopped: Arc::clone(&stopped),
-            callback: on_stopped,
-        };
-        let thread = thread::spawn(move || {
-            let _notification = notification;
-            event_thread(sender, callback, mode);
-        });
+        let worker_stopped = Arc::clone(&stopped);
+        let thread = thread::Builder::new()
+            .name("winderust-windows-events".into())
+            .spawn(move || {
+                let notification = WatcherStopped {
+                    stopped: worker_stopped,
+                    callback: on_stopped,
+                };
+                event_thread(sender, callback, mode, &worker_loop, notification);
+            })
+            .map_err(|error| {
+                format!("Could not start the Windows event watcher thread: {error}")
+            })?;
 
         match receiver.recv() {
-            Ok(Ok(thread_id)) => Ok(Self {
+            Ok(Ok(())) => Ok(Self {
                 mode,
-                thread_id,
+                message_loop,
                 thread: Some(thread),
                 stopped,
             }),
@@ -140,34 +166,38 @@ impl WindowsEventWatcher {
 
 impl Drop for WindowsEventWatcher {
     fn drop(&mut self) {
-        // SAFETY: thread_id identifies the live watcher thread and WM_QUIT carries no pointers.
-        unsafe {
-            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
-        }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if let Err(error) = self.message_loop.stop_and_join(thread) {
+                diagnostics::error(
+                    "windows.watcher.shutdown_failed",
+                    format_args!("Windows event watcher shutdown failed: {error}"),
+                );
+            }
         }
     }
 }
 
 fn event_thread(
-    sender: mpsc::Sender<Result<u32, String>>,
+    sender: mpsc::Sender<Result<(), String>>,
     callback: EventCallback,
     mode: WindowsEventWatcherMode,
+    message_loop: &MessageLoop,
+    notification: WatcherStopped,
 ) {
     let full = mode == WindowsEventWatcherMode::Full;
-    let session = mode != WindowsEventWatcherMode::SuspendResumeOnly;
-    // SAFETY: GetCurrentThreadId takes no arguments and has no caller requirements.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let mut msg = MSG::default();
+    let window = match create_event_window() {
+        Ok(window) => window,
+        Err(error) => {
+            let _ = sender.send(Err(error));
+            return;
+        }
+    };
 
     let callback = if full {
         callback
     } else {
         Arc::new(move |event| {
-            if event == WindowsAutomationEvent::SuspendResume
-                || (session && event == WindowsAutomationEvent::SessionChanged)
-            {
+            if mode.accepts(event) {
                 callback(event);
             }
         })
@@ -176,71 +206,51 @@ fn event_thread(
         *slot.borrow_mut() = Some(callback);
     });
 
-    // SAFETY: msg is writable; PM_NOREMOVE creates this thread's message queue without consuming
-    // a message.
-    unsafe {
-        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-    }
-
-    let window = create_event_window();
     let (foreground_hook, window_hook) = if full {
         (
             register_window_hook(EVENT_SYSTEM_FOREGROUND),
             register_window_hook(EVENT_OBJECT_CREATE),
         )
     } else {
-        (std::ptr::null_mut(), std::ptr::null_mut())
+        (null_mut(), null_mut())
     };
 
-    let mut power_notifications = PowerNotifications {
-        settings: Vec::new(),
-        suspend_resume: 0,
-        settings_complete: false,
+    let power_notifications = if mode.accepts(WindowsAutomationEvent::SuspendResume) {
+        register_power_notifications(window, full)
+    } else {
+        PowerNotifications::default()
     };
-    let mut session_notifications_registered = false;
-    if !window.is_null() {
-        power_notifications = register_power_notifications(window, full);
-        if session {
-            // SAFETY: window is the live hidden event window owned by this thread.
-            session_notifications_registered =
-                unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
-        }
-    }
+    let session_notifications_registered = mode.accepts(WindowsAutomationEvent::SessionChanged)
+        // SAFETY: window is the live hidden event window owned by this thread.
+        && unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
 
-    if !event_sources_ready(
+    if EVENT_CALLBACK.with_borrow(Option::is_none) {
+        let _ = sender.send(Err(
+            "The Windows event callback panicked during startup.".to_owned()
+        ));
+    } else if event_sources_ready(
         mode,
-        window,
         foreground_hook,
         window_hook,
         &power_notifications,
         session_notifications_registered,
     ) {
-        cleanup_event_sources(
-            window,
-            foreground_hook,
-            window_hook,
-            power_notifications,
-            session_notifications_registered,
-        );
+        if sender.send(Ok(())).is_ok() {
+            if let Err(error) = message_loop.run() {
+                diagnostics::error(
+                    "windows.watcher.loop_failed",
+                    format_args!("Windows event watcher message loop failed: {error}"),
+                );
+            }
+        }
+    } else {
         let _ = sender.send(Err(
             "Failed to register every required Windows automation event source.".to_owned(),
         ));
-        EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = None;
-        });
-        return;
     }
 
-    let _ = sender.send(Ok(thread_id));
-
-    // SAFETY: msg is writable and the hidden window remains live while messages are dispatched.
-    unsafe {
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
+    EVENT_CALLBACK.with_borrow_mut(|slot| *slot = None);
+    drop(notification);
     cleanup_event_sources(
         window,
         foreground_hook,
@@ -248,23 +258,19 @@ fn event_thread(
         power_notifications,
         session_notifications_registered,
     );
-
-    EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = None;
-    });
 }
 
 fn event_sources_ready(
     mode: WindowsEventWatcherMode,
-    window: HWND,
     foreground_hook: HWINEVENTHOOK,
     window_hook: HWINEVENTHOOK,
     power_notifications: &PowerNotifications,
     session_notifications_registered: bool,
 ) -> bool {
-    !window.is_null()
-        && power_notifications.suspend_resume != 0
-        && (mode == WindowsEventWatcherMode::SuspendResumeOnly || session_notifications_registered)
+    (!mode.accepts(WindowsAutomationEvent::SuspendResume)
+        || power_notifications.suspend_resume != 0)
+        && (!mode.accepts(WindowsAutomationEvent::SessionChanged)
+            || session_notifications_registered)
         && (mode != WindowsEventWatcherMode::Full
             || (!foreground_hook.is_null()
                 && !window_hook.is_null()
@@ -296,28 +302,41 @@ fn cleanup_event_sources(
         if !window_hook.is_null() {
             UnhookWinEvent(window_hook);
         }
-        if !window.is_null() {
-            DestroyWindow(window);
-        }
+        DestroyWindow(window);
     }
 }
 
-fn create_event_window() -> HWND {
+fn create_event_window() -> Result<HWND, String> {
     let class_name = wide_null("WinderustAutomationEvents");
     // SAFETY: A null module name asks Windows for the current process module.
     let module = unsafe { GetModuleHandleW(null()) };
+    if module.is_null() {
+        return Err(format!(
+            "GetModuleHandleW for the Windows event watcher failed with error {}.",
+            last_error()
+        ));
+    }
     let window_class = WNDCLASSW {
         lpfnWndProc: Some(event_window_proc),
-        hInstance: module as _,
+        hInstance: module,
         lpszClassName: class_name.as_ptr(),
-        // SAFETY: WNDCLASSW is a plain Win32 data structure for which zero is a valid default.
-        ..unsafe { std::mem::zeroed() }
+        ..Default::default()
     };
 
-    // SAFETY: class_name remains alive for registration and creation, event_window_proc has the
-    // required static ABI, and all optional handles and creation data are null.
-    unsafe {
-        RegisterClassW(&window_class);
+    // SAFETY: all class fields, including the NUL-terminated name and callback, remain valid.
+    if unsafe { RegisterClassW(&window_class) } == 0 {
+        let code = last_error();
+        // A second watcher can use the same application-local class and window procedure.
+        if code != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(format!(
+                "RegisterClassW for the Windows event watcher failed with error {code}."
+            ));
+        }
+    }
+
+    // SAFETY: both names remain live, the module owns the class, and all optional handles and
+    // creation data are null.
+    let window = unsafe {
         CreateWindowExW(
             0,
             class_name.as_ptr(),
@@ -327,11 +346,19 @@ fn create_event_window() -> HWND {
             0,
             0,
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            module as _,
-            std::ptr::null(),
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
         )
+    };
+    if window.is_null() {
+        Err(format!(
+            "CreateWindowExW for the Windows event watcher failed with error {}.",
+            last_error()
+        ))
+    } else {
+        Ok(window)
     }
 }
 
@@ -427,7 +454,7 @@ unsafe extern "system" fn event_window_proc(
     }
 }
 
-unsafe extern "system" fn win_event_proc(
+extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,
@@ -448,8 +475,18 @@ unsafe extern "system" fn win_event_proc(
 fn notify_event(event: WindowsAutomationEvent) {
     let callback = EVENT_CALLBACK.with(|slot| slot.borrow().clone());
     if let Some(callback) = callback {
-        if catch_unwind(AssertUnwindSafe(|| callback(event))).is_err() {
-            eprintln!("Windows event callback panicked.");
+        if catch_unwind(AssertUnwindSafe(|| callback(event))).is_err()
+            && EVENT_CALLBACK.with(RefCell::take).is_some()
+        {
+            // SAFETY: Both the hidden window and the out-of-context hooks dispatch on the
+            // watcher thread. The quit message targets only this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            diagnostics::error(
+                "windows.watcher.subscriber_panicked",
+                format_args!(
+                "Windows event callback panicked while handling {event:?}. Stopping the watcher."
+            ),
+            );
         }
     }
 }
@@ -583,26 +620,15 @@ mod tests {
             WindowsEventWatcherMode::Full,
             handle,
             handle,
-            handle,
             &complete_power,
             true,
         ));
-        assert!(!event_sources_ready(
-            WindowsEventWatcherMode::Full,
-            std::ptr::null_mut(),
-            handle,
-            handle,
-            &complete_power,
-            true,
-        ));
-
         let incomplete_power = PowerNotifications {
             settings_complete: false,
             ..complete_power
         };
         assert!(!event_sources_ready(
             WindowsEventWatcherMode::Full,
-            handle,
             handle,
             handle,
             &incomplete_power,
@@ -612,7 +638,6 @@ mod tests {
         let no_hook = std::ptr::null_mut();
         assert!(event_sources_ready(
             WindowsEventWatcherMode::SuspendResumeAndSession,
-            handle,
             no_hook,
             no_hook,
             &incomplete_power,
@@ -620,7 +645,6 @@ mod tests {
         ));
         assert!(!event_sources_ready(
             WindowsEventWatcherMode::SuspendResumeAndSession,
-            handle,
             no_hook,
             no_hook,
             &incomplete_power,
@@ -628,7 +652,6 @@ mod tests {
         ));
         assert!(event_sources_ready(
             WindowsEventWatcherMode::SuspendResumeOnly,
-            handle,
             no_hook,
             no_hook,
             &incomplete_power,
@@ -640,24 +663,113 @@ mod tests {
         };
         assert!(!event_sources_ready(
             WindowsEventWatcherMode::SuspendResumeOnly,
-            handle,
             no_hook,
             no_hook,
             &no_suspend_resume,
             false,
         ));
+        assert!(event_sources_ready(
+            WindowsEventWatcherMode::AppearanceOnly,
+            no_hook,
+            no_hook,
+            &PowerNotifications::default(),
+            false,
+        ));
     }
 
+    #[cfg(not(miri))]
     #[test]
-    fn callback_panic_does_not_escape_windows_dispatch() {
-        EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = Some(Arc::new(|_| panic!("callback failed")));
-        });
+    fn appearance_only_dispatches_native_theme_messages() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::{
+            core::BOOL,
+            Win32::{
+                System::Threading::GetThreadId,
+                UI::WindowsAndMessaging::{EnumThreadWindows, SendMessageW},
+            },
+        };
 
-        notify_event(WindowsAutomationEvent::ForegroundChanged);
+        unsafe extern "system" fn find_window(hwnd: HWND, slot: LPARAM) -> BOOL {
+            // SAFETY: The synchronous enumeration passes a unique pointer to its result slot.
+            unsafe { *(slot as *mut HWND) = hwnd };
+            0
+        }
 
-        EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = None;
+        let (events, received) = mpsc::channel();
+        let watcher = WindowsEventWatcher::start(
+            WindowsEventWatcherMode::AppearanceOnly,
+            Arc::new(move |event| events.send(event).unwrap()),
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let thread = watcher.thread.as_ref().unwrap();
+        // SAFETY: The watcher owns this live thread handle until it is dropped.
+        let thread_id = unsafe { GetThreadId(thread.as_raw_handle()) };
+        assert_ne!(thread_id, 0);
+        let mut window: HWND = null_mut();
+        // SAFETY: The result slot is live through the synchronous enumeration of the watcher.
+        unsafe {
+            EnumThreadWindows(
+                thread_id,
+                Some(find_window),
+                &mut window as *mut HWND as LPARAM,
+            )
+        };
+        assert!(!window.is_null());
+        // SAFETY: These messages go only to the fixture's own live window and carry no pointers.
+        unsafe {
+            SendMessageW(window, WM_TIMECHANGE, 0, 0);
+            SendMessageW(window, WM_WTSSESSION_CHANGE, 0, 0);
+            SendMessageW(window, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+        }
+        assert_eq!(
+            received.try_recv(),
+            Ok(WindowsAutomationEvent::AppearanceChanged)
+        );
+        assert!(received
+            .try_iter()
+            .all(|event| event == WindowsAutomationEvent::AppearanceChanged));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn callback_panic_retires_the_subscriber_and_exits_the_native_message_loop() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        let message_loop = Arc::new(MessageLoop::new().unwrap());
+        let worker_loop = Arc::clone(&message_loop);
+        let (sender, completed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let delivered = Arc::new(AtomicUsize::new(0));
+            let received = Arc::clone(&delivered);
+            EVENT_CALLBACK.with_borrow_mut(|slot| {
+                *slot = Some(Arc::new(move |_| {
+                    received.fetch_add(1, Ordering::Relaxed);
+                    panic!("simulated Windows event callback failure");
+                }));
+            });
+            let window = create_event_window().unwrap();
+            // SAFETY: Invoke the procedure on its own window and thread. This handler does not
+            // read WM_SETTINGCHANGE parameters, and no system-wide message is sent.
+            let handled = unsafe { event_window_proc(window, WM_SETTINGCHANGE, 0, 0) };
+            assert_eq!(handled, 0);
+            let result = worker_loop.run();
+            let retired = EVENT_CALLBACK.with_borrow(Option::is_none);
+            // SAFETY: The fixture owns this live window on the current thread.
+            unsafe { DestroyWindow(window) };
+            sender
+                .send((result, retired, delivered.load(Ordering::Relaxed)))
+                .unwrap();
         });
+        let completion = completed.recv_timeout(Duration::from_secs(5));
+        if completion.is_err() {
+            message_loop.request_stop().unwrap();
+        }
+        worker.join().unwrap();
+        let (result, retired, delivered) = completion.unwrap();
+        result.unwrap();
+        assert!(retired);
+        assert_eq!(delivered, 1, "WM_SETTINGCHANGE dispatches two events");
     }
 }

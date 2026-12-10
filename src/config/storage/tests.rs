@@ -1,6 +1,135 @@
 use super::*;
 
 #[test]
+fn by_activity_requires_a_positive_saved_idle_timeout_in_both_profiles() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-by-activity-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.by_activity.idle_timeout_seconds = 1;
+    settings
+        .battery_profile_mut()
+        .by_activity
+        .idle_timeout_seconds = 3_601;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    let mut invalid = settings.clone();
+    invalid.by_activity.idle_timeout_seconds = 0;
+    assert_rejected_without_rewriting_settings(&path, &invalid);
+    settings
+        .battery_profile_mut()
+        .by_activity
+        .idle_timeout_seconds = 0;
+    assert_rejected_without_rewriting_settings(&path, &settings);
+
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn memory_trim_zero_thresholds_fail_persistence_preflight() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-memory-trim-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.memory_trim.system_memory_load_threshold_percent = 101;
+    settings.memory_trim.process_working_set_threshold_mb = 1_000_001;
+    settings.memory_trim.process_idle_seconds = 86_401;
+    // Only the root Memory Trim settings are used on either power source.
+    settings
+        .battery_profile_mut()
+        .memory_trim
+        .process_idle_seconds = 0;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    for (load, working_set, idle) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+        let mut invalid = settings.clone();
+        invalid.memory_trim.system_memory_load_threshold_percent = load;
+        invalid.memory_trim.process_working_set_threshold_mb = working_set;
+        invalid.memory_trim.process_idle_seconds = idle;
+        assert_rejected_without_rewriting_settings(&path, &invalid);
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn timer_resolution_zero_periods_fail_persistence_preflight_in_both_profiles() {
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-timer-resolution-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    settings.timer_resolution.enabled = true;
+    settings.timer_resolution.desired_100ns = 1;
+    settings.timer_resolution.rules.push(TimerResolutionRule {
+        enabled: true,
+        selector: r"C:\Apps\game.exe".into(),
+        desired_100ns: 1,
+    });
+    let battery = &mut settings.battery_profile_mut().timer_resolution;
+    battery.enabled = false;
+    battery.rules[0].enabled = false;
+    battery.rules[0].desired_100ns = u32::MAX;
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    for battery in [false, true] {
+        for default_period in [false, true] {
+            let mut invalid = settings.clone();
+            let timer = if battery {
+                &mut invalid.battery_profile_mut().timer_resolution
+            } else {
+                &mut invalid.timer_resolution
+            };
+            if default_period {
+                timer.desired_100ns = 0;
+            } else {
+                timer.rules[0].desired_100ns = 0;
+            }
+            assert_rejected_without_rewriting_settings(&path, &invalid);
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+fn assert_rejected_without_rewriting_settings(path: &Path, invalid: &Settings) {
+    let original = fs::read_to_string(path).unwrap();
+    let error = write_toml_settings(path, invalid).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+
+    let invalid = toml::to_string_pretty(invalid).unwrap();
+    fs::write(path, &invalid).unwrap();
+    assert!(load_from_path(path).is_err());
+    assert!(import_toml_from(path).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), invalid);
+    fs::write(path, original).unwrap();
+}
+
+#[test]
+fn portable_settings_require_the_executable_directory() {
+    assert_eq!(
+        executable_directory(Ok(PathBuf::from(r"C:\Portable\Winderust.exe"))).unwrap(),
+        Path::new(r"C:\Portable")
+    );
+    assert_eq!(
+        executable_directory(Err(io::ErrorKind::PermissionDenied.into()))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        executable_directory(Ok(PathBuf::from("Winderust.exe")))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn adaptive_processor_power_round_trips_and_rejects_invalid_entries() {
     use crate::config::{AdaptiveProcessorPowerPreset, PowerSourceProfile};
 
@@ -90,21 +219,36 @@ fn adaptive_processor_power_round_trips_and_rejects_invalid_entries() {
 }
 
 #[test]
-fn export_destination_reserves_active_settings_even_when_missing() {
+fn bytes_export_reserves_active_settings_even_when_missing() {
     let directory =
         std::env::temp_dir().join(format!("winderust-export-path-{}", std::process::id()));
     fs::create_dir(&directory).unwrap();
     let active = directory.join(CONFIG_FILE);
     let alias = directory.canonicalize().unwrap().join("SETTINGS.TOML");
+    let csv = b"sequence,timestamp\r\n1,2026-12-08\r\n";
     for path in [&active, &alias] {
         assert_eq!(
-            export_destination(path, &active).unwrap_err().kind(),
+            export_bytes_to(path, csv, &active).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
     }
     assert!(!active.exists());
+    let saved = b"# Portable settings\n";
+    fs::write(&active, saved).unwrap();
+    assert_eq!(
+        export_bytes_to(&alias, csv, &active).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let report = directory.join("action-log.csv");
+    fs::write(&report, b"previous report").unwrap();
+    export_bytes_to(&report, csv, &active).unwrap();
+    assert_eq!(fs::read(&report).unwrap(), csv);
+    assert_eq!(fs::read(&active).unwrap(), saved);
+
     let separate = directory.join("backup").join(CONFIG_FILE);
     assert_eq!(export_destination(&separate, &active).unwrap(), separate);
+    fs::remove_file(report).unwrap();
+    fs::remove_file(active).unwrap();
     fs::remove_dir(directory).unwrap();
 }
 
@@ -119,7 +263,7 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
         let mut rule = crate::config::InstanceLimitsRule::new(r"C:\Apps\app.exe".into());
         match invalid {
             0 => rule.max_instances = 0,
-            1 => rule.executable_path = "relative.exe".into(),
+            1 => rule.selector = "relative.exe".into(),
             _ => settings.instance_limits.rules.push(rule.clone()),
         }
         settings.instance_limits.rules.push(rule);
@@ -146,7 +290,7 @@ fn keep_running_launch_validation_guards_load_import_save_and_export() {
         let mut settings = Settings::default();
         let mut rule = crate::config::KeepRunningRule::new(r"C:\Apps\test.exe".into());
         match invalid {
-            0 => rule.executable_path = "relative.exe".into(),
+            0 => rule.selector = "relative.exe".into(),
             1 => rule.arguments.push('\0'),
             2 => rule.arguments = "x".repeat(32_767),
             _ => settings.keep_running.rules.push(rule.clone()),
@@ -375,14 +519,14 @@ fn resource_thresholds_settings_keep_supported_rules_and_reject_removed_options(
         crate::config::ResourceThresholdsAction::Restart;
     settings.sync_shared_settings_to_battery();
     let raw = toml::to_string(&settings).unwrap();
-    assert!(parse_toml_settings(&path, &raw).is_err());
-    assert!(write_toml_settings(&path, &settings).is_err());
-    assert_eq!(load_from_path(&path).unwrap(), saved);
+    assert_eq!(parse_toml_settings(&path, &raw).unwrap(), settings);
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
     fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn resource_thresholds_name_patterns_round_trip_as_alert_only_selectors() {
+fn resource_thresholds_name_patterns_round_trip_with_actions() {
     use crate::config::{
         ExecutableNamePattern, ResourceThresholdsAction, ResourceThresholdsRule,
         ResourceThresholdsSelector,
@@ -419,7 +563,7 @@ fn resource_thresholds_name_patterns_round_trip_as_alert_only_selectors() {
     ] {
         settings.resource_thresholds.rules[0].cpu.critical.action = action;
         let raw = toml::to_string(&settings).unwrap();
-        assert!(parse_toml_settings(path, &raw).is_err());
+        assert_eq!(parse_toml_settings(path, &raw).unwrap(), settings);
     }
 }
 
@@ -451,11 +595,11 @@ fn process_power_plan_rules_keep_flat_selectors_on_both_power_profiles() {
                     "executable_name = \"Game Tool.exe\"",
                     "executable_name = \"Game Tool.exe\"\nexecutable_path = \"C:/Apps/game.exe\"",
                 ),
-                "exactly one executable path or executable name".to_owned(),
+                "exactly one executable path, name, or name pattern".to_owned(),
             ),
             (
                 raw.replace("executable_name = \"Game Tool.exe\"\n", ""),
-                "exactly one executable path or executable name".to_owned(),
+                "exactly one executable path, name, or name pattern".to_owned(),
             ),
             (
                 raw.replace(
@@ -492,10 +636,6 @@ fn adaptive_custom_rules_keep_flat_selectors_for_profiles_and_presets() {
     settings.adaptive_engine_process.custom_rules = vec![path_rule, name_rule.clone()];
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Saved tuning".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: AdaptiveEngineProcessSettings {
             custom_rules: vec![name_rule],
             ..Default::default()
@@ -516,16 +656,16 @@ fn adaptive_custom_rules_keep_flat_selectors_for_profiles_and_presets() {
     for (invalid, error) in [
         (
             "executable_path = 'C:/Apps/game.exe'\nexecutable_name = 'Game Tool.exe'",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         (
             "enabled = true",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         ("executable_name = '*.exe'", invalid_name.as_ref()),
         (
             "executable_name = 'game.exe'\nexecutable_name_pattern = 'g*.exe'",
-            "exactly one executable path or executable name",
+            "exactly one executable path, name, or name pattern",
         ),
         (
             "executable_name_pattern = 'C:/Apps/*.exe'",
@@ -581,11 +721,12 @@ fn invalid_by_time_clock_values_fail_load_and_import_without_rewriting() {
     fs::remove_file(path).unwrap();
 }
 
+use crate::config::settings::{AdvancedSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX};
 use crate::config::{
     AccentSettings, ActionLogMode, AdaptiveEngineExclusionRule, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,
     AdaptiveRestraintIoPriority, AdaptiveRestraintPriority, AdvancedPowerPlanTuningPreset,
-    AdvancedSettings, AppLanguage, AppSuspensionRule, AppSuspensionSettings, AppThemeMode,
+    AppLanguage, AppSuspensionRule, AppSuspensionSettings, AppThemeMode,
     BackgroundProcessorSelection, ByActivitySettings, ByCpuLoadRule, ByCpuLoadSettings,
     ByFocusRule, ByFocusSettings, ByRunningAppRule, ByRunningAppSettings, ByTimeRule,
     ByTimeSettings, CpuAllocationMethod, CpuAllocationPreset, CpuAllocationRule,
@@ -602,7 +743,7 @@ use crate::config::{
 fn set_cpu_allocation_selections(settings: &mut Settings, mask: u64) {
     let rule = CpuAllocationRule {
         enabled: true,
-        executable_path: r"C:\Apps\test.exe".into(),
+        selector: r"C:\Apps\test.exe".into(),
         focus_selection: crate::cpu_topology::test_selection(mask),
         visible_window_selection: crate::cpu_topology::test_selection(mask),
         background_selection: crate::cpu_topology::test_selection(mask),
@@ -730,10 +871,6 @@ fn unresolved_cpu_selections_are_preserved_across_profiles_and_presets() {
         .specific_processors = unresolved.clone();
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Review selection".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: settings.adaptive_engine_process.clone(),
     });
     settings.battery_profile_mut();
@@ -944,10 +1081,6 @@ fn independent_zone_settings_validate_root_battery_and_presets_without_rewriting
     assert!(value.try_into::<Settings>().is_err());
     let preset = AdaptiveEnginePreset {
         name: "invalid zone".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: settings.adaptive_engine_process.clone(),
     };
     let mut preset = toml::Value::try_from(preset).unwrap();
@@ -1079,10 +1212,6 @@ fn invalid_cpu_behaviour_values_are_rejected_for_live_profiles_and_presets() {
         let mut preset = Settings::default();
         preset.adaptive_engine_presets.push(AdaptiveEnginePreset {
             name: "Invalid tuning".into(),
-            processor_power_policy_enabled: false,
-            base_processor_policy: preset.adaptive_engine.base_processor_policy,
-            background_pressure_profile: preset.adaptive_engine.background_pressure_profile,
-            focus_and_launch_profile: preset.adaptive_engine.focus_and_launch_profile,
             adaptive_engine_process: process,
         });
         for settings in [root, battery, preset] {
@@ -1105,10 +1234,6 @@ fn restraint_hold_times_round_trip_as_seconds_for_live_profiles_and_presets() {
     battery.maximum_restraint_time_ms = 4_501;
     settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
         name: "Hold time tuning".into(),
-        processor_power_policy_enabled: false,
-        base_processor_policy: settings.adaptive_engine.base_processor_policy,
-        background_pressure_profile: settings.adaptive_engine.background_pressure_profile,
-        focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
         adaptive_engine_process: AdaptiveEngineProcessSettings {
             minimum_restraint_time_ms: 3_601_000,
             ..Default::default()
@@ -1244,7 +1369,7 @@ fn efficiency_mode_reads_only_its_current_section_on_both_profiles() {
         .custom_rules
         .push(EfficiencyModeRule {
             enabled: true,
-            executable_path: r"C:\Apps\worker.exe".into(),
+            selector: r"C:\Apps\worker.exe".into(),
             focus_efficiency_mode: ProcessRuleMode::Disabled,
             visible_window_efficiency_mode: ProcessRuleMode::Disabled,
             background_efficiency_mode: ProcessRuleMode::Enabled,
@@ -1302,7 +1427,7 @@ fn cpu_limiter_schema_defaults_rules_to_the_page_policy() {
 fn cpu_limiter_tier_percentages_round_trip_at_boundaries() {
     let rule = CpuLimiterRule {
         enabled: true,
-        executable_path: r"C:\Apps\encoder.exe".to_owned(),
+        selector: r"C:\Apps\encoder.exe".into(),
         focus_mode: ProcessRuleMode::Enabled,
         visible_window_mode: ProcessRuleMode::Enabled,
         background_mode: ProcessRuleMode::Enabled,
@@ -1320,12 +1445,58 @@ fn cpu_limiter_tier_percentages_round_trip_at_boundaries() {
 }
 
 #[test]
+fn cpu_limiter_rejects_invalid_cpu_time_in_both_profiles() {
+    let rule: CpuLimiterRule = toml::from_str(r"executable_path = 'C:\Apps\encoder.exe'").unwrap();
+    let mut settings = Settings::default();
+    settings.cpu_limiter.rules.push(rule);
+    settings
+        .battery_profile_mut()
+        .cpu_limiter
+        .focus_allowed_cpu_time_percent = 1;
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-cpu-limiter-{}.toml",
+        std::process::id()
+    ));
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+    let saved = fs::read_to_string(&path).unwrap();
+    let messages = ["en", "zh-TW"]
+        .map(|locale| rust_i18n::t!("cpu_limiter.invalid_limit", locale = locale).into_owned());
+
+    for (battery, value) in [(false, 0), (true, 101)] {
+        for rule_value in [false, true] {
+            let mut invalid = settings.clone();
+            let profile = if battery {
+                invalid.battery_profile_mut()
+            } else {
+                &mut invalid
+            };
+            if rule_value {
+                profile.cpu_limiter.rules[0].background_allowed_cpu_time_percent = value;
+            } else {
+                profile.cpu_limiter.focus_allowed_cpu_time_percent = value;
+            }
+
+            let raw = toml::to_string(&invalid).unwrap();
+            assert!(messages.contains(&parse_toml_settings(&path, &raw).unwrap_err()));
+            let error = write_toml_settings(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(messages.contains(&error.to_string()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn cpu_limiter_affinity_limits_round_trip_and_validate_in_both_profiles() {
     use crate::config::CpuLimiterAffinityLimit;
     use crate::cpu_topology::test_selection;
 
     let mut rule: CpuLimiterRule =
         toml::from_str(r"executable_path = 'C:\Apps\encoder.exe'").unwrap();
+    rule.focus_allowed_cpu_time_percent = 0;
+    rule.background_allowed_cpu_time_percent = 101;
     rule.affinity_limit = Some(CpuLimiterAffinityLimit {
         trigger_percent: 25,
         sustain_seconds: 5,
@@ -1387,12 +1558,29 @@ fn toml_round_trip_preserves_settings() {
         crate::config::PowerSourceProfile::OnBattery,
     );
     let mut settings = Settings {
+        process_priority_at_launch: crate::config::ProcessPriorityAtLaunchSettings {
+            rules: vec![crate::config::ProcessPriorityAtLaunchRule {
+                executable_path: r"C:\Apps\Music.exe".into(),
+                priority: Some(ProcessPrioritySetting::High),
+                io_priority: Some(crate::config::ProcessIoPrioritySetting::VeryLow),
+                memory_priority: Some(crate::config::ProcessMemoryPrioritySetting::Medium),
+                enabled: true,
+            }],
+        },
+        process_list: crate::config::ProcessListSettings {
+            grouped: false,
+            memory_percentage: true,
+            hidden_columns: vec![crate::config::ProcessListColumn::SharedGpuMemory],
+            hidden_statuses: vec![crate::config::ProcessListStatus::Suspended],
+        },
         general: GeneralSettings {
             enabled: false,
             startup_with_windows: true,
             start_minimized: true,
             hide_to_tray: true,
             allow_cross_session_process_control: false,
+            windows_notifications: false,
+            keep_running_notifications: false,
             check_for_updates: true,
             update_channel: crate::config::UpdateChannel::PreRelease,
             theme_mode: AppThemeMode::Dark,
@@ -1422,17 +1610,6 @@ fn toml_round_trip_preserves_settings() {
         adaptive_engine,
         adaptive_engine_presets: vec![AdaptiveEnginePreset {
             name: "Quiet work".to_owned(),
-            processor_power_policy_enabled: true,
-            base_processor_policy: crate::power::plan::ProcessorPowerValues::new_with_boost_mode(
-                25,
-                5,
-                80,
-                40,
-                crate::power::plan::ProcessorBoostMode::EfficientEnabled,
-            ),
-            background_pressure_profile:
-                crate::power::AdaptivePowerBoostValues::BACKGROUND_PRESSURE,
-            focus_and_launch_profile: crate::power::AdaptivePowerBoostValues::FOCUS_AND_LAUNCH,
             adaptive_engine_process: AdaptiveEngineProcessSettings {
                 limit_background_processors_during_restraint: true,
                 ..Default::default()
@@ -1511,14 +1688,14 @@ fn toml_round_trip_preserves_settings() {
             custom_rules: vec![
                 EfficiencyModeRule {
                     enabled: true,
-                    executable_path: "mouse.exe".to_owned(),
+                    selector: "mouse.exe".to_owned().into(),
                     focus_efficiency_mode: ProcessRuleMode::Disabled,
                     visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                     background_efficiency_mode: ProcessRuleMode::Disabled,
                 },
                 EfficiencyModeRule {
                     enabled: false,
-                    executable_path: "comma,app.exe".to_owned(),
+                    selector: "comma,app.exe".to_owned().into(),
                     focus_efficiency_mode: ProcessRuleMode::Disabled,
                     visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                     background_efficiency_mode: ProcessRuleMode::Disabled,
@@ -1528,7 +1705,8 @@ fn toml_round_trip_preserves_settings() {
         app_suspension: AppSuspensionSettings {
             enabled: true,
             background_delay_seconds: 120,
-            auto_resume_when_focused: false,
+            suspend_visible_window_apps: true,
+            suspend_background_apps: false,
             temporary_thaw_enabled: true,
             temporary_thaw_interval_seconds: 600,
             temporary_thaw_duration_seconds: 15,
@@ -1539,7 +1717,8 @@ fn toml_round_trip_preserves_settings() {
             suspendable_apps: vec![
                 AppSuspensionRule {
                     enabled: true,
-                    executable_path: "chat.exe".to_owned(),
+                    selector: "chat.exe".to_owned().into(),
+                    window_policy: Some(crate::config::AppSuspensionWindowPolicy::default()),
                     network_wake_enabled: true,
                     audio_wake_enabled: true,
                     network_download_threshold_bytes: 1,
@@ -1549,7 +1728,8 @@ fn toml_round_trip_preserves_settings() {
                 },
                 AppSuspensionRule {
                     enabled: false,
-                    executable_path: "comma,app.exe".to_owned(),
+                    selector: "comma,app.exe".to_owned().into(),
+                    window_policy: None,
                     network_wake_enabled: false,
                     audio_wake_enabled: false,
                     network_download_threshold_bytes: 1,
@@ -1564,14 +1744,14 @@ fn toml_round_trip_preserves_settings() {
             rules: vec![
                 CpuAllocationRule {
                     enabled: true,
-                    executable_path: "backup.exe".to_owned(),
+                    selector: "backup.exe".into(),
                     focus_selection: crate::cpu_topology::test_selection(0b1111),
                     visible_window_selection: crate::cpu_topology::test_selection(0b0111),
                     background_selection: crate::cpu_topology::test_selection(0b0011),
                 },
                 CpuAllocationRule {
                     enabled: false,
-                    executable_path: "indexer.exe".to_owned(),
+                    selector: "indexer.exe".into(),
                     focus_selection: crate::cpu_topology::test_selection(0b1111),
                     visible_window_selection: crate::cpu_topology::test_selection(0b1100),
                     background_selection: crate::cpu_topology::test_selection(0b1000),
@@ -1582,7 +1762,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![CpuAllocationRule {
                 enabled: true,
-                executable_path: "game.exe".to_owned(),
+                selector: "game.exe".into(),
                 focus_selection: crate::cpu_topology::test_selection(0b1111),
                 visible_window_selection: crate::cpu_topology::test_selection(0b0111),
                 background_selection: crate::cpu_topology::test_selection(0b0101),
@@ -1594,13 +1774,13 @@ fn toml_round_trip_preserves_settings() {
         }],
         advanced_power_plan_tuning_presets: vec![AdvancedPowerPlanTuningPreset {
             name: "Plugged in performance".to_owned(),
-            values: crate::power::plan::ProcessorPowerValues::new_with_boost_mode(
-                100,
-                100,
-                100,
-                100,
-                crate::power::plan::ProcessorBoostMode::Aggressive,
-            )
+            values: crate::power::plan::ProcessorPowerValues {
+                core_parking_min: 100,
+                performance_min: 100,
+                performance_max: 100,
+                boost_policy: 100,
+                boost_mode: crate::power::plan::ProcessorBoostMode::Aggressive,
+            }
             .into(),
         }],
         cpu_limiter: CpuLimiterSettings {
@@ -1610,7 +1790,7 @@ fn toml_round_trip_preserves_settings() {
             background_allowed_cpu_time_percent: 50,
             rules: vec![CpuLimiterRule {
                 enabled: true,
-                executable_path: "encoder.exe".to_owned(),
+                selector: "encoder.exe".into(),
                 focus_mode: ProcessRuleMode::Disabled,
                 visible_window_mode: ProcessRuleMode::Disabled,
                 background_mode: ProcessRuleMode::Enabled,
@@ -1669,7 +1849,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_custom_affinity: true,
             restore_child_affinity: true,
             restore_affinity_before_managed_restart: true,
-            processors_to_remove: crate::config::ADAPTIVE_AFFINITY_REMOVAL_MAX,
+            processors_to_remove: ADAPTIVE_AFFINITY_REMOVAL_MAX,
             background_processor_selection: BackgroundProcessorSelection::Custom,
             processor_limit_percent: 50,
             specific_processors: crate::cpu_topology::test_selection(0b101),
@@ -1713,7 +1893,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1728,7 +1908,7 @@ fn toml_round_trip_preserves_settings() {
             background_boost: ProcessDynamicPriorityBoostSetting::Disabled,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1745,7 +1925,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1762,7 +1942,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "render.exe".to_owned(),
+                selector: "render.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1779,7 +1959,7 @@ fn toml_round_trip_preserves_settings() {
             preserve_background_priority: true,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "backup.exe".to_owned(),
+                selector: "backup.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1788,7 +1968,7 @@ fn toml_round_trip_preserves_settings() {
             desired_100ns: 10_000,
             rules: vec![TimerResolutionRule {
                 enabled: true,
-                executable_path: "game.exe".to_owned(),
+                selector: "game.exe".to_owned().into(),
                 desired_100ns: 20_000,
             }],
         },
@@ -1796,7 +1976,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![crate::config::SleepPreventionRule {
                 enabled: true,
-                executable_path: r"C:\Apps\encoder.exe".into(),
+                selector: r"C:\Apps\encoder.exe".into(),
                 keep_display_on: true,
             }],
         },
@@ -1806,7 +1986,8 @@ fn toml_round_trip_preserves_settings() {
             rules: vec![crate::config::KeepRunningRule {
                 enabled: true,
                 notify: true,
-                executable_path: r"C:\Apps\keeper.exe".into(),
+                selector: r"C:\Apps\keeper.exe".into(),
+                launch_path: None,
                 arguments: r#"--document "C:\Documents\notes.txt""#.into(),
             }],
         },
@@ -1821,7 +2002,7 @@ fn toml_round_trip_preserves_settings() {
             enabled: true,
             rules: vec![crate::config::InstanceBalancingRule {
                 enabled: true,
-                executable_path: r"C:\Apps\app.exe".into(),
+                selector: r"C:\Apps\app.exe".into(),
             }],
         },
         memory_trim: MemoryTrimSettings {
@@ -1833,7 +2014,7 @@ fn toml_round_trip_preserves_settings() {
             process_idle_seconds: 300,
             exclusions: vec![ProcessExclusionRule {
                 enabled: true,
-                executable_path: "keep.exe".to_owned(),
+                selector: "keep.exe".to_owned().into(),
                 ..Default::default()
             }],
         },
@@ -1871,6 +2052,49 @@ fn toml_round_trip_preserves_settings() {
         assert_eq!(battery.sleep_prevention, parsed.sleep_prevention);
         assert_eq!(battery.instance_limits, parsed.instance_limits);
         assert_eq!(battery.app_suspension, parsed.app_suspension);
+    }
+}
+
+#[test]
+fn adaptive_engine_presets_store_only_process_tuning() {
+    let mut settings = Settings::default();
+    settings.adaptive_engine_presets.push(AdaptiveEnginePreset {
+        name: "Quiet work".into(),
+        adaptive_engine_process: AdaptiveEngineProcessSettings::default(),
+    });
+    let file = toml::Value::try_from(&settings).unwrap();
+    let preset = file["adaptive_engine_presets"][0].as_table().unwrap();
+    assert_eq!(preset.len(), 2);
+    assert_eq!(preset["name"].as_str(), Some("Quiet work"));
+    assert!(preset.contains_key("adaptive_engine_process"));
+    assert_eq!(file.clone().try_into::<Settings>().unwrap(), settings);
+
+    let live_power = &file["adaptive_engine"];
+    for (key, value) in [
+        ("processor_power_policy_enabled", true.into()),
+        (
+            "base_processor_policy",
+            live_power["base_processor_policy"].clone(),
+        ),
+        (
+            "background_pressure_profile",
+            live_power["background_pressure_profile"].clone(),
+        ),
+        (
+            "focus_and_launch_profile",
+            live_power["focus_and_launch_profile"].clone(),
+        ),
+    ] {
+        let mut old_file = file.clone();
+        old_file["adaptive_engine_presets"][0]
+            .as_table_mut()
+            .unwrap()
+            .insert(key.into(), value);
+        assert!(old_file
+            .try_into::<Settings>()
+            .unwrap_err()
+            .to_string()
+            .contains(key));
     }
 }
 
@@ -1993,7 +2217,7 @@ fn retired_adaptive_engine_schema_is_rejected() {
 fn process_custom_priority_overrides_round_trip_with_their_semantics() {
     let rule = ProcessExclusionRule {
         enabled: true,
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
+        selector: r"C:\Apps\worker.exe".to_owned().into(),
         process_foreground_priority: Some(ProcessPrioritySetting::AboveNormal),
         process_visible_window_priority: Some(ProcessPrioritySetting::Normal),
         process_background_priority: Some(ProcessPrioritySetting::BelowNormal),

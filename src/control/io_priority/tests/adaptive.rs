@@ -144,7 +144,12 @@ fn no_op_manual_takes_ownership_and_adaptive_does_not_restore_over_it() {
         .unwrap();
     assert_eq!(
         controller
-            .apply_process_list_action(&action_target(), ProcessIoPriority::Low, true)
+            .apply_process_list_action(
+                &action_target(),
+                ProcessIoPriority::Low,
+                true,
+                &Default::default()
+            )
             .unwrap(),
         IoPriorityApplyOutcome::Unchanged
     );
@@ -184,7 +189,12 @@ fn manual_no_op_on_unowned_property_yields_until_verified_episode_ends() {
     controller.reconcile_adaptive_restraint_targets(&BTreeSet::new(), &qualified);
     assert_eq!(
         controller
-            .apply_process_list_action(&action_target(), ProcessIoPriority::Normal, true)
+            .apply_process_list_action(
+                &action_target(),
+                ProcessIoPriority::Normal,
+                true,
+                &Default::default()
+            )
             .unwrap(),
         IoPriorityApplyOutcome::Unchanged
     );

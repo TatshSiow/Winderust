@@ -7,14 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     audio_activity::active_audio_process_ids,
     config::{
         AdaptiveEngineProcessSettings, AdaptivePressureSource, AdaptiveRestraintPriority,
-        BackgroundProcessorSelection, CpuAllocationMethod, PowerSourceProfile,
+        BackgroundProcessorSelection, CpuAllocationMethod, CpuAllocationRule, PowerSourceProfile,
+        ProcessGuardSettings,
     },
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
@@ -50,8 +49,6 @@ use crate::{
 mod policy;
 mod process_control;
 
-use crate::foreground::is_builtin_process_excluded;
-
 pub(crate) use policy::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 
 use policy::*;
@@ -60,10 +57,12 @@ use process_control::*;
 #[cfg(feature = "runtime-benchmark")]
 use crate::runtime::pressure_trace::{self, PressureEvent};
 
-const ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT: u8 = 5;
-const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_INTERVAL_SECS: u64 = 3;
-const ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_IMPROVEMENT_PERCENT: f32 = 15.0;
-const ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS: u32 = 50;
+// Small utilization changes should not alternate between restraint and recovery.
+const RECOVERY_BAND_PERCENT: u8 = 5;
+// Avoid moving restrained work repeatedly for modest changes in load.
+const CORE_REBALANCE_INTERVAL: Duration = Duration::from_secs(3);
+const CORE_REBALANCE_IMPROVEMENT_PERCENT: f32 = 15.0;
+const SELECTION_STICKINESS_TENTHS: u32 = 50;
 const FOCUS_AND_LAUNCH_PROFILE_WINDOW: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdaptiveEngineProcessSnapshot {
@@ -287,13 +286,14 @@ impl PressureRestraintEpisode {
 
 pub struct AdaptiveEngineProcessUpdate<'a> {
     pub settings: &'a AdaptiveEngineProcessSettings,
+    pub process_guard: &'a ProcessGuardSettings,
     pub automation_enabled: bool,
     pub allow_cross_session_process_control: bool,
     pub foreground_process_id: Option<u32>,
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
     pub excluded_process_id: Option<u32>,
-    pub explicit_cpu_allocation_paths: &'a [String],
+    pub explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub observations: &'a mut CycleObservations,
 }
 
@@ -380,13 +380,14 @@ impl AdaptiveEngineProcessManager {
         self.source_release = None;
         let AdaptiveEngineProcessUpdate {
             settings,
+            process_guard,
             automation_enabled,
             allow_cross_session_process_control,
             foreground_process_id,
             total_cpu_usage_percent,
             user_idle_for,
             excluded_process_id,
-            explicit_cpu_allocation_paths,
+            explicit_cpu_allocation_rules,
             observations,
         } = input;
 
@@ -478,8 +479,7 @@ impl AdaptiveEngineProcessManager {
             );
         };
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             let failed = self.clear_all(
                 cpu_allocation_coordinator,
@@ -721,6 +721,7 @@ impl AdaptiveEngineProcessManager {
                     excluded_process_id != Some(foreground_id)
                         && !excluded_by_name(process)
                         && focus_process_priority_eligible(
+                            process_guard,
                             foreground_id,
                             &process.name,
                             current_process_id,
@@ -786,6 +787,7 @@ impl AdaptiveEngineProcessManager {
             if let Ok(catalog) = read_background_processes(observations) {
                 let release = cpu_allocation_coordinator.restore_adaptive_child_affinity(
                     &catalog,
+                    process_guard,
                     |process, path| {
                         let path = path.to_string_lossy();
                         process.is_critical == Some(false)
@@ -793,6 +795,7 @@ impl AdaptiveEngineProcessManager {
                             && !excluded_service_host(process)
                             && !excluded_by_name(process)
                             && !should_skip_process(
+                                process_guard,
                                 process.id,
                                 &process.name,
                                 current_process_id,
@@ -801,7 +804,7 @@ impl AdaptiveEngineProcessManager {
                             )
                             && !settings.excludes_executable_path(&path)
                             && !cpu_allocation::contains_process(
-                                explicit_cpu_allocation_paths,
+                                explicit_cpu_allocation_rules,
                                 &path,
                             )
                     },
@@ -840,6 +843,7 @@ impl AdaptiveEngineProcessManager {
                 || excluded_service_host(process)
                 || excluded_by_name(process)
                 || should_skip_process(
+                    process_guard,
                     process.id,
                     &process.name,
                     current_process_id,
@@ -1081,7 +1085,7 @@ impl AdaptiveEngineProcessManager {
                     independent_placement_applies
                         && *tier == AdaptiveEngineProcessTier::Background
                         && !cpu_allocation::contains_process(
-                            explicit_cpu_allocation_paths,
+                            explicit_cpu_allocation_rules,
                             executable_path,
                         )
                 }) {
@@ -1125,8 +1129,8 @@ impl AdaptiveEngineProcessManager {
                     .qualifies(settings, sample.sampled_at, usage)
                 {
                     let selected = state.pressure_restraint.selected_since.is_some();
-                    let score = u32::from(usage)
-                        + u32::from(selected) * ADAPTIVE_ENGINE_PROCESS_SELECTION_STICKINESS_TENTHS;
+                    let score =
+                        u32::from(usage) + u32::from(selected) * SELECTION_STICKINESS_TENTHS;
                     restraint_candidates.push((
                         score,
                         sample.sampled_at,
@@ -1135,7 +1139,8 @@ impl AdaptiveEngineProcessManager {
                             process.name.clone(),
                             PathBuf::from(executable_path),
                             creation_time,
-                        ),
+                        )
+                        .with_process_guard(process_guard),
                     ));
                 }
             }
@@ -1224,6 +1229,7 @@ impl AdaptiveEngineProcessManager {
                         || excluded_process_id == Some(*process_id)
                         || excluded_by_name(process)
                         || !focus_process_priority_eligible(
+                            process_guard,
                             *process_id,
                             &process.name,
                             current_process_id,
@@ -1239,7 +1245,7 @@ impl AdaptiveEngineProcessManager {
                     };
                     if (exact_paths_required && settings.excludes_executable_path(executable_path))
                         || cpu_allocation::contains_process(
-                            explicit_cpu_allocation_paths,
+                            explicit_cpu_allocation_rules,
                             executable_path,
                         )
                     {
@@ -1311,7 +1317,7 @@ impl AdaptiveEngineProcessManager {
             if placement_only
                 && (restraint_allocation_selection.is_none()
                     || cpu_allocation::contains_process(
-                        explicit_cpu_allocation_paths,
+                        explicit_cpu_allocation_rules,
                         &executable_path,
                     ))
             {
@@ -1494,7 +1500,7 @@ impl AdaptiveEngineProcessManager {
             cpu_allocation_targets = verified_restraint_allocation_targets(
                 priority_efficiency_controller.adaptive_restraint_processes(),
                 &successful_priority_targets,
-                explicit_cpu_allocation_paths,
+                explicit_cpu_allocation_rules,
                 cpu_allocation_method(settings),
                 &selection,
             );
@@ -1518,7 +1524,7 @@ impl AdaptiveEngineProcessManager {
                 cpu_allocation_coordinator,
                 topology,
                 ControlOwner::AdaptiveEngine,
-                None,
+                process_guard,
                 cpu_allocation_targets,
                 placement_only.then_some(target_limit),
                 attempted_zones.then_some((zone_background_targets, zone_foreground_targets)),
@@ -1885,7 +1891,7 @@ impl AdaptiveEngineProcessManager {
                 foreground_cpu_percent: foreground_cpu_usage_percent,
                 system_threshold,
                 foreground_threshold,
-                recovery_band: ADAPTIVE_ENGINE_PROCESS_RECOVERY_BAND_PERCENT,
+                recovery_band: RECOVERY_BAND_PERCENT,
                 was_active,
                 active,
                 decision,
@@ -2057,14 +2063,13 @@ impl AdaptiveEngineProcessManager {
                 && previous.percent == percent
                 && previous.domain == domain
                 && previous.mask.count_ones() == next_mask.count_ones();
-            let interval_elapsed = now.duration_since(previous.selected_at)
-                >= Duration::from_secs(ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_INTERVAL_SECS);
+            let interval_elapsed =
+                now.duration_since(previous.selected_at) >= CORE_REBALANCE_INTERVAL;
             let improves_load = || {
                 average_masked_core_load(previous.mask, usages)
                     .zip(average_masked_core_load(next_mask, usages))
                     .is_some_and(|(previous_load, next_load)| {
-                        previous_load - next_load
-                            >= ADAPTIVE_ENGINE_PROCESS_CORE_REBALANCE_IMPROVEMENT_PERCENT
+                        previous_load - next_load >= CORE_REBALANCE_IMPROVEMENT_PERCENT
                     })
             };
             // A restrained worker can make any excluded CPU appear less busy.
@@ -2150,7 +2155,7 @@ fn cached_executable_path_with<'a>(
 fn verified_restraint_allocation_targets<'a>(
     restraint_processes: impl Iterator<Item = (&'a ProcessIdentity, AdaptiveRestraintState)>,
     successful_priority_targets: &BTreeSet<ProcessTargetKey>,
-    explicit_cpu_allocation_paths: &[String],
+    explicit_cpu_allocation_rules: &[&[CpuAllocationRule]],
     mode: CpuAllocationMode,
     selection: &CpuSelection,
 ) -> Vec<CpuAllocationTarget> {
@@ -2162,7 +2167,7 @@ fn verified_restraint_allocation_targets<'a>(
                 return None;
             }
             let path = process.executable_path.to_str()?;
-            if cpu_allocation::contains_process(explicit_cpu_allocation_paths, path) {
+            if cpu_allocation::contains_process(explicit_cpu_allocation_rules, path) {
                 return None;
             }
             Some(CpuAllocationTarget {

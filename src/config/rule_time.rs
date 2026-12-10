@@ -1,36 +1,51 @@
 use std::{fmt, str::FromStr};
 
-use chrono::NaiveTime;
+use jiff::civil::Time;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A By Time rule's minute-precision local clock time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RuleTime(NaiveTime);
+pub struct RuleTime(Time);
+
+#[derive(Debug, thiserror::Error)]
+#[error("Expected a valid local time in HH:MM format.")]
+pub struct InvalidRuleTime;
 
 impl RuleTime {
     pub const fn from_hm(hour: u32, minute: u32) -> Option<Self> {
-        match NaiveTime::from_hms_opt(hour, minute, 0) {
-            Some(time) => Some(Self(time)),
-            None => None,
+        if hour >= 24 || minute >= 60 {
+            return None;
         }
+        Some(Self(Time::constant(hour as i8, minute as i8, 0, 0)))
     }
 
-    pub const fn as_naive_time(self) -> NaiveTime {
+    pub const fn as_time(self) -> Time {
         self.0
     }
 }
 
 impl FromStr for RuleTime {
-    type Err = chrono::ParseError;
+    type Err = InvalidRuleTime;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        NaiveTime::parse_from_str(value, "%H:%M").map(Self)
+        fn number(value: &str) -> Option<u32> {
+            let value = value.trim_start();
+            if !(1..=2).contains(&value.len()) || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            value.parse().ok()
+        }
+        let parse = || {
+            let (hour, minute) = value.split_once(':')?;
+            Self::from_hm(number(hour)?, number(minute)?)
+        };
+        parse().ok_or(InvalidRuleTime)
     }
 }
 
 impl fmt::Display for RuleTime {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.format("%H:%M").fmt(formatter)
+        write!(formatter, "{:02}:{:02}", self.0.hour(), self.0.minute())
     }
 }
 
@@ -54,12 +69,27 @@ mod tests {
 
     #[test]
     fn parsing_preserves_clock_bounds_and_canonicalizes_minutes() {
-        for (input, expected) in [("00:00", "00:00"), ("23:59", "23:59"), ("9:5", "09:05")] {
+        for (input, expected) in [
+            ("00:00", "00:00"),
+            ("23:59", "23:59"),
+            ("9:5", "09:05"),
+            (" 9: 5", "09:05"),
+        ] {
             let time: RuleTime = input.parse().unwrap();
             assert_eq!(time.to_string(), expected);
-            assert_eq!(time.as_naive_time().format("%H:%M").to_string(), expected);
+            assert_eq!(time.as_time().strftime("%H:%M").to_string(), expected);
         }
-        for input in ["", "25:00", "12:60", "12:30:00", "not a time"] {
+        for input in [
+            "",
+            "25:00",
+            "12:60",
+            "12:30:00",
+            "not a time",
+            "9 :5",
+            "9:5 ",
+            "+9:05",
+            "9:005",
+        ] {
             assert!(input.parse::<RuleTime>().is_err(), "{input}");
         }
         assert!(RuleTime::from_hm(24, 0).is_none());

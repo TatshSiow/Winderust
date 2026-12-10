@@ -2,10 +2,11 @@
 use std::path::PathBuf;
 
 use crate::{
+    config::{ExecutableSelector, ProcessGuardSettings},
     foreground::{
         ensure_process_action_target_access_on_handle, ProcessActionAccess, ProcessActionTarget,
     },
-    platform::windows::{instance_limits as native, process::current_process_id},
+    platform::windows::instance_limits as native,
 };
 
 pub(crate) use native::{
@@ -13,38 +14,129 @@ pub(crate) use native::{
     MembershipObservation,
 };
 
-pub(crate) fn collect(paths: &[String]) -> Vec<CountObservation> {
-    collect_members(paths)
-        .iter()
-        .map(MembershipObservation::count)
+#[derive(Clone)]
+pub(crate) struct PathCounts {
+    pub(crate) present: Vec<(String, CountObservation)>,
+    pub(crate) absent: CountObservation,
+}
+
+impl PathCounts {
+    pub(crate) fn no_sample(reason: &str) -> Self {
+        Self {
+            present: Vec::new(),
+            absent: CountObservation::Unavailable {
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
+pub(crate) fn collect_selectors(
+    selectors: &[&ExecutableSelector],
+    guard: &ProcessGuardSettings,
+) -> Vec<PathCounts> {
+    collect_selector_members(selectors, guard)
+        .into_iter()
+        .zip(selectors)
+        .map(|(observation, selector)| {
+            if let Some(path) = selector.exact_path() {
+                return PathCounts {
+                    present: vec![(path.into(), observation.count())],
+                    absent: CountObservation::Complete(0),
+                };
+            }
+            let (members, absent) = match observation {
+                MembershipObservation::Complete(members) => {
+                    (members, CountObservation::Complete(0))
+                }
+                MembershipObservation::Incomplete { members, reason } => (
+                    members,
+                    CountObservation::Incomplete {
+                        known_lower_bound: 0,
+                        reason,
+                    },
+                ),
+                other => (Vec::new(), other.count()),
+            };
+            let mut counts: Vec<(String, u32)> = Vec::new();
+            for member in members {
+                if let Some((_, count)) = counts.iter_mut().find(|(path, _)| {
+                    crate::foreground::same_executable_path(
+                        std::path::Path::new(path),
+                        std::path::Path::new(&member.path),
+                    )
+                }) {
+                    *count += 1;
+                } else {
+                    counts.push((member.path, 1));
+                }
+            }
+            let present = counts
+                .into_iter()
+                .map(|(path, count)| {
+                    let observation = match &absent {
+                        CountObservation::Incomplete { reason, .. } => {
+                            CountObservation::Incomplete {
+                                known_lower_bound: count,
+                                reason: reason.clone(),
+                            }
+                        }
+                        _ => CountObservation::Complete(count),
+                    };
+                    (path, observation)
+                })
+                .collect();
+            PathCounts { present, absent }
+        })
         .collect()
 }
 
-/// Captures read-only exact members; callers must acquire fresh mutation authority separately.
+#[cfg(test)]
 pub(crate) fn collect_members(paths: &[String]) -> Vec<MembershipObservation> {
-    native::collect(paths, |id, path, creation_time, process| {
-        if id == current_process_id() || crate::backend::is_helper_process(id) {
-            return Err("Winderust and its recovery helper cannot be monitored.".into());
-        }
-        let path = PathBuf::from(path);
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or_else(|| "The process image name is unavailable.".to_owned())?;
-        let target = ProcessActionTarget {
-            id,
-            name: name.to_owned(),
-            executable_path: path,
-            creation_time,
-            session_id: None,
-            is_service_account: None,
-        };
-        ensure_process_action_target_access_on_handle(
-            &target,
-            ProcessActionAccess::SafetyOnly,
-            process,
-        )
-    })
+    let selectors: Vec<_> = paths
+        .iter()
+        .cloned()
+        .map(ExecutableSelector::from)
+        .collect();
+    collect_selector_members(
+        &selectors.iter().collect::<Vec<_>>(),
+        &ProcessGuardSettings::default(),
+    )
+}
+
+/// Captures read-only verified members; callers must acquire fresh mutation authority separately.
+pub(crate) fn collect_selector_members(
+    selectors: &[&ExecutableSelector],
+    guard: &ProcessGuardSettings,
+) -> Vec<MembershipObservation> {
+    native::collect(
+        selectors,
+        &|name| guard.excludes(name),
+        |id, path, creation_time, process| {
+            if id == std::process::id() || crate::backend::is_helper_process(id) {
+                return Err("Winderust and its recovery helper cannot be monitored.".into());
+            }
+            let path = PathBuf::from(path);
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| "The process image name is unavailable.".to_owned())?;
+            let target = ProcessActionTarget {
+                id,
+                name: name.to_owned(),
+                executable_path: path,
+                creation_time,
+                session_id: None,
+                is_service_account: None,
+            };
+            ensure_process_action_target_access_on_handle(
+                &target,
+                ProcessActionAccess::SafetyOnly,
+                process,
+                guard.allows_listed_path(&target.executable_path),
+            )
+        },
+    )
 }
 
 #[cfg(test)]
@@ -155,9 +247,10 @@ mod tests {
         std::fs::create_dir(&other_directory).unwrap();
         let selected = directory.join("worker \u{00e9} \u{6d4b}\u{8bd5}.exe");
         let named_alias = directory.join("other worker.exe");
+        let listed = directory.join("audiodg.exe");
         let other_path = other_directory.join(selected.file_name().unwrap());
         let source = std::env::current_exe().unwrap();
-        for path in [&selected, &named_alias, &other_path] {
+        for path in [&selected, &named_alias, &other_path, &listed] {
             std::fs::hard_link(&source, path).unwrap();
         }
         let target = selected.to_str().unwrap();
@@ -168,6 +261,54 @@ mod tests {
         let retained_first = await_members(target, &[first.0.id()]);
         let second = Worker::start(&selected);
         await_members(target, &[first.0.id(), second.0.id()]);
+        let selector = ExecutableSelector::from_name("worker *.exe").unwrap();
+        let name_counts = collect_selectors(&[&selector], &ProcessGuardSettings::default());
+        assert_eq!(name_counts[0].absent, CountObservation::Complete(0));
+        let mut groups = name_counts[0].present.clone();
+        groups.sort_by_key(|(_, count)| match count {
+            CountObservation::Complete(n) => *n,
+            _ => 0,
+        });
+        assert_eq!(groups.len(), 2);
+        assert!(native::paths_equal(&groups[0].0, other_path.to_str().unwrap()).unwrap());
+        assert_eq!(groups[0].1, CountObservation::Complete(1));
+        assert!(native::paths_equal(&groups[1].0, target).unwrap());
+        assert_eq!(groups[1].1, CountObservation::Complete(2));
+
+        let literal =
+            ExecutableSelector::from_name(selected.file_name().unwrap().to_str().unwrap()).unwrap();
+        let exact: ExecutableSelector = target.into();
+        let priorities = collect_selectors(
+            &[&selector, &literal, &exact],
+            &ProcessGuardSettings::default(),
+        );
+        assert!(priorities[0].present.is_empty());
+        assert_eq!(priorities[1].present.len(), 1);
+        assert_eq!(priorities[1].present[0].1, CountObservation::Complete(1));
+        assert_eq!(priorities[2].present.len(), 1);
+        assert_eq!(priorities[2].present[0].1, CountObservation::Complete(2));
+        let listed_worker = Worker::start(&listed);
+        let listed_rule: ExecutableSelector = listed.to_str().unwrap().into();
+        let mut guard = ProcessGuardSettings::default();
+        for (enabled, expected) in [(true, false), (false, true), (true, false)] {
+            guard.set_enabled("audiodg.exe", enabled);
+            let mut observations = collect_selector_members(&[&listed_rule], &guard);
+            let members = match observations.pop().unwrap() {
+                MembershipObservation::Complete(members)
+                | MembershipObservation::Incomplete { members, .. } => members,
+                other => panic!(
+                    "Expected a verified or incomplete observation: {:?}",
+                    other.count()
+                ),
+            };
+            assert_eq!(
+                members
+                    .iter()
+                    .any(|member| member.id == listed_worker.0.id()),
+                expected
+            );
+        }
+        drop(listed_worker);
         drop(first);
         assert_eq!(member_state(&retained_first[0]), Ok(MemberState::Exited));
         drop(retained_first);
@@ -175,7 +316,7 @@ mod tests {
         drop(second);
         await_members(target, &[]);
         drop((negative_name, negative_directory));
-        for path in [&selected, &named_alias, &other_path] {
+        for path in [&selected, &named_alias, &other_path, &listed] {
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(other_directory).unwrap();

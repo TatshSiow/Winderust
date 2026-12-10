@@ -1,14 +1,15 @@
 # Architecture
 
-Winderust is a mechanism-centered modular monolith: one Iced daemon process, one optional
-automation worker, and one typed owner for each Windows mechanism. UI and feature code express
-intent; only controllers and their narrow Windows adapters own live mutations.
+Winderust is a mechanism-centered modular monolith with one application process,
+one optional automation worker, and one typed owner for each Windows mechanism.
+UI and feature code express intent. Controllers and their narrow Windows adapters
+own live mutations.
 
 ```text
 Windows events / UI intent / persisted settings
                     |
                     v
-              WinderustApp
+                Workspace
           /         |          \
  SettingsEditor  read models  typed commands
                                 |
@@ -33,8 +34,8 @@ Windows events / UI intent / persisted settings
 
 ## Responsibilities
 
-- `WinderustApp` owns Iced composition, dialogs, navigation, process-list presentation, and local
-  read models.
+- The CPUI `Workspace` owns composition, dialogs, navigation, Process List
+  presentation, and local read models.
 - `SettingsEditor` is the only settings draft, revision, persistence, import, and export boundary.
 - `RuntimeHandle` owns worker lifecycle, event sources, typed commands, and published status.
 - `RuntimeCore` owns reconciliation order, shared observations, controller composition, and
@@ -56,13 +57,12 @@ Windows events / UI intent / persisted settings
 - `RecoveryClient` and the watchdog independently replay externally persistent temporary state
   after an abnormal exit.
 
-The Iced daemon outlives its window. Closing to the tray destroys the GUI window and releases
-its renderer and compositor while retaining navigation, settings drafts, and background owners.
-Reopening creates a window with the previous geometry, relocating a wholly off-screen window
-to a connected monitor before restoring maximization; widget-local focus and scroll caches
-are recreated. Start minimized can run without creating a GUI window. The tray owns a separate
-hidden native top-level window and message thread, so notifications, menu actions, Explorer
-restart recovery, and duplicate-launch restore requests work without a GUI HWND. Only explicit
+Closing to the tray hides the CPUI window. Restoring reveals the same window.
+The CPUI update callback handles tray commands while the window is hidden.
+Navigation, settings drafts, and background owners remain alive. The Dashboard reader and
+Process List snapshot are released while hidden and recreated on restore. The
+tray owns a separate hidden top-level window and message thread for notifications, menu actions,
+Explorer restart recovery, and duplicate-launch restore requests. Explicit
 application exit shuts down automation and performs managed-state restoration.
 
 Process enumeration and presentation remain a read-side query. A query result can suggest a
@@ -120,17 +120,23 @@ remain available in Git history rather than in the active documentation set.
 
 ## Source map
 
-- `src/main.rs`: app entry, single-instance guard, and Iced startup.
-- `src/ui/app.rs`: `WinderustApp` composition, message dispatch, subscriptions,
-  native window/tray lifecycle, settings publication, and teardown. Runtime work remains
-  in typed commands and services; UI drafts do not belong in `RuntimeCore`.
-- `src/ui/`: page editors and views. `widgets.rs` supplies shared controls,
-  `status_rail.rs` presents runtime status, and `navigation.rs` owns workspace
-  navigation, page lists, and history. `dashboard.rs` presents system telemetry
-  and the Dashboard Status tab. `process_list.rs` owns the Dashboard's process
-  table, sorting, grouping, and pending actions.
-- `src/ui/process_rules.rs`: shared process eligibility and rule-construction helpers.
-- `src/ui.rs`: page enum, section grouping, labels, and small UI-independent helpers.
+- `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
+- `src/ui/workspace.rs`: CPUI composition, page dispatch, settings
+  publication, and teardown. `src/ui/lifecycle.rs` owns native window and
+  tray integration. Page editors, telemetry presentation, and the Process List
+  live in sibling modules. Runtime work goes through typed commands and services.
+- `src/ui/power_pages.rs` and `src/ui/cpu_pages.rs` route their workspace pages
+  to feature editors in `power_pages/` and `cpu_pages/`.
+- Shared CPUI controls live in `src/ui/widgets.rs` and `inputs.rs`.
+  `table.rs` owns table presentation, `rule_picker.rs` owns executable selection,
+  `icons.rs` loads icons, and `job.rs` bridges background work to the UI.
+- `src/ui/preview.rs`: read-only Dashboard preview. It opens before elevation
+  and runtime startup and uses the shared telemetry and presentation helpers.
+- `src/application/process_rules.rs`: shared rule-construction helpers.
+- `src/application/navigation.rs`: shared page enum, section grouping, labels,
+  search, and history.
+- `src/runtime/benchmark.rs` and `src/runtime/benchmark/`: optional runtime
+  measurement and CPU Limiter benchmark entry points.
 - `src/config/settings.rs`: persisted settings structs and defaults;
   `src/config/settings/validation.rs` owns shared persistence preflight and UI limits.
 - `src/config/storage.rs`: config path, TOML load/save/import/export.
@@ -138,7 +144,7 @@ remain available in Git history rather than in the active documentation set.
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
-- `src/backend/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/backend/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
+- `src/runtime/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/runtime/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
@@ -173,10 +179,10 @@ remain available in Git history rather than in the active documentation set.
   Its precedence is CPU Sets (Soft) > Processor Affinity (Hard) > Instance Balancing > CPU Limiter > Adaptive Engine.
   Adjacent `instance_balancing.rs` and `eligibility.rs` enforce the guarded backend contract.
   `src/features/cpu_control/instance_balancing/` owns deterministic whole-core planning
-  and stable-cohort qualification. `src/backend/automation/instance_balancing.rs`
+  and stable-cohort qualification. `src/runtime/automation/instance_balancing.rs`
   connects retained exact membership, fresh eligibility and group application on a
   dedicated one-second visible/tray cadence. Its global configuration defaults off;
-  `src/ui/instance_balancing.rs` edits shared executable-path rules under CPU Control.
+  `src/ui/cpu_pages/instance_balancing.rs` edits shared executable-path rules under CPU Control.
   `src/platform/windows/cpu_allocation.rs` owns the raw affinity/CPU Set query and write calls plus
   packed system CPU Set topology conversion.
 - `src/cpu_topology.rs`: validated, canonical read-only processor-group, core,
@@ -211,7 +217,6 @@ remain available in Git history rather than in the active documentation set.
   restoration of Winderust's hidden-to-tray process priority and Power Throttling state.
   `src/platform/windows/self_power.rs` is the sole raw current-process query/set adapter; this
   process-lifetime state intentionally has no crash-recovery journal.
-- `src/backend/file_dialog.rs`: native settings and Action Log file dialogs.
 - `src/backend/update_checker.rs`: GitHub release checks and Stable/Pre-release filtering.
 - `src/rules/decision_engine.rs`: power-plan decision priority.
 - Feature backends use the UI names. CPU Sets (Soft) and Processor Affinity
@@ -230,12 +235,12 @@ remain available in Git history rather than in the active documentation set.
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.
 - `src/backend/tray.rs`: native tray behavior.
-- `src/ui/win32_priority_separation.rs` and `src/backend/win_registry.rs`: priority-separation
+- `src/ui/advanced_controls.rs` and `src/backend/win_registry.rs`: priority-separation
   page/value helpers and registry access, coordinated by the typed application service.
 
 ## Navigation
 
-`PAGE_SECTIONS` in `src/ui.rs` defines the workspaces in the top navigation row.
+`PAGE_SECTIONS` in `src/application/navigation.rs` defines the workspaces in the top navigation row.
 Selecting a workspace opens its landing page. Workspaces with child pages show
 their destinations in a contextual list to the left of the editor. Editor tabs
 show views within the selected page.
@@ -250,9 +255,10 @@ show views within the selected page.
 - CPU Control: Adaptive Engine, CPU Limiter, CPU Sets (Soft), Processor Affinity (Hard), Instance Balancing.
 - Advanced Controls includes Timer Resolution and Win32 Priority Separation.
 - Action Log.
-- Settings: Winderust Behaviour, Language and Appearance, Experimental
-  Features.
+- Settings includes Winderust Behaviour, Language and Appearance, and
+  Experimental. Open the Interrupt Timing modal from Diagnostics on the
+  Experimental page.
 - About.
 
 Keep navigation changes in `Page`, `PAGE_SECTIONS`, labels, locale files, and
-`WinderustApp::page_view` in `src/ui/app.rs` together.
+the page dispatch in `src/ui/workspace.rs` together.

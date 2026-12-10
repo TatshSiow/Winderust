@@ -1,6 +1,56 @@
 use super::*;
 use std::{path::PathBuf, sync::Mutex};
 
+impl SettingsEditor {
+    pub(crate) fn with_settings(settings: Settings) -> Self {
+        let (coordinator, draft) =
+            SettingsCoordinator::from_loaded_settings(settings, Box::new(ConfigStorage));
+        Self::from_parts(
+            coordinator,
+            draft,
+            Box::new(FakeStartupRegistration::new(Ok(()))),
+        )
+    }
+
+    pub(crate) fn with_memory_storage(settings: Settings) -> Self {
+        let storage = FakeStorage::new(settings, Ok(Settings::default()), Ok(()), Ok(()));
+        editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(()))).0
+    }
+
+    pub(crate) fn with_launch_priority_error(settings: Settings, message: &str) -> Self {
+        let mut editor = Self::with_memory_storage(settings);
+        editor.launch_priority_error = Some(message.into());
+        editor
+    }
+}
+
+#[test]
+fn process_list_preferences_save_without_committing_pending_policy_edits() {
+    let storage = FakeStorage::new(Settings::default(), Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, storage, _) =
+        editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(())));
+    editor.edit_global(|settings| settings.keep_running.enabled = true);
+    let preferences = config::ProcessListSettings {
+        grouped: false,
+        ..Default::default()
+    };
+    let revision = editor.runtime_settings_snapshot().runtime_revision;
+    assert!(editor
+        .set_process_list_settings(preferences.clone())
+        .unwrap());
+    let saved = storage.saved_payloads();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].process_list, preferences);
+    assert!(!saved[0].keep_running.enabled);
+    assert!(editor.has_unsaved_changes());
+    assert_eq!(
+        editor.runtime_settings_snapshot().runtime_revision,
+        revision
+    );
+    editor.cancel();
+    assert_eq!(editor.global().process_list, preferences);
+}
+
 #[derive(Clone)]
 struct FakeStorage {
     load: Settings,
@@ -63,6 +113,8 @@ impl SettingsStorage for FakeStorage {
 struct FakeStartupRegistration {
     result: Result<(), StartupRegistrationError>,
     applied: Arc<Mutex<Vec<bool>>>,
+    launch_settings: Arc<Mutex<Vec<Settings>>>,
+    launch_error: Option<String>,
 }
 
 impl FakeStartupRegistration {
@@ -70,6 +122,8 @@ impl FakeStartupRegistration {
         Self {
             result,
             applied: Arc::new(Mutex::new(Vec::new())),
+            launch_settings: Arc::default(),
+            launch_error: None,
         }
     }
 
@@ -78,10 +132,18 @@ impl FakeStartupRegistration {
     }
 }
 
-impl StartupRegistration for FakeStartupRegistration {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
+impl WindowsSettings for FakeStartupRegistration {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
         self.applied.lock().expect("startup lock").push(enabled);
         self.result.clone()
+    }
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        _: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.launch_settings.lock().unwrap().push(settings.clone());
+        self.launch_error.clone().map_or(Ok(()), Err)
     }
 }
 
@@ -128,6 +190,37 @@ fn resource_thresholds_is_global_when_editing_or_toggling_from_battery() {
             .resource_thresholds
             .enabled
     );
+}
+
+#[test]
+fn notification_preferences_apply_after_save_for_both_power_sources() {
+    let mut settings = Settings::default();
+    settings.battery_profile_mut();
+    let storage = FakeStorage::new(settings, Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, _, _) = editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(())));
+    editor.select_power_source(PowerSourceProfile::OnBattery);
+    editor.edit_global(|draft| {
+        draft.general.windows_notifications = false;
+        draft.general.keep_running_notifications = false;
+        draft.resource_thresholds.notify = false;
+        draft.instance_limits.notify = false;
+    });
+    let snapshot = editor.runtime_settings_snapshot();
+    let switches = |settings: &Settings| {
+        [
+            settings.general.windows_notifications,
+            settings.general.keep_running_notifications,
+            settings.resource_thresholds.notify,
+            settings.instance_limits.notify,
+        ]
+    };
+    assert_eq!(switches(&snapshot.value), [true; 4]);
+    assert_eq!(switches(snapshot.value.battery_profile()), [true; 4]);
+
+    editor.save().unwrap();
+    let snapshot = editor.runtime_settings_snapshot();
+    assert_eq!(switches(&snapshot.value), [false; 4]);
+    assert_eq!(switches(snapshot.value.battery_profile()), [false; 4]);
 }
 
 #[test]
@@ -227,7 +320,7 @@ fn instance_balancing_global_toggles_preserve_unsaved_rules_and_profile_edits() 
                 .rules
                 .push(crate::config::InstanceBalancingRule {
                     enabled: true,
-                    executable_path: r"C:\Apps\app.exe".into(),
+                    selector: r"C:\Apps\app.exe".into(),
                 });
         });
         assert_eq!(
@@ -275,7 +368,7 @@ fn instance_balancing_global_toggles_preserve_unsaved_rules_and_profile_edits() 
         );
 
         editor.edit_global(|settings| {
-            settings.instance_balancing.rules[0].executable_path = r"C:\Apps\changed.exe".into();
+            settings.instance_balancing.rules[0].selector = r"C:\Apps\changed.exe".into();
             settings.instance_balancing.rules[0].enabled = false;
         });
         assert_eq!(
@@ -345,6 +438,63 @@ impl SettingsStorage for FileStorage {
 }
 
 #[test]
+fn launch_rules_reconcile_saved_global_settings_on_load_save_and_import() {
+    let mut windows = FakeStartupRegistration::new(Ok(()));
+    windows.launch_error = Some("Access denied".into());
+    let attempts = windows.launch_settings.clone();
+    let storage = FakeStorage::new(Settings::default(), Ok(Settings::default()), Ok(()), Ok(()));
+    let (mut editor, loaded) = SettingsEditor::load_from(Box::new(storage), Box::new(windows));
+    assert!(loaded
+        .launch_priority_warning("en")
+        .unwrap()
+        .contains("Access denied"));
+
+    editor.select_power_source(PowerSourceProfile::OnBattery);
+    let rule = config::ProcessPriorityAtLaunchRule {
+        enabled: true,
+        executable_path: r"C:\Windows\System32\audiodg.exe".into(),
+        priority: Some(config::ProcessPrioritySetting::AboveNormal),
+        io_priority: Some(config::ProcessIoPrioritySetting::Low),
+        memory_priority: Some(config::ProcessMemoryPrioritySetting::VeryLow),
+    };
+    editor.edit_global(|s| s.process_priority_at_launch.rules.push(rule.clone()));
+    editor.cancel();
+    assert!(editor.global().process_priority_at_launch.rules.is_empty());
+    editor.edit_global(|s| s.process_priority_at_launch.rules.push(rule.clone()));
+    let saved = editor.save().unwrap();
+    assert!(saved.saved_warning("en").unwrap().contains("Access denied"));
+    editor.edit_global(|s| s.advanced.process_guard.set_enabled("audiodg.exe", false));
+    editor.save().unwrap();
+
+    editor.edit_global(|s| s.process_priority_at_launch.rules[0].executable_path = "*.exe".into());
+    assert!(editor.save().is_err());
+    assert_eq!(editor.launch_priority_error(), Some("Access denied"));
+    let (imported, ()) = editor
+        .import_toml_from(Path::new("import.toml"), |_| Ok(()))
+        .unwrap();
+    assert!(imported
+        .launch_priority_warning("zh-TW")
+        .unwrap()
+        .contains("Access denied"));
+    let attempts = attempts.lock().unwrap();
+    assert_eq!(attempts.len(), 4);
+    assert!(attempts[0].process_priority_at_launch.rules.is_empty());
+    assert_eq!(
+        attempts[1].process_priority_at_launch.rules.as_slice(),
+        std::slice::from_ref(&rule)
+    );
+    assert!(!rule.is_permitted(&attempts[1]));
+    assert!(rule.is_permitted(&attempts[2]));
+    assert!(attempts[3].process_priority_at_launch.rules.is_empty());
+    drop(attempts);
+    assert!(editor.previous_launch_paths.contains(&rule.executable_path));
+    editor.windows = Box::new(FakeStartupRegistration::new(Ok(())));
+    editor.retry_launch_priority();
+    assert!(editor.launch_priority_error().is_none());
+    assert!(editor.previous_launch_paths.is_empty());
+}
+
+#[test]
 fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
     use std::sync::atomic::{AtomicBool, Ordering};
     for read_error in [false, true] {
@@ -369,6 +519,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
             );
             assert!(editor.load_error().is_some());
             assert!(startup_probe.applied_values().is_empty());
+            assert!(startup_probe.launch_settings.lock().unwrap().is_empty());
             assert_eq!(
                 editor.set_master_enabled(!editor.global().general.enabled),
                 Err(SettingsCoordinatorError::RecoveryRequired)
@@ -407,6 +558,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
             .is_err());
             assert!(editor.load_error().is_some());
             assert!(startup_probe.applied_values().is_empty());
+            assert!(startup_probe.launch_settings.lock().unwrap().is_empty());
             assert_eq!(std::fs::read(&path).unwrap(), original);
             write_error.store(false, Ordering::Relaxed);
             if import {
@@ -415,6 +567,7 @@ fn failed_load_preserves_original_until_explicit_replacement_succeeds() {
                 editor.save().unwrap();
             }
             assert!(editor.load_error().is_none());
+            assert_eq!(startup_probe.launch_settings.lock().unwrap().len(), 1);
             assert_eq!(
                 config::storage::load_from_path(&path)
                     .unwrap()
@@ -480,8 +633,12 @@ fn global_edits_save_from_battery_without_overwriting_feature_policies() {
             .process_guard
             .set_enabled("audiodg.exe", false);
     });
-    assert!(editor
-        .runtime_settings_snapshot()
+    let runtime = editor.runtime_settings_snapshot();
+    assert_eq!(
+        runtime.value.advanced.action_log_mode,
+        config::ActionLogMode::Full
+    );
+    assert!(runtime
         .value
         .advanced
         .process_guard
@@ -491,8 +648,12 @@ fn global_edits_save_from_battery_without_overwriting_feature_policies() {
     assert!(!saved.general.enabled);
     assert!(!saved.battery_profile().general.enabled);
     assert_eq!(saved.advanced, saved.battery_profile().advanced);
-    assert!(!editor
-        .runtime_settings_snapshot()
+    let runtime = editor.runtime_settings_snapshot();
+    assert_eq!(
+        runtime.value.advanced.action_log_mode,
+        config::ActionLogMode::Off
+    );
+    assert!(!runtime
         .value
         .advanced
         .process_guard
@@ -681,7 +842,7 @@ fn patch_merge_keeps_unrelated_changes() {
         .process_priority
         .exclusions
         .iter()
-        .any(|rule| rule.executable_path == expected_path));
+        .any(|rule| rule.selector.exact_path() == Some(expected_path)));
     let saved = storage.saved_payloads();
     assert_eq!(saved.len(), 1);
     assert_eq!(
@@ -692,7 +853,7 @@ fn patch_merge_keeps_unrelated_changes() {
         .process_priority
         .exclusions
         .iter()
-        .any(|rule| rule.executable_path == expected_path));
+        .any(|rule| rule.selector.exact_path() == Some(expected_path)));
     assert_eq!(draft.base_revision, coordinator.persisted_revision());
 }
 
@@ -774,9 +935,9 @@ fn auto_exclusion_patch_preserves_literal_executable_path_suffix() {
         &draft.battery_profile().process_priority.exclusions,
     ] {
         assert_eq!(exclusions.len(), 2);
-        assert_eq!(exclusions[0].executable_path, ordinary);
+        assert_eq!(exclusions[0].selector.exact_path(), Some(ordinary));
         assert!(!exclusions[0].enabled);
-        assert_eq!(exclusions[1].executable_path, distinct);
+        assert_eq!(exclusions[1].selector.exact_path(), Some(distinct));
         assert!(exclusions[1].enabled);
     }
 }
@@ -877,12 +1038,6 @@ fn preset_edits_survive_profile_switching_and_save() {
                 .adaptive_engine_presets
                 .push(crate::config::AdaptiveEnginePreset {
                     name: "Saved".into(),
-                    processor_power_policy_enabled: true,
-                    base_processor_policy: settings.adaptive_engine.base_processor_policy,
-                    background_pressure_profile: settings
-                        .adaptive_engine
-                        .background_pressure_profile,
-                    focus_and_launch_profile: settings.adaptive_engine.focus_and_launch_profile,
                     adaptive_engine_process: settings.adaptive_engine_process.clone(),
                 });
             settings
@@ -1162,7 +1317,7 @@ fn import_normalizes_shared_fields_without_flattening_feature_profiles() {
         .rules
         .push(crate::config::InstanceBalancingRule {
             enabled: true,
-            executable_path: r"C:\Apps\imported.exe".into(),
+            selector: r"C:\Apps\imported.exe".into(),
         });
     let storage = FakeStorage::new(Settings::default(), Ok(imported.clone()), Ok(()), Ok(()));
     let (mut coordinator, mut draft) = SettingsCoordinator::load_from(Box::new(storage.clone()));

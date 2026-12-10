@@ -372,6 +372,16 @@ impl CpuTopology {
         &self.caches
     }
 
+    pub(crate) fn caches_for_processor(
+        &self,
+        id: ProcessorId,
+    ) -> impl Iterator<Item = &CacheDomain> {
+        self.caches
+            .iter()
+            .filter(move |cache| cache.processors.binary_search(&id).is_ok())
+    }
+
+    #[cfg(test)]
     pub(crate) fn numa_nodes(&self) -> &[NumaNode] {
         &self.numa_nodes
     }

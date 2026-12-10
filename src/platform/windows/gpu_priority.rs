@@ -20,8 +20,9 @@ pub(crate) enum GpuPriorityError {
 pub(crate) fn query(process: &WinHandle) -> Result<u32, GpuPriorityError> {
     let mut priority: D3DKMT_SCHEDULINGPRIORITYCLASS = 0;
     // SAFETY: process is a verified live handle and priority is writable for the call.
-    let status =
-        unsafe { D3DKMTGetProcessSchedulingPriorityClass(process.raw(), &mut priority as *mut _) };
+    let status = unsafe {
+        D3DKMTGetProcessSchedulingPriorityClass(process.raw(), std::ptr::from_mut(&mut priority))
+    };
     status_result(status)?;
     u32::try_from(priority).map_err(|_| GpuPriorityError::InvalidReturnedPriority(priority))
 }

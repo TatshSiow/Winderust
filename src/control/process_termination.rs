@@ -155,10 +155,13 @@ impl<P: ProcessTerminationPlatform> ProcessTerminationController<P> {
         &mut self,
         targets: Vec<ProcessActionTarget>,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> ProcessTerminationBatchResult {
         let targets = targets
             .iter()
-            .map(ProcessControlTarget::from_action_target)
+            .map(|target| {
+                ProcessControlTarget::from_action_target(target).with_process_guard(guard)
+            })
             .collect::<Vec<_>>();
         let mut processes = Vec::with_capacity(targets.len());
         let mut preflight_errors = Vec::with_capacity(targets.len());
@@ -278,7 +281,11 @@ mod tests {
         };
         let mut controller = ProcessTerminationController::with_platform(platform);
 
-        let result = controller.terminate_batch(vec![target(1), target(2), target(3)], false);
+        let result = controller.terminate_batch(
+            vec![target(1), target(2), target(3)],
+            false,
+            &Default::default(),
+        );
 
         assert!(result.preflight_failed);
         assert!(matches!(
@@ -302,7 +309,11 @@ mod tests {
         };
         let mut controller = ProcessTerminationController::with_platform(platform);
 
-        let result = controller.terminate_batch(vec![target(3), target(2), target(1)], true);
+        let result = controller.terminate_batch(
+            vec![target(3), target(2), target(1)],
+            true,
+            &Default::default(),
+        );
 
         assert!(!result.preflight_failed);
         assert_eq!(controller.platform.terminations, vec![3, 2, 1]);
@@ -323,7 +334,7 @@ mod tests {
     fn empty_batch_is_reported_without_opening_or_terminating() {
         let mut controller = ProcessTerminationController::with_platform(FakePlatform::default());
 
-        let result = controller.terminate_batch(Vec::new(), true);
+        let result = controller.terminate_batch(Vec::new(), true, &Default::default());
 
         assert_eq!(
             result.into_termination_result().unwrap_err(),

@@ -1,10 +1,15 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE_NAME: &str = "Winderust";
 const STARTUP_ALLOWED_EXTENSIONS: &[&str] = &["exe", "com"];
+const MAX_RUN_COMMAND_LENGTH: usize = 260;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum StartupRegistrationError {
@@ -18,6 +23,8 @@ pub(crate) enum StartupRegistrationError {
     ExecutableHasNoExtension,
     #[error("Winderust executable path has unexpected extension ({0:?}).")]
     UnexpectedExecutableExtension(String),
+    #[error("The startup command exceeds the Windows Run key limit of {MAX_RUN_COMMAND_LENGTH} characters.")]
+    CommandTooLong,
     #[error("Failed to create startup registry key: {0}")]
     CreateRegistryKey(String),
     #[error("Failed to write startup registry value: {0}")]
@@ -37,10 +44,19 @@ pub(crate) fn set_startup_with_windows(enabled: bool) -> Result<(), StartupRegis
 }
 
 fn enable_startup() -> Result<(), StartupRegistrationError> {
-    let command = startup_command()?;
+    let exe = std::env::current_exe()
+        .map_err(|error| StartupRegistrationError::ReadExecutablePath(error.to_string()))?;
+    let exe = sanitize_startup_executable(exe)?;
+    let command = startup_command(&exe)?;
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(RUN_KEY)
         .map_err(|error| StartupRegistrationError::CreateRegistryKey(error.to_string()))?;
+    if key
+        .get_value::<OsString, _>(VALUE_NAME)
+        .is_ok_and(|registered| registered == command)
+    {
+        return Ok(());
+    }
     key.set_value(VALUE_NAME, &command)
         .map_err(|error| StartupRegistrationError::WriteRegistryValue(error.to_string()))
 }
@@ -63,13 +79,13 @@ fn disable_startup() -> Result<(), StartupRegistrationError> {
     }
 }
 
-fn startup_command() -> Result<OsString, StartupRegistrationError> {
-    let exe = std::env::current_exe()
-        .map_err(|error| StartupRegistrationError::ReadExecutablePath(error.to_string()))?;
-    let exe = sanitize_startup_executable(exe)?;
+fn startup_command(exe: &Path) -> Result<OsString, StartupRegistrationError> {
     let mut command = OsString::from("\"");
     command.push(exe);
     command.push("\"");
+    if command.encode_wide().count() > MAX_RUN_COMMAND_LENGTH {
+        return Err(StartupRegistrationError::CommandTooLong);
+    }
     Ok(command)
 }
 
@@ -95,4 +111,29 @@ fn sanitize_startup_executable(exe: PathBuf) -> Result<PathBuf, StartupRegistrat
     }
 
     Ok(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_quotes_the_executable() {
+        let path = Path::new(r"C:\Portable Apps\Winderust.exe");
+        assert_eq!(
+            startup_command(path).unwrap(),
+            r#""C:\Portable Apps\Winderust.exe""#,
+        );
+    }
+
+    #[test]
+    fn startup_checks_the_run_limit_including_quotes() {
+        let mut path = "x".repeat(MAX_RUN_COMMAND_LENGTH - 2);
+        assert!(startup_command(Path::new(&path)).is_ok());
+        path.push('x');
+        assert_eq!(
+            startup_command(Path::new(&path)),
+            Err(StartupRegistrationError::CommandTooLong),
+        );
+    }
 }

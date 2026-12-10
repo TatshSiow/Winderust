@@ -1,21 +1,36 @@
 # Winderust Design Spec
 
-This is the canonical app design guide for Iced UI changes, new pages, and shared
-controls. Use [Architecture](architecture.md) for ownership and navigation,
+This is the canonical app design guide for UI changes, new pages, and shared
+controls. The default CPUI workspace uses a custom title bar. The read-only
+preview uses its native Windows title bar.
+In CPUI, wide windows use underlined workspace tabs. Compact windows use Select
+controls for workspace, page, editor view, and power source as space requires.
+CPUI Dashboard puts live status and recent activity under the charts. Feature
+editors place live feedback with the relevant control or rule. Action Log records history.
+Action Log uses its full editor width, with Log Settings and log actions in
+the toolbar above the table.
+CPUI Search anchors results below its centered title-bar field. Process List
+priority menus open on hover or keyboard activation and keep all three levels
+inside the window.
+Use [Architecture](architecture.md) for ownership and navigation,
 [Runtime contracts](runtime-contracts.md) for behavior, and
 [Project scope](project-scope.md) for product boundaries.
 
 The audience is Windows power users and gamers configuring application performance
 and efficiency on desktops and laptops, in standard or administrator sessions.
 Use calm, direct language that states scope, consequence, and actual applied state.
-Use decimal byte units consistently for memory, storage, thresholds, and byte rates:
+Use binary units for measured RAM, GPU memory, and CPU cache capacity:
+B, KiB, MiB, GiB, and TiB, with each step equal to 1,024 of the preceding unit.
+Use decimal units for storage, configured thresholds, and byte rates:
 B, KB, MB, GB, and TB, with each step equal to 1,000 of the preceding unit.
 Use byte rates such as KB/s and MB/s for both disk and network throughput;
 network threshold selectors also offer only byte units.
 Present CPU Sets (Soft) as recommended and Processor Affinity (Hard) as strict.
 Preserve keyboard reachability, focus, contrast, semantic labels, icon tooltips,
-and reduced-motion behavior. Use the shared `widgets::tooltip` helper for opaque
-tooltips matching dropdown menus: themed fill/text/border, 6px control corners,
+and reduced-motion behavior. Use CPUI's `.tooltip(...)` for icon actions,
+clipped data, and information the control cannot show directly. Skip tooltips
+that repeat visible labels. Match
+dropdown menus with an opaque themed fill, text and border, 6px control corners,
 8px padding, and 13px secondary text. Chart tooltips use the same surface while
 retaining their inset layout and timestamp/series text hierarchy.
 
@@ -26,14 +41,21 @@ Winderust is an operational Windows power and process-control utility. The UI sh
 Prefer visible state, compact controls, and predictable rows. Use restrained accent-derived chrome, light/dark finely outlined panels, and more panel spacing; preserve dense operational tables.
 
 - Keep the workflow predictable. Dashboard shows current conditions and running
-  processes, feature pages edit rules, the Side panel shows live status and
-  secondary controls, and Action Log records outcomes.
+  processes, feature pages show live state and edit rules, and Action Log records
+  outcomes.
 - Make settings easy to discover through navigation and search. Put common actions
   first and reveal advanced options where users need them.
 - Distinguish a switch's configured state, an unsaved edit, and the last verified
   result from Windows. Direct commands apply when invoked. Configuration edits
-  use the Save / Discard card floating at the bottom right of the work area.
-  Save commits the draft. Discard clears pending edits.
+  use the Save / Discard card floating at the bottom center of the window. Style
+  it like a toast with persistent actions. Save commits the draft. Discard clears
+  pending edits.
+- Show action results and recoverable warnings in a bottom-center toast once per
+  event. Stack temporary toasts above Save / Discard while the card is visible.
+  Cap the toast width so enlarged text wraps. Let users dismiss it early and
+  close it automatically after five seconds. Hover or keyboard focus pauses the
+  countdown. Keep field validation beside its inputs and explain consequences
+  in their confirmation dialogs.
 - Make core tasks keyboard-operable with visible focus and predictable focus return.
   Give controls meaningful Windows UI Automation names and states. Use at least
   4.5:1 contrast for normal text across supported themes and accent choices. Use
@@ -42,41 +64,69 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## App Shell
 
-- Use a compact themed title bar with the app icon/name, a centered Search input, and Minimize, Maximize/Restore, and Close controls. Follow the active Light, Dark, AMOLED, and accent palette. The workspace row and work area follow the custom title bar.
-- Iced owns native dragging, resizing, minimizing, and maximizing. The caption supports drag and double-click maximize/restore; restored windows expose edge/corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling. Keep window controls available above dialogs.
-- Put text-only workspace tabs in one row under the title bar, with the labeled Side panel toggle at the far right. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
-- Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the available width beside any open right Side panel.
+- Use a compact themed title bar with the app icon/name, a centered Search field using the shared text input style, and Minimize, Maximize/Restore, and Close controls. Respect the Windows colors in contrast themes. The workspace row and work area follow the custom title bar.
+- The caption supports drag and double-click maximize/restore. Restored windows expose edge and corner resize targets. Both custom and native close requests use the existing tray, unsaved-change, and shutdown handling.
+- CPUI aligns 40 px square caption-button targets to the outer edge of the compact title bar. The Maximize/Restore target exposes Windows Snap Layouts on hover. Close fills its target with red on hover and a deeper red when pressed. Windows contrast themes use the contrast palette for caption feedback and keyboard focus.
+- A detected release adds an Update available badge with a download icon immediately to the left of Minimize. The badge opens About. Search stays centered wherever it fits and yields space to the badge in compact windows.
+- Put text-only workspace tabs in one row under the title bar. Selecting a workspace opens its landing page. Highlight the active workspace on its landing page and on each of its child pages.
+- The CPUI workspace row sits directly below the title bar and matches its height. Center the tabs and compact workspace selector vertically within that row.
+- Workspaces with child pages show a left page list beside the editor, starting with the landing page. Highlight the current page in the list. Standalone workspaces use the full width of the content canvas.
 - When Show enabled feature counts is on in Language and Appearance, display nonzero counts on the Watchdog, Power Plan Control, Priority Control, and CPU Control buttons in the workspace row. Mark enabled features with a dot beside their names in the left page list.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
-- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
+- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
 - Keyboard Shortcuts in Winderust Behaviour includes the optional system-wide
   Show Winderust shortcut. Use the same keyboard recording and Clear controls as
   Search. Help explains the valid combinations and that enabling the shortcut
   keeps Winderust in the notification area. Show conflicts and registration
   failures in text. Save commits the selection and Esc cancels recording.
-- Center the shared header and content canvas between the optional page list and
-  Side panel, with shared padding and a 1440px width cap. Use one 48px header
+- Center the shared header and content canvas in the available editor area, with
+  shared padding and a 1440px width cap. Use one 48px header
   row for the page title on the left and any feature tabs and power-source
   selector on the right. Use a Select for feature tabs below 720px of editor
   width, and for the power-source selector when both groups share that space.
   Start editor content directly below the header on every page.
-- The right Side panel docks beside the editor, reserving its own width. Use a 320px dock on wide windows and on standalone pages. When the window is narrower than 1280 logical pixels and the page list is visible, reduce the dock to 280px to leave more room for the editor. Both areas remain interactive. Start closed and retain its open state throughout navigation, search, focus changes, and settings edits. Close through the workspace-row toggle or the panel's Close button. Pages with no panel content use the available editor width and preserve the session's open preference for the next supported page. Dialogs cover the work area.
-- The Side panel toggle shows the panel's current state and is inactive while a modal is open or the page has no panel. The in-panel Close button returns keyboard focus to the toggle.
-- Navigation labels and page sections live in `src/ui.rs`; page rendering
-  dispatch stays in `WinderustApp::page_view` in `src/ui/app.rs`.
+- CPUI page titles use 18px semibold in the shared header. Section headings use
+  the semibold body size across editors and dialog contents.
+- Navigation labels and page sections live in `src/application/navigation.rs`.
+  Page rendering dispatch stays in `src/ui/workspace.rs`.
 
 ## Layout Rules
 
-- Use Iced rows and columns with explicit `Fill`, `Shrink`, and constrained widths for flexible children.
+- Use rows and columns with explicit sizing and constrained widths for flexible children.
 - Rows and table headers should have stable heights across state changes.
-- Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the dock leaves too little room. Do not let dynamic labels resize the process list.
-- Keep the last rule reachable with the dock open at the minimum window size,
-  including when both scrollbars are needed. Float the two-row Save card at
-  the bottom right with standard-height actions. It can overlap the editor
-  within its own bounds. Keep the same editor height and scroll range during
-  edits. Process List hides the card while its context menu or dialog is open
-  and keeps the draft.
+- Keep table headers and the table frame visible when filters return no results.
+  Place the empty-state message inside the table body below the header.
+- Rules tables fill the same canvas width as settings cards. Use fixed or computed minimum widths for dense tables and policy columns, with horizontal scrolling when the editor has too little room. Do not let dynamic labels resize the process list.
+- CPUI rule tables fill the space below their controls. Long lists scroll under
+  a fixed header. At short window heights, the page can scroll to a table that
+  shows at least one full rule row.
+- Show the executable icon for visible exact-path rules as it becomes available.
+  Name selectors and unavailable icons use the standard application glyph.
+- Place Search rules on the left and Add rule on the right in one toolbar above
+  each rule table. Keep the toolbar and table headers visible when empty.
+  Disable and clear search when no rules exist, and keep Add rule enabled.
+  Show No rules yet or No matching rules in the table body as appropriate.
+  Match rule names and executable targets case-insensitively. Start in the
+  configured order and let users sort by data columns. Column sorting changes
+  display order only. Keep sorted rows in position when a quick edit changes a value
+  so keyboard focus stays on the same rule. Click a column header again or
+  change which rules match the search to refresh the order. Use the explicit
+  move actions to change evaluation order.
+- Use the Rules or Exclusions tab label as the heading for a dedicated list.
+  Give inline rule lists a Rules heading. Attach behavior help to its setting
+  or editor field so the list leads directly into its toolbar and table.
+- CPUI Process List, Action Log, rule tables, and Interrupt Timing reports share
+  horizontal overflow scrolling. With the table focused, Left and Right reveal
+  columns and Up and Down move between rows. Focused controls and open menus
+  handle their own keys.
+- Keep the last rule reachable at the minimum window size,
+  including when both scrollbars are needed. Float the Save card at the bottom
+  center with standard-height actions and room for the horizontal scrollbar.
+  Move the buttons beneath the title when text size requires more room. The card
+  and toasts leave the page height, scroll range, and
+  scroll position unchanged. Process List hides the card when its context menu
+  or dialog opens and keeps the draft.
 - Constrain long process names, labels, and status values so they do not resize adjacent columns.
 - Group related settings in one card with shared internal dividers between complete rows. The main toggle card uses its own title. Use Settings for basic behavior and task-specific headings for distinct controls. Keep a heading visually attached to its own group. A tab may serve as the heading for its rule editor. Independent collapsible groups use their own headers. Keep each label, description, and control together.
 - Avoid nested cards. Cards are for repeated rows, setting groups, status blocks, popovers, and tool surfaces.
@@ -87,17 +137,20 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Escape discards By Time and By CPU Load rule drafts, including while a text
   field has focus. If a picker is open, Escape closes the picker first.
 - Use shared 10px surface and 6px control corner radii consistently. Do not introduce large rounded marketing panels.
-- Use the shared scroll helpers and scrollbar settings for both axes. Keep a permanent gutter for page, tab, and table scrolling, including when the thumb is hidden, so page/tab changes cannot shift content; never paint tracks over cards, controls, or table cells. Use a transparent track and a slim rounded neutral thumb, with stronger hover/drag contrast and no accent-colored strip.
+- Use the shared scroll settings for both axes. CPUI tables own their
+  scrollbars and reserve their gutters. Keep gutters for page and tab scrolling
+  even when the thumb is hidden so content stays in place. Use a transparent
+  track and a slim rounded neutral thumb with stronger hover and drag contrast.
 - Floating menus and hover popups use balanced surface padding. Reserve scrollbar
   space only when popup content overflows, and group each floating surface's repaint
   region so hover changes redraw its background, outline, and contents together.
 
 ## Components
 
-- Reuse `src/ui/widgets.rs` for shared numeric and power-plan controls, and
-  the shared `setting_group` for collapsible groups. Use Iced buttons,
-  checkboxes, pick lists, text inputs, and sliders for their natural control types.
-- Main feature switches use toggle cards. Checkboxes are for rule activation and multi-selection.
+- Reuse the shared settings rows, cards, and numeric controls. Use CPUI
+  buttons, checkboxes, Select controls, text inputs, and sliders for their
+  natural control types.
+- Main feature switches use toggle cards labeled with the feature name. Use action labels for settings such as Detect TCP activity. Checkboxes are for rule activation and multi-selection.
 - Keep primary settings visible and put related controls in one card. Use
   disclosure for optional detail and settings subordinate to a visible toggle.
   Destination cards share a height and use a right chevron to open a page.
@@ -105,8 +158,8 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   Settings rows and collapsed group headers use a 40px minimum content height.
   With 16px insets, standard one-row cards and destination cards are 72px tall.
   Rows grow when localized text wraps or controls need to stack.
-- Place the rule picker and its validation feedback in a shared settings card
-  below the rules heading. Keep dense rule lists in their own table surface.
+- Put app suggestions, rule matches, and validation feedback in the shared
+  Add rule dialog. Keep saved rules in their own table surface.
 - Action and toggle cards use their full surface, including padding and blank space, as the hit target. Expandable cards toggle only from the full header, including its padding; expanded content never toggles the group. Keep one 16px inset for headers and bodies. Nested controls retain their own actions, cursor, and input handling, and disabled controls stay inactive.
 - Collapse expandable cards by default. Keep configuration editable when its main switch is off; read-only presets and invalid operations remain disabled.
 - Sliders always reflect their input values, including when disabled. Put units in labels and use plus/minus icons.
@@ -117,19 +170,31 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
   and other ranges users may want to explore. Use a compact stepper for precise
   integers and a numeric input for decimal entries.
   Match the height, neutral fill, and outline of the step buttons and value field.
+- Enforce each numeric field's minimum and maximum for typed and pasted values.
+  Allow a below-minimum prefix while typing a longer valid number, then enforce
+  the minimum on Enter or when focus leaves the field. Keep editable percentages
+  at or below 100% and validate relationships between fields separately.
+- Reject edits that contain characters outside the field's format. Allow
+  incomplete numeric, time, and color values while users type. Preserve
+  Unicode and supported wildcards in executable names.
 - Group the two endpoints of an editable range and show validation beside the pair.
+- Mark tabs that contain invalid fields with a red error icon. Use the same
+  marker in compact view selectors and explain the problem beside the field.
 - Use dropdowns for bounded option sets.
 - Use icon buttons for compact repeated actions; text buttons are fine for clear primary commands such as save/import/export.
 
 ## Visual Language
 
-- Reuse `design.rs` tokens and `widgets.rs` styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
-- Use an accent tint for the active workspace and page list entries. Segmented page, panel, and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors, including the Side panel's Status / Presets tabs. Weekday selectors share this design and retain multiple selection. Plugged In / On Battery retains its live-source dot independently of the selected editing profile, including in its Select options when compact. Respect the current theme and accent without shadows or underlines.
+- Reuse shared theme tokens and control styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
+- Use an accent tint for the active workspace and page list entries. Segmented page and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors. Weekday selectors share this design and retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent. Respect the current theme and accent without shadows or underlines.
+  When Windows confirms there is no system battery, disable On Battery in both
+  controls and select Plugged In for editing. Preserve any saved battery settings
+  and keep both choices available when the battery status is unknown.
 - Choose toggle knobs and checkmarks for contrast against the accent color.
 
-- The workspace row, page list, and docked Side panel use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
-- Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and dock remain pure black. Accent color marks primary action, active navigation, selection, and important status.
-- Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the Iced theme and `settings_pages.rs` color helpers. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
+- The workspace row and page list use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
+- Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and page list remain pure black. Accent color marks primary action, active navigation, selection, and important status.
+- Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the workspace theme. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
 - Language and Appearance offers System, Light, Dark, and AMOLED. AMOLED uses a pure-black workspace and docked navigation with near-black accent-tinted cards and controls. System follows Windows light, dark, and contrast themes. During a Windows contrast theme, System uses the Windows window and selection color pairs and holds the saved accent for when the contrast theme is turned off. Composite rows retain readable text and icons with an outlined selection. Menus use a paired fill and foreground, and keyboard focus uses a separate outline.
 - Do not add purple/blue gradients, decorative blobs, glow backgrounds, or one-note palettes.
 - Status colors should stay semantic: success for active/applied, warning for caution, danger for destructive or failed actions.
@@ -137,14 +202,11 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 
 ## Icons
 
-- Reuse bundled Lucide SVGs through `src/ui/assets.rs`; page icons are mapped in
-  `src/ui/navigation.rs`.
+- CPUI uses stock icons for navigation, controls, and status indicators. Page
+  icons are mapped in `src/ui/icons.rs`.
 - Draw bundled icons as centered vector paths so their origins follow the same
   fractional layout coordinates as the surrounding controls.
-- Bundle brand marks alongside the existing assets when a link needs its service's
-  identity; About uses the official Discord symbol from its branding page.
-- Trace all asset consumers before changing Lucide generation or dependencies.
-- Verify consumers before trimming `icondata_core` or `icondata_lu`.
+- About links use bundled GitHub and Discord marks.
 - Keep action icons at existing sizes, usually 12-18 px depending on row density.
 
 Accent fills, checkbox marks, and switch thumbs use white in Light. In dark themes,
@@ -156,64 +218,112 @@ hover/press; background shading supplies feedback.
 
 ## Motion and scrolling
 
-- On / Off / Follow system is owned by Language and Appearance. Use shared `iced_anim` transitions for small controls, chevrons, hover, and selection.
+- On / Off / Follow system is owned by Language and Appearance. Use shared
+  transitions for small controls, chevrons, hover, and selection.
+- Animate expandable card bodies and chevrons together over approximately 167 ms.
+  Keep the header controls independent and disable body controls as collapse begins.
+  Expand and collapse immediately with motion off.
+- Use CPUI's centered dialog fade and short rise at approximately 167 ms,
+  matching [Windows fast timing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing).
+  Keep a closing dialog visible through its fade and return focus immediately.
+  With motion off, show and hide the dialog immediately.
+- Fade the Search backdrop in and out using the dialog timing. Keep the title
+  bar clear and allow workspace interaction as soon as Search closes.
+- Use the same fast timing for the entrance of the floating Save / Discard card,
+  function search, and the Process List context menu. Keep Search movement short
+  and the menu anchored to the pointer. Slide existing toasts up as a floating
+  card enters below them. After Save or Discard, disable both actions immediately
+  and fade the card downward over 125 ms.
+  After the card clears, slide any visible toasts down to the bottom-center inset.
+  Dismiss the card immediately with motion off or when a modal or Search opens.
+  Dismiss search and the context menu immediately.
 - Keep page, panel, and content-layout changes immediate for the software renderer; do not add large-surface motion without measuring it.
-- Route scrolling through `scrolling::scrollable`. Keep Process List and Log virtualized and independent of animation subscriptions.
+- Use CPUI scroll offsets for horizontal keyboard scrolling in shared tables.
+  Keep Process List and Log virtualized and independent of animation
+  subscriptions.
 - Shared expandable cards group their repaint regions. Preserve this when changing card composition.
 - Idle controls must not schedule continuous redraws. Hidden-to-tray mode retains the existing runtime sampling and power-management policy.
 
 ## Process List
 
 - Dashboard's Process List uses a dense table. Refresh automatically about once
-  per second while Dashboard is visible. Its command row contains search and
-  process count.
-- Show Process List action results in a bottom-center toast over the editor,
-  above any floating Save or update card. Dismiss successes after five seconds
-  and leave errors visible until dismissed or replaced. Keep feedback from
-  actions in process details inside the dialog.
-- Page visits and periodic ticks share the same refresh deadline; quick returns reuse the current rows. Load the power-plan catalog when the selected process's Rulesets panel opens, including when returning to that open panel.
-- Rulesets shows the power profile that receives its edits.
+  per second while Dashboard is visible. In CPUI, show the running-process count
+  in the search placeholder and place the labeled Process List Settings button
+  at the end of the row.
+- Show Process List action results in a bottom-center toast. Name the completed
+  action and its value when applicable. Use the same toast in Process Rule Details.
+- Page visits and periodic ticks share the same refresh deadline; quick returns
+  reuse the current rows. Load the power-plan catalog when the Power plans tab
+  first opens in Process Rule Details.
 - Copy executable path is available in the context menu and details header when
   the selected path can be represented as text. Copy the path exactly as observed.
 - Keep process icon, grouped process row, PID/count, and policy columns visible and stable.
+  Populate rows first, then load executable icons for visible rows in batches.
+- Reserve the chevron space for every process row so top-level icons and names
+  align. Indent expanded group members.
 - A grouped CPU or memory total is available only when every displayed member has that measurement.
 - Keep the User column at the right edge. Show the exact process token account when available. When Windows denies token access, show `Unavailable · S#` with an explanatory tooltip; identify kernel pseudo-processes as `Windows kernel`.
 - Keep Windows-critical processes visible as read-only `Protected system process` rows in Process List, omit them from every Add process picker, and fail closed when criticality cannot be verified.
 - For other inaccessible rows, show `Administrator required` before elevation and `Access denied` when Winderust is already elevated.
-- When elevated, use normal Windows process permissions for discovery and automation while retaining every critical, built-in, identity, and protected-process barrier.
-- With Advanced Controls enabled, keep Suspend/Resume present in the context menu and use the existing disabled style when the selected process cannot be safely suspended. Grouped rows apply the action to every captured process in the group. Keep unavailable App Suspension picker candidates visible, disabled, and explicitly labeled `Unavailable`. App Suspension safety must not disable unrelated process controls.
+- When elevated, use normal Windows process permissions for discovery and automation while enforcing the saved Process Guard, identity checks and Windows critical/protected-process checks.
+- Show Suspend/Resume in the Process List context menu and process details. Use the disabled style when the selected process cannot be safely suspended. Grouped rows apply the action to every captured process in the group. Keep unavailable App Suspension picker candidates visible, disabled, and explicitly labeled `Unavailable`. App Suspension safety must not disable unrelated process controls.
 - Stacked Process List parent rows expose only `Stop process tree`, covering every process in the stack and the union of their descendants; their expanded sub-items expose both stop actions. Non-stacked rows always expose `Stop process` and expose `Stop process tree` only while the selected process has a child in the current process snapshot.
 - Offer Trim memory in Process List's context menu. A stacked app row targets
   the eligible processes in that stack. An expanded member targets one process.
 - The rows share one Tab stop. Up and Down move through rows, Enter opens details, and Space expands or collapses the focused group.
+- Double-click a grouped row to expand or collapse it. In CPUI, double-clicking
+  an individual process opens its details.
 - Shift+F10 or the Menu key opens the context menu at the focused row. Tab,
   Shift+Tab, and Up and Down move between its actions, Enter activates the focused
   action, and Escape closes the menu and returns focus to the table.
+  Give the first enabled item initial focus when opened by keyboard. Right-click
+  starts without a focused menu item.
+- Use CPUI icons for context menu commands and place submenu chevrons at the
+  trailing edge. Tint Suspend amber. Keep a leading checkmark for the current
+  Efficiency or Priority choice and leave that space blank for other choices.
+  Selecting a checked choice removes its manual Process List override and
+  restores the captured value when the override still applies.
+  Size menu panels for their localized labels within the window.
 - With the rows focused, Delete opens confirmation for the selected process or stack members without descendants. Tree termination remains an explicit context-menu action. Escape or Cancel dismisses confirmation.
 - If the focused row moves offscreen, opening its context menu, Enter, Space, or Delete first scrolls it
   into view. Press the key again to act on the visible row.
 - Keep Stop process and Stop process tree consistent from their initiating action through the confirmation title and button. Tree confirmations name child processes, and both warnings retain the unsaved-work consequence.
 - Report `Efficiency mode` only when the process has both EcoQoS and `IDLE_PRIORITY_CLASS`, matching Task Manager rather than treating EcoQoS alone as full Efficiency mode.
-- Filters, column visibility, and memory value/percentage controls belong in the Settings side panel.
-- The default Working Set column shows resident RAM in decimal MB or as a percentage of physical RAM. The optional Private Commit column is available under Columns and shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
-- The optional CPU Time column shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
-- GPU Usage is an optional column under Columns. It starts hidden and samples
-  only while enabled on the visible Process List. Show the busiest GPU engine
+- Process List Settings groups display options, column visibility, and visible
+  statuses. Show all columns by default and hide Access denied and Unavailable
+  processes. Display choices apply immediately and persist in portable settings.
+  Open process rule details from the row's context menu.
+- Process Rule Details shows the executable and editing profile above the
+  Priority, CPU, Power plans, and Actions tabs. The Actions tab shows live process
+  controls and disables the editing profile. Keep Close outside the scrolling
+  body and stage rule edits for the workspace Save action.
+- Working Set shows resident RAM in MiB or as a percentage of physical RAM. Private Commit shows privately committed memory in MiB. Sort both columns by bytes and keep missing measurements distinct from zero.
+- CPU Time shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
+- GPU Usage samples only while enabled on the visible Process List. Show the busiest GPU engine
   for each process as a percentage and sort by the unrounded value. A dash
   indicates an unavailable reading or a grouped parent row.
-- Dedicated GPU Memory and Shared GPU Memory are optional columns under Columns.
-  Both start hidden. Collect readings on the Process List refresh only while at
-  least one is visible. Show decimal MB and sort by bytes. Show a dash for an
-  unavailable reading and `0 MB` for a measured zero. Show readings on individual
+- Dedicated GPU Memory and Shared GPU Memory have separate column controls.
+  Collect readings on the Process List refresh only while at
+  least one is visible. Show MiB and sort by bytes. Show a dash for an
+  unavailable reading and `0 MiB` for a measured zero. Show readings on individual
   process rows. Leave grouped totals unavailable because Windows can attribute
   the same GPU allocation to multiple processes.
-- Editable policy cells should use inline dropdown controls. Avoid modal flows for simple policy edits.
+- Open per-process policy choices from the Process List context menu.
 - Columns are resizable and initially fit their content. Double-click a divider to auto-fit; the last visible column fills remaining width. Preserve the layout tests.
 
 ## Settings Pages
 
 - Settings and its Winderust Behaviour, Language and Appearance, and Experimental
-  Features pages keep help inline in the editor beside the Settings page list.
+  pages keep help inline in the editor beside the Settings page list.
+- Experimental keeps Process Guard settings in an expandable card that starts
+  collapsed. Its searchable table shows the guard switch, executable name, and
+  a description of what each process does. Each column is sortable, and search
+  matches executable names and descriptions.
+  Keep the guard switch in each row and Reset to defaults beside the search field.
+  Its help explains that disabling a guard allows every applicable feature
+  and that existing automatic rules can immediately act on that executable after Save.
+  Open Interrupt Timing from Diagnostics to run a capture, review
+  results, and export a report in a modal.
 - The Settings Files card explains each file action before its picker opens. Export includes
   unsaved settings edits. A valid import replaces the active settings immediately and requires
   a clean settings draft.
@@ -222,26 +332,34 @@ hover/press; background shading supplies feedback.
   Prevention, Instance Limits, and App Suspension. Memory Trim uses Exclusions. Keep manual
   trim and temporary sleep prevention controls in Setup.
   Keep a feature's last selected tab for the session. Opening a feature page or switching
-  tabs starts at the top of the selected content and preserves the settings draft, power
-  profile, and side panel.
+  tabs starts at the top of the selected content and preserves the settings draft and
+  power profile.
+- Order the common feature tabs as Setup, Presets, Rules or Exclusions, then Status.
+  Render the tabs each feature supports. Keep the power-source selector in the header
+  across tabs on profiled pages. Dim and disable it on shared tabs and live diagnostics
+  that do not use the editing profile. The shared **At launch** tab on Process Priority, I/O
+  Priority, and Memory Priority uses the Custom Rules table for enabled state,
+  full executable path, and the three independently selected values. The table
+  edits one machine-wide set of rules across both power profiles. The At launch
+  shortcut in Process Rule Details opens this table with the full executable path.
+  Reserve a Status tab for Adaptive Engine diagnostics.
 - Power Plan Control puts the current plan and shared switching settings in Setup, ordered
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan
-  Tuning uses Plugged In and On Battery tabs for the selected plan. Its target, Apply actions,
-  and validation of both drafts span the source tabs.
-- Adaptive Engine opens on Setup. Group the enable switch, CPU preset, and the
-  selected preset's practical effect in one card. First enable stages Balanced
-  when the selected source has factory tuning. Show a message if the engine is
-  enabled with no CPU policy configured.
+  Tuning uses Setup and Presets with a shared target plan and Plugged In and On Battery
+  profiles. Keep the target and both drafts available across those tabs.
+- Adaptive Engine opens on Setup. Group the enable switch and CPU preset in one
+  card. First enable stages Balanced when the selected source has factory tuning.
+  Show a message if the engine is enabled with no CPU policy configured.
 - Setup puts collapsible CPU settings below the preset card. The Exclusions tab
-  contains Exclude service hosts and per-app exclusions. Interrupt Timing has
-  its own tab. In short workspaces the enable switch and preset picker scroll
-  with the tuning cards. In taller workspaces they stay visible above the cards.
-- The Status and Presets rail tabs share the preset library across power sources.
-  Built-in previews show the same brief explanation as Setup. Custom preset
-  editors retain a separate draft and show the tuning directly. Keep Exclude
-  service hosts visible in the preset editor because presets capture it. Preset
-  selection and enablement stage changes for the selected source through the
-  shared Save and Discard flow.
+  contains Exclude service hosts and per-app exclusions. In short workspaces the
+  enable switch and preset picker scroll with the tuning cards. In taller
+  workspaces they stay visible above the cards.
+- Open the shared preset library and live status from the Presets and Status page tabs.
+  Built-in previews describe each preset's practical effect. Add preset copies
+  the selected source's tuning into a separate draft. Focus the name field and
+  keep optional tuning under Adjust CPU tuning, including Exclude service hosts.
+  Preset selection and enablement stage changes for the selected source through
+  the shared Save and Discard flow.
 - Priority Control Setup shows the Background, Focus, and Visible Window settings
   in open cards. Name each selector for its process context and setting, such as
   Background process I/O priority level. Use the same switch rows for detection,
@@ -251,9 +369,19 @@ hover/press; background shading supplies feedback.
 - Place a Protect child processes switch inside each Priority Control feature's
   Foreground Detection and Visible Window Detection cards. Both switches
   default on and use the selected power profile and the standard Save flow.
-- Adaptive Processor Power lives under Power Plan Control. Its Plugged In and On Battery editors each have an enable switch, off by default, with a Preset dropdown below it. Both editors share the preset library. The dropdown stages tuning for the selected source. The Presets tab opens a read-only preview of the base policy and demand values for that source. Use preset stages the preview, and closing it preserves existing edits. Add preset names a copy of the selected source's tuning. List edits and tuning use the shared Save and Discard flow. Configuration remains editable while the feature is off.
-- The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab explains automatic profile selection and shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
-- The Adaptive Processor Power Status rail reports live ownership, errors, and restoration. The source profile selected for editing can differ from the live power source.
+- Adaptive Processor Power lives under Power Plan Control. Its Plugged In and On Battery
+  editors each have an enable switch, off by default, with a Preset dropdown below it. The
+  dropdown stages tuning for the selected source. The Presets tab shows the shared library
+  and opens a read-only preview of each preset's base policy and demand values. Use preset
+  stages the preview, and closing it preserves existing edits. Add preset opens an
+  editable copy of the selected source's tuning. Add and Edit use Base Processor Policy
+  and Demand Profiles tabs with a shared name field and fixed footer. List edits and
+  tuning use the shared Save and Discard flow.
+  Configuration remains editable while the feature is off.
+- The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
+- The source profile selected for Adaptive Processor Power can differ from the live
+  power source. Power Plan Control shows the active plan. Report Adaptive Processor
+  Power failures in a toast.
 - The minimum unparked controls for CPU restraint follow the normal core parking control
   in Base Processor Policy. Use separate rows for Windows processor efficiency classes 0
   and 1. Preset previews name the normal policy at 0% and show the configured percentage
@@ -264,7 +392,7 @@ hover/press; background shading supplies feedback.
   Adaptive Engine's preset. Use collapsible groups for longer and
   advanced settings where they help keep frequent controls in view.
 - Multi-setting cards use subtle 1px neutral, theme-aware dividers between complete settings, with even inset spacing. Keep labels, descriptions, and associated controls together. Expanded groups separate their header and body with the same divider; single-setting cards have no extra leading/trailing rules. Use shared widgets helpers and preserve dense table styling.
-- Put concise feature explanations and essential consequences in the relevant card. Show setting descriptions directly beneath their labels in readable 13px secondary text, with controls aligned on the right. Let rows and group headers grow when labels or descriptions wrap; never clip help with a fixed height. Use the shared setting-title layout for live pages and preset dialogs. Preserve icon-action and truncated-data tooltips, localization, units, and dense process/log table geometry.
+- Use title-only rows for self-explanatory settings. Add a short description beneath the label only when it explains a dependency, scope, or consequence users need before making a choice. Use readable 13px secondary text and align controls on the right. Let rows and group headers grow when text wraps. Use the shared setting-title layout for live pages and preset dialogs. Preserve icon-action and truncated-data tooltips, localization, units, and dense process/log table geometry.
 - Settings that affect Windows behavior should show conservative defaults and explicit enable controls.
 - Advanced Power Plan Tuning shows Energy performance preference separately
   for each power source. Plan readback controls availability, and applying
@@ -273,73 +401,77 @@ hover/press; background shading supplies feedback.
 
 ### CPU Allocation
 
-- Runtime-backed feature pages use the shared docked status panel at the right edge instead of interrupting
-  the settings flow. Every rail uses the same Running / Not running / Unknown state, process
-  counts, and latest success/failure Action Log summary; unavailable snapshot metrics show an
-  em dash rather than a fabricated zero. Action counts and latest outcomes are runtime telemetry,
-  independent of Action Log visibility mode and its bounded visible history; clearing the Action
-  Log resets both. The status area shows a current error when it differs from the latest failed
-  action. The Failed actions section uses Action Log history.
-- By Focus, By Running App, By CPU Load, By Activity, and By Time also use the right rail;
-  every power-plan rail uses Status, Current power plan, Successful actions, and Failed actions.
+- Keep live state with the relevant setting or rule row. Adaptive Engine keeps a
+  dedicated Status tab for process and demand diagnostics.
   Power-plan actions are recorded only after the controller verifies the Windows plan transition.
 - The Power Plan Control landing page shows the active Windows plan in a compact
   selector. Show a summary when automation selects, pauses, waits, restores,
   or reports an error. Choosing a different plan requests a
   switch immediately. Keep showing the verified active plan and disable the
   selector until the switch finishes. Unsaved automation settings remain in the
-  draft. If a read fails, show the read failure in the automation summary.
+  draft. If a read fails, report it in a bottom-center toast.
   When Adaptive Processor Power owns the active plan, show Winderust Adaptive
   in the disabled selector next to its settings shortcut. Enable manual selection
-  after Windows confirms the plan release. Keep restoration status in the Status rail.
+  after Windows confirms the plan release. Show restoration status with the live automation state.
 - Keep the Power Plan Control landing page in one scroll area. Align the active
   plan card, Switching settings group, and Automation and Advanced destination
   cards to the same width.
-- Keep the shared A/C pause, Restore previous plan when no rule selects a plan,
+- Keep the shared A/C pause, Automatic power plan restoration,
   and Fallback polling interval under Switching settings. Windows events and
   scheduled changes can trigger checks sooner than the fallback interval.
-  Restoration defaults off and applies to both power profiles. Help explains
-  that every selected rule, including explicit Else and Active plans, takes
-  precedence and external plan changes are kept. Overlapping rules share the
-  plan captured before automatic switching began.
+  Restoration defaults off and applies to both power profiles. Restore the plan
+  captured before automatic switching began once all switching rules yield.
+  Explicit Else and Active plans take precedence. Keep external plan changes.
 - By Focus, By Running App, and By Time keep their rule editors without separate
-  restoration controls. By CPU Load retains Target plan and optional Else plan.
+  restoration controls. By Focus and By Running App derive the rule name from
+  the app target on creation. Their setup shows the target and power plan selector.
+  By Time keeps a compact, stable height across the Schedule and Power plan
+  tabs. Schedule groups Repeat on weekday toggles, Start time, and End time in
+  a shared settings card. Show Ends the next day for overnight ranges. Power
+  plan uses a shared settings card for the selector. By CPU Load puts the
+  condition, sustained time, Target plan, and optional Else plan in
+  Setup. Its separate Switching stability tab exposes release thresholds and
+  minimum hold. Stability applies automatically. Enable stays in the rule table.
   By Activity places its enable switch above both selectors under Power plans. The
   Input detection card holds the input switches and the profile-specific Idle
   timeout. Plan selections remain visible independently of the shared restoration switch.
 - Explain rule priority under the Automation heading above the five switching
   modes, which appear in priority order. Show the current switching status in
   the current-plan card, including the reason when switching is paused.
-  The Power Plan Control side panel shows the active Windows plan, the current
-  automation decision, and lower-priority modes that also selected a plan in
-  the same pass. Ordinary rule Status rails identify a confirmed pause due to
-  Adaptive Processor Power, A/C, or missing observations.
-- By Focus and By Running App default to matching an executable path. Executable
-  name rules match the same filename across paths. By Focus evaluates the app with
-  input focus. Process List edits individual path rules. The rule editors accept
-  full drive or network paths and show guidance for unsupported path formats.
-- In By Focus, Preview matches checks a full executable path against the draft
-  rules as the user enters it. It shows the first eligible rule and its selected
-  plan, followed by any other eligible matches in rule order.
+- By Focus and By Running App use the shared app target form. By Focus evaluates
+  the app with input focus. Process List edits individual path rules.
+- By Focus and By Running App put Preview matches beside Add rule in the rules
+  toolbar. Their enable cards explain that the first eligible rule wins in
+  the configured order.
+- In By Focus, Preview matches checks a full executable path against the
+  draft rules as the user enters it. It shows the first eligible rule and its
+  selected plan, followed by any other eligible matches in rule order.
 - In By Running App, Preview matches lists the processes each rule covers,
   same-name copies outside path rules, and processes with unavailable details.
-  The list loads on open and refreshes every three seconds while visible. The
+  The list loads on open and refreshes while visible. The
   winner shows its selected plan using the same rule number and name as its card.
   Lower-priority matching cards show their selected plans. Power Plan Control
   decides the active Windows plan.
-- CPU Sets (Soft) and Processor Affinity (Hard) use Status and Presets tabs in the
-  shared docked panel.
+- CPU Sets (Soft) and Processor Affinity (Hard) use Setup and Presets page tabs.
 - Instance Balancing lives under CPU Control and shares one configuration across
-  power sources. Use executable-path rules with activation, edit and delete actions;
-  keep configuration editable while disabled. The rule table shows each rule's latest
-  live result for an exact match to a saved rule, with details on hover. Its Status
-  panel shows the overall scheduling preference assignment or waiting reason.
-  When several cohorts are waiting, the rail prioritizes insufficient core capacity,
+  power sources. Use the shared app target form and rule table with activation, edit,
+  and delete actions. Keep configuration editable while disabled. The table shows
+  each saved rule's latest live result, with details on hover.
+  When several cohorts are waiting, prioritize insufficient core capacity,
   then cohort stability, then missing instances. The Action Log records each rule's result.
-- CPU Sets (Soft) and Processor Affinity (Hard) label their built-in section Core Presets. A preview
-  shows the saved selection and its topology validation. Keep topology status, selection errors,
-  and the review action above the processor grid. Keep duplicate-name feedback beside the name.
-  Select a preset for a specific rule policy column to stage it.
+- CPU Sets (Soft) and Processor Affinity (Hard) include their built-in core presets in the preset table.
+  Preview a verified preset with the editor's processor grid and selected count in read-only mode.
+  Show the saved processor IDs with a warning if the selection cannot be verified.
+  In the editor, keep selection errors and the review action above the grid and
+  duplicate-name feedback beside the name.
+  Preset creation starts with a freshly verified selection. Show the name, Core
+  presets, selected count, and processor grid together in the editor.
+- Show logical processors as square, keyboard-selectable tiles ordered by CPU number.
+  Use eight tiles per row where space allows, wrap at narrower widths, and keep
+  processor groups separate. Place a rocket for performance cores and a leaf for
+  efficiency cores above the CPU name. Summarize Windows-reported clocks
+  and cache sizes above the grid. Keep each CPU's readings and cache sharing in its
+  tooltip and accessible label. Include a core-type legend on hybrid systems.
 - On systems with multiple processor groups, CPU Sets (Soft) offers a preset for
   all logical processors in each verified group. Group presets fit the existing
   policy columns and retain the full topology signature.
@@ -351,17 +483,17 @@ hover/press; background shading supplies feedback.
   A separate explicit review action confirms the entire selection against the
   current topology. A topology change while editing blocks Save until explicit
   review or replacement; discovery failure disables confirmation.
-- Rule tables use Active, App Name, Executable Path, Focus, Visible Window, Background, and Actions
-  columns. Each policy column selects a Core or custom preset; do not restore expandable per-rule
-  CPU grids.
+- Rule tables show activation, app target, Focus, Visible Window, Background, and Actions.
+  Each policy cell has an Edit button that opens a processor picker for that tier,
+  with Core and custom presets.
 
 ### Efficiency Mode
 
 - Place Efficiency Mode after Process Priority under Priority Control.
 - Keep the Background default visible in the master card. Show each detection
   switch, tier default, and child protection together in its card.
-- Custom rules match an exact executable path. The compact rule table has Active, App Name,
-  Executable Path, Focus, Visible Window, Background, and Actions columns. Each policy column
+- Custom rules use the shared app target form. The compact rule table shows the
+  target, activation, Focus, Visible Window, Background, and Actions. Each policy column
   selects Default, Enabled, or Disabled. Default inherits the matching page-wide value.
 - Save applies the tier defaults and custom rules. Discard restores the saved configuration.
 
@@ -373,12 +505,15 @@ hover/press; background shading supplies feedback.
   CPU time rules use Profile Limit, Custom, and No Time Cap in the Focus,
   Visible Window, and Background columns. Profile Limit uses Winderust's configured
   limit for the selected power profile and app state. No Time Cap turns off the cap for
-  that state. Setup shows the Enable CPU Limiter card followed by the selected
-  profile's three default limit cards under CPU time. Custom tiers show a 1% to 100%
-  Allowed CPU Time slider. At 100%, Winderust applies no CPU time cap. Inactive rules
-  retain their selections.
+  that state. Open a tier's cell to edit its mode and, for Custom, its cap
+  with the 1% to 100% Allowed CPU Time slider. At 100%, Winderust applies no
+  CPU time cap.
+  CPU Limiter uses Setup and Rules page tabs. Setup shows the CPU Limiter switch
+  followed by the selected profile's three default limit cards under CPU time.
+  Inactive rules retain their selections.
   Explain both methods beside the selector. The Load-triggered affinity form
   shows the CPU trigger, sustained duration, and selected processor count.
+  Open those settings from the Load-triggered affinity cell in the Method column.
   Choose processors opens the verified picker in the same dialog. Its processor
   buttons match the CPU Sets (Soft) preset editor and show group and core labels
   inside the picker alongside cache presets. A live preview describes
@@ -392,21 +527,24 @@ hover/press; background shading supplies feedback.
 
 ### Advanced Power Plan Tuning
 
-- Offer saved Windows plans in the target selector and identify a different
+- Offer saved Windows plans in the Setup target selector and identify a different
   active plan when the target is inactive.
   If the temporary Winderust Adaptive plan is active, show it as the active plan
   while the selected saved plan remains editable.
-- Show Plugged In and On Battery settings in consecutive sections. Each has a
-  preset selector, processor settings, and long- and short-running thread
-  policies. Offer all six scheduling choices for recognized policy values. For
-  unavailable controls, distinguish missing,
-  unreadable, and unknown values, and show the raw index for unknown values.
+- In CPUI, put Plugged In and On Battery tabs in the page header and preserve both
+  drafts when switching tabs. Each source has a preset selector, processor
+  settings, and long- and short-running thread policies. Offer all six
+  scheduling choices for recognized policy values. For unavailable controls,
+  distinguish missing, unreadable, and unknown values, and show the raw index
+  for unknown values.
   Keep the other controls editable. Percentage fields use the shared slider row.
   Give processor minimum and maximum separate rows and report invalid ranges
   beneath them. Require a valid range before opening the apply review.
 - Built-in presets keep current scheduling policies; custom presets can capture
-  choices or keep current. Re-read after every Apply attempt, including partial
-  failure. Adaptive Engine does not own these persistent writes.
+  choices or keep current. The Presets tab contains the library. Add, Edit, and
+  Preview share Processor settings and Thread scheduling tabs with a fixed footer.
+  Add starts from the selected source's tuning. Re-read after every Apply attempt,
+  including partial failure. Adaptive Engine does not own these persistent writes.
 - Save opens the review for pending tuning edits. Show the target plan, any
   Windows power mode override warning, and only changed values, grouped by
   Plugged In and On Battery. Identify a known active plan when it differs from
@@ -414,10 +552,11 @@ hover/press; background shading supplies feedback.
   draft. If a catalog refresh finds the target unavailable, keep the review open
   and show the reason in the target card. Disable confirmation until a refresh
   confirms the target is available.
-- Offer Refresh values and Restore previous tuning values in the Presets Side
-  panel. Restore opens the review for the selected plan's previous values. It
-  is available for the current Winderust session after a
-  verified change and requires applying or discarding any pending edits first.
+- Refresh the saved-plan catalog and clean tuning values while the page is open.
+  After an external change, rebase pending edits onto the current values and
+  require a fresh review before applying them. Put Restore previous tuning
+  values with the target selector in Setup when the selected plan can be restored.
+  Restore requires a clean editor and confirmation in the current session.
 
 ### Watchdog
 
@@ -428,36 +567,49 @@ hover/press; background shading supplies feedback.
   editor beside the Watchdog page list.
 - Each Watchdog feature uses shared settings across power sources and omits the
   Plugged In and On Battery selector.
-- Resource Thresholds and Instance Limits keep shared options under Settings
-  below their enable switches. Settings remain editable while the feature is off.
-- App Suspension Setup puts Background Suspension Delay and Auto resume when focused
-  under Settings. Follow with TCP detection, Audio detection, and Temporary resume
+- Resource Thresholds keeps shared options under Settings below its enable
+  switch. Settings remain editable while the feature is off.
+- App Suspension Setup puts the Visible Window Suspension and Background
+  Suspension switches under Settings with the shared Suspension delay.
+  Follow with TCP detection, Audio detection, and Temporary resume
   sections. Group Detect TCP activity and Detect audio playback with their own
   delays. Put Resume periodically, Resume every, and Resume duration together in
-  Temporary resume. Keep the timers editable while their switches are off and allow
-  the last timer to scroll above the floating Save card. Per-app policies live in
-  Custom Rules.
-- Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
-  sits on the right, uses saved settings, and shows the running state while a request
-  is pending. Show the last completed trim in the same card, with the observed
-  working-set reduction and measurement coverage.
+  Temporary resume. Keep the timers editable while their switches are off.
+  The Custom Rules editor uses the same rows in its Window state tab. Rules use
+  Setup defaults until the user turns off Use Setup defaults and sets the
+  switches for that rule. Show observed app state in the rules table. Show one
+  warning on both page tabs when Windows suspension support is unavailable.
+- Memory Trim starts with a Manual trim card above the Memory Trim switch. Trim now
+  sits on the right and uses saved settings and exclusions even when the master
+  switch or automatic trimming is off.
+  Show the running state while a request is pending. Report the outcome in a
+  toast with the observed working-set reduction and any partial coverage.
 - Put each Memory Trim exclusion switch and threshold in its own card under
   Settings. Exclude focused apps and Exclude apps with visible windows apply
   to automatic trimming and Trim now.
 - Place Notify beside Enable in the Resource Thresholds, Instance Limits, and
   Keep Running rule tables. Enable controls whether the rule runs. Notify
-  controls Windows alert delivery. Resource Thresholds and Instance Limits
-  also retain their feature-wide notification switches. For Keep Running,
-  Notify opts the rule into a single alert when retries run out and Resume is needed.
-- Put the Keep Running enable switch and Custom Rules on one page. Show the
-  app picker above the table. The rule editor shows the selected application and
-  one optional arguments field.
+  controls Windows alert delivery for that rule. For Keep Running, Notify opts
+  the rule into a single alert when retries run out and Resume is needed.
+- Put the Windows notifications master switch and the three feature switches in
+  Winderust Behaviour under Notifications. Keep the feature switches editable
+  while Windows notifications are off. The shared Save flow applies the switches
+  to both power sources.
+- Put the Keep Running enable switch and Custom Rules on one page. Open the
+  shared app target form from Add rule above the table. The Arguments column
+  shows the configured arguments and opens an editor for that field. The full
+  rule editor shows the target and optional arguments. For a name rule, show
+  Launch path and require an exact executable matching the target. A path rule
+  uses its selected path for launch.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
-- Put the Instance Limits enable and notification switches in Setup and the app
-  picker and rule table in Custom Rules. Keep the table focused on the configured maximum and rule
-  controls. Report detected incidents and notification outcomes in the Action Log.
+- Show active Windows sleep and display requests beside the Sleep Prevention switch.
+  Use the observed requests from rules and temporary timers.
+- Put Custom Rules directly below the Instance Limits enable switch on one
+  page. Keep the table focused on the configured maximum and rule controls, and
+  open Maximum processes from its value cell even while the feature is off.
+  Report detected incidents and notification outcomes in the Action Log.
 - Use shared inline help for the rule picker when its tab already names the task.
 - Keep Instance Balancing under CPU Control. Advanced Controls contains Timer
   Resolution and Win32 Priority Separation.
@@ -466,28 +618,30 @@ hover/press; background shading supplies feedback.
 
 - Keep Resource Thresholds global across power sources, with the shared app
   picker and rule table. CPU and Memory columns show warning and critical
-  thresholds in their configured units. The main page owns Sustained time and Windows
-  notification. The rule dialog shows the app identity and CPU, Memory, and
-  Preview matches tabs. OK stages the draft. Cancel, Close, and Escape discard it, including
-  when a numeric field has focus. If a picker is open, Escape closes it first.
-- Give Executable path and Executable name the same input width, clear control,
-  and Add rule placement. The path input offers the running-app picker and
-  Browse. The name input accepts an exact filename or a wildcard pattern such
-  as `abc*def.exe`. Match the whole filename without regard to case. `*` matches
-  zero or more characters and `?` matches one.
-  Combine usage by executable path. Name rules can send notifications.
-  Terminate, Restart, and Trim memory require an executable path. Offer Trim
-  memory only for Working Set warning and critical actions.
+  thresholds in their configured units. Open an editor from either cell to
+  adjust both thresholds together. Off opens the corresponding monitor tab
+  in the rule details. The main page owns Sustained time. Rule details show
+  the app identity, monitor settings, response actions, and Preview matches
+  for existing rules. Confirming an editor stages its changes for the page's
+  Save action. Cancel and Escape discard the editor draft, including when a
+  numeric field has focus. If a picker is open, Escape closes it first.
+- Combine usage by executable path for every selector. Name rules have the same
+  response choices as path rules. Offer Trim memory only for Working Set
+  warning and critical actions.
 - Preview matches reads a fresh process snapshot on tab entry and every three
   seconds while visible. Show each eligible match with its app icon, PID, name,
   and executable path. Keep the current rows visible while the next snapshot loads.
-- Open each enabled resource monitor expanded and each disabled monitor
-  collapsed. Enabling a monitor reveals its thresholds and actions.
+- Each monitor tab shows its toggle followed by separate Warning and Critical
+  cards. Both cards stay visible and editable while monitoring is off. Each
+  card groups its threshold with its action. The Memory unit selector sits
+  above both cards.
   CPU thresholds use percentages. Memory thresholds use Working Set in
   percent of physical RAM or MB. Switching units requires an explicit pair of
   thresholds for the new unit and preserves each unit's inputs while the rule
-  dialog is open. The action choices are No action, Alert, Restart, and Terminate.
-  Name rules offer No action and Alert.
+  dialog is open. The action choices are No action, Alert, Restart, and Terminate,
+  with Trim memory available for Working Set.
+- Show a specific message beside each invalid threshold. Ask users to enable CPU
+  or memory monitoring when both are off.
 - Notifications lead with the action result, including cooldown skips, then trigger
   details. Keep the registered tray icon for enabled notifications independently of
   hide-on-close and respect Windows notification suppression. Runtime sequencing
@@ -506,15 +660,13 @@ hover/press; background shading supplies feedback.
   License, with icon and label centered within the button. The Updates card retains
   its controls and version rows, with update status immediately below Update channel.
   The result stays visible until another check or a change to the update channel.
-- A startup update uses the same lower-right floating card as Save / Discard.
-  The card shows the latest version and offers Ignore and Update. Ignore dismisses
-  the notice for the current launch. Update opens the release page. A pending draft
-  takes priority in the shared slot until it is saved or discarded.
-- Accent palettes wrap to the available width. Time and color pickers use the
-  shared application surface, border, accent colors, and labeled Cancel / OK
-  actions. By Time keeps editable `HH:MM` fields alongside a 24-hour analog picker.
-  Show separate Hour / Minute dials with numeric entry, advance to minutes after
-  choosing an hour, and keep the rule dialog centered when the popup opens.
+- When a startup or manual check finds an update, show a five-second toast with
+  the latest version and keep the title bar badge visible. Place Open release
+  page in About's Update Status row when a release is available.
+- By Time uses CPUI's inline 24-hour time input. Type or step the hour and
+  minute segments. An incomplete time keeps the rule from being saved.
+- Accent palettes wrap to the available width. Color pickers use the shared
+  application surface, border, accent colors, and labeled Cancel / OK actions.
   Color selection offers a gradient square, a hue slider, saturation and
   brightness percentage controls, and hex entry with an opaque preview. Picker
   changes apply only on submit. Cancel, Escape, focus loss, and navigation
@@ -546,44 +698,94 @@ hover/press; background shading supplies feedback.
 
 - No marketing landing pages, hero sections, decorative illustrations, or oversized cards. Keep existing feature-section landing pages.
 - No new design framework.
-- No new icon system while Lucide assets are active.
+- Use the existing icon set and bundled brand artwork.
 - Reuse the existing shared rule-table helpers instead of introducing another table design.
 - No UI-only refactor that moves many unrelated pages at once.
 
 ## Panels, rules, and dialogs
 
-- Use `src/ui/app_picker.rs` for executable rules: compact input beside Add rule,
-  two-line name/path entries with cached icons/placeholders, and Browse local
-  executable inside the menu. Keep the overlay inside the viewport with keyboard
-  selection and outside-click dismissal. Each feature owns eligibility and duplicate
-  checks; unavailable App Suspension targets stay visible and disabled.
+- Centered dialogs use CPUI?s shared frame and the shared full-width footer.
+  Align actions right, with outlined Cancel or Close before the primary action.
+  Destructive actions keep the danger treatment. Keep editor actions outside
+  the scrolling body so they stay visible when the content changes.
+- Log Settings and Process List Settings share section spacing, right-aligned
+  selects, and checkbox grids that adapt to text size. Each checkbox group with
+  bulk selection keeps Select All and Deselect All on the group heading.
+
+- Keep the title and footer in place when tabs switch, controls expand, or
+  live results and validation messages appear. Give changing content a
+  scrollable area sized to fit the window. Keep static confirmations compact.
+- Use Add rule throughout rule creation, including when a details dialog
+  follows the app picker. Use Edit rule for the full editor. Name the field
+  in dialogs that edit one setting, such as Edit arguments.
+- Use the shared app target form in `src/ui/rule_picker.rs`.
+  Show Executable path and Executable name as tabs and default to Executable
+  path. Use the same input and footer layout on both tabs. Keep By Time and By
+  CPU Load on their schedule and load inputs.
+- Load one scrollable app list when the dialog opens. Show each app's icon,
+  name, and path. Label the list Suggested apps while filtering partial input.
+  Picking a suggestion fills its exact path or filename according to the tab.
+  With the input focused, Up and Down move through eligible suggestions, and
+  Enter picks the highlighted app. The path tab also accepts full drive and
+  network paths and offers Browse local executable.
+- Executable name accepts an exact filename or a pattern such as `worker*.exe`.
+  Match the whole filename case-insensitively. `*` matches zero or more characters
+  and `?` matches one. Explain that a name rule can match current and future
+  instances across executable paths.
+- Label the same list Matching apps for a wildcard, a filename or path with an
+  extension, or an exact known executable. Group running matches by verified
+  executable path and let users expand each group to see its PIDs. Keep the
+  entered selector when expanding a group.
+  Keep Cancel and the primary action below the scrolling area. Use Add rule
+  when app selection completes the rule. Use Continue when a details dialog
+  follows, then Add rule to stage the new rule. Use Save when editing an
+  existing rule. A valid rule can be added with no running matches. Each feature
+  owns its eligibility and duplicate checks. Unavailable App Suspension targets
+  stay visible and disabled.
 - Preserve the exact executable chosen through the running-app picker or Browse.
   Apply input formatting to typed text and finish eligibility checks before
   adding a rule to the settings draft.
-- Dropdowns use the shared Select: native Iced field and overlay, persistent accent
-  selection marker, gentle accent hover, and base option text. Scroll to the selected
-  option on opening; retain keyboard and outside-click behavior.
+- Dropdowns use Select controls with a persistent accent selection marker,
+  gentle accent hover, and base option text. Scroll to the selected option on
+  opening and retain keyboard and outside-click behavior.
 - Removing a rule, exclusion, or custom preset immediately updates the settings draft.
   Save commits and Discard restores; do not add a second removal confirmation.
-- Side panels follow tabs (when present), main title, subtitle, then content. Subtitles stay outside cards. Put primary panel actions in the bottom footer.
-- Presets tabs share a scrollable list and pinned Add preset footer. Names wrap in neutral rows with hover feedback. Selecting a name opens a read-only preview; custom rows have separate edit and delete icons and the custom section has an empty state. Use the shared dialog frame, with each editor grouping its own fields. Page and group preset dropdowns stage settings for the current editor. Save or the feature's Apply review confirms the change.
+- Preset libraries use the shared sortable table and a toolbar with Search presets on
+  the left and Add preset on the right. Identify built-in and custom presets and keep
+  row actions together. Use the shared dialog frame for preview and editing. Page and
+  group preset dropdowns stage settings for the current editor. Save or the feature's
+  Apply review confirms the change.
+- Preset dropdowns list built-in and named saved presets. When current settings
+  match no preset, show Custom as the current value outside the options list.
 - Put concise explanations in the relevant feature cards and keep extended
   reference in the documentation. When both Status and Presets are available,
   show them in that order and open Status on navigation. Show a single panel
   directly.
-- Keep rule creation above the rule table under Custom Rules. By Time and By CPU
-  Load put Add rule on the main page. Other editors put it beside the target input.
 - Use the shared rule table surface, row spacing, empty state, and action column.
-  Keep Enable first, Status next when available, and Edit and Remove in fixed
-  slots at the end. Between them, use the target and columns that describe the
-  rule. Single-value edits use inline controls. Rule dialogs share a header and
-  Cancel and OK footer, with target or name first and related controls grouped.
-  OK stages a draft for the page's Save action.
-- Executable rule tables show App name and Executable path. Long paths wrap
-  within their column so the full target stays readable. Name-based rules
-  show their exact filename and Any path with an Executable name label.
+  Keep Enable first and Notify beside it when offered. Show Status next when it
+  reports runtime state or an availability problem. Use the remaining columns
+  for the target and settings specific to the rule. Keep square icon-only action
+  buttons in fixed slots at the end. Keep toggle controls in the table.
+  A clickable value opens a focused quick editor for text, numbers, and
+  related choices. Done stages the value for the page's Save action. Cancel,
+  Escape, and dismissal discard the quick edit. Use the full editor for app
+  targets and settings that need the rest of the rule or the CPU topology.
+  Keep rule rows the same height.
+  Use Resource Thresholds as the pattern for rule dialogs with separate groups.
+  Keep the target or name above the tabs and the right-aligned footer below the
+  scrollable body. Preserve draft values across tabs and mark any tab with an
+  invalid field. Put per-app match previews in Preview matches where offered.
+  Keep a single group on one pane and reuse the path/name picker for target-only rules.
+  Cancel discards the dialog input. Add rule or OK stages a draft for the
+  page's Save action, after any required rule fields are complete.
+- Rule tables show the app target alongside feature-specific columns. Make the
+  full path available when a row truncates it. Show the literal filename or
+  wildcard pattern and Any path for name rules.
 - Keep the page title anchored at the top left. Power-source selectors stay beneath the title.
-- Quit confirmation is centered over a dimmed window. With unsaved changes show Cancel, Save and quit, and Quit without saving; otherwise show Cancel and Quit. Shutdown errors stay visible.
+- Exit confirmation is centered over a dimmed window. With unsaved changes show
+  Cancel, Save and exit, and Exit without saving. Otherwise show Cancel and Exit.
+  During shutdown, keep the dialog open and change the chosen button to a
+  neutral Exiting button with a spinner. Disable the other actions while cleanup runs.
 
 - CPU triggers and recovery groups the monitored CPU readings and thresholds with the
   Busy app threshold, sample interval, and candidate limit. Its App recovery section groups the
@@ -615,7 +817,7 @@ hover/press; background shading supplies feedback.
 ## Current reference layout
 
 - The user-approved 2026-10-30 dashboard direction guides the palette, spacing, and metric hierarchy. The App Shell section owns current navigation and window behavior.
-- Use 16px standard card padding, 12px card gaps, regular Segoe UI body text at 14px, 13px Side panel labels, and semibold headings. Describe text rendering in terms of advanced shaping, system font fallback, and DPI-aware software rendering.
+- Use 16px standard card padding, 12px card gaps, regular Segoe UI body text at 14px, 13px secondary labels, and semibold headings. Describe text rendering in terms of advanced shaping, system font fallback, and DPI-aware software rendering.
 - Show the current page name as an 18px semibold title.
 - Dense virtual process and log tables retain borderless tiled backgrounds and existing row geometry.
 - Keep System/Light/Dark/AMOLED and custom/system accent behavior. Do not infer new telemetry or optimization guarantees from the reference image.
@@ -634,7 +836,8 @@ hover/press; background shading supplies feedback.
 - Compact charts show 60 seconds of recorded history without axes. Hover shows
   the sample timestamp and named series values in a floating tooltip, with a
   dashed crosshair and point markers on the plot. Keep tooltips within the viewport.
-  Show gaps when samples are unavailable or paused, and retain recorded zeros.
+  Show gaps when samples are unavailable or paused, draw isolated readings as
+  points, and retain recorded zeros.
   Use decimal byte rates for disk and network. Round their scales up to cover
   the peak combined rate in the displayed history. Plot CPU frequency relative to
   its reference frequency on the shared percentage scale and show the current
@@ -649,24 +852,33 @@ hover/press; background shading supplies feedback.
   background clear so both curves stay readable with the same Windows color.
 - While a sample is overdue, show Collecting and continue aging the history
   while Dashboard is visible.
-- In the Side panel, show the power source, current power plan, Enabled Features,
-  and Recent Logs under Status. List up to five recent entries and link to Action
-  Log. Use Settings for process filters, grouping, columns, and units.
-- Recent Logs shows compact INFO (Applied/Restored), WARN (Skipped), and ERROR
-  (Failed) levels from recorded Action Log entries. The Log table keeps Level
-  and Result separate. Its level filters, capture thresholds, and CSV level
-  field share the same mapping and short labels in both languages.
+- Put the current power source and plan, the Enabled Features count,
+  and the latest recorded action with a View Log button in a compact strip
+  between the charts and Process List. Open enabled feature details from the
+  count. Wrap the strip on compact windows. Use Process List Settings for
+  filters, grouping, columns, and units.
+- Action Log uses compact INFO (Applied/Restored), WARN (Skipped), and ERROR
+  (Failed) levels. Keep Level and Result separate. Level filters, capture
+  thresholds, and the CSV level field share the same mapping and short labels
+  in both languages.
 - In the focused Log table, Left and Right reveal offscreen columns. Page Up,
   Page Down, Home, and End move through the rows.
-- In Log, search by process name or exact PID. Search combines with level
-  and feature filters before entries are grouped and returns the list to the
-  first row. Group each filter with its own label. Capture Mode affects new
-  entries after Save. Level Filter changes the table, and Export Log uses
-  the full recorded snapshot.
+- In Log, place search on the left and log actions and Log Settings on the
+  right. Search by process name or exact PID. Search combines with level and
+  feature filters before entries are grouped and returns the list to the first
+  row. Indicate active filters on the Log Settings button.
+- Adaptive Engine's View Log link selects its Feature Filter, clears search, and shows
+  all recorded levels from the first row in the current sort order. The link
+  keeps Capture Mode as configured. Dashboard's View Log opens all features.
+- In Log Settings, group Level Filter and Feature Filter under Filters. Each
+  filter updates the table immediately. Put Capture Mode under Recording and
+  apply its changes to new entries after Save.
+- Export CSV uses the full recorded snapshot. Clear Log asks for confirmation
+  before removing all entries and their summaries.
 - Keep category shortcuts in navigation and global search; omit the old dashboard shortcut grid.
 - Dashboard sampling and process refresh run only while Dashboard is selected
-  and the window is visible. Background automation retains its independent
-  monitoring.
+  and the window is visible. Chart sampling runs independently of process
+  enumeration. Background automation retains its independent monitoring.
 - After a sampling gap exceeds 1.5 seconds, CPU Usage, Disk I/O, and Network I/O
   start a fresh rate baseline. The first reading shows Collecting until a
   fresh interval supplies a rate.
@@ -676,12 +888,12 @@ hover/press; background shading supplies feedback.
 
 ## Verification
 
-Use the [render harness](development.md#rendering-and-performance) for both locales,
-light/dark themes, AMOLED, minimum-size and desktop windows, empty/populated rules,
-collapsed/expanded groups, live/editable/read-only presets, workspace navigation,
-Side panels, and search. Check header controls independently from expansion; each
-must retain its own hit target. Preserve live/preset navigation and collapse-state
-isolation.
+Check the interactive Windows build in both locales, with Light, Dark, and
+AMOLED themes, at minimum and desktop window sizes. Exercise empty and
+populated rules, collapsed and expanded groups, live and editable or read-only
+presets, workspace navigation, feature status, and search. Check that header
+controls and expansion each retain their own hit target. Preserve navigation
+and collapse state independently in live and preset views.
 
 Follow the [PStack verification workflow](development.md#pstack-verification) for
 changed workflows. Review the captures and check the relevant Windows interactions

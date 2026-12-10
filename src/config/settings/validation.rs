@@ -1,9 +1,10 @@
 use super::{
     AdaptiveEngineProcessSettings, AppSuspensionSettings, ByCpuLoadRule, CpuLoadPercent,
-    CpuUsageComparison, Settings, SleepPreventionSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX,
-    ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS, ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS,
-    ADAPTIVE_RESTRAINT_MAX_TIME_MS, ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS,
-    ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS, NESTED_BATTERY_PROFILE_ERROR,
+    CpuUsageComparison, MemoryTrimSettings, Settings, SleepPreventionSettings,
+    TimerResolutionSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
+    ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS, ADAPTIVE_RESTRAINT_MAX_TIME_MS,
+    ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
+    NESTED_BATTERY_PROFILE_ERROR,
 };
 use crate::config::{is_valid_executable_name, ExecutableSelector};
 use std::collections::HashSet;
@@ -11,6 +12,7 @@ use std::collections::HashSet;
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_power_source_profiles()?;
+        self.process_priority_at_launch.validate()?;
         self.validate_resource_thresholds()?;
         self.validate_keep_running()?;
         self.validate_instance_limits()?;
@@ -18,8 +20,13 @@ impl Settings {
         self.validate_dynamic_resource_zones()?;
         self.validate_by_cpu_load_rules()?;
         self.app_suspension.validate()?;
+        self.memory_trim.validate()?;
         self.sleep_prevention.validate()?;
         for profile in self.profiles() {
+            if profile.by_activity.idle_timeout_seconds == 0 {
+                return Err(rust_i18n::t!("by_activity.zero_idle_timeout").into_owned());
+            }
+            profile.timer_resolution.validate()?;
             let processor_power = &profile.adaptive_engine;
             if processor_power.restraint_core_parking_min > 100
                 || processor_power.restraint_core_parking_min_class1 > 100
@@ -57,20 +64,32 @@ impl Settings {
                     ));
                 }
             }
-            for rule in &profile.cpu_limiter.rules {
+            let limiter = &profile.cpu_limiter;
+            if [
+                limiter.focus_allowed_cpu_time_percent,
+                limiter.visible_window_allowed_cpu_time_percent,
+                limiter.background_allowed_cpu_time_percent,
+            ]
+            .into_iter()
+            .any(|value| !(1..=100).contains(&value))
+                || limiter
+                    .rules
+                    .iter()
+                    .any(|rule| rule.affinity_limit.is_none() && !rule.has_valid_allowed_cpu_time())
+            {
+                return Err(rust_i18n::t!("cpu_limiter.invalid_limit").into_owned());
+            }
+            for rule in &limiter.rules {
                 if let Some(limit) = &rule.affinity_limit {
-                    if !std::path::Path::new(&rule.executable_path).is_absolute()
-                        || rule.executable_path.contains('\0')
-                    {
+                    if !rule.selector.is_configured() {
                         return Err(
-                            "CPU Limiter affinity rules require an absolute executable path."
-                                .into(),
+                            "CPU Limiter affinity rules require a valid executable target.".into(),
                         );
                     }
                     if !limit.is_valid() {
                         return Err(format!(
                             "CPU Limiter affinity rule '{}' requires a trigger of 1–100%, a duration of 1–600 seconds, and at least one processor in group 0.",
-                            rule.executable_path
+                            rule.selector.value()
                         ));
                     }
                 }
@@ -197,7 +216,7 @@ impl AdaptiveEngineProcessSettings {
             );
         }
         if self.custom_rules.iter().any(|rule| {
-            matches!(rule.selector.exact(), Some(ExecutableSelector::ExactName { executable_name })
+            matches!(&rule.selector, ExecutableSelector::ExactName { executable_name }
                 if !is_valid_executable_name(executable_name))
         }) {
             return Err(
@@ -208,13 +227,44 @@ impl AdaptiveEngineProcessSettings {
     }
 }
 
+impl MemoryTrimSettings {
+    fn validate(&self) -> Result<(), String> {
+        for (value, setting) in [
+            (
+                u64::from(self.system_memory_load_threshold_percent),
+                "memory_trim.memory_threshold",
+            ),
+            (
+                self.process_working_set_threshold_mb,
+                "memory_trim.working_set_threshold",
+            ),
+            (self.process_idle_seconds, "memory_trim.idle_time"),
+        ] {
+            if value == 0 {
+                return Err(rust_i18n::t!(
+                    "memory_trim.zero_threshold",
+                    setting = rust_i18n::t!(setting)
+                )
+                .into_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TimerResolutionSettings {
+    fn validate(&self) -> Result<(), String> {
+        if self.desired_100ns == 0 || self.rules.iter().any(|rule| rule.desired_100ns == 0) {
+            return Err(rust_i18n::t!("timer_resolution.invalid_request").into_owned());
+        }
+        Ok(())
+    }
+}
+
 impl SleepPreventionSettings {
     pub fn validate(&self) -> Result<(), String> {
-        for rule in &self.rules {
-            let path = rule.executable_path.trim();
-            if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
-                return Err("Sleep Prevention rules require an absolute executable path.".into());
-            }
+        if self.rules.iter().any(|rule| !rule.selector.is_configured()) {
+            return Err("Sleep Prevention rules require a valid executable target.".into());
         }
         Ok(())
     }

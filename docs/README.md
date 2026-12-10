@@ -1,7 +1,7 @@
 # Documentation
 
-Winderust is a Windows-only Rust application using Iced 0.14, unmodified upstream
-tiny-skia, TOML settings, and English/Traditional Chinese locales.
+Winderust is a Windows-only Rust application using CPUI with software rendering,
+TOML settings, and English and Traditional Chinese locales.
 [AGENTS.md](../AGENTS.md) contains the product contract and required safety checks.
 
 Work directly on `dev`. Create or switch branches only when the user explicitly

@@ -16,8 +16,8 @@ pub(crate) struct CommandEvent(Arc<CommandEventInner>);
 
 struct CommandEventInner(WinHandle);
 
-// SAFETY: a Win32 event handle supports concurrent SetEvent, ResetEvent, wait, and close calls;
-// Arc owns the handle until both the controller and worker release it.
+// SAFETY: a Win32 event supports concurrent signaling and waiting. Arc keeps
+// the handle alive until both the controller and worker finish using it.
 unsafe impl Send for CommandEventInner {}
 // SAFETY: the event operations used through this shared handle are thread-safe Win32 operations.
 unsafe impl Sync for CommandEventInner {}

@@ -1,11 +1,11 @@
-use chrono::Weekday;
+use jiff::civil::Weekday;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+use super::executable_selector::ExecutableSelectorFields;
 use super::{AdaptiveEngineExclusionRule, ExecutableSelector, RuleTime};
 
 use crate::cpu_topology::CpuSelection;
-use crate::foreground::same_executable_path;
 use crate::power::plan::{
     AdaptivePowerBoostValues, AdvancedPowerPlanTuningValues, ProcessorBoostMode,
     ProcessorPowerValues,
@@ -36,6 +36,11 @@ pub(crate) const DEFAULT_ADAPTIVE_RESTRAINT_IDLE_TIMEOUT_SECONDS: u64 = 300;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub general: GeneralSettings,
+    #[serde(
+        default,
+        skip_serializing_if = "super::ProcessListSettings::is_default"
+    )]
+    pub process_list: super::ProcessListSettings,
     #[serde(default)]
     pub advanced: AdvancedSettings,
     pub adaptive_engine: AdaptiveEngineSettings,
@@ -68,6 +73,11 @@ pub struct Settings {
     pub adaptive_engine_process: AdaptiveEngineProcessSettings,
     #[serde(default)]
     pub process_priority: ProcessPrioritySettings,
+    #[serde(
+        default,
+        skip_serializing_if = "super::ProcessPriorityAtLaunchSettings::is_empty"
+    )]
+    pub process_priority_at_launch: super::ProcessPriorityAtLaunchSettings,
     #[serde(default)]
     pub thread_priority: ThreadPrioritySettings,
     #[serde(default)]
@@ -145,6 +155,8 @@ impl Settings {
         };
         battery.general = self.general.clone();
         battery.advanced = self.advanced.clone();
+        battery.process_list = super::ProcessListSettings::default();
+        battery.process_priority_at_launch = super::ProcessPriorityAtLaunchSettings::default();
         battery.resource_thresholds = self.resource_thresholds.clone();
         battery.keep_running = self.keep_running.clone();
         battery.instance_limits = self.instance_limits.clone();
@@ -205,6 +217,21 @@ pub struct ProcessGuardSettings {
 }
 
 impl ProcessGuardSettings {
+    pub(crate) fn allows_listed_path(&self, path: &std::path::Path) -> bool {
+        crate::foreground::is_process_guard_override_path(path)
+            && path.to_str().is_some_and(|path| !self.is_enabled(path))
+    }
+
+    pub(crate) fn changed_for_selector(
+        &self,
+        previous: &Self,
+        selector: &crate::config::ExecutableSelector,
+    ) -> bool {
+        self.disabled_executables
+            .symmetric_difference(&previous.disabled_executables)
+            .any(|name| selector.basename_may_match(name))
+    }
+
     pub(crate) fn excludes(&self, process: &str) -> bool {
         crate::foreground::builtin_process_name(process)
             .is_some_and(|name| !self.disabled_executables.contains(name))
@@ -259,6 +286,10 @@ pub struct GeneralSettings {
     pub hide_to_tray: bool,
     #[serde(default = "default_true")]
     pub allow_cross_session_process_control: bool,
+    #[serde(default = "default_true")]
+    pub windows_notifications: bool,
+    #[serde(default = "default_true")]
+    pub keep_running_notifications: bool,
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
     #[serde(default)]
@@ -460,6 +491,7 @@ impl ByFocusRule {
                     ExecutableSelector::ExactName { executable_name } => {
                         !executable_name.is_empty()
                     }
+                    ExecutableSelector::NamePattern { .. } => true,
                 }
         })
     }
@@ -565,10 +597,6 @@ fn read_retired_processor_power_switch<'de, D: serde::Deserializer<'de>>(
 #[serde(deny_unknown_fields)]
 pub struct AdaptiveEnginePreset {
     pub name: String,
-    pub processor_power_policy_enabled: bool,
-    pub base_processor_policy: ProcessorPowerValues,
-    pub background_pressure_profile: AdaptivePowerBoostValues,
-    pub focus_and_launch_profile: AdaptivePowerBoostValues,
     pub adaptive_engine_process: AdaptiveEngineProcessSettings,
 }
 
@@ -588,8 +616,14 @@ impl Default for AdaptiveEngineSettings {
 }
 
 fn default_adaptive_engine_base_processor_policy() -> ProcessorPowerValues {
-    ProcessorPowerValues::new_with_boost_mode(0, 5, 45, 0, ProcessorBoostMode::Disabled)
-        .normalized()
+    ProcessorPowerValues {
+        core_parking_min: 0,
+        performance_min: 5,
+        performance_max: 45,
+        boost_policy: 0,
+        boost_mode: ProcessorBoostMode::Disabled,
+    }
+    .normalized()
 }
 
 const fn default_adaptive_background_pressure_profile() -> AdaptivePowerBoostValues {
@@ -604,7 +638,8 @@ const fn default_adaptive_focus_and_launch_profile() -> AdaptivePowerBoostValues
 pub struct EfficiencyModeRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default = "default_disabled_process_rule_mode")]
     pub focus_efficiency_mode: ProcessRuleMode,
     #[serde(default = "default_disabled_process_rule_mode")]
@@ -719,8 +754,10 @@ impl BackgroundProcessorSelection {
 pub struct AppSuspensionSettings {
     pub enabled: bool,
     pub background_delay_seconds: u64,
+    #[serde(default)]
+    pub suspend_visible_window_apps: bool,
     #[serde(default = "default_true")]
-    pub auto_resume_when_focused: bool,
+    pub suspend_background_apps: bool,
     #[serde(default)]
     pub temporary_thaw_enabled: bool,
     #[serde(default = "default_temporary_thaw_interval_seconds")]
@@ -737,6 +774,21 @@ pub struct AppSuspensionSettings {
     pub audio_wake_duration_seconds: u64,
     #[serde(default)]
     pub suspendable_apps: Vec<AppSuspensionRule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSuspensionWindowPolicy {
+    pub suspend_visible_window_apps: bool,
+    pub suspend_background_apps: bool,
+}
+
+impl Default for AppSuspensionWindowPolicy {
+    fn default() -> Self {
+        Self {
+            suspend_visible_window_apps: false,
+            suspend_background_apps: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -763,7 +815,8 @@ pub struct AdvancedPowerPlanTuningPreset {
 pub struct ProcessExclusionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_foreground_priority: Option<ProcessPrioritySetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -806,7 +859,7 @@ impl Default for ProcessExclusionRule {
     fn default() -> Self {
         Self {
             enabled: true,
-            executable_path: String::new(),
+            selector: String::new().into(),
             process_foreground_priority: None,
             process_visible_window_priority: None,
             process_background_priority: None,
@@ -1058,14 +1111,47 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "CpuAllocationRuleFields")]
 pub struct CpuAllocationRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     pub focus_selection: CpuSelection,
     pub visible_window_selection: CpuSelection,
     pub background_selection: CpuSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CpuAllocationRuleFields {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    executable_path: Option<String>,
+    executable_name: Option<String>,
+    executable_name_pattern: Option<super::ExecutableNamePattern>,
+    focus_selection: CpuSelection,
+    visible_window_selection: CpuSelection,
+    background_selection: CpuSelection,
+}
+
+impl TryFrom<CpuAllocationRuleFields> for CpuAllocationRule {
+    type Error = &'static str;
+
+    fn try_from(fields: CpuAllocationRuleFields) -> Result<Self, Self::Error> {
+        let selector = ExecutableSelector::try_from(ExecutableSelectorFields {
+            executable_path: fields.executable_path,
+            executable_name: fields.executable_name,
+            executable_name_pattern: fields.executable_name_pattern,
+        })?;
+        Ok(Self {
+            enabled: fields.enabled,
+            selector,
+            focus_selection: fields.focus_selection,
+            visible_window_selection: fields.visible_window_selection,
+            background_selection: fields.background_selection,
+        })
+    }
 }
 
 impl CpuAllocationRule {
@@ -1093,7 +1179,8 @@ pub struct CpuLimiterSettings {
 pub struct CpuLimiterRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default)]
     pub focus_mode: ProcessRuleMode,
     #[serde(default)]
@@ -1707,7 +1794,8 @@ pub struct SleepPreventionSettings {
 pub struct SleepPreventionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default)]
     pub keep_display_on: bool,
 }
@@ -1734,7 +1822,8 @@ pub struct MemoryTrimSettings {
 pub struct TimerResolutionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     #[serde(default = "default_timer_resolution_100ns")]
     pub desired_100ns: u32,
 }
@@ -2056,7 +2145,10 @@ impl ProcessDynamicPriorityBoostSetting {
 pub struct AppSuspensionRule {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_policy: Option<AppSuspensionWindowPolicy>,
     #[serde(default = "default_true")]
     pub network_wake_enabled: bool,
     #[serde(default = "default_true")]
@@ -2231,12 +2323,15 @@ pub enum WeekdaySetting {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            process_list: super::ProcessListSettings::default(),
             general: GeneralSettings {
                 enabled: true,
                 startup_with_windows: false,
                 start_minimized: false,
                 hide_to_tray: false,
                 allow_cross_session_process_control: true,
+                windows_notifications: true,
+                keep_running_notifications: true,
                 check_for_updates: true,
                 update_channel: UpdateChannel::PreRelease,
                 theme_mode: AppThemeMode::System,
@@ -2285,6 +2380,7 @@ impl Default for Settings {
             by_running_app: ByRunningAppSettings::default(),
             adaptive_engine_process: AdaptiveEngineProcessSettings::default(),
             process_priority: ProcessPrioritySettings::default(),
+            process_priority_at_launch: super::ProcessPriorityAtLaunchSettings::default(),
             thread_priority: ThreadPrioritySettings::default(),
             dynamic_priority_boost: DynamicPriorityBoostSettings::default(),
             io_priority: IoPrioritySettings::default(),
@@ -2634,10 +2730,12 @@ fn threshold_exponent(value: &str) -> Option<i64> {
 
 impl Default for AppSuspensionSettings {
     fn default() -> Self {
+        let window_policy = AppSuspensionWindowPolicy::default();
         Self {
             enabled: false,
             background_delay_seconds: 300,
-            auto_resume_when_focused: true,
+            suspend_visible_window_apps: window_policy.suspend_visible_window_apps,
+            suspend_background_apps: window_policy.suspend_background_apps,
             temporary_thaw_enabled: false,
             temporary_thaw_interval_seconds: default_temporary_thaw_interval_seconds(),
             temporary_thaw_duration_seconds: default_temporary_thaw_duration_seconds(),
@@ -2953,7 +3051,7 @@ impl MemoryPrioritySettings {
 }
 
 fn process_exclusion_rule_matches(rule: &ProcessExclusionRule, process_name: &str) -> bool {
-    rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
+    rule.enabled && rule.selector.matches_path(Path::new(process_name))
 }
 
 fn process_custom_rule_override<T>(
@@ -2966,7 +3064,8 @@ where
 {
     rules
         .iter()
-        .find(|rule| process_exclusion_rule_matches(rule, process_name))
+        .filter(|rule| process_exclusion_rule_matches(rule, process_name))
+        .min_by_key(|rule| rule.selector.specificity())
         .map(|rule| {
             let value = value(rule);
             (value != T::default()).then_some(value)
@@ -2974,82 +3073,83 @@ where
 }
 
 impl TimerResolutionSettings {
-    pub fn desired_resolution_for_foreground(&self, process_name: &str) -> Option<(&str, u32)> {
+    pub fn desired_resolution_for_foreground(
+        &self,
+        process_name: &str,
+        guard: &ProcessGuardSettings,
+    ) -> Option<(&str, u32)> {
+        if guard.excludes(process_name) || !Path::new(process_name).is_absolute() {
+            return None;
+        }
         self.rules
             .iter()
-            .find(|rule| {
-                rule.enabled
-                    && !rule.executable_path.trim().is_empty()
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
-            .map(|rule| (rule.executable_path.as_str(), rule.desired_100ns))
-    }
-
-    pub fn contains_rule_for(&self, process_name: &str) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
-    }
-}
-
-impl SleepPreventionSettings {
-    pub fn contains_rule_for(&self, executable_path: &str) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, executable_path))
+            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .min_by_key(|rule| rule.selector.specificity())
+            .map(|rule| (rule.selector.value(), rule.desired_100ns))
     }
 }
 
 impl MemoryTrimSettings {
     pub fn exclusion_enabled_for(&self, process_name: &str) -> bool {
-        self.exclusions.iter().any(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+        self.exclusions
+            .iter()
+            .any(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
     }
 }
 
 impl AppSuspensionSettings {
-    pub fn contains_suspendable_app(&self, process_name: &str) -> bool {
+    pub(crate) fn window_policy(&self) -> AppSuspensionWindowPolicy {
+        AppSuspensionWindowPolicy {
+            suspend_visible_window_apps: self.suspend_visible_window_apps,
+            suspend_background_apps: self.suspend_background_apps,
+        }
+    }
+
+    pub(crate) fn window_policy_for(&self, path: &str) -> AppSuspensionWindowPolicy {
+        self.matching_suspendable_app(path)
+            .and_then(|rule| rule.window_policy)
+            .unwrap_or_else(|| self.window_policy())
+    }
+
+    pub(crate) fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
         self.suspendable_apps
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
+            // A disabled exact path is also used by the runtime to exclude an app after failures.
+            .filter(|rule| {
+                (rule.enabled || rule.selector.exact_path().is_some())
+                    && rule.selector.matches_path(Path::new(path))
+            })
+            .min_by_key(|rule| rule.selector.specificity())
+            .filter(|rule| rule.enabled)
     }
 
-    pub fn suspendable_app_enabled_for(&self, process_name: &str) -> bool {
-        self.suspendable_apps.iter().any(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+    pub fn suspendable_app_enabled_for(&self, path: &str) -> bool {
+        self.matching_suspendable_app(path).is_some()
     }
 
-    pub fn network_wake_enabled_for(&self, process_name: &str) -> bool {
+    pub fn network_wake_enabled_for(&self, path: &str) -> bool {
         self.network_wake_enabled
-            && self.suspendable_apps.iter().any(|rule| {
-                rule.enabled
-                    && rule.network_wake_enabled
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
+            && self
+                .matching_suspendable_app(path)
+                .is_some_and(|rule| rule.network_wake_enabled)
     }
 
-    pub fn audio_wake_enabled_for(&self, process_name: &str) -> bool {
+    pub fn audio_wake_enabled_for(&self, path: &str) -> bool {
         self.audio_wake_enabled
-            && self.suspendable_apps.iter().any(|rule| {
-                rule.enabled
-                    && rule.audio_wake_enabled
-                    && same_rule_executable_path(&rule.executable_path, process_name)
-            })
+            && self
+                .matching_suspendable_app(path)
+                .is_some_and(|rule| rule.audio_wake_enabled)
     }
 
-    pub fn network_wake_thresholds_for(&self, process_name: &str) -> Option<(u64, u64)> {
+    pub fn network_wake_thresholds_for(&self, path: &str) -> Option<(u64, u64)> {
         self.network_wake_enabled.then_some(())?;
-        self.suspendable_apps.iter().find_map(|rule| {
-            (rule.enabled
-                && rule.network_wake_enabled
-                && same_rule_executable_path(&rule.executable_path, process_name))
-            .then_some((
-                rule.network_download_threshold_bytes,
-                rule.network_upload_threshold_bytes,
-            ))
-        })
+        let rule = self
+            .matching_suspendable_app(path)
+            .filter(|rule| rule.network_wake_enabled)?;
+        Some((
+            rule.network_download_threshold_bytes,
+            rule.network_upload_threshold_bytes,
+        ))
     }
 }
 
@@ -3067,16 +3167,11 @@ impl EfficiencyModeSettings {
                     .resolve(self.visible_window_efficiency_mode)
     }
 
-    pub fn contains_custom_rule(&self, process_name: &str) -> bool {
+    pub fn custom_rule_for(&self, process_name: &str) -> Option<&EfficiencyModeRule> {
         self.custom_rules
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
-    }
-
-    pub fn custom_rule_for(&self, process_name: &str) -> Option<&EfficiencyModeRule> {
-        self.custom_rules.iter().find(|rule| {
-            rule.enabled && same_rule_executable_path(&rule.executable_path, process_name)
-        })
+            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .min_by_key(|rule| rule.selector.specificity())
     }
 }
 
@@ -3084,7 +3179,7 @@ impl CpuAllocationSettings {
     pub fn contains_rule_for(&self, process_name: &str) -> bool {
         self.rules
             .iter()
-            .any(|rule| same_rule_executable_path(&rule.executable_path, process_name))
+            .any(|rule| rule.selector.matches_path(Path::new(process_name)))
     }
 }
 
@@ -3183,19 +3278,10 @@ impl AdaptiveEngineProcessSettings {
     pub(crate) fn excludes_executable_path(&self, path: &str) -> bool {
         self.custom_rules.iter().any(|rule| {
             rule.enabled
-                && rule
-                    .selector
-                    .exact_path()
-                    .is_some_and(|target| same_rule_executable_path(target, path))
+                && rule.selector.exact_path().is_some()
+                && rule.selector.matches_path(Path::new(path))
         })
     }
-}
-
-pub(crate) fn same_rule_executable_path(configured_path: &str, observed_path: &str) -> bool {
-    let configured_path = configured_path.trim_start();
-    !configured_path.is_empty()
-        && !observed_path.is_empty()
-        && same_executable_path(Path::new(configured_path), Path::new(observed_path))
 }
 
 impl InputDetectionSettings {
@@ -3217,20 +3303,65 @@ impl WeekdaySetting {
         ]
     }
 
-    pub const fn from_chrono(day: Weekday) -> Self {
+    pub const fn from_weekday(day: Weekday) -> Self {
         match day {
-            Weekday::Mon => Self::Mon,
-            Weekday::Tue => Self::Tue,
-            Weekday::Wed => Self::Wed,
-            Weekday::Thu => Self::Thu,
-            Weekday::Fri => Self::Fri,
-            Weekday::Sat => Self::Sat,
-            Weekday::Sun => Self::Sun,
+            Weekday::Monday => Self::Mon,
+            Weekday::Tuesday => Self::Tue,
+            Weekday::Wednesday => Self::Wed,
+            Weekday::Thursday => Self::Thu,
+            Weekday::Friday => Self::Fri,
+            Weekday::Saturday => Self::Sat,
+            Weekday::Sunday => Self::Sun,
         }
     }
 }
 
 impl ByCpuLoadRule {
+    pub fn automatic_stability(&self) -> Option<ByCpuLoadStability> {
+        const RELEASE_MARGIN_PERCENT: u8 = 5;
+
+        // Preserve an attainable release boundary when entry excludes an endpoint.
+        let widen_down = |threshold: CpuLoadPercent| {
+            let entry = threshold.get();
+            CpuLoadPercent(
+                entry
+                    .saturating_sub(RELEASE_MARGIN_PERCENT)
+                    .max(entry.min(1)),
+            )
+        };
+        let widen_up = |threshold: CpuLoadPercent| {
+            let entry = threshold.get();
+            let last = CpuLoadPercent::MAX.get();
+            CpuLoadPercent((entry + RELEASE_MARGIN_PERCENT).min(entry.max(last - 1)))
+        };
+        let entry = self.threshold_percent;
+        let (exit_threshold_percent, exit_upper_threshold_percent) = match self.comparison {
+            CpuUsageComparison::AtOrAbove => (widen_down(entry), None),
+            CpuUsageComparison::AtOrBelow => (widen_up(entry), None),
+            CpuUsageComparison::Between => (
+                widen_down(entry),
+                Some(widen_up(
+                    self.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX),
+                )),
+            ),
+            CpuUsageComparison::Else => return None,
+        };
+        Some(ByCpuLoadStability {
+            exit_threshold_percent,
+            exit_upper_threshold_percent,
+            minimum_hold_seconds: 0,
+        })
+    }
+
+    pub fn effective_stability(&self) -> Option<ByCpuLoadStability> {
+        if self.is_else() {
+            return None;
+        }
+        self.stability
+            .clone()
+            .or_else(|| self.automatic_stability())
+    }
+
     pub fn matches_usage(&self, cpu_usage_percent: f32) -> bool {
         let threshold = f32::from(self.threshold_percent.get());
         match self.comparison {

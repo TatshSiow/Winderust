@@ -1,19 +1,14 @@
 //! One fresh, read-only catalog for all Instance Limits rules. Paths identify names, not files.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr,
 };
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
-    Security::{
-        GetLengthSid, GetTokenInformation, IsValidSid, TokenSessionId, TokenUser, TOKEN_QUERY,
-        TOKEN_USER,
-    },
+    Security::{GetTokenInformation, TokenSessionId, TOKEN_QUERY},
     Storage::FileSystem::{
         CreateFileW, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_NORMAL, FILE_NAME_NORMALIZED,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -25,17 +20,19 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         SystemInformation::GetSystemTimeAsFileTime,
-        Threading::{
-            GetCurrentProcess, OpenProcessToken, QueryFullProcessImageNameW, WaitForSingleObject,
-        },
+        Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
     },
 };
 
-use crate::win_util::{filetime_to_u64, last_error, WinHandle};
+use crate::{
+    config::ExecutableSelector,
+    win_util::{filetime_to_u64, last_error, WinHandle},
+};
 
 use super::{
     ordinal_equal,
-    process::{self, ProcessAccess},
+    process::{self, ProcessAccess, ProcessImagePathError},
+    token_user_sid, TokenUserStorage,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -254,57 +251,10 @@ fn scope(process: HANDLE) -> Result<Scope> {
         return Err(failure("OpenProcessToken"));
     }
     let token = WinHandle::new(raw);
-    let mut bytes = 0;
-    // SAFETY: a null zero-sized output requests only the required allocation length.
-    let result =
-        unsafe { GetTokenInformation(token.raw(), TokenUser, ptr::null_mut(), 0, &mut bytes) };
-    let error = last_error();
-    if result != 0 || error != ERROR_INSUFFICIENT_BUFFER || bytes < size_of::<TOKEN_USER>() as u32 {
-        return Err(format!(
-            "TokenUser size query failed (Windows error {error})."
-        ));
-    }
-    let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
-    // SAFETY: storage is naturally aligned and has at least bytes writable bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            storage.as_mut_ptr().cast(),
-            bytes,
-            &mut bytes,
-        )
-    } == 0
-    {
-        return Err(failure("GetTokenInformation(TokenUser)"));
-    }
-    if bytes < size_of::<TOKEN_USER>() as u32 || bytes as usize > size_of_val(storage.as_slice()) {
-        return Err("Windows returned an invalid TokenUser size.".into());
-    }
-    // SAFETY: the aligned response contains a complete TOKEN_USER and remains alive.
-    let sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let start = storage.as_ptr() as usize;
-    let end = start + bytes as usize;
-    let address = sid as usize;
-    if address < start || address.checked_add(8).is_none_or(|value| value > end) {
-        return Err("Windows returned an invalid token SID.".into());
-    }
-    // SAFETY: the SID header lies within the initialized retained TokenUser response.
-    let count = unsafe { *sid.cast::<u8>().add(1) } as usize;
-    if address
-        .checked_add(8 + count * 4)
-        .is_none_or(|value| value > end)
-    {
-        return Err("Windows returned a truncated token SID.".into());
-    }
-    // SAFETY: the SID and all its declared subauthorities lie within the retained response.
-    if unsafe { IsValidSid(sid) } == 0 {
-        return Err("Windows returned an invalid token SID.".into());
-    }
-    // SAFETY: sid was validated and the complete response remains retained.
-    let length = unsafe { GetLengthSid(sid) } as usize;
-    // SAFETY: the validated SID's declared length is covered by the retained response.
-    let sid = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec();
+    let mut storage = TokenUserStorage::default();
+    let sid = token_user_sid(&token, &mut storage)
+        .map_err(|error| error.to_string())?
+        .to_vec();
     let mut session = 0u32;
     let mut returned = 0;
     // SAFETY: TokenSessionId returns one DWORD, and both output locations are writable.
@@ -368,18 +318,17 @@ fn catalog() -> Result<Vec<Row>> {
 }
 
 fn process_path(process: &WinHandle) -> Result<String> {
-    let mut buffer = vec![0u16; 32_768];
-    let mut length = buffer.len() as u32;
-    // SAFETY: process has query access and buffer contains length writable UTF-16 elements.
-    if unsafe { QueryFullProcessImageNameW(process.raw(), 0, buffer.as_mut_ptr(), &mut length) }
-        == 0
-    {
-        return Err(failure("QueryFullProcessImageNameW"));
-    }
-    let value = buffer
-        .get(..length as usize)
-        .ok_or("Windows returned an invalid image path length.")?;
-    String::from_utf16(value).map_err(|_| "The process image path is not valid Unicode.".into())
+    process::image_path(process)
+        .map_err(|error| match error {
+            ProcessImagePathError::Query(code) => {
+                format!("QueryFullProcessImageNameW failed (Windows error {code}).")
+            }
+            ProcessImagePathError::InvalidLength => {
+                "Windows returned an invalid image path length.".into()
+            }
+        })?
+        .into_string()
+        .map_err(|_| "The process image path is not valid Unicode.".into())
 }
 
 fn running(process: &WinHandle) -> Result<bool> {
@@ -412,9 +361,35 @@ pub(crate) fn member_state(member: &Member) -> Result<MemberState> {
     })
 }
 
-struct Rule {
-    path: Vec<u16>,
-    basename: Vec<u16>,
+enum Target<'a> {
+    Path { path: Vec<u16>, basename: Vec<u16> },
+    Name(&'a ExecutableSelector),
+}
+
+impl<'a> Target<'a> {
+    fn new(selector: &'a ExecutableSelector) -> Result<Self> {
+        let Some(path) = selector.exact_path() else {
+            return Ok(Self::Name(selector));
+        };
+        let path = normalized_path(path)?;
+        let basename = path
+            .rsplit(|value| *value == u16::from(b'\\'))
+            .next()
+            .unwrap_or_default()
+            .to_vec();
+        Ok(Self::Path { path, basename })
+    }
+
+    fn matches(&self, image: &[u16], basename: &str) -> Result<bool> {
+        match self {
+            Self::Path { path, .. } => ordinal_equal(image, path),
+            Self::Name(selector) => Ok(selector.matches_name(basename)),
+        }
+    }
+}
+
+struct Rule<'a> {
+    target: Target<'a>,
     members: BTreeMap<(u32, u64), Member>,
     issue: Option<String>,
 }
@@ -436,7 +411,12 @@ impl From<&str> for CandidateError {
     }
 }
 
-fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
+fn relevant_rules(
+    row: &Row,
+    rules: &[Option<Rule<'_>>],
+    exclude_name: &impl Fn(&str) -> bool,
+) -> Result<Vec<usize>> {
+    let mut name_utf8 = None;
     rules
         .iter()
         .enumerate()
@@ -444,7 +424,13 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
             let rule = rule.as_ref()?;
             match &row.name {
                 None => Some(Ok(index)),
-                Some(name) => match ordinal_equal(name, &rule.basename) {
+                Some(name) => match match &rule.target {
+                    Target::Path { basename, .. } => ordinal_equal(name, basename),
+                    Target::Name(selector) => Ok(name_utf8
+                        .get_or_insert_with(|| String::from_utf16(name).ok())
+                        .as_deref()
+                        .is_none_or(|name| !exclude_name(name) && selector.matches_name(name))),
+                } {
                     Ok(true) => Some(Ok(index)),
                     Ok(false) => None,
                     Err(error) => Some(Err(error)),
@@ -456,22 +442,17 @@ fn relevant_rules(row: &Row, rules: &[Option<Rule>]) -> Result<Vec<usize>> {
 
 /// The callback applies shared process safety checks using the same retained handle.
 pub(crate) fn collect(
-    paths: &[String],
+    selectors: &[&ExecutableSelector],
+    exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Vec<MembershipObservation> {
-    let mut results = Vec::with_capacity(paths.len());
-    let mut rules = Vec::with_capacity(paths.len());
-    for path in paths {
-        match normalized_path(path) {
-            Ok(path) => {
-                let basename = path
-                    .rsplit(|value| *value == u16::from(b'\\'))
-                    .next()
-                    .unwrap_or_default()
-                    .to_vec();
+    let mut results = Vec::with_capacity(selectors.len());
+    let mut rules = Vec::with_capacity(selectors.len());
+    for selector in selectors {
+        match Target::new(selector) {
+            Ok(target) => {
                 rules.push(Some(Rule {
-                    path,
-                    basename,
+                    target,
                     members: BTreeMap::new(),
                     issue: None,
                 }));
@@ -483,7 +464,7 @@ pub(crate) fn collect(
             }
         }
     }
-    let outcome = collect_pass(&mut rules, &mut results, safety);
+    let outcome = collect_pass(&mut rules, &mut results, exclude_name, safety);
     match outcome {
         Err(reason) => {
             for (index, rule) in rules.iter().enumerate() {
@@ -510,18 +491,25 @@ pub(crate) fn collect(
 }
 
 fn collect_pass(
-    rules: &mut [Option<Rule>],
+    rules: &mut [Option<Rule<'_>>],
     results: &mut [MembershipObservation],
+    exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Result<()> {
     let mut conflicts = BTreeSet::new();
     for (index, rule) in rules.iter().enumerate() {
         let Some(rule) = rule else { continue };
         for (other_index, other) in rules.iter().enumerate().skip(index + 1) {
-            if let Some(other) = other {
-                if ordinal_equal(&rule.path, &other.path)? {
-                    conflicts.extend([index, other_index]);
+            let Some(other) = other else { continue };
+            let equivalent = match (&rule.target, &other.target) {
+                (Target::Path { path, .. }, Target::Path { path: other, .. }) => {
+                    ordinal_equal(path, other)?
                 }
+                (Target::Name(selector), Target::Name(other)) => selector.same_target(other),
+                _ => false,
+            };
+            if equivalent {
+                conflicts.extend([index, other_index]);
             }
         }
     }
@@ -530,8 +518,12 @@ fn collect_pass(
         results[index] = MembershipObservation::Conflict;
     }
     for (index, rule) in rules.iter_mut().enumerate() {
-        if let Some(active) = rule {
-            if let Err(reason) = verify_selected_path(&active.path) {
+        if let Some(Rule {
+            target: Target::Path { path, .. },
+            ..
+        }) = rule
+        {
+            if let Err(reason) = verify_selected_path(path) {
                 *rule = None;
                 results[index] = MembershipObservation::Unavailable { reason };
             }
@@ -548,7 +540,7 @@ fn collect_pass(
     let started = filetime_to_u64(started);
     let rows = catalog()?;
     for row in rows {
-        let mut relevant = relevant_rules(&row, rules)?;
+        let mut relevant = relevant_rules(&row, rules, exclude_name)?;
         if relevant.is_empty() {
             continue;
         }
@@ -582,39 +574,35 @@ fn collect_pass(
                 path: process_path(&process)?,
                 process,
             };
-            let basename = member
-                .path
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or_default()
-                .encode_utf16()
-                .collect::<Vec<_>>();
+            let basename = member.path.rsplit(['\\', '/']).next().unwrap_or_default();
             if let Some(name) = &row.name {
-                if !ordinal_equal(name, &basename)? {
+                let actual_name: Vec<_> = basename.encode_utf16().collect();
+                if !ordinal_equal(name, &actual_name)? {
                     return Err(CandidateError::Contradiction(
                         "The process catalog and queried image names disagree; counts are unavailable for this pass.",
                     ));
                 }
             }
             let image = normalized_path(&member.path)?;
-            let mut matching = Vec::new();
-            for index in &relevant {
-                let rule = rules[*index]
+            let mut selected = None;
+            let mut specificity = u8::MAX;
+            for &index in &relevant {
+                let rule = rules[index]
                     .as_ref()
                     .ok_or("Instance Limits lost an active rule during collection.")?;
-                if ordinal_equal(&image, &rule.path)? {
-                    matching.push(*index)
+                let candidate_specificity = match rule.target {
+                    Target::Path { .. } => 0,
+                    Target::Name(_) if exclude_name(basename) => continue,
+                    Target::Name(selector) => selector.specificity(),
+                };
+                if candidate_specificity < specificity && rule.target.matches(&image, basename)? {
+                    selected = Some(index);
+                    specificity = candidate_specificity;
                 }
             }
-            relevant = matching;
-            let index =
-                match relevant.as_slice() {
-                    [] => return Ok(()),
-                    [index] => *index,
-                    _ => return Err(CandidateError::Contradiction(
-                        "Equivalent executable paths survived Instance Limits conflict detection.",
-                    )),
-                };
+            let Some(index) = selected else { return Ok(()) };
+            relevant.clear();
+            relevant.push(index);
             let actual = scope(member.process.raw())?;
             if actual.sid != expected.sid || actual.session != expected.session {
                 return Ok(());
@@ -742,13 +730,15 @@ mod tests {
             assert!(!usable_basename(&name, terminated));
         }
         let rules = vec![Some(Rule {
-            path: Vec::new(),
-            basename: "app.exe".encode_utf16().collect(),
+            target: Target::Path {
+                path: Vec::new(),
+                basename: "app.exe".encode_utf16().collect(),
+            },
             members: BTreeMap::new(),
             issue: None,
         })];
         assert_eq!(
-            relevant_rules(&Row { id: 1, name: None }, &rules).unwrap(),
+            relevant_rules(&Row { id: 1, name: None }, &rules, &|_| false).unwrap(),
             [0]
         );
         assert!(relevant_rules(
@@ -756,17 +746,47 @@ mod tests {
                 id: 1,
                 name: Some("other.exe".encode_utf16().collect())
             },
-            &rules
+            &rules,
+            &|_| false
         )
         .unwrap()
         .is_empty());
     }
 
     #[test]
+    fn guarded_name_does_not_block_other_members_of_a_pattern() {
+        let selector = ExecutableSelector::from_name("search*.exe").unwrap();
+        let rules = [Some(Rule {
+            target: Target::Name(&selector),
+            members: BTreeMap::new(),
+            issue: None,
+        })];
+        let exclude_search = |name: &str| name.eq_ignore_ascii_case("searchhost.exe");
+        let row = |name: &str| Row {
+            id: 1234,
+            name: Some(name.encode_utf16().collect()),
+        };
+        assert!(
+            relevant_rules(&row("SearchHost.exe"), &rules, &exclude_search)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            relevant_rules(&row("searchother.exe"), &rules, &exclude_search).unwrap(),
+            [0]
+        );
+        assert_eq!(
+            relevant_rules(&row("SearchHost.exe"), &rules, &|_| false).unwrap(),
+            [0]
+        );
+    }
+
+    #[test]
     fn equivalent_rules_are_conflicts_without_native_enumeration() {
         assert_eq!(
             collect(
-                &["C:/Apps/app.exe".into(), "c:\\apps\\APP.exe".into()],
+                &[&"C:/Apps/app.exe".into(), &"c:\\apps\\APP.exe".into()],
+                &|_| false,
                 |_, _, _, _| panic!("conflicts cannot acquire targets")
             )
             .iter()

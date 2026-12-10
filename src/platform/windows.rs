@@ -1,40 +1,80 @@
 use windows_sys::Win32::{
     Foundation::ERROR_ACCESS_DENIED,
     Globalization::{CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN},
-    Security::{GetLengthSid, IsValidSid, PSID, SID},
+    Security::{GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, PSID, SID, TOKEN_USER},
+    System::SystemServices::SE_TOKEN_USER,
 };
 
-use crate::win_util::last_error;
+use crate::win_util::{last_error, WinHandle};
 
-pub(crate) fn sid_bytes(sid: PSID, storage: &[usize]) -> Result<&[u8], &'static str> {
-    let start = storage.as_ptr() as usize;
-    let end = start + std::mem::size_of_val(storage);
-    let address = sid as usize;
-    if !address.is_multiple_of(std::mem::align_of::<SID>())
-        || address < start
-        || address.checked_add(8).is_none_or(|value| value > end)
+pub(crate) type TokenUserStorage = [usize; size_of::<SE_TOKEN_USER>().div_ceil(size_of::<usize>())];
+const _: () = assert!(align_of::<TokenUserStorage>() >= align_of::<SE_TOKEN_USER>());
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TokenUserError {
+    #[error("GetTokenInformation(TokenUser) failed (Windows error {0}).")]
+    Query(u32),
+    #[error("{0}")]
+    InvalidData(&'static str),
+}
+
+pub(crate) fn token_user_sid<'a>(
+    token: &WinHandle,
+    storage: &'a mut TokenUserStorage,
+) -> Result<&'a [u8], TokenUserError> {
+    let mut returned = 0;
+    // SAFETY: token is a live token handle and storage is aligned and sized for SE_TOKEN_USER.
+    if unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            size_of_val(storage) as u32,
+            &mut returned,
+        )
+    } == 0
     {
+        return Err(TokenUserError::Query(last_error()));
+    }
+    let returned = returned as usize;
+    let header = size_of::<TOKEN_USER>();
+    if !(header..=size_of_val(storage)).contains(&returned) {
+        return Err(TokenUserError::InvalidData(
+            "Windows returned an invalid TokenUser size.",
+        ));
+    }
+    // SAFETY: the response begins with the complete aligned TOKEN_USER header.
+    let sid = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: storage retains the initialized response and returned is within its capacity.
+    let bytes = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), returned) };
+    sid_bytes(sid, &bytes[header..]).map_err(TokenUserError::InvalidData)
+}
+
+pub(crate) fn sid_bytes(sid: PSID, storage: &[u8]) -> Result<&[u8], &'static str> {
+    const HEADER: usize = std::mem::offset_of!(SID, SubAuthority);
+    let address = sid.addr();
+    if !address.is_multiple_of(align_of::<SID>()) {
         return Err("Windows returned an invalid token SID.");
     }
-    // SAFETY: the verified offset is in bounds and the pointer derives from retained storage.
-    let data = unsafe { storage.as_ptr().cast::<u8>().add(address - start) };
-    // SAFETY: the SID header lies inside the retained native response.
-    let count = unsafe { *data.add(1) } as usize;
-    if address
-        .checked_add(8 + count * 4)
-        .is_none_or(|value| value > end)
-    {
-        return Err("Windows returned a truncated token SID.");
-    }
-    let sid = data.cast_mut().cast();
+    let data = address
+        .checked_sub(storage.as_ptr().addr())
+        .and_then(|offset| storage.get(offset..))
+        .filter(|data| data.len() >= HEADER)
+        .ok_or("Windows returned an invalid token SID.")?;
+    let count = usize::from(data[1]);
+    let bytes = data
+        .get(..HEADER + count * size_of::<u32>())
+        .ok_or("Windows returned a truncated token SID.")?;
+    let sid = bytes.as_ptr().cast_mut().cast();
     // SAFETY: the complete, aligned SID lies in the retained allocation. The call only reads it.
     if unsafe { IsValidSid(sid) } == 0 {
         return Err("Windows returned an invalid token SID.");
     }
     // SAFETY: the SID is valid and its complete storage remains alive.
-    let bytes = unsafe { GetLengthSid(sid) } as usize;
-    // SAFETY: GetLengthSid's validated SID bytes lie within storage.
-    Ok(unsafe { std::slice::from_raw_parts(data, bytes) })
+    if unsafe { GetLengthSid(sid) } as usize != bytes.len() {
+        return Err("Windows returned an invalid token SID.");
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn ordinal_equal(left: &[u16], right: &[u16]) -> Result<bool, String> {
@@ -64,9 +104,12 @@ pub(crate) mod interrupt_timing;
 pub(crate) mod io_priority;
 pub(crate) mod job;
 pub(crate) mod keep_running;
+pub(crate) mod local_clock;
 pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod menu_theme;
+pub(crate) mod message_loop;
+mod pdh_counter_array;
 pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
@@ -78,6 +121,7 @@ pub(crate) mod self_power;
 pub(crate) mod service_hosts;
 pub(crate) mod sleep_prevention;
 pub(crate) mod suspension;
+mod thread_inventory;
 pub(crate) mod thread_priority;
 pub(crate) mod thread_suspension;
 pub(crate) mod timer_resolution;
@@ -109,23 +153,23 @@ mod tests {
 
     #[test]
     fn sid_bytes_require_complete_aligned_storage() {
-        let local_system = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
-        let mut storage = [0usize; 3];
-        let data = storage.as_mut_ptr().cast::<u8>();
-        // SAFETY: the aligned allocation contains at least 12 writable bytes on Windows.
-        unsafe { std::ptr::copy_nonoverlapping(local_system.as_ptr(), data, local_system.len()) };
+        #[repr(align(4))]
+        struct AlignedSid([u8; 12]);
+
+        let mut storage = AlignedSid([1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+        let sid = storage.0.as_mut_ptr();
+        assert_eq!(sid_bytes(sid.cast(), &storage.0), Ok(storage.0.as_slice()));
         assert_eq!(
-            sid_bytes(data.cast(), &storage),
-            Ok(local_system.as_slice())
-        );
-        assert_eq!(
-            sid_bytes(data.wrapping_add(1).cast(), &storage),
+            sid_bytes(sid.wrapping_add(1).cast(), &storage.0),
             Err("Windows returned an invalid token SID.")
         );
-        // SAFETY: the count field is inside the allocation and has no active borrowed view.
-        unsafe { *data.add(1) = u8::MAX };
         assert_eq!(
-            sid_bytes(data.cast(), &storage),
+            sid_bytes(sid.cast(), &storage.0[..11]),
+            Err("Windows returned a truncated token SID.")
+        );
+        storage.0[1] = u8::MAX;
+        assert_eq!(
+            sid_bytes(sid.cast(), &storage.0),
             Err("Windows returned a truncated token SID.")
         );
     }

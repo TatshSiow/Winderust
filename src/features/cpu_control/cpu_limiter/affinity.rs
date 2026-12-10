@@ -6,7 +6,7 @@ use std::{
 use super::{eligible_process, has_affinity_rules, matching_rule, CpuLimiterSnapshot};
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuLimiterAffinityLimit, CpuLimiterSettings},
+    config::{CpuLimiterAffinityLimit, CpuLimiterSettings, ProcessGuardSettings},
     control::{
         cpu_allocation::{
             CpuAllocationApplyOutcome, CpuAllocationClaim, CpuAllocationCoordinator,
@@ -21,7 +21,6 @@ use crate::{
         process_list::verified_process_executable_path, process_session_id,
         sample_process_resources, ProcessResourceSampling,
     },
-    platform::windows::process::current_process_id,
     runtime::observations::CycleObservations,
 };
 
@@ -43,6 +42,7 @@ pub(crate) enum CpuLimiterAffinityStatus {
 
 pub(crate) struct AffinityLimiterCycle<'a> {
     pub(crate) settings: &'a CpuLimiterSettings,
+    pub(crate) process_guard: &'a ProcessGuardSettings,
     pub(crate) enabled: bool,
     pub(crate) allow_cross_session_process_control: bool,
     pub(crate) duty_targets: Result<&'a BTreeSet<ProcessTargetKey>, &'a str>,
@@ -262,7 +262,7 @@ impl AffinityLimiter {
         use CpuLimiterAffinityStatus::{Active, Qualifying, Shadowed, Unavailable};
 
         let duty_targets = cycle.duty_targets.map_err(str::to_owned)?;
-        let self_id = current_process_id();
+        let self_id = std::process::id();
         let session = if cycle.allow_cross_session_process_control {
             None
         } else {
@@ -274,7 +274,6 @@ impl AffinityLimiter {
         let processes = cycle.observations.processes_with_paths()?;
         snapshot.scanned_processes = snapshot.scanned_processes.max(processes.len());
         let mut candidates = Vec::new();
-        let mut sampled_processes = Vec::new();
         for process in processes.iter() {
             let (Some(created), Some(path)) = (
                 process.creation_time,
@@ -288,21 +287,24 @@ impl AffinityLimiter {
             let Some(limit) = rule.affinity_limit.as_ref() else {
                 continue;
             };
+            let observed_path = path.to_string_lossy().into_owned();
             let target = ProcessControlTarget::automatic(
                 process.id,
                 process.name.clone(),
                 path.into_owned(),
                 created,
-            );
+            )
+            .with_process_guard(cycle.process_guard);
             if duty_targets.contains(&target.key()) {
-                statuses.push((rule.executable_path.clone(), Shadowed));
+                statuses.push((observed_path, Shadowed));
                 snapshot.skipped_processes += 1;
-            } else if !limit.is_valid() || !eligible_process(process, self_id, session) {
-                statuses.push((rule.executable_path.clone(), Unavailable));
+            } else if !limit.is_valid()
+                || !eligible_process(process, self_id, session, cycle.process_guard)
+            {
+                statuses.push((observed_path, Unavailable));
                 snapshot.skipped_processes += 1;
             } else {
-                sampled_processes.push(process.clone());
-                candidates.push((process, target, rule, limit));
+                candidates.push((process, target, observed_path, limit));
             }
         }
         if candidates.is_empty() {
@@ -311,17 +313,19 @@ impl AffinityLimiter {
         }
         let topology = cycle.observations.cpu_topology();
         let Ok(topology) = topology else {
-            for (_, _, rule, _) in candidates {
-                statuses.push((rule.executable_path.clone(), Unavailable));
+            for (_, _, path, _) in candidates {
+                statuses.push((path, Unavailable));
             }
             return topology.map(|_| ());
         };
         let logical_processors = topology.processors().len();
-        let samples =
-            sample_process_resources(&sampled_processes, ProcessResourceSampling::CpuOnly);
+        let samples = sample_process_resources(
+            candidates.iter().map(|(process, _, _, _)| *process),
+            ProcessResourceSampling::CpuOnly,
+        );
         let mut previous = std::mem::take(&mut self.processes);
         let mut inventory = CpuSetInventory::default();
-        for (process, target, rule, limit) in candidates {
+        for (process, target, path, limit) in candidates {
             let key = target.key();
             let mut observed = previous
                 .remove(&key)
@@ -400,7 +404,7 @@ impl AffinityLimiter {
                                 );
                                 snapshot.last_error.get_or_insert(error);
                                 snapshot.failed_processes += 1;
-                                snapshot.failed_apps.push(rule.executable_path.clone());
+                                snapshot.failed_apps.push(path.clone());
                                 Unavailable
                             }
                         };
@@ -423,7 +427,7 @@ impl AffinityLimiter {
             };
             snapshot.tracked_processes += 1;
             self.processes.insert(key, observed);
-            statuses.push((rule.executable_path.clone(), status));
+            statuses.push((path, status));
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
-use std::{ffi::OsStr, mem::size_of, os::windows::ffi::OsStrExt};
+use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt};
 
 use windows_sys::Win32::{
-    Foundation::WAIT_TIMEOUT,
+    Foundation::{ERROR_CANCELLED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::WaitForSingleObject,
     UI::{
         Shell::{
@@ -21,10 +21,14 @@ pub fn is_running_as_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-pub fn relaunch_as_admin() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+#[derive(Debug)]
+pub(crate) enum RelaunchOutcome {
+    Started,
+    Cancelled,
+}
+
+pub(crate) fn relaunch_as_admin() -> io::Result<RelaunchOutcome> {
+    let exe = std::env::current_exe()?;
 
     let operation = wide_null("runas");
     let file = wide_os_null(exe.as_os_str());
@@ -41,13 +45,35 @@ pub fn relaunch_as_admin() -> bool {
 
     // SAFETY: execute_info contains its documented size and live terminated UTF-16 strings for
     // the duration of the synchronous call. A returned process handle is closed below.
-    if unsafe { ShellExecuteExW(&mut execute_info) } == 0 || execute_info.hProcess.is_null() {
-        return false;
+    if unsafe { ShellExecuteExW(&mut execute_info) } == 0 {
+        return shell_launch_failure(io::Error::last_os_error());
+    }
+    if execute_info.hProcess.is_null() {
+        return Err(io::Error::other(
+            "Windows did not return an elevated process handle.",
+        ));
     }
     let launched_process = WinHandle::new(execute_info.hProcess);
     // SAFETY: launched_process owns a live process handle and a zero timeout only samples its
     // state. The elevated replacement waits on the single-instance mutex until this process exits.
-    unsafe { WaitForSingleObject(launched_process.raw(), 0) == WAIT_TIMEOUT }
+    match unsafe { WaitForSingleObject(launched_process.raw(), 0) } {
+        WAIT_TIMEOUT => Ok(RelaunchOutcome::Started),
+        WAIT_OBJECT_0 => Err(io::Error::other(
+            "The elevated process exited before startup.",
+        )),
+        WAIT_FAILED => Err(io::Error::last_os_error()),
+        status => Err(io::Error::other(format!(
+            "Unexpected elevated process wait status {status}."
+        ))),
+    }
+}
+
+fn shell_launch_failure(error: io::Error) -> io::Result<RelaunchOutcome> {
+    if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+        Ok(RelaunchOutcome::Cancelled)
+    } else {
+        Err(error)
+    }
 }
 
 pub fn elevated_relaunch_requested() -> bool {
@@ -65,6 +91,19 @@ fn wide_os_null(value: &OsStr) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn elevation_cancellation_is_distinct_from_a_launch_failure() {
+        assert!(matches!(
+            shell_launch_failure(io::Error::from_raw_os_error(ERROR_CANCELLED as i32)),
+            Ok(RelaunchOutcome::Cancelled)
+        ));
+        assert!(matches!(
+            shell_launch_failure(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)),
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+        ));
+    }
 
     #[test]
     fn elevated_relaunch_argument_matching_is_exact() {

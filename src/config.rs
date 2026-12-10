@@ -1,22 +1,58 @@
 mod adaptive_engine_exclusion;
-pub use adaptive_engine_exclusion::{AdaptiveEngineExclusionRule, AdaptiveEngineExclusionSelector};
+pub use adaptive_engine_exclusion::AdaptiveEngineExclusionRule;
 mod search_hotkeys;
 pub(crate) use search_hotkeys::ShowWinderustShortcutKey;
 pub use search_hotkeys::{KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut};
 mod rule_time;
 pub use rule_time::RuleTime;
 mod executable_selector;
-pub(crate) use executable_selector::is_valid_executable_name;
+pub(crate) use executable_selector::{executable_pattern_character, is_valid_executable_name};
 pub use executable_selector::{ExecutableNamePattern, ExecutableSelector};
 mod resource_thresholds;
 mod settings;
-pub use resource_thresholds::*;
+pub(crate) use resource_thresholds::RESOURCE_THRESHOLDS_DURATION_RANGE;
+pub use resource_thresholds::{
+    ResourceThresholdsAction, ResourceThresholdsMemoryUnit, ResourceThresholdsMetric,
+    ResourceThresholdsResource, ResourceThresholdsResponse, ResourceThresholdsRule,
+    ResourceThresholdsSelector, ResourceThresholdsSettings,
+};
 mod keep_running;
 pub use keep_running::{KeepRunningRule, KeepRunningSettings};
 mod instance_limits;
 pub use instance_limits::{InstanceLimitsRule, InstanceLimitsSettings};
 mod instance_balancing;
 pub use instance_balancing::{InstanceBalancingRule, InstanceBalancingSettings};
+mod process_list;
+pub use process_list::{ProcessListColumn, ProcessListSettings, ProcessListStatus};
+mod process_priority_at_launch;
+pub use process_priority_at_launch::{
+    ProcessPriorityAtLaunchRule, ProcessPriorityAtLaunchSettings,
+};
 pub mod storage;
 
-pub use settings::*;
+pub use settings::AppSuspensionWindowPolicy;
+pub use settings::{
+    AccentColorSource, AccentSettings, ActionLogMode, AdaptiveEnginePreset,
+    AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,
+    AdaptiveProcessorPowerPreset, AdaptiveRestraintIoPriority, AdaptiveRestraintPriority,
+    AdvancedPowerPlanTuningPreset, AnimationMode, AppLanguage, AppSuspensionRule,
+    AppSuspensionSettings, AppThemeMode, BackgroundProcessorSelection, ByActivitySettings,
+    ByCpuLoadRule, ByCpuLoadSettings, ByCpuLoadStability, ByFocusRule, ByFocusSettings,
+    ByRunningAppRule, ByRunningAppSettings, ByTimeRule, ByTimeSettings, CpuAllocationMethod,
+    CpuAllocationPreset, CpuAllocationRule, CpuAllocationSettings, CpuLimiterAffinityLimit,
+    CpuLimiterRule, CpuLimiterSettings, CpuLoadPercent, CpuUsageComparison,
+    DynamicPriorityBoostSettings, EfficiencyModeRule, EfficiencyModeSettings, GeneralSettings,
+    GpuPrioritySettings, InputDetectionSettings, IoPrioritySettings, MemoryPrioritySettings,
+    MemoryTrimSettings, NetworkThresholdUnit, PowerPlanSettings, PowerSourceProfile,
+    PriorityChildProtectionSettings, ProcessDynamicPriorityBoostSetting, ProcessExclusionRule,
+    ProcessGpuPriority, ProcessGpuPrioritySetting, ProcessGuardSettings, ProcessIoPriority,
+    ProcessIoPrioritySetting, ProcessMemoryPriority, ProcessMemoryPrioritySetting,
+    ProcessPrioritySetting, ProcessPrioritySettings, ProcessRuleMode, ProcessThreadPrioritySetting,
+    Settings, SleepPreventionRule, SleepPreventionSettings, ThreadPrioritySettings,
+    TimerResolutionRule, TimerResolutionSettings, UpdateChannel, WeekdaySetting,
+    ADAPTIVE_ENGINE_PROCESS_REACTION_INTERVAL_MAX_MS,
+    ADAPTIVE_ENGINE_PROCESS_REACTION_INTERVAL_MIN_MS, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
+    ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS, ADAPTIVE_RESTRAINT_MAX_TIME_MS,
+    ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS, CHECK_INTERVAL_MAX_MS,
+    CHECK_INTERVAL_MIN_MS,
+};

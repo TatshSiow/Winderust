@@ -5,7 +5,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 ## Application boundaries
 
 - Automation worker lifetime uses the complete AC/Battery configuration; policy application still uses only the active profile. An idle profile waits for events when the other profile requires automation.
-- Scoped path matching for Resource Thresholds, its Preview matches tab, and Sleep
+- Scoped path matching for Resource Thresholds, app rule previews, and Sleep
   Prevention selects candidates from one Toolhelp process snapshot using the
   rule selector or prior process ID before reading process metadata. Each row's
   first metadata attempt stays with that catalog. A later full catalog request
@@ -17,7 +17,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   and protection checks still apply. The next pass takes a fresh snapshot.
 - Action Log entries and summaries remain in memory across automation worker
   restarts. The worker publishes its cleanup entries as it returns the log.
-  Clear resets both without reusing sequence numbers.
+  The saved Capture Mode controls which new entries are recorded. Clear resets
+  both entries and summaries without reusing sequence numbers.
 - Settings contain Plugged In policies and at most one On Battery profile. Nested
   On Battery profiles fail load, import, save, and export before normalization or
   writing can discard their settings.
@@ -28,12 +29,14 @@ Read the relevant section before changing feature policy, ownership, restoration
   are explicit persistent operations, not temporary managed state or crash-recovery owners.
 - Runtime feature status is one semantically stable `Arc<RuntimeFeatureStatus>` segment. Process
   catalog/list, dashboard history, update state, and shell navigation remain plain UI read models.
-  Process queries, icons, monitors, Iced subscriptions, tray, dialogs, and focus remain at the
-  `WinderustApp` composition boundary.
-- Closing to the tray destroys only the Iced window and renderer. The daemon, settings drafts,
-  Action Log, tray host, event subscriptions, and runtime owners remain alive. Tray restoration
-  and duplicate launches recreate the window; explicit Exit still completes restoration before
-  stopping the daemon. A failed tray registration keeps or reopens the GUI for recovery.
+  Process queries, icons, monitors, runtime status subscriptions, tray, dialogs,
+  and focus remain at the UI composition boundary.
+- Closing to the tray keeps the CPUI window alive and hidden
+  alongside settings drafts, Action Log, tray host, and runtime owners. Tray
+  restoration and duplicate launches reveal the same window with its previous
+  size, position, and maximized state. Explicit Exit completes managed-state
+  restoration before stopping the application. A failed tray registration keeps
+  or reopens the GUI for recovery.
 - Show Winderust is an opt-in, system-wide keyboard shortcut shared by both
   power profiles. It uses the existing tray host and restore path independently
   of the master automation switch. Save and Import reserve a changed shortcut
@@ -44,11 +47,31 @@ Read the relevant section before changing feature policy, ownership, restoration
   A Windows chord conflict is reported without polling. The tray host releases
   its registrations on exit.
 
+## App rule targets
+
+- An app rule saves one absolute `executable_path`, an exact `executable_name`,
+  or an `executable_name_pattern`. An exact path targets one location. An
+  executable name or pattern matches the whole basename case-insensitively
+  and can cover multiple installations and future processes.
+  In a pattern, `*` matches zero or more characters and `?` matches one.
+- Observed basenames can narrow the catalog before reading image paths. A
+  matching selector does not replace the feature's verified image, PID and
+  creation time, session, access, or process protection checks. Automatic
+  actions operate on eligible process identities. Name rules never select a
+  relaunch executable from the pattern text.
+- Priority Control, Efficiency Mode, and Timer Resolution prefer the most
+  specific enabled match. Exact paths take priority over exact names, then
+  wildcards. Rules of equal specificity use configured order. Power Plan Control keeps its configured
+  rule order within By Focus and By Running App. Threshold rules evaluate
+  independently, and exclusions match any enabled rule.
+
 ## Keep Running
 
-- Keep Running is a global, opt-in Watchdog feature. Each rule names one
-  executable and optional literal arguments. Keep Running launches from the
-  resolved executable's folder. Arguments are stored as plain text in the
+- Keep Running is a global, opt-in Watchdog feature. A path rule launches its
+  selected executable. An executable-name or wildcard rule watches matching
+  eligible processes and supplies a separate exact Launch path that satisfies
+  the selector. Keep Running launches from the resolved executable's folder.
+  Optional literal arguments are stored as plain text in the
   portable settings file. Enabling a rule with no
   existing eligible app never launches it. First observe an ordinary app with the
   current shell's verified user/logon/session token facts, then retain its exact
@@ -69,8 +92,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   of unchanged rules. Rapid edits and reverts still reset affected rules.
   Notify edits preserve retry state and status. An opted-in rule may request one
   Windows notification when retries are exhausted. The pending alert is consumed
-  once and checked against the saved rule, pending resets, and current Windows
-  context before delivery. Manual Resume starts a new retry episode. Alert
+  once and checked against the saved global and Keep Running notification
+  switches, the saved rule, pending resets, and current Windows context before
+  delivery. Manual Resume starts a new retry episode. Alert
   outcomes go to Action Log.
 - This is a fresh launch, not crash diagnosis, saved-session recovery, or the
   Restart in Resource Thresholds. Winderust never reads another app's arguments or
@@ -114,16 +138,19 @@ Read the relevant section before changing feature policy, ownership, restoration
 ## Instance Limits
 
 - Instance Limits is disabled by default and shares one configuration across power
-  sources. Rules count process objects at the selected full Win32 image path for
-  the current user SID and Windows session. Queryable elevated or restricted apps
-  are included; logon authentication IDs do not partition the count. The feature
-  neither prevents launches nor stops, suspends, relaunches, or places processes.
+  sources. Rules count process objects for the current user SID and Windows session.
+  Each verified full Win32 image path has its own count, qualification, and
+  recovery, including under a rule that matches multiple installations.
+  Queryable elevated or restricted apps are included. Logon authentication IDs
+  do not partition the count. The feature neither prevents launches nor stops,
+  suspends, relaunches, or places processes.
 - Paths compare by Windows ordinal-ignore-case after slash normalization. Different
   hardlink names and directories remain separate targets. Normal drive-rooted and
   UNC syntax is accepted; relative/device paths, dot components, ambiguous trailing
-  dots/spaces, invalid characters and duplicate rules are rejected. Each pass verifies
-  the selected file's final path spelling; missing, inaccessible or differently
-  resolved short/reparse aliases produce Unknown. Case-distinct paths intentionally
+  dots/spaces, invalid characters and duplicate rules are rejected. For an exact
+  path rule, each pass verifies the selected file's final path spelling. Missing,
+  inaccessible or differently resolved short/reparse aliases produce Unknown.
+  Case-distinct paths intentionally
   compare equivalent even on a case-sensitive filesystem; those directories and
   native UNC behavior have no controlled compatibility evidence yet.
 - One fresh Toolhelp catalog serves all rules. Only a complete usable executable
@@ -137,6 +164,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   safety, identity and settings preflight. A discovered catalog/image-name
   contradiction invalidates the pass. Basename agreement was measured on ordinary
   and elevated fixtures, not established for every rename or filesystem behavior.
+- Overlapping selectors assign each verified path to the most specific rule.
+  Exact paths take priority over exact names, then wildcards. Rules of equal
+  specificity use configured order. Equivalent targets encountered during
+  collection report a conflict.
 - Counts are sampled and non-atomic: short-lived processes may be missed. Incomplete
   counts provide a verified lower bound to the incident policy. A missing event
   watcher pauses sampling until coverage returns. Native queries run outside
@@ -148,8 +179,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   notification attempt, including failures. Acceptance confirms delivery to Windows.
 - Rule edits reset only that rule, while feature/master disable clears all state.
   Notify-only edits and power-source changes preserve incidents. Delivery requires
-  both the feature-wide switch and the rule's Notify setting. Enabling Notify
-  requires fresh excess evidence before an unattempted notification, including
+  the global and feature-wide notification switches and the rule's Notify setting.
+  Turning on delivery requires fresh excess evidence before an unattempted notification, including
   when the setting is turned off and on between worker snapshots. Notification
   outcomes are recorded in the Action Log. Pending reset intents survive rapid
   edits and toggles between worker snapshots. Suspend/session
@@ -161,33 +192,31 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Restoration and process safety
 
-- Winderust itself, the recovery helper, and Windows-protected or critical processes
-  are ineligible for new control. Cross-session targeting still requires Windows access,
-  the shared built-in process exclusions, and exact identity validation.
-  Rule editors, runtime filters, and **Process Guard** use the same built-in
-  executable names. Executable-path comparisons preserve whitespace in native
-  filenames.
-- **Process Guard** in **Experimental** lists the shared built-in entries.
-  Each guard starts on, and **Reset to defaults** restores them all. Switching
-  a guard off makes its executable path eligible in the rule editors that use
-  Process Guard. The picker uses observed process images and installed Windows
-  executables. Use **Browse** for executables installed elsewhere. Entries without
-  an executable file, such as System and Registry, have no path to select.
-- Explicit Process Priority and Processor Affinity (Hard) rules can target a
-  listed executable when its guard is off. The rule path must match the live
-  process image. Process Priority applies the rule's explicit tier. Restoring
-  the guard releases existing claims through the owning controller, which can
-  still restore its captured baseline. The switches are shared across power
-  profiles and take effect in automation on **Save**. Efficiency Mode uses
-  the switch for an explicitly enabled rule in the active tier. By Running
-  App and Sleep Prevention use it for verified exact-path matches. Each
-  operation still enforces Windows access, process identity, and its own
-  safety checks.
+- **Experimental → Process Guard** lists protected executable names and describes
+  what each process does. All guards start on. **Reset to defaults** restores
+  them all. The switches are shared across power profiles. A change takes effect
+  when settings are saved or imported.
+- Turning off one guard makes every matching instance eligible for the normal
+  controls of each feature, including Process List actions, priority and CPU
+  rules, Adaptive Engine, power-plan triggers, and Watchdog actions. Existing
+  matching rules and automatic defaults can act immediately, including suspending,
+  stopping or restarting a process. Independent feature exclusions still apply.
+- Turning a guard back on prevents new actions and releases reversible changes
+  Winderust still owns. A completed Stop, Restart or Memory Trim cannot be undone.
+  Winderust can still observe and display an identified process and users can
+  keep independent exclusion rules for it.
+- The named switch applies across executable locations. Before a live mutation,
+  Winderust verifies the PID, creation time and actual image path on the opened
+  handle. Windows must grant the required access. Critical and Windows-protected
+  processes, Winderust, and its recovery helper remain ineligible. Each feature
+  also enforces its session, service-account and other eligibility checks.
+  The picker can show installed Windows executables before they are running.
+  System and Registry have no executable path to select.
 - App Suspension, CPU Limiter, and Memory Trim compare ordinary slash separators
   as interchangeable across saved power profiles. Verbatim Windows paths retain
   their exact saved spelling for this comparison.
-- Keep High/Realtime priority out of automatic paths; broad App Suspension stays
-  narrow and opt-in. Restore owned state on disable, rule mismatch, observed exit,
+- High and Realtime priority require explicit configuration. App Suspension
+  uses opt-in rules. Restore owned state on disable, rule mismatch, observed exit,
   or shutdown without bypassing identity and external-state checks.
 - Before reversible process/thread, suspension, or automatic power-plan mutations,
   synchronously journal the original and expected state to the crash helper and wait
@@ -196,6 +225,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   and `PowerPlanController` own automatic restoration order; `RuntimeHandle`
   restores Winderust self-power. Manual reversible Process List actions remain
   owned by `RuntimeCore`.
+- Re-selecting a checked priority or Efficiency Mode setting in the Process List
+  restores its controller-owned baseline for matching manual overrides. The worker
+  rechecks identity, the expected value, and ownership. Group actions restore each
+  eligible process or thread to its own baseline and preserve external changes.
 
 - Thread Priority, I/O Priority, GPU Priority, Memory Priority, and Dynamic
   Priority Boost retain exact identities for failed automatic releases and retry
@@ -288,7 +321,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   has its own combined usage total and incident. A failed sample or replaced
   process cannot carry qualification into a later instance. Enabled rules evaluate
   independently if their selectors overlap. Terminate, Restart, and Trim memory
-  require an Executable path rule. Trim memory is available for memory thresholds.
+  use verified process targets at that matching path for every selector. Trim
+  memory is available for memory thresholds.
 - CPU deltas are calculated per exact instance and summed against total processor
   capacity (capped at 100%). Working Set uses a percentage of physical RAM or
   decimal MB. Summed working sets may count shared pages more than once. Each response
@@ -298,9 +332,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   accept up to 100 and MB thresholds accept up to 1,000,000.
 - Warning action and Critical action default to Alert in new rules. Alert
   records the threshold event in Action Log and can send a Windows notification.
-  No action suppresses the response. The feature defaults off. Editing either
-  notification switch preserves sustained samples, incident state, and actions.
-  Windows delivery checks the saved notification settings. When both response levels are
+  No action suppresses the response. The feature defaults off. Editing the
+  notification settings preserves sustained samples, incident state, and actions.
+  Windows delivery checks the saved global, feature-wide, and rule notification
+  settings. When both response levels are
   enabled, a critical response subsumes a simultaneous warning for the same
   resource. Each response fires once per incident. Missing samples break only
   the affected resource's sustained interval. Collection gaps, complete
@@ -365,8 +400,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   level, and enabled notifications include the reason. Restart becomes eligible on
   a new incident after the cooldown expires. Independently configured Terminate
   actions can still run during the cooldown.
-- Windows notifications use the existing registered tray icon. Saved enabled rules
-  that can send alerts keep the icon available independently of hide-on-close.
+- Windows notifications use the existing registered tray icon. With the saved
+  global switch on, enabled features and rules that can send alerts keep the
+  icon available independently of hide-on-close.
   Resource Thresholds notification text leads with the actual action outcome.
   Windows accepts the request and applies its own display and quiet-time settings.
   Settings stay portable and Action Log entries stay in memory.
@@ -380,19 +416,21 @@ Read the relevant section before changing feature policy, ownership, restoration
   at the configured check interval and can read the current plan and detect
   external changes. It retains the temporary restore point. Explicit automation
   disable, removal of all ordinary plan rules, and Exit can still restore the plan.
-- Visible Power Plan Control pages and Process List Rulesets refresh the plan
+- Visible Power Plan Control pages refresh the plan
   catalog on window focus and when a changed active GUID is absent from the
   catalog. Refocus or an active-plan change during a query queues a fresh read
   and discards the older result.
   Advanced Power Plan Tuning retains unsaved edits during catalog refresh.
   If the selected plan disappears while edits are pending, the page reports it
   as unavailable and disables Apply.
+  Process Rule Details loads the plan catalog on demand in Power plans and
+  offers a manual refresh.
 - Power Plan Control Status shows up to one qualified alternative per
   lower-priority mode from the same ordinary decision pass. It does not make
   additional Windows queries or evaluate ordinary alternatives while paused
   or while Adaptive Processor Power owns the plan. By CPU Load selections
   identify Else plans and show when a release threshold or minimum hold retained a match.
-- Restore previous plan when no rule selects a plan is one global setting on the
+- Automatic power plan restoration is one global setting on the
   Power Plan Control landing page. It defaults off, applies to both power
   profiles, and is stored as `general.restore_previous_power_plan`. Target,
   Else, Idle, and Active plans remain local selections and take precedence
@@ -425,9 +463,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 - A failed active-plan observation appears on Power Plan Control and its rule
   Status views. A fresh successful read clears the error even if the plan GUID
   stays the same.
-- By Focus and By Running App rules choose one executable path or exact executable
-  filename. A name rule compares the whole basename of the observed absolute image
-  path using Windows ordinal case-insensitive matching. The first enabled rule
+- By Focus and By Running App use the shared app selectors with verified absolute
+  image paths. The first enabled rule
   with a matching target and selected plan wins within each mode. By Focus checks
   the protected state of the focused process. By Running App retains its current
   session and protected-process checks.
@@ -470,11 +507,13 @@ Read the relevant section before changing feature policy, ownership, restoration
   usage. Focus changes and other checks can reuse a sample without advancing it.
 - By CPU Load durations range from zero through `i64::MAX` seconds, matching TOML
   integer storage. Larger edits remain invalid drafts and fail persistence preflight.
-- By CPU Load Switching stability is optional and leaves existing rules unchanged
-  when disabled. Entry still requires the configured sustained duration. Once the
-  primary plan is confirmed active, its inclusive release threshold or wider
-  release range retains the rule; a minimum hold can delay release beyond that
-  range. The hold starts at confirmation, including when the plan is already active,
+- By CPU Load applies Switching stability to every threshold rule. Entry requires
+  the configured sustained duration. Once Windows confirms the primary plan is
+  active, the rule uses inclusive release bounds by default up to five percentage
+  points beyond the entry condition. The automatic bounds allow an exit at 0% or
+  100% on sides where entry also allowed an exit. Saved custom release bounds and
+  minimum hold take precedence. The default minimum hold is zero. A configured
+  hold starts at confirmation, including when the plan is already active,
   and repeated checks do not extend it. Earlier qualified CPU rules and higher-priority
   features can preempt it. Else selections never acquire a primary rule's hold.
 - Missing observations, settings/profile changes, pause, Adaptive deferral, and
@@ -553,17 +592,16 @@ Read the relevant section before changing feature policy, ownership, restoration
   Windows write preflight exclude the temporary Winderust Adaptive plan. Apply
   and Restore write only changed fields and skip missing, unreadable, and
   unknown optional settings.
-  A stale review or failed preflight read preserves the draft. After a plan
-  value changes externally, Refresh values reloads the plan for a new edit and
-  review. A failed read or a missing plan during refresh keeps pending edits
-  tied to their original plan.
+  A stale review triggers a fresh read and retains still-writable edits over the
+  new readback. Applying them requires a new review. A failed read or a missing
+  plan during refresh keeps pending edits tied to their original plan.
   Readback verifies the outcome. Each mismatch identifies the power
   source, setting, requested value, and actual value. When a write stage fails,
   the report includes the stage error and any differences from a successful readback.
   On a failed Apply with readback, the draft retains the original changes that
   are still writable and differ from the plan. When readback fails, the editor
-  keeps the reviewed edits pending. Refresh values reads the same plan before
-  recovering changes that are still writable. If the write succeeded, a later
+  keeps the reviewed edits pending. The tuning page reads the same plan again
+  before recovering changes that are still writable. If the write succeeded, a later
   exact read of that plan verifies the result and updates the restore point
   without writing again. Discard drops the retained edits. A retry requires a
   new review.
@@ -596,14 +634,18 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - CPU allocation application errors distinguish shared discovery failure from target failure in their return type. A cached discovery error cannot reclassify a later acquisition, affinity, mutation or recovery failure.
 - Repeated process failure suppression uses `ExecutionFailureTracker` in `src/rules/execution_failure.rs`; the threshold comes from `settings.advanced.execution_failure_suppression_threshold`.
-- Auto-exclusion fallback is shared through `PendingAutoExclusions` in `src/backend/automation.rs`.
-- On newly suppressed process failures, features emit `auto_excluded_processes`; `WinderustApp::apply_pending_auto_exclusions` persists them into each feature's existing exclusion/rule list.
+- Auto-exclusion fallback is shared through `PendingAutoExclusions` in `src/runtime/automation.rs`.
+- On newly suppressed process failures, features emit `auto_excluded_processes`.
+  The workspace passes the pending patch to `SettingsEditor` to persist it in
+  each feature's existing exclusion or rule list.
 - Rule-only fallbacks use disabled rules: CPU Sets (Soft), Processor Affinity (Hard), CPU Limiter, App Suspension.
 - Exclusion-list features append enabled exact path rules. Adaptive Engine keeps
   user-created executable-name rules separate from these automatic exclusions.
 
 ## Memory Trim
 
+- Trim now runs with the Winderust master switch or the Memory Trim switch off.
+  It uses saved exclusions and protected-process checks.
 - Automatic trimming and bulk Trim now skip detected service processes and
   require a verified interactive session and a known non-service account. When
   service enumeration fails, the bulk pass reports an error and breaks idle
@@ -632,9 +674,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   three seconds. Each pass checks current pressure and eligibility, and starts
   after the last attempted PID before wrapping to lower PIDs. Trim now can
   attempt all eligible processes in one pass.
-- The manual reply keeps the trim outcome. The UI reports skipped commands and
-  failed attempts. The last completed result stays in memory and includes the
-  observed working-set reduction and how many trims could be measured.
+- The manual reply includes the trim outcome. The toast reports skipped
+  commands, failed attempts, or the observed working-set reduction and any
+  partial measurement coverage.
 - Process List's Trim memory targets the selected exact process or the eligible
   processes in the selected stack. The controller revalidates identity and
   protection on each working-set handle and logs each result in Action Log.
@@ -664,12 +706,13 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Process List groups executable paths by normalized text or, for paths with
   unpaired UTF-16 units, by their original native spelling. Live actions require
   an exact observed identity, and Stop requires one for every selected root.
-  Rulesets require an executable path representable in settings. Properties and
+  Rule editors in Process Rule Details require an executable path representable
+  in settings. Properties and
   Open process location use the original native path. Creation time is optional
   for these views and file commands.
 - Automatic rules and Suspend on the App Suspension page require an absolute
   foreground image for the catalog process generation. An unavailable image pauses
-  new freezes and restarts background grace when observations return.
+  new freezes and restarts the suspension delay when observations return.
 - When a rule candidate is missing its catalog image, App Suspension verifies its
   process generation before accepting an absolute image from the fallback lookup.
   An unverified candidate keeps the rule's observation unresolved and cannot
@@ -681,12 +724,27 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Network wake compares payload byte counts across two samples of the same
   IPv4 or IPv6 TCP connection.
 - App Suspension shares one policy across power sources. Power-source changes
-  preserve background grace, rule-owned freezes, and active thaw holds.
-- Auto resume when focused defaults on. Turning it off stops foreground and
-  app-switch resume, including taskbar and tray restore pre-wakes. A focused app
-  remains exempt from new rule freezes. Manual resume, configured temporary
-  resumes, and cleanup continue to work.
-- App Suspension releases a rule-owned freeze when its stored executable path
+  preserve suspension grace, rule-owned freezes, and active thaw holds.
+- App Suspension uses the Priority Control order of Focus, Visible Window, and
+  Background. A verified executable path groups instances of the same app.
+  Visible Window defaults to keeping the app running, and Background defaults
+  to suspending after the shared delay. Window enumeration is needed only when
+  an enabled rule uses different actions for those two states. If visibility
+  cannot be observed, new freezes pause and grace timers reset. The pass can
+  still resume an app when its policy allows it without window visibility.
+- In a non-focused state where suspension is off, App Suspension releases
+  rule-owned freezes and resets the delay for matched apps. Suspend on the App
+  Suspension page follows the same window policy and skips the delay for an
+  eligible app. Process List commands retain their own explicit target policy.
+- An exact path rule wins even when disabled, which lets one installation opt
+  out of a broader rule. Otherwise, the most specific enabled name rule wins, with
+  ties in configured order. The selected rule supplies its wake settings and,
+  when customized, its Visible Window and Background actions. Rules
+  using Setup defaults follow changes there.
+- Focus keeps apps running and resumes earlier rule freezes. App-switch
+  and taskbar restore can wake a suspended app before it gains focus.
+  Manual resume, configured temporary resumes, and cleanup remain available.
+- App Suspension releases a rule-owned freeze when its verified executable path
   no longer matches an enabled rule, even if focus, session, or process
   observations are unavailable. Process List freezes have separate ownership.
   User-initiated recovery preserves the saved enablement mode and reports thaw
@@ -694,7 +752,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   confirms that their exact Job Object has no active processes. An absent root
   or unavailable accounting cannot establish that inherited processes have exited.
 - App Suspension shows Not running only for an enabled saved rule covered by a
-  successful scan with no unresolved candidate for that path. Suspend requires
+  successful scan with no unresolved candidate for that rule. Suspend requires
   a matching enabled rule in saved settings. Temporarily resume remains
   available for a matching known freeze.
 - Automatic rules, Suspend on the App Suspension page, and Process List
@@ -735,8 +793,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   tier. Required observations that are unavailable pause CPU Limiter and its eligible rule status.
   When A/C and battery limits differ, CPU Limiter pauses and releases its limits until Windows
   reports the power source. App Suspension retains its own freeze claims.
-  Process inventory and retained cleanup errors remain visible in the status rail.
-- Load-triggered affinity is a separate method for an exact executable path. Consecutive CPU
+  Rule rows show live observations. Action Log records failed cleanup attempts.
+- Load-triggered affinity is a separate method for an app target. Consecutive CPU
   samples are normalized to host logical processor capacity and tracked per process generation.
   A qualified rule requests a group-0 selection through the CPU allocation coordinator. It can
   only narrow the verified affinity mask. A verified limit stays active for at least 10 seconds
@@ -813,6 +871,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   SMT, and E-cores no SMT. CPU Sets (Soft) also shows one read-only preset per group on a
   multi-group system. Custom presets remain editable. Every rule independently selects Focus,
   Visible Window, and Background masks with Focus > Visible Window > Background precedence.
+- CPU Sets (Soft), Processor Affinity (Hard), and CPU Limiter select an exact path
+  rule before considering enabled exact names and wildcards, in that order.
+  A disabled exact path rule blocks a broader rule for that same installation
+  within the feature.
   Selecting a preset copies its complete selection and topology signature into that tier;
   later preset edits or deletion do not silently rewrite configured rules.
   Both features report Paused while an observation required for rule selection is
@@ -820,7 +882,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   policies pause explicit placement and restore their assignments. The comparison includes
   configured Soft exclusions, so even an inactive row or a different path spelling can
   require a pause. Equivalent settings continue to work. Adaptive Engine placement and
-  Instance Balancing reserve configured placement paths from both profiles during the pause.
+  Instance Balancing reserve configured placement targets from both profiles during the pause.
   Restoration failures remain current while the policy's released assignments
   remain owned. Once reconciliation settles them, Status keeps any independent observation
   error, and the original restoration failure remains in the Action Log.
@@ -865,10 +927,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   validation does not gate compensation, release, or crash restoration.
 - Instance Balancing has a guarded backend claim, below explicit CPU Sets (Soft)
   and Processor Affinity (Hard) and above Adaptive Engine. Its global configuration
-  defaults off and is shared across power sources. Its CPU Control page edits
-  executable-path rules and displays runtime status. Literal paths use Instance
-  Limits' scope and ordinal comparison,
-  with duplicate paths rejected even in disabled rules. Claims require a rule generation and a
+  defaults off and is shared across power sources. It uses the same selector
+  resolution and native observation scope as Instance Limits. Each verified
+  executable path forms a separate cohort, even under the same name rule.
+  Duplicate targets are rejected even in disabled rules. Claims require a rule generation and a
   topology-bound Soft CPU Set request, one group-0 topology, complete current CPU
   Set mappings, and whole physical cores with no allocated siblings. Every selected
   CPU must fit the original allowed hard mask and the current system mask; no partial share
@@ -900,7 +962,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   The live Status panel translates waiting reasons, assignments, and explicit CPU
   selection exclusions in the current UI language from the existing observation.
   The main table reads each exact saved rule's result from the same published
-  snapshot. An edited executable path waits for its own observation after Save.
+  snapshot. An edited selector waits for its own observation after Save.
   Relevant settings, session, watcher and placement-context changes clear row
   results before the next observation. Worker exit also clears these results.
   The live observation is shared across both editor power profiles.
@@ -977,7 +1039,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   across directories. Exact path rules and automatic
   failure exclusions retain their path scope. The process identity required for
   any scheduling change is verified independently of the exclusion selector.
-- Adaptive Engine uses the shared right-rail Status / Presets pattern. Applying a
+- Adaptive Engine uses dedicated Status and Presets tabs. Applying a
   preset stages tuning for the selected source and preserves the master switch,
   per-app exclusions, and Adaptive Processor Power settings. Enabling from
   factory tuning selects Balanced for that source. Setup stages the change for
@@ -985,13 +1047,14 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Interrupt Timing
 
-- Run diagnostic in Adaptive Engine's Interrupt Timing tab starts a five-second,
-  in-memory trace even when Adaptive Engine is off. It changes no settings or
-  scheduling rules. The result shows up to five rows by routine module and
-  interrupt type, ranked by inclusive time. Event loss, buffer loss, and invalid
-  timings are shown above the results with an incomplete capture warning. An
-  affected capture without reportable rows shows that no usable samples were
-  retained. Attribution and incomplete-interval counts remain visible separately.
+- Run diagnostic in the Diagnostics section of Settings → Experimental starts
+  a five-second, in-memory trace even when Adaptive Engine is off. It changes no
+  settings or scheduling rules. The result shows up to five rows by routine
+  module and interrupt type, ranked by inclusive time. Event loss, buffer loss,
+  and invalid timings are shown above the results with an incomplete capture
+  warning. An affected capture without reportable rows shows that no usable
+  samples were retained. Attribution and incomplete-interval counts remain
+  visible separately.
   The module contains the routine address recorded by ETW, which can point to a
   driver framework. The report includes intervals fully contained in the five
   seconds after ETW startup.
@@ -1032,9 +1095,53 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Priority and efficiency
 
+- The shared **At launch** table on Process Priority, I/O Priority, and Memory
+  Priority sets initial values for exact executable paths. Each row can manage
+  one or more priorities independently. Save as administrator. Process Priority
+  supports Idle through High. High requires **Expose all priority values**.
+  I/O Priority supports Very Low, Low, and Normal. Memory Priority supports
+  Very Low, Low, Medium, Below Normal, and Normal. Windows applies the saved
+  values to future launches across power sources and sessions, including while
+  Winderust is closed. Live Custom Rules can change those values after launch.
+- On startup, Save, or Import, Winderust reconciles its machine-wide launch
+  settings with the portable configuration. Copy `settings.toml` beside a new
+  executable before starting it to preserve the rules. Starting without
+  `settings.toml` withdraws verified Winderust-owned launch settings. Deleting
+  the app alone leaves those settings active. A configuration load error skips
+  startup reconciliation.
+- **Process Guard** also gates launch rules. For a listed executable, turn off
+  its guard in **Experimental → Process Guard** before adding it. Existing rows
+  stay in the table if their guard is turned back on. Applying a rule requires
+  **Allow cross-session process control**. Disabling the rule,
+  re-enabling its guard, or turning off cross-session control withdraws its
+  Windows settings. Disabling advanced priorities withdraws the High Process
+  Priority value while other eligible values on the row still apply.
+  Remove a row and save to forget it. Any existing external registry policy takes
+  precedence for that filename. If a registry update fails, the table shows
+  the error and offers **Retry saved launch rules**. A previous launch setting
+  can remain active until Windows accepts its removal.
+- CPU Sets (Soft), Processor Affinity (Hard), Efficiency Mode, Thread Priority,
+  Dynamic Priority Boost, and GPU Priority use live Custom Rules for newly
+  detected processes. These rules require Winderust to be running and Windows
+  to grant access to each target instance. While the active power profile has
+  an applicable per-app tuning rule, Winderust checks for new process IDs once
+  per second, including while hidden. The normal feature refresh intervals
+  still govern existing processes. A very short-lived process can exit before
+  Winderust detects it.
+- **Processor Affinity (Hard)** uses an exact-path live rule for the audio
+  process after its guard is disabled. Select the logical processors of the
+  desired physical core. Windows must grant access on each new instance
+  before Winderust can capture its mask, apply the rule and later restore it.
+  **Adaptive Engine** skips `audiodg.exe` while its guard is on. Add an
+  Adaptive Engine exclusion to keep skipping it after turning the guard off.
+  Saving a name or path exclusion needs no process modification access.
 - Process List shows a current priority, Dynamic Priority Boost, or Efficiency
   Mode value for a group only when every selected process has a matching
   verified value. Readback follows Allow cross-session process control.
+  Immediate Action can display Process Priority, Efficiency Mode, group-0 hard
+  affinity, Dynamic Priority Boost, Thread Priority, I/O Priority and Memory
+  Priority when Windows grants query access to the identified target. GPU
+  Priority readback also requires process control access and an eligible target.
   Eligible selections with unknown Efficiency Mode can still choose Enabled or
   Disabled.
 - The Process Priority Status panel counts processes whose automatic priority
@@ -1043,7 +1150,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection
   layers as Priority Control. Foreground Detection defaults on, Visible Window Detection defaults
   off, and each layer owns an Enabled/Disabled Efficiency Mode default. Automatic targeting
-  always uses the shared process exclusions. Custom rules match exact executable paths.
+  always uses the shared process exclusions. Custom rules use the shared app
+  selectors.
   Home and Status distinguish missing observations from a confirmed zero.
   Inventory and pending restoration failures surface as errors, with the
   restoration failure taking precedence until retry succeeds.
@@ -1084,8 +1192,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   features pause if an eligible process would receive different Focus App and
   fallback policies after accounting for custom rules and I/O preservation.
   Existing automatic claims yield through the usual restoration. Verified
-  Process List changes keep their manual owner. Home and the status rail
-  distinguish paused observations from a confirmed zero. Missing required
+  Process List changes keep their manual owner. Dashboard distinguishes paused
+  observations from a confirmed zero. Missing required
   inventory and failed restoration surface as errors.
 - Process Priority, Power Throttling/Efficiency Mode, Dynamic Priority Boost,
   Thread Priority, I/O Priority, GPU Priority, and Memory Priority are complete
@@ -1123,8 +1231,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   same eligible process would receive as the Focus App. This comparison covers
   custom rules and preservation as well as priority values. Existing claims
   yield through the usual owner-aware restoration.
-  Home and the status rail distinguish incomplete Process Priority and Thread
-  Priority observations from a completed scan with no matches. Show a real
+  Dashboard distinguishes incomplete Process Priority and Thread Priority
+  observations from a completed scan with no matches. Show a real
   restoration error ahead of an inventory error. Thread inventory failure still
   leaves otherwise eligible existing ownership in place and stops the pass.
   Quiet Process Priority and Thread Priority retries update current restoration
@@ -1134,7 +1242,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   resolves the queued change and only credits baseline writes made by its own
   retries.
   GPU Priority pauses the policy when required focus, session, window or process
-  observations are unavailable. Its Home summary and status rail distinguish
+  observations are unavailable. Its Dashboard summary distinguishes
   missing observations from a completed scan. A restoration error takes
   precedence over a process inventory error in runtime status. Quiet GPU
   restoration retries update that feature's status and record confirmed

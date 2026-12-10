@@ -1,1815 +1,1748 @@
-use super::design;
-use super::widgets::{self, Choice};
-use super::widgets::{action_button, button, pick_list, text_input};
-use crate::rules::execution_failure::{
-    MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD, MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+use std::{
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
 };
-use crate::ui::scrolling::scrollable;
-use crate::{config::*, ui::Page};
-use iced::widget::{column, row, text};
-use iced::{Color, Element, Fill, Padding, Theme};
+
+#[cfg(test)]
+use cpui::accesskit::Role;
+use cpui::{
+    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Shortcut, TableColumn,
+    Theme, Tone, Ui, Waker,
+};
 use rust_i18n::t;
-use std::sync::Arc;
+
+use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
+use super::inputs::{restrict, stepper, InputFormat};
+use super::notifications;
+use super::table::{table_search, viewport_table, TableSortKey};
+use super::widgets::{
+    setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
+    CardDisclosure, CARD_RADIUS,
+};
+
+use crate::{
+    application::{
+        advanced_priority_values::sanitize_advanced,
+        appearance_values::{parse_color, ACCENT_PALETTE},
+        navigation::Page,
+        SettingsEditor,
+    },
+    backend::{
+        diagnostics,
+        update_checker::{self, ReleaseCheck, UpdateCheckError},
+        win_util,
+    },
+    config::{
+        AccentColorSource, AnimationMode, AppLanguage, AppThemeMode, GeneralSettings,
+        KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut, UpdateChannel,
+    },
+    platform::windows::appearance,
+};
+
+const REPLACE_DIALOG: &str = "replace_settings";
+
+pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
+    ui.is_dialog_open(REPLACE_DIALOG)
+}
+
+pub(super) enum Action {
+    Import,
+    Export,
+    ReplaceSettings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutSlot {
+    Search,
+    AlternateSearch,
+    ShowWinderust,
+}
+
+impl ShortcutSlot {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Search => "settings.search_shortcut",
+            Self::AlternateSearch => "settings.search_alternate_shortcut",
+            Self::ShowWinderust => "settings.show_winderust_shortcut",
+        }
+    }
+
+    fn search_binding(self, search: &mut SearchHotkeys) -> Option<&mut KeyboardShortcut> {
+        match self {
+            Self::Search => Some(&mut search.primary),
+            Self::AlternateSearch => Some(&mut search.secondary),
+            Self::ShowWinderust => None,
+        }
+    }
+}
+
+struct PendingCheck {
+    result: Receiver<Result<ReleaseCheck, UpdateCheckError>>,
+    manual: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Editor {
-    pub(super) hotkey_capture: Option<ShortcutSlot>,
-    pub(super) show_shortcut_capture_error: Option<&'static str>,
-    color: Option<String>,
     failure_threshold: Option<String>,
-    accent_expanded: bool,
-    process_guard_expanded: bool,
-    picker: Option<super::pickers::ColorDraft>,
-    editing_color: Option<u32>,
-    active_check: Option<Arc<UpdateCheck>>,
-    pub(super) latest: Option<String>,
-    pub(super) download: Option<String>,
+    shortcut_capture: Option<ShortcutSlot>,
+    accent_expanded: Option<bool>,
+    accent_hex: Option<String>,
+    editing_color: Option<(u32, Color)>,
+    appearance: Option<(AppLanguage, AppThemeMode, AnimationMode, Option<u32>)>,
+    pub(super) contrast_theme_active: bool,
+    about_icons: Option<(Color, [Bitmap; 2])>,
+    channel: Option<UpdateChannel>,
+    pending_check: Option<PendingCheck>,
+    release: Option<ReleaseCheck>,
     update_failed: bool,
-    pub(super) show_update: bool,
-    pub(super) replace_settings_open: bool,
-}
-
-#[derive(Debug)]
-pub(super) struct UpdateCheck {
-    channel: UpdateChannel,
-    notify: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SearchHotkeySlot {
-    Primary,
-    Secondary,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ShortcutSlot {
-    Search(SearchHotkeySlot),
-    ShowWinderust,
-}
-impl SearchHotkeySlot {
-    fn binding(self, settings: &SearchHotkeys) -> &KeyboardShortcut {
-        match self {
-            Self::Primary => &settings.primary,
-            Self::Secondary => &settings.secondary,
-        }
-    }
-    fn binding_mut(self, settings: &mut SearchHotkeys) -> &mut KeyboardShortcut {
-        match self {
-            Self::Primary => &mut settings.primary,
-            Self::Secondary => &mut settings.secondary,
-        }
-    }
-}
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Flag {
-    Enabled,
-    Startup,
-    Minimized,
-    Tray,
-    CrossSession,
-    FeatureCounts,
-    CardStatus,
-    AdvancedValues,
-    AdvancedControls,
-    UpdateCheck,
-}
-#[derive(Debug, Clone)]
-pub(super) enum Message {
-    Flag(Flag, bool),
-    RecordShortcut(ShortcutSlot),
-    CancelShortcut,
-    SetSearchHotkey(SearchHotkeySlot, Option<KeyboardShortcut>),
-    ResetSearchHotkeys,
-    ToggleProcessGuard,
-    SetProcessGuardEnabled(&'static str, bool),
-    ResetProcessGuard,
-    SetShowWinderustShortcut(Option<ShowWinderustShortcut>),
-    Language(AppLanguage),
-    Animation(AnimationMode),
-    Theme(AppThemeMode),
-    AccentSource(AccentColorSource),
-    AccentHex(String),
-    ToggleAccent,
-    OpenColorPicker(u32),
-    PickerHue(u16),
-    PickerSv(f32, f32),
-    PickerPercent(super::pickers::ColorPercent, String),
-    PickerHex(String),
-    CancelColorPicker,
-    ColorPicked(Color),
-    EditColor(u32),
-    ReplaceColor(u32, u32),
-    Accent(u32),
-    AddColor,
-    RemoveColor(usize),
-    FailureThreshold(String),
-    Channel(UpdateChannel),
-    Check,
-    CheckStartup,
-    Checked(Arc<UpdateCheck>, Result<(String, Option<String>), ()>),
-    Open(String),
-    OpenUpdate(String),
-    Export,
-    Import,
-    ReplaceSettingsPrompt(bool),
-    ConfirmReplaceSettings,
-    DismissUpdate,
-}
-
-fn parse_failure_threshold(value: &str) -> Option<u8> {
-    let threshold = value.parse().ok()?;
-    (crate::rules::normalize_execution_failure_suppression_threshold(threshold) == threshold)
-        .then_some(threshold)
+    startup_checked: bool,
 }
 
 impl Editor {
-    pub(super) fn has_invalid_failure_threshold(&self) -> bool {
+    pub(super) fn has_invalid_inputs(&self) -> bool {
+        self.has_invalid_failure_threshold() || self.has_invalid_accent()
+    }
+
+    fn has_invalid_failure_threshold(&self) -> bool {
         self.failure_threshold
             .as_deref()
             .is_some_and(|value| parse_failure_threshold(value).is_none())
     }
 
-    pub(super) fn has_invalid_inputs(&self) -> bool {
-        self.has_invalid_failure_threshold() || self.has_invalid_accent()
-    }
-
-    pub(super) fn has_invalid_accent(&self) -> bool {
-        self.color
+    fn has_invalid_accent(&self) -> bool {
+        self.accent_hex
             .as_deref()
             .is_some_and(|value| parse_color(value).is_none())
     }
 
     pub(super) fn reset_drafts(&mut self) {
-        self.dismiss_picker();
-        self.cancel_shortcut_capture();
-        self.color = None;
         self.failure_threshold = None;
-        self.replace_settings_open = false;
+        self.cancel_shortcut_capture();
+        self.editing_color = None;
+        self.accent_hex = None;
+    }
+
+    pub(super) fn recording_shortcut(&self) -> bool {
+        self.shortcut_capture.is_some()
     }
 
     pub(super) fn cancel_shortcut_capture(&mut self) {
-        self.hotkey_capture = None;
-        self.show_shortcut_capture_error = None;
+        self.shortcut_capture = None;
     }
 
-    pub(super) fn reset_update_check(&mut self) {
-        self.active_check = None;
-        self.latest = None;
-        self.download = None;
-        self.update_failed = false;
-        self.show_update = false;
+    pub(super) fn invalidate_appearance(&mut self) {
+        self.appearance = None;
     }
 
-    pub(super) fn begin_check(
+    pub(super) fn startup_update_check(&mut self, waker: Waker, settings: &SettingsEditor) {
+        if std::mem::replace(&mut self.startup_checked, true) {
+            return;
+        }
+        let saved = &settings.persisted().general;
+        if saved.check_for_updates {
+            self.begin_check(waker, saved.update_channel, false);
+        }
+    }
+
+    pub(super) fn update(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let general = &settings.global().general;
+        self.sync_appearance(ui, general);
+        self.set_channel(general.update_channel);
+        self.receive_check(ui);
+        self.capture_shortcut(ui, settings);
+    }
+
+    pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
+        self.release.as_ref()?.available_update.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_update() -> Self {
+        Self {
+            release: Some(test_release()),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn view(
         &mut self,
-        channel: UpdateChannel,
-        notify: bool,
-    ) -> Option<Arc<UpdateCheck>> {
-        if self.active_check.is_some() {
-            return None;
-        }
-        let check = Arc::new(UpdateCheck { channel, notify });
-        self.active_check = Some(Arc::clone(&check));
-        self.update_failed = false;
-        Some(check)
+        ui: &mut Ui<'_>,
+        page: Page,
+        settings: &mut SettingsEditor,
+    ) -> Option<Action> {
+        let mut action = None;
+        ui.column().w_fill().gap(12).children(|ui| match page {
+            Page::WinderustBehaviour => action = self.behaviour(ui, settings),
+            Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
+            Page::About => self.about(ui, settings),
+            _ => unreachable!("Settings editor received a non-settings page"),
+        });
+        action
     }
 
-    fn update_status(&self) -> std::borrow::Cow<'_, str> {
-        if self.active_check.is_some() {
-            t!("about.checking")
-        } else if self.update_failed {
-            t!("about.update_check_failed")
-        } else if self.download.is_some() {
-            t!("about.update_available")
-        } else if self.latest.is_some() {
-            t!("about.up_to_date")
+    fn behaviour(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> Option<Action> {
+        let mut general = settings.global().general.clone();
+        settings_section(ui, &t!("settings.functionality"), |ui| {
+            toggle_card(
+                ui,
+                &mut general.enabled,
+                &t!("settings.master_switch"),
+                Some(&t!("settings.master_switch_help")),
+            );
+        });
+        settings_heading(ui, &t!("settings.launch_settings"));
+        settings_card(ui).children(|ui| {
+            toggle(
+                ui,
+                &mut general.startup_with_windows,
+                "settings.startup_windows",
+                None,
+            );
+            ui.separator();
+            toggle(
+                ui,
+                &mut general.start_minimized,
+                "settings.start_minimized",
+                None,
+            );
+            ui.separator();
+            toggle(ui, &mut general.hide_to_tray, "settings.hide_to_tray", None);
+        });
+
+        let mut resource_thresholds_notifications = settings.global().resource_thresholds.notify;
+        let mut instance_limits_notifications = settings.global().instance_limits.notify;
+        settings_section(ui, &t!("settings.notifications"), |ui| {
+            settings_card(ui).children(|ui| {
+                toggle(
+                    ui,
+                    &mut general.windows_notifications,
+                    "settings.windows_notifications",
+                    Some("settings.windows_notifications_help"),
+                );
+                for (value, label) in [
+                    (&mut general.keep_running_notifications, "nav.keep_running"),
+                    (
+                        &mut resource_thresholds_notifications,
+                        "nav.resource_thresholds",
+                    ),
+                    (&mut instance_limits_notifications, "nav.instance_limits"),
+                ] {
+                    ui.separator();
+                    toggle(ui, value, label, None);
+                }
+            });
+        });
+
+        settings_heading(ui, &t!("settings.advanced"));
+        settings_card(ui).children(|ui| {
+            toggle(
+                ui,
+                &mut general.allow_cross_session_process_control,
+                "settings.allow_cross_session_process_control",
+                Some("settings.allow_cross_session_process_control_help"),
+            );
+            ui.separator();
+            let mut draft = self.failure_threshold.clone().unwrap_or_else(|| {
+                settings
+                    .global()
+                    .advanced
+                    .execution_failure_suppression_threshold
+                    .to_string()
+            });
+            let label = t!("settings.failure_suppression_threshold");
+            use crate::rules::execution_failure::{
+                MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+                MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+            };
+            let allowed = u64::from(MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD)
+                ..=u64::from(MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD);
+            setting_row(
+                ui,
+                &label,
+                Some(&t!("settings.failure_suppression_threshold_help")),
+                |ui| {
+                    if stepper(ui, &mut draft, &allowed, &label) {
+                        if let Some(threshold) = parse_failure_threshold(&draft) {
+                            if settings
+                                .global()
+                                .advanced
+                                .execution_failure_suppression_threshold
+                                != threshold
+                            {
+                                settings.edit_global(|s| {
+                                    s.advanced.execution_failure_suppression_threshold = threshold;
+                                });
+                            }
+                        }
+                        self.failure_threshold = Some(draft);
+                    }
+                },
+            );
+            if self.has_invalid_failure_threshold() {
+                ui.alert(t!("settings.invalid_failure_suppression_threshold"))
+                    .danger();
+            }
+        });
+
+        settings_heading(ui, &t!("settings.keyboard_shortcuts"));
+        settings_card(ui).children(|ui| {
+            for slot in [ShortcutSlot::Search, ShortcutSlot::AlternateSearch] {
+                self.shortcut_row(ui, &mut general, slot);
+                ui.separator();
+            }
+            if ui
+                .button(t!("settings.reset_shortcuts"))
+                .outline()
+                .clicked()
+            {
+                general.search_hotkeys = SearchHotkeys::default();
+                self.cancel_shortcut_capture();
+            }
+        });
+        settings_card(ui).children(|ui| {
+            self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
+        });
+        let tray_changed = general.hide_to_tray != settings.global().general.hide_to_tray;
+        if general != settings.global().general
+            || resource_thresholds_notifications != settings.global().resource_thresholds.notify
+            || instance_limits_notifications != settings.global().instance_limits.notify
+        {
+            settings.edit_global(|draft| {
+                draft.general = general;
+                draft.resource_thresholds.notify = resource_thresholds_notifications;
+                draft.instance_limits.notify = instance_limits_notifications;
+            });
+        }
+        if tray_changed {
+            ui.waker().wake();
+        }
+
+        settings_heading(ui, &t!("settings.settings_files"));
+        let ready = !self.has_invalid_inputs();
+        let mut action = None;
+        settings_card(ui).children(|ui| {
+            if setting_row(
+                ui,
+                &t!("settings.export_settings"),
+                Some(&t!("settings.export_settings_help")),
+                |ui| {
+                    ui.button(t!("settings.export_settings_open"))
+                        .disabled(!ready)
+                        .outline()
+                        .clicked()
+                },
+            ) {
+                action = Some(Action::Export);
+            }
+            ui.separator();
+            if setting_row(
+                ui,
+                &t!("settings.import_settings"),
+                Some(&t!("settings.import_settings_help")),
+                |ui| {
+                    ui.button(t!("settings.import_settings_open"))
+                        .disabled(!ready || settings.has_unsaved_changes())
+                        .outline()
+                        .clicked()
+                },
+            ) {
+                action = Some(Action::Import);
+            }
+            if !settings.has_unsaved_changes()
+                && settings.load_error().is_some()
+                && ui
+                    .button(t!("settings.replace_settings_open"))
+                    .danger()
+                    .clicked()
+            {
+                ui.open_dialog(REPLACE_DIALOG);
+            }
+        });
+        if ui
+            .alert_dialog(REPLACE_DIALOG, t!("settings.replace_settings_title"))
+            .description(t!("settings.replace_settings_message"))
+            .cancel(t!("common.cancel"))
+            .confirm(t!("settings.replace_settings_confirm"))
+            .danger()
+            .confirmed()
+        {
+            action = Some(Action::ReplaceSettings);
+        }
+        action
+    }
+
+    fn shortcut_row(&mut self, ui: &mut Ui<'_>, general: &mut GeneralSettings, slot: ShortcutSlot) {
+        let (display, has_binding) = match slot.search_binding(&mut general.search_hotkeys) {
+            Some(binding) => (binding.to_string(), binding.enabled),
+            None => general
+                .show_winderust_shortcut
+                .map_or_else(|| (String::new(), false), |key| (key.to_string(), true)),
+        };
+        let button_label = if self.shortcut_capture == Some(slot) {
+            t!("settings.shortcut_record_prompt")
+        } else if has_binding {
+            display.into()
         } else {
-            t!("about.not_checked")
-        }
+            t!("common.none")
+        };
+        let help = (slot == ShortcutSlot::ShowWinderust)
+            .then(|| t!("settings.show_winderust_shortcut_help"));
+        setting_row(ui, &t!(slot.label()), help.as_deref(), |ui| {
+            ui.row().gap(8.0).children(|ui| {
+                if ui.button(button_label).outline().clicked() {
+                    self.shortcut_capture = Some(slot);
+                }
+                if ui
+                    .button(t!("settings.clear_shortcut"))
+                    .ghost()
+                    .disabled(!has_binding)
+                    .clicked()
+                {
+                    if let Some(binding) = slot.search_binding(&mut general.search_hotkeys) {
+                        binding.enabled = false;
+                    } else {
+                        general.show_winderust_shortcut = None;
+                    }
+                    self.cancel_shortcut_capture();
+                }
+            });
+        });
     }
 
-    pub(super) fn update_ui(&mut self, current_channel: UpdateChannel, message: Message) {
-        match message {
-            Message::OpenColorPicker(color) => {
-                self.editing_color = None;
-                self.picker = Some(super::pickers::ColorDraft::new(color));
-            }
-            Message::EditColor(color) => {
-                self.editing_color = Some(color);
-                self.picker = Some(super::pickers::ColorDraft::new(color));
-            }
-            Message::PickerHue(hue) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.set_hue(hue);
-                }
-            }
-            Message::PickerSv(s, v) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.set_sv(s, v);
-                }
-            }
-            Message::PickerPercent(field, input) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.set_percent(field, input);
-                }
-            }
-            Message::PickerHex(hex) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.set_hex(hex);
-                }
-            }
-            Message::CancelColorPicker => self.dismiss_picker(),
-            Message::RecordShortcut(slot) => {
-                self.hotkey_capture = Some(slot);
-                self.show_shortcut_capture_error = None;
-            }
-            Message::CancelShortcut => self.cancel_shortcut_capture(),
-            Message::ToggleAccent => self.accent_expanded = !self.accent_expanded,
-            Message::ToggleProcessGuard => {
-                self.process_guard_expanded = !self.process_guard_expanded
-            }
-            Message::DismissUpdate => self.show_update = false,
-            Message::Checked(check, result) => {
-                let Some(check) = self
-                    .active_check
-                    .take_if(|active| Arc::ptr_eq(active, &check))
-                else {
+    fn capture_shortcut(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let Some(slot) = self.shortcut_capture else {
+            return;
+        };
+        if ui.input().keys.contains(&Key::Escape) {
+            self.cancel_shortcut_capture();
+            return;
+        }
+        let Some(&shortcut) = ui.input().shortcuts.last() else {
+            return;
+        };
+        let Some(binding) = shortcut_binding(shortcut) else {
+            return;
+        };
+        self.cancel_shortcut_capture();
+        let general = &settings.global().general;
+        match slot {
+            ShortcutSlot::ShowWinderust => {
+                let Ok(binding) = ShowWinderustShortcut::try_from(binding) else {
+                    notifications::error(ui, t!("settings.show_winderust_shortcut_invalid"));
                     return;
                 };
-                if check.channel != current_channel {
-                    return;
-                }
-                match result {
-                    Ok((version, url)) => {
-                        self.latest = Some(version);
-                        self.show_update = check.notify && url.is_some();
-                        self.download = url;
-                        self.update_failed = false;
-                    }
-                    Err(()) => self.update_failed = true,
+                if binding.conflicts_with_search(&general.search_hotkeys) {
+                    notifications::error(
+                        ui,
+                        t!("settings.show_winderust_shortcut_search_conflict"),
+                    );
+                } else if Some(binding) != general.show_winderust_shortcut {
+                    settings
+                        .edit_global(|draft| draft.general.show_winderust_shortcut = Some(binding));
                 }
             }
-            _ => unreachable!("Only UI preference messages belong in update_ui"),
-        }
-    }
-
-    pub(super) fn update(&mut self, s: &mut Settings, m: Message) {
-        match m {
-            Message::ColorPicked(color) => {
-                if self.picker.is_none() {
-                    return;
+            _ => {
+                let mut search = general.search_hotkeys.clone();
+                if let Some(current) = slot.search_binding(&mut search) {
+                    *current = binding;
                 }
-                let [r, g, b, _] = color.into_rgba8();
-                let color = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
-                let message = self
-                    .editing_color
-                    .map_or(Message::Accent(color), |original| {
-                        Message::ReplaceColor(original, color)
-                    });
-                self.dismiss_picker();
-                self.update(s, message);
-            }
-            Message::SetSearchHotkey(slot, shortcut) => {
-                let binding = slot.binding_mut(&mut s.general.search_hotkeys);
-                if let Some(shortcut) = shortcut {
-                    *binding = shortcut;
-                } else {
-                    binding.enabled = false;
-                }
-                self.cancel_shortcut_capture();
-            }
-            Message::ResetSearchHotkeys => {
-                s.general.search_hotkeys = SearchHotkeys::default();
-                self.cancel_shortcut_capture();
-            }
-            Message::SetProcessGuardEnabled(name, enabled) => {
-                s.advanced.process_guard.set_enabled(name, enabled);
-            }
-            Message::ResetProcessGuard => s.advanced.process_guard = Default::default(),
-            Message::SetShowWinderustShortcut(shortcut) => {
-                s.general.show_winderust_shortcut = shortcut;
-                self.cancel_shortcut_capture();
-            }
-            Message::RecordShortcut(_)
-            | Message::CancelShortcut
-            | Message::OpenColorPicker(_)
-            | Message::PickerHue(_)
-            | Message::PickerSv(..)
-            | Message::PickerPercent(..)
-            | Message::PickerHex(_)
-            | Message::EditColor(_)
-            | Message::CancelColorPicker => self.update_ui(s.general.update_channel, m),
-            Message::Flag(flag, value) => match flag {
-                Flag::Enabled => s.general.enabled = value,
-                Flag::Startup => s.general.startup_with_windows = value,
-                Flag::Minimized => s.general.start_minimized = value,
-                Flag::Tray => s.general.hide_to_tray = value,
-                Flag::CrossSession => s.general.allow_cross_session_process_control = value,
-                Flag::FeatureCounts => s.general.show_enabled_feature_counts = value,
-                Flag::CardStatus => s.general.show_feature_status_on_cards = value,
-                Flag::AdvancedControls => s.advanced.show_advanced_controls = value,
-                Flag::AdvancedValues => {
-                    s.advanced.expose_all_priority_values = value;
-                    if !value {
-                        sanitize_advanced(s);
-                    }
-                }
-                Flag::UpdateCheck => s.general.check_for_updates = value,
-            },
-            Message::Language(value) => {
-                s.general.language = value;
-                rust_i18n::set_locale(value.locale());
-            }
-            Message::Animation(value) => s.general.animation_mode = value,
-            Message::Theme(value) => s.general.theme_mode = value,
-            Message::AccentSource(value) => {
-                s.general.accent.source = value;
-                self.accent_expanded = value != AccentColorSource::Windows;
-                if !self.accent_expanded {
-                    self.color = None;
-                }
-            }
-            Message::AccentHex(value) => {
-                if let Some(color) = parse_color(&value) {
-                    s.general.accent.custom_color = color;
-                    s.general.accent.source = AccentColorSource::Custom;
-                }
-                self.color = Some(value);
-            }
-            Message::Accent(value) => {
-                s.general.accent.custom_color = value;
-                s.general.accent.source = AccentColorSource::Custom;
-                self.color = None;
-            }
-            Message::AddColor => {
-                let color = s.general.accent.custom_color;
-                if !self.has_invalid_accent() {
-                    s.general
-                        .accent
-                        .custom_colors
-                        .retain(|stored| *stored != color);
-                    s.general.accent.custom_colors.push(color);
-                }
-            }
-            Message::ReplaceColor(original, color) => {
-                if let Some(slot) = s
-                    .general
-                    .accent
-                    .custom_colors
-                    .iter_mut()
-                    .find(|v| **v == original)
+                if general
+                    .show_winderust_shortcut
+                    .is_some_and(|key| key.conflicts_with_search(&search))
                 {
-                    *slot = color;
-                    let mut seen = std::collections::HashSet::new();
-                    s.general
-                        .accent
-                        .custom_colors
-                        .retain(|value| seen.insert(*value));
-                    if s.general.accent.source == AccentColorSource::Custom
-                        && s.general.accent.custom_color == original
-                    {
-                        self.update(s, Message::Accent(color));
-                    }
+                    notifications::error(
+                        ui,
+                        t!("settings.show_winderust_shortcut_search_conflict"),
+                    );
+                } else if general.search_hotkeys != search {
+                    settings.edit_global(|draft| draft.general.search_hotkeys = search);
                 }
             }
-            Message::RemoveColor(index) => {
-                if index < s.general.accent.custom_colors.len() {
-                    s.general.accent.custom_colors.remove(index);
-                }
-            }
-            Message::FailureThreshold(value) => {
-                if let Some(threshold) = parse_failure_threshold(&value) {
-                    s.advanced.execution_failure_suppression_threshold = threshold;
-                }
-                self.failure_threshold = Some(value);
-            }
-            Message::Channel(value) => {
-                if s.general.update_channel != value {
-                    s.general.update_channel = value;
-                    self.reset_update_check();
-                }
-            }
-            Message::Check | Message::CheckStartup => {}
-            Message::Checked(..)
-            | Message::DismissUpdate
-            | Message::ToggleAccent
-            | Message::ToggleProcessGuard => self.update_ui(s.general.update_channel, m),
-            Message::Open(_)
-            | Message::OpenUpdate(_)
-            | Message::Export
-            | Message::Import
-            | Message::ReplaceSettingsPrompt(_)
-            | Message::ConfirmReplaceSettings => {}
         }
     }
-    fn search_hotkey_row<'a>(
-        &self,
-        s: &'a Settings,
-        slot: SearchHotkeySlot,
-        label: &str,
-    ) -> Element<'a, Message> {
-        let binding = slot.binding(&s.general.search_hotkeys);
-        self.shortcut_row(
-            label,
-            ShortcutSlot::Search(slot),
-            binding.enabled.then(|| binding.to_string()),
-            Message::SetSearchHotkey(slot, None),
-        )
-    }
 
-    fn shortcut_row<'a>(
-        &self,
-        label: &str,
-        slot: ShortcutSlot,
-        binding: Option<String>,
-        clear: Message,
-    ) -> Element<'a, Message> {
-        let value = if self.hotkey_capture == Some(slot) {
-            t!("settings.shortcut_record_prompt").to_string()
-        } else {
-            binding.unwrap_or_else(|| t!("common.disabled").into_owned())
-        };
-        widgets::setting_row(
-            label,
-            row![
-                action_button(value).on_press(Message::RecordShortcut(slot)),
-                action_button(t!("settings.clear_shortcut").to_string())
-                    .style(widgets::tertiary_button)
-                    .on_press(clear),
-            ]
-            .spacing(design::space::SMALL)
-            .align_y(iced::Center),
-        )
-        .into()
-    }
-
-    pub(super) fn replace_settings_modal(&self) -> Element<'_, Message> {
-        iced::widget::container(
-            column![
-                widgets::heading(
-                    t!("settings.replace_settings_title").to_string(),
-                    design::typography::DIALOG_TITLE,
-                ),
-                text(t!("settings.replace_settings_message").to_string())
-                    .wrapping(text::Wrapping::WordOrGlyph),
-                row![
-                    iced::widget::Space::new().width(Fill),
-                    action_button(t!("common.cancel").to_string())
-                        .style(widgets::tertiary_button)
-                        .on_press(Message::ReplaceSettingsPrompt(false)),
-                    action_button(t!("settings.replace_settings_confirm").to_string())
-                        .style(widgets::danger_button)
-                        .on_press(Message::ConfirmReplaceSettings),
-                ]
-                .spacing(design::space::SMALL),
-            ]
-            .spacing(design::space::LARGE),
-        )
-        .padding(design::space::LARGE as u16)
-        .width(Fill)
-        .max_width(460)
-        .style(widgets::surface)
-        .into()
-    }
-
-    fn process_guard(&self, settings: &ProcessGuardSettings) -> Element<'static, Message> {
-        let rows = iced::widget::Column::with_children(
-            crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
-                .iter()
-                .map(|&name| {
-                    widgets::setting_row_with_title(
-                        column![text(name).wrapping(text::Wrapping::WordOrGlyph)].width(Fill),
-                        widgets::switch(
-                            settings.is_enabled(name),
-                            Some(move |enabled| Message::SetProcessGuardEnabled(name, enabled)),
-                        ),
-                    )
-                    .into()
-                }),
-        );
-        widgets::setting_group(
-            "settings.process_guard".to_owned(),
-            self.process_guard_expanded,
-            Message::ToggleProcessGuard,
-            action_button(t!("settings.process_guard_reset").into_owned())
-                .style(widgets::tertiary_button)
-                .on_press_maybe(
-                    (*settings != ProcessGuardSettings::default())
-                        .then_some(Message::ResetProcessGuard),
-                ),
-            rows,
-        )
-    }
-
-    pub(super) fn view<'a>(
-        &'a self,
-        page: Page,
-        s: &'a Settings,
-        can_replace_settings: bool,
-        show_shortcut_error: Option<crate::backend::tray::ShortcutError>,
-        scroll_clearance: f32,
-    ) -> Element<'a, Message> {
-        let flag_row = |key: &str, value, flag| {
-            widgets::setting_row(
-                key,
-                widgets::switch(value, Some(move |value| Message::Flag(flag, value))),
-            )
-        };
-        let flag = |key: &str, value, flag| {
-            widgets::toggle_card(key, value, Some(move |value| Message::Flag(flag, value)))
-        };
-        let file_actions = || {
-            let mut actions = vec![
-                widgets::setting_row(
-                    "settings.export_settings",
-                    action_button(t!("settings.export_settings_open").to_string())
-                        .on_press(Message::Export),
-                )
-                .into(),
-                widgets::setting_row(
-                    "settings.import_settings",
-                    action_button(t!("settings.import_settings_open").to_string())
-                        .on_press(Message::Import),
-                )
-                .into(),
-            ];
-            if can_replace_settings {
-                actions.push(
-                    action_button(t!("settings.replace_settings_open").to_string())
-                        .on_press(Message::ReplaceSettingsPrompt(true))
-                        .into(),
+    fn language_and_appearance(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let mut general = settings.global().general.clone();
+        settings_section(ui, &t!("settings.interface"), |ui| {
+            settings_card(ui).children(|ui| {
+                setting_select(
+                    ui,
+                    "common.language",
+                    &mut general.language,
+                    &AppLanguage::ALL.map(|v| (v, v.native_label())),
                 );
-            }
-            widgets::settings_rows(actions)
-        };
-        let body = match page {
-            Page::WinderustBehaviour => column![
-                widgets::heading(
-                    t!("settings.functionality").to_string(),
-                    design::typography::BODY
-                ),
-                flag("settings.master_switch", s.general.enabled, Flag::Enabled),
-                widgets::heading(
-                    t!("settings.launch_settings").to_string(),
-                    design::typography::BODY
-                ),
-                widgets::settings_card(widgets::settings_rows([
-                    flag_row(
-                        "settings.startup_windows",
-                        s.general.startup_with_windows,
-                        Flag::Startup
-                    )
-                    .into(),
-                    flag_row(
-                        "settings.start_minimized",
-                        s.general.start_minimized,
-                        Flag::Minimized
-                    )
-                    .into(),
-                    flag_row("settings.hide_to_tray", s.general.hide_to_tray, Flag::Tray).into(),
-                ])),
-                widgets::heading(
-                    t!("settings.advanced").to_string(),
-                    design::typography::BODY
-                ),
-                widgets::settings_card(widgets::settings_rows([
-                    flag_row(
-                        "settings.allow_cross_session_process_control",
-                        s.general.allow_cross_session_process_control,
-                        Flag::CrossSession
-                    )
-                    .into(),
-                    widgets::numeric_setting(
-                        "settings.failure_suppression_threshold",
-                        "",
-                        move || {
-                            widgets::stepper(
-                                self.failure_threshold.as_deref().unwrap_or(
-                                    &s.advanced
-                                        .execution_failure_suppression_threshold
-                                        .to_string(),
-                                ),
-                                u64::from(MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD)
-                                    ..=u64::from(MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD),
-                                1,
-                                Some(Message::FailureThreshold),
-                            )
-                        },
-                    ),
-                ])),
-                widgets::heading(
-                    t!("settings.keyboard_shortcuts").to_string(),
-                    design::typography::BODY
-                ),
-                widgets::settings_card(
-                    column![
-                        text(t!("settings.shortcut_help").to_string())
-                            .size(design::typography::SECONDARY)
-                            .style(text::secondary),
-                        widgets::settings_rows([
-                            self.search_hotkey_row(
-                                s,
-                                SearchHotkeySlot::Primary,
-                                "settings.search_shortcut"
-                            ),
-                            self.search_hotkey_row(
-                                s,
-                                SearchHotkeySlot::Secondary,
-                                "settings.search_alternate_shortcut"
-                            ),
-                            row![action_button(t!("settings.reset_shortcuts").to_string())
-                                .on_press(Message::ResetSearchHotkeys)]
-                            .into(),
-                        ]),
-                    ]
-                    .spacing(design::space::MEDIUM),
-                ),
-                widgets::settings_card(
-                    column![self.shortcut_row(
-                        "settings.show_winderust_shortcut",
-                        ShortcutSlot::ShowWinderust,
-                        s.general.show_winderust_shortcut.map(|key| key.to_string()),
-                        Message::SetShowWinderustShortcut(None),
-                    )]
-                    .extend(
-                        self.show_shortcut_capture_error
-                            .map(|key| t!(key).into_owned())
-                            .or_else(|| show_shortcut_error.map(|error| error.localized()))
-                            .map(|error| text(error)
-                                .size(design::typography::CAPTION)
-                                .style(text::danger)
-                                .wrapping(text::Wrapping::WordOrGlyph)
-                                .into())
-                    )
-                    .spacing(design::space::SMALL),
-                ),
-                widgets::heading(
-                    t!("settings.settings_files").to_string(),
-                    design::typography::BODY
-                ),
-                widgets::settings_card(file_actions()),
-            ]
-            .spacing(super::widgets::CARD_GAP),
-            Page::LanguageAndAppearance => {
-                let colors = iced_aw::Wrap::with_elements(
-                    ACCENT_PALETTE
-                        .iter()
-                        .map(|color| {
-                            color_button(
-                                *color,
-                                s.general.accent.source == AccentColorSource::Custom
-                                    && s.general.accent.custom_color == *color,
-                            )
-                            .into()
-                        })
-                        .collect(),
-                )
-                .spacing(design::space::CONTROL)
-                .line_spacing(design::space::CONTROL);
-                let saved = iced_aw::Wrap::with_elements(
-                    s.general
-                        .accent
-                        .custom_colors
-                        .iter()
-                        .enumerate()
-                        .map(|(i, color)| {
-                            let swatch = super::popover::context_menu(
-                                u64::from(*color),
-                                color_button(
-                                    *color,
-                                    s.general.accent.source == AccentColorSource::Custom
-                                        && s.general.accent.custom_color == *color,
-                                )
-                                .into(),
-                                move || {
-                                    iced::widget::container(
-                                        column![
-                                            action_button(t!("common.edit").to_string())
-                                                .width(Fill)
-                                                .style(widgets::quiet)
-                                                .on_press(Message::EditColor(*color)),
-                                            action_button(t!("common.remove").to_string())
-                                                .width(Fill)
-                                                .style(widgets::danger_button)
-                                                .on_press(Message::RemoveColor(i)),
-                                        ]
-                                        .spacing(design::space::TINY),
-                                    )
-                                    .width(140)
-                                    .padding(design::space::SMALL as u16)
-                                    .style(widgets::tooltip_surface)
-                                    .into()
-                                },
-                            );
-                            row![
-                                swatch,
-                                widgets::tooltip(
-                                    widgets::icon_button("icons/pencil.svg")
-                                        .on_press(Message::EditColor(*color)),
-                                    text(t!("common.edit").to_string()),
-                                    iced::widget::tooltip::Position::Top,
-                                ),
-                                widgets::rule_delete_button(Some(Message::RemoveColor(i))),
-                            ]
-                            .spacing(design::space::TINY)
-                            .align_y(iced::Center)
-                            .into()
-                        })
-                        .collect(),
-                )
-                .spacing(design::space::MEDIUM)
-                .line_spacing(design::space::CONTROL);
-                let picker = color_button(s.general.accent.custom_color, false)
-                    .on_press(Message::OpenColorPicker(s.general.accent.custom_color));
-                let custom = column![
-                    text(t!("accent.color_palette").to_string()),
-                    colors,
-                    widgets::settings_divider(),
-                    text(t!("accent.custom_colors").to_string()),
-                    row![
-                        picker,
-                        text_input(
-                            "#RRGGBB",
-                            &self.color.clone().unwrap_or_else(|| format!(
-                                "#{:06X}",
-                                s.general.accent.custom_color
-                            ))
-                        )
-                        .on_input(Message::AccentHex)
-                        .width(130),
-                        action_button(t!("accent.add_color").to_string())
-                            .style(widgets::secondary_button)
-                            .on_press_maybe(
-                                (!self.has_invalid_accent()).then_some(Message::AddColor)
-                            )
-                    ]
-                    .spacing(design::space::SMALL)
-                    .align_y(iced::Center),
-                    saved
-                ]
-                .spacing(design::space::COMPACT);
-                column![
-                    widgets::heading(
-                        t!("settings.interface").to_string(),
-                        design::typography::BODY
-                    ),
-                    widgets::settings_card(widgets::settings_rows([
-                        widgets::setting_row(
-                            "common.language",
-                            pick_list(
-                                AppLanguage::ALL
-                                    .into_iter()
-                                    .map(|v| Choice(v, v.native_label().to_owned()))
-                                    .collect::<Vec<_>>(),
-                                Some(Choice(
-                                    s.general.language,
-                                    s.general.language.native_label().to_owned()
-                                )),
-                                |v| Message::Language(v.0)
-                            )
-                            .width(design::SELECT_WIDTH)
-                        )
-                        .into(),
-                        widgets::setting_row(
-                            "common.theme",
-                            pick_list(
-                                AppThemeMode::ALL
-                                    .into_iter()
-                                    .map(|v| Choice(v, theme_label(v)))
-                                    .collect::<Vec<_>>(),
-                                Some(Choice(
-                                    s.general.theme_mode,
-                                    theme_label(s.general.theme_mode)
-                                )),
-                                |v| Message::Theme(v.0)
-                            )
-                            .width(design::SELECT_WIDTH)
-                        )
-                        .into(),
-                        widgets::setting_row(
-                            "settings.animation_mode",
-                            pick_list(
-                                AnimationMode::ALL
-                                    .map(|v| Choice(v, animation_label(v)))
-                                    .to_vec(),
-                                Some(Choice(
-                                    s.general.animation_mode,
-                                    animation_label(s.general.animation_mode)
-                                )),
-                                |v| Message::Animation(v.0),
-                            )
-                            .width(design::SELECT_WIDTH),
-                        )
-                        .into(),
-                    ])),
-                    super::widgets::setting_group(
-                        "accent.source".to_string(),
-                        self.accent_expanded,
-                        Message::ToggleAccent,
-                        pick_list(
-                            vec![
-                                Choice(
-                                    AccentColorSource::Windows,
-                                    t!("accent.windows").to_string()
-                                ),
-                                Choice(AccentColorSource::Custom, t!("accent.custom").to_string())
+                ui.separator();
+                setting_select(
+                    ui,
+                    "common.theme",
+                    &mut general.theme_mode,
+                    &AppThemeMode::ALL.map(|v| (v, theme_label(v))),
+                );
+                ui.separator();
+                setting_select(
+                    ui,
+                    "settings.animation_mode",
+                    &mut general.animation_mode,
+                    &AnimationMode::ALL.map(|v| (v, animation_label(v))),
+                );
+            });
+            self.accent_settings(ui, &mut general.accent);
+        });
+        settings_section(ui, &t!("settings.navigation_display"), |ui| {
+            settings_card(ui).children(|ui| {
+                toggle(
+                    ui,
+                    &mut general.show_enabled_feature_counts,
+                    "settings.show_enabled_feature_counts",
+                    None,
+                );
+                ui.separator();
+                toggle(
+                    ui,
+                    &mut general.show_feature_status_on_cards,
+                    "settings.show_feature_status_on_cards",
+                    None,
+                );
+            });
+        });
+        if general != settings.global().general {
+            settings.edit_global(|draft| draft.general = general);
+            ui.request_repaint();
+        }
+    }
+
+    fn accent_settings(&mut self, ui: &mut Ui<'_>, accent: &mut crate::config::AccentSettings) {
+        let mut expanded = self
+            .accent_expanded
+            .unwrap_or(accent.source == AccentColorSource::Custom);
+        let source = t!("accent.source");
+        let palette = t!("accent.color_palette");
+        let theme = ui.theme();
+        settings_card(ui).p(0).gap(0).children(|ui| {
+            let card = CardDisclosure::new(ui, "accent-color-palette", expanded);
+            let ((select, disclosure), header) = ui
+                .row()
+                .w_fill()
+                .min_h(72)
+                .p(16)
+                .gap(8)
+                .items_center()
+                .rounded(CARD_RADIUS)
+                .hover(|style| style.bg(theme.muted))
+                .children_with_response(|ui| {
+                    ui.text(&source).w_fill().font_medium();
+                    let select = ui
+                        .select(
+                            &mut accent.source,
+                            &[
+                                (AccentColorSource::Windows, t!("accent.windows")),
+                                (AccentColorSource::Custom, t!("accent.custom")),
                             ],
-                            Some(Choice(
-                                s.general.accent.source,
-                                if s.general.accent.source == AccentColorSource::Windows {
-                                    t!("accent.windows").to_string()
-                                } else {
-                                    t!("accent.custom").to_string()
-                                }
-                            )),
-                            |v| Message::AccentSource(v.0)
                         )
-                        .width(design::SELECT_WIDTH),
-                        custom
-                    ),
-                    widgets::heading(
-                        t!("settings.navigation_display").to_string(),
-                        design::typography::BODY
-                    ),
-                    widgets::settings_card(widgets::settings_rows([
-                        flag_row(
-                            "settings.show_enabled_feature_counts",
-                            s.general.show_enabled_feature_counts,
-                            Flag::FeatureCounts
-                        )
-                        .into(),
-                        flag_row(
-                            "settings.show_feature_status_on_cards",
-                            s.general.show_feature_status_on_cards,
-                            Flag::CardStatus
-                        )
-                        .into(),
-                    ])),
-                ]
-                .spacing(widgets::CARD_GAP)
+                        .aria_label(&source)
+                        .w(216)
+                        .response();
+                    let disclosure = card.button(ui, &palette);
+                    (select, disclosure)
+                });
+            if header.hovered() && !select.hovered() && !disclosure.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
             }
-            Page::ExperimentalFeatures => column![
-                widgets::heading(
-                    t!("settings.control_visibility").to_string(),
-                    design::typography::BODY
-                ),
-                widgets::settings_card(widgets::settings_rows([
-                    flag_row(
-                        "settings.expose_all_priority_values",
-                        s.advanced.expose_all_priority_values,
-                        Flag::AdvancedValues
-                    )
-                    .into(),
-                    flag_row(
-                        "settings.show_advanced_controls",
-                        s.advanced.show_advanced_controls,
-                        Flag::AdvancedControls
-                    )
-                    .into(),
-                ])),
-                self.process_guard(&s.advanced.process_guard),
-            ]
-            .spacing(widgets::CARD_GAP),
-            Page::About => {
-                let mut links = row![].spacing(design::space::SMALL);
-                for (key, icon, url) in [
-                    (
-                        "about.github",
-                        "icons/github.svg",
-                        "https://github.com/TatshSiow/Winderust",
-                    ),
-                    (
-                        "about.discord",
-                        "icons/discord.svg",
-                        "https://discord.gg/M7nctFZUxX",
-                    ),
+            if select.changed() {
+                expanded = accent.source == AccentColorSource::Custom;
+                self.editing_color = None;
+                self.accent_hex = None;
+            } else if header.clicked() || disclosure.clicked() {
+                expanded = !expanded;
+                if !expanded {
+                    self.accent_hex = None;
+                }
+            }
+            card.body(ui, expanded, |ui| {
+                ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
+                    ui.separator();
+                    self.custom_accents(ui, accent);
+                });
+            });
+        });
+        self.accent_expanded = Some(expanded);
+    }
+
+    fn custom_accents(&mut self, ui: &mut Ui<'_>, accent: &mut crate::config::AccentSettings) {
+        settings_heading(ui, &t!("accent.color_palette"));
+        ui.flow().w_fill().gap(8).children(|ui| {
+            for color in ACCENT_PALETTE {
+                ui.key(("palette", color), |ui| {
+                    if accent_swatch(ui, accent, color) {
+                        self.select_accent(accent, color);
+                    }
+                });
+            }
+        });
+        ui.separator();
+        settings_heading(ui, &t!("accent.custom_colors"));
+        ui.flow().w_fill().gap(8).items_center().children(|ui| {
+            let mut color = Color::hex(accent.custom_color);
+            if ui
+                .color_picker(&mut color)
+                .aria_label(t!("accent.choose_color"))
+                .changed()
+            {
+                self.select_accent(accent, color_value(color));
+            }
+            let label = t!("accent.hex_color");
+            let mut draft = self
+                .accent_hex
+                .clone()
+                .unwrap_or_else(|| format!("#{:06X}", accent.custom_color));
+            let (_, changed) = restrict(ui, &mut draft, InputFormat::HexColor, |ui, draft| {
+                ui.text_input(draft)
+                    .placeholder("#RRGGBB")
+                    .aria_label(&label)
+                    .w(112)
+                    .response()
+            });
+            if changed {
+                if let Some(value) = parse_color(&draft) {
+                    self.select_accent(accent, value);
+                }
+                self.accent_hex = Some(draft);
+            }
+            if ui
+                .button(t!("accent.add_color"))
+                .outline()
+                .disabled(
+                    self.has_invalid_accent()
+                        || accent.custom_colors.contains(&accent.custom_color),
+                )
+                .clicked()
+            {
+                accent.custom_colors.push(accent.custom_color);
+            }
+        });
+        if self.has_invalid_accent() {
+            ui.alert(t!("accent.invalid_hex")).danger();
+        }
+        ui.flow().w_fill().gap(12).children(|ui| {
+            for original in accent.custom_colors.clone() {
+                ui.key(("saved-accent", original), |ui| {
+                    ui.row().gap(4).items_center().children(|ui| {
+                        if accent_swatch(ui, accent, original) {
+                            self.select_accent(accent, original);
+                        }
+                        if accent_action(ui, "common.edit", IconName::Edit, original) {
+                            self.editing_color = Some((original, Color::hex(original)));
+                        }
+                        if accent_action(ui, "common.remove", IconName::Trash, original) {
+                            accent.custom_colors.retain(|&color| color != original);
+                            self.editing_color.take_if(|(entry, _)| *entry == original);
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((original, color)) = &mut self.editing_color {
+            let original = *original;
+            let mut done = false;
+            ui.row().gap(8.0).children(|ui| {
+                ui.color_picker(color).aria_label(t!("accent.choose_color"));
+                if ui.button(t!("common.cancel")).ghost().clicked() {
+                    done = true;
+                }
+                if ui.button(t!("common.done")).primary().clicked() {
+                    let replacement = color_value(*color);
+                    if replacement != original {
+                        if accent.custom_colors.contains(&replacement) {
+                            accent.custom_colors.retain(|&color| color != original);
+                        } else if let Some(entry) = accent
+                            .custom_colors
+                            .iter_mut()
+                            .find(|color| **color == original)
+                        {
+                            *entry = replacement;
+                        }
+                        if accent.custom_color == original {
+                            accent.custom_color = replacement;
+                        }
+                    }
+                    done = true;
+                }
+            });
+            if done {
+                self.editing_color = None;
+                self.accent_hex = None;
+            }
+        }
+    }
+
+    fn select_accent(&mut self, accent: &mut crate::config::AccentSettings, color: u32) {
+        accent.custom_color = color;
+        accent.source = AccentColorSource::Custom;
+        self.accent_hex = None;
+    }
+
+    fn sync_appearance(&mut self, ui: &mut Ui<'_>, general: &GeneralSettings) {
+        let custom_color = (general.accent.source == AccentColorSource::Custom)
+            .then_some(general.accent.custom_color);
+        let options = (
+            general.language,
+            general.theme_mode,
+            general.animation_mode,
+            custom_color,
+        );
+        if self.appearance == Some(options) {
+            return;
+        }
+        self.appearance = Some(options);
+        rust_i18n::set_locale(general.language.locale());
+        ui.set_locale(super::locale(general.language));
+        let system = appearance::read().ok();
+        let accent = custom_color.or_else(|| system.as_ref().map(|system| system.accent));
+        let mut light = Theme::light();
+        let mut dark = Theme::dark();
+        if let Some(accent) = accent.map(Color::hex) {
+            light = light.with_accent(accent);
+            dark = dark.with_accent(accent);
+        }
+        let motion = if general
+            .animation_mode
+            .enabled(system.is_some_and(|settings| settings.animations))
+        {
+            // CPUI scales dialog reveals by 5/3, yielding the Windows fast timing of 167 ms.
+            0.1
+        } else {
+            0.0
+        };
+        light.motion = motion;
+        dark.motion = motion;
+        if general.theme_mode == AppThemeMode::Amoled {
+            dark.background = Color::hex(0x000000);
+        }
+        let contrast = (general.theme_mode == AppThemeMode::System)
+            .then(appearance::contrast_colors)
+            .flatten();
+        self.contrast_theme_active = contrast.is_some();
+        if let Some(contrast) = contrast {
+            light = contrast_theme(light, contrast);
+            dark = contrast_theme(dark, contrast);
+        }
+        ui.set_themes(light, dark);
+        ui.set_appearance(match general.theme_mode {
+            AppThemeMode::System => Appearance::System,
+            AppThemeMode::Light => Appearance::Light,
+            AppThemeMode::Dark | AppThemeMode::Amoled => Appearance::Dark,
+        });
+    }
+
+    fn about(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let foreground = ui.theme().foreground;
+        let (color, icons) = self
+            .about_icons
+            .get_or_insert_with(|| (foreground, about_brand_icons(foreground)));
+        if *color != foreground {
+            *color = foreground;
+            *icons = about_brand_icons(foreground);
+        }
+        settings_card(ui).gap(16).children(|ui| {
+            ui.row().items_center().gap(16).children(|ui| {
+                if let Some(logo) = APP_LOGO.as_ref() {
+                    ui.image(logo).size(52, 52);
+                }
+                ui.column().w_fill().gap(8).children(|ui| {
+                    ui.text(t!("app.name")).font_semibold();
+                    ui.text(t!("app.description"));
+                });
+            });
+            ui.text("Tatsh Siow");
+            ui.flow().gap(8).children(|ui| {
+                for ((key, url), icon) in [
+                    ("about.github", "https://github.com/TatshSiow/Winderust"),
+                    ("about.discord", "https://discord.gg/M7nctFZUxX"),
+                ]
+                .into_iter()
+                .zip(icons.iter())
+                {
+                    if about_brand_button(ui, &t!(key), icon) {
+                        open_link(ui, url);
+                    }
+                }
+                for (key, url, icon) in [
                     (
                         "about.documentation",
-                        "icons/book-open.svg",
                         "https://github.com/TatshSiow/Winderust#readme",
+                        IconName::FileText,
                     ),
                     (
                         "about.license",
-                        "icons/scale.svg",
                         "https://github.com/TatshSiow/Winderust/blob/main/LICENSE",
+                        IconName::FileLicense,
                     ),
                 ] {
-                    links = links.push(
-                        button(
-                            row![
-                                super::navigation::glyph(icon),
-                                text(t!(key).to_string()).size(design::typography::BODY),
-                            ]
-                            .spacing(design::space::SMALL)
-                            .height(Fill)
-                            .align_y(iced::Center),
-                        )
-                        .height(design::BUTTON_HEIGHT)
-                        .padding([0, design::space::MEDIUM as u16])
-                        .on_press(Message::Open(url.into())),
-                    );
+                    if ui.button(t!(key)).outline().icon(icon).clicked() {
+                        open_link(ui, url);
+                    }
                 }
-                let identity = widgets::settings_card(
-                    column![
-                        row![
-                            iced::widget::image(super::assets::logo())
-                                .width(52)
-                                .height(52),
-                            column![
-                                widgets::heading(
-                                    t!("app.name").to_string(),
-                                    design::typography::BODY
-                                ),
-                                text(t!("app.description").to_string())
-                            ]
-                            .spacing(design::space::SMALL)
-                        ]
-                        .spacing(design::space::LARGE)
-                        .align_y(iced::Center),
-                        text("Tatsh Siow"),
-                        links
-                    ]
-                    .spacing(design::space::LARGE),
-                );
-                let updates = widgets::settings_card(super::widgets::settings_rows([
-                    widgets::setting_row(
-                        "about.update_channel",
-                        row![
-                            pick_list(
-                                UpdateChannel::ALL
-                                    .into_iter()
-                                    .map(|v| Choice(v, channel_label(v)))
-                                    .collect::<Vec<_>>(),
-                                Some(Choice(
-                                    s.general.update_channel,
-                                    channel_label(s.general.update_channel)
-                                )),
-                                |v| Message::Channel(v.0)
-                            )
-                            .width(design::SELECT_WIDTH),
-                            action_button(t!("about.check_for_updates").to_string())
-                                .on_press_maybe(
-                                    self.active_check.is_none().then_some(Message::Check)
-                                )
-                        ]
-                        .spacing(design::space::MEDIUM),
-                    )
-                    .into(),
-                    widgets::setting_row("about.update_status", text(self.update_status())).into(),
-                    widgets::setting_row(
-                        "about.latest_version",
-                        text(self.latest.as_deref().unwrap_or("-")),
-                    )
-                    .into(),
-                    widgets::setting_row("about.current_version", text(env!("CARGO_PKG_VERSION")))
-                        .into(),
-                    widgets::setting_row(
-                        "about.automatic_check_for_updates_on_startup",
-                        widgets::switch(
-                            s.general.check_for_updates,
-                            Some(|v| Message::Flag(Flag::UpdateCheck, v)),
-                        ),
-                    )
-                    .into(),
-                ]));
-                let mut body = column![
-                    widgets::heading(t!("nav.about").to_string(), design::typography::BODY),
-                    identity,
-                    widgets::heading(t!("about.updates").to_string(), design::typography::BODY),
-                    updates
-                ]
-                .spacing(super::widgets::CARD_GAP);
-                if let Some(url) = &self.download {
-                    body = body.push(
-                        action_button(t!("about.open_release_page").to_string())
-                            .style(widgets::primary_button)
-                            .on_press(Message::Open(url.clone())),
-                    );
-                }
-                body
+            });
+        });
+        settings_heading(ui, &t!("about.updates"));
+        settings_card(ui).children(|ui| {
+            let mut channel = settings.global().general.update_channel;
+            let previous = channel;
+            let label = t!("about.update_channel");
+            let choices = UpdateChannel::ALL.map(|v| (v, channel_label(v)));
+            let check = setting_row(ui, &label, None, |ui| {
+                ui.flow().gap(8).children(|ui| {
+                    ui.select(&mut channel, &choices).aria_label(&label).w(216);
+                    ui.button(t!("about.check_for_updates"))
+                        .outline()
+                        .disabled(self.pending_check.is_some())
+                        .clicked()
+                })
+            });
+            if channel != previous {
+                settings.edit_global(|draft| draft.general.update_channel = channel);
+                ui.request_repaint();
             }
-            _ => column![],
-        };
-        let body = scrollable(body.padding(Padding::ZERO.bottom(scroll_clearance)))
-            .id("settings-content")
-            .height(Fill)
-            .into();
-        if page != Page::LanguageAndAppearance {
-            return body;
+            if check && !self.begin_check(ui.waker(), channel, true) {
+                notifications::error(ui, t!("about.update_check_failed"));
+            }
+            let update = self.available_update();
+            let status = if self.pending_check.is_some() {
+                Some(t!("about.checking"))
+            } else if self.update_failed {
+                Some(t!("about.update_check_failed"))
+            } else if update.is_some() {
+                None
+            } else if self.release.is_some() {
+                Some(t!("about.up_to_date"))
+            } else {
+                Some(t!("about.not_checked"))
+            };
+            ui.separator();
+            setting_row(ui, &t!("about.update_status"), None, |ui| {
+                ui.flow().gap(8).items_center().children(|ui| {
+                    if let Some(status) = status {
+                        ui.text(status);
+                    }
+                    if let Some(update) = update {
+                        if ui
+                            .button(t!("about.open_release_page"))
+                            .icon(IconName::ExternalLink)
+                            .primary()
+                            .clicked()
+                        {
+                            open_link(ui, &update.url);
+                        }
+                    }
+                });
+            });
+            ui.separator();
+            readout(
+                ui,
+                "about.latest_version",
+                self.release
+                    .as_ref()
+                    .map_or("-", |check| &check.latest_version),
+            );
+            ui.separator();
+            readout(ui, "about.current_version", env!("CARGO_PKG_VERSION"));
+            ui.separator();
+            let mut startup = settings.global().general.check_for_updates;
+            let startup_label = t!("about.automatic_check_for_updates_on_startup");
+            if setting_row(ui, &startup_label, None, |ui| {
+                ui.switch(&mut startup, "")
+                    .aria_label(&startup_label)
+                    .changed()
+            }) {
+                settings.edit_global(|draft| draft.general.check_for_updates = startup);
+            }
+        });
+    }
+
+    fn set_channel(&mut self, channel: UpdateChannel) {
+        if self.channel != Some(channel) {
+            self.channel = Some(channel);
+            self.pending_check = None;
+            self.release = None;
+            self.update_failed = false;
         }
-        let popup = self
-            .picker
-            .as_ref()
-            .map(super::pickers::color)
-            .unwrap_or_else(|| iced::widget::Space::new().into());
-        iced_aw::DropDown::new(body, popup, self.picker.is_some())
-            .width(336)
-            .alignment(iced_aw::drop_down::Alignment::End)
-            .offset(0.0)
-            .on_dismiss(Message::CancelColorPicker)
-            .into()
     }
 
-    pub(super) fn picker_open(&self) -> bool {
-        self.picker.is_some()
+    fn begin_check(&mut self, waker: Waker, channel: UpdateChannel, manual: bool) -> bool {
+        self.set_channel(channel);
+        let (send, result) = mpsc::channel();
+        match thread::Builder::new()
+            .name("winderust-update-check".into())
+            .spawn(move || {
+                if send.send(update_checker::check(channel)).is_ok() {
+                    waker.wake();
+                }
+            }) {
+            Ok(_) => {
+                self.pending_check = Some(PendingCheck { result, manual });
+                true
+            }
+            Err(error) => {
+                diagnostics::error("settings.update_worker.start_failed", &error);
+                self.update_failed = true;
+                false
+            }
+        }
     }
 
-    pub(super) fn dismiss_picker(&mut self) {
-        self.picker = None;
-        self.editing_color = None;
+    fn receive_check(&mut self, ui: &mut Ui<'_>) {
+        let Some(pending) = &self.pending_check else {
+            return;
+        };
+        let manual = pending.manual;
+        match pending.result.try_recv() {
+            Ok(Ok(release)) => {
+                if release.available_update.is_some() {
+                    let message = format!(
+                        "{}\n{} {}",
+                        t!("about.update_available"),
+                        t!("about.latest_version"),
+                        release.latest_version,
+                    );
+                    notifications::report(ui, &message, Tone::Accent);
+                }
+                self.release = Some(release);
+                self.update_failed = false;
+            }
+            Ok(Err(error)) => {
+                diagnostics::error("settings.update_check.failed", &error);
+                self.update_failed = true;
+            }
+            Err(TryRecvError::Disconnected) => self.update_failed = true,
+            Err(TryRecvError::Empty) => return,
+        }
+        self.pending_check = None;
+        if manual && self.update_failed {
+            notifications::error(ui, t!("about.update_check_failed"));
+        }
     }
 }
-fn color_button(color: u32, selected: bool) -> super::animated_controls::Button<'static, Message> {
-    button(iced::widget::Space::new())
-        .width(42)
-        .height(42)
-        .on_press(Message::Accent(color))
-        .style(move |theme, status| {
-            let mut style = widgets::quiet(theme, status);
-            style.background = Some(rgb(color).into());
-            if selected {
-                style.border.width = 2.0;
-                style.border.color = theme.palette().text;
+
+pub(super) fn experimental(
+    ui: &mut Ui<'_>,
+    settings: &mut SettingsEditor,
+    interrupt_timing: &mut super::interrupt_timing::Editor,
+) {
+    settings_section(ui, &t!("settings.diagnostics"), |ui| {
+        interrupt_timing.view(ui);
+    });
+    let mut values = settings.global().advanced.expose_all_priority_values;
+    let mut visibility = settings.global().advanced.show_advanced_controls;
+    settings_section(ui, &t!("settings.control_visibility"), |ui| {
+        settings_card(ui).children(|ui| {
+            toggle(
+                ui,
+                &mut values,
+                "settings.expose_all_priority_values",
+                Some("settings.expose_all_priority_values_help"),
+            );
+            ui.separator();
+            toggle(ui, &mut visibility, "settings.show_advanced_controls", None);
+        });
+    });
+    if values != settings.global().advanced.expose_all_priority_values
+        || visibility != settings.global().advanced.show_advanced_controls
+    {
+        settings.edit_global(|draft| {
+            if draft.advanced.expose_all_priority_values && !values {
+                sanitize_advanced(draft);
             }
-            style
+            draft.advanced.expose_all_priority_values = values;
+            draft.advanced.show_advanced_controls = visibility;
+        });
+    }
+    process_guard(ui, settings);
+}
+
+fn process_guard(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    const EXPANDED: &str = "process-guard-expanded";
+    let label = t!("settings.process_guard");
+    let theme = ui.theme();
+    settings_card(ui).p(0).gap(0).children(|ui| {
+        let mut expanded = ui.local(EXPANDED, || false);
+        let card = CardDisclosure::new(ui, "process-guard", expanded);
+        let (disclosure, header) = ui
+            .row()
+            .w_fill()
+            .min_h(72)
+            .p(16)
+            .gap(8)
+            .items_center()
+            .rounded(CARD_RADIUS)
+            .hover(|style| style.bg(theme.muted))
+            .children_with_response(|ui| {
+                ui.text(&label).w_fill().font_medium();
+                card.button(ui, &label)
+            });
+        if header.hovered() && !disclosure.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        if header.clicked() || disclosure.clicked() {
+            expanded = !expanded;
+            ui.local_mut(EXPANDED, || false, |value| *value = expanded);
+        }
+        card.body(ui, expanded, |ui| {
+            ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
+                ui.separator();
+                ui.text(t!("settings.process_guard_help")).muted();
+                process_guard_table(ui, settings, &label);
+            });
+        });
+    });
+}
+
+fn process_guard_description(name: &str) -> std::borrow::Cow<'static, str> {
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    t!(format!("settings.process_guard_descriptions.{stem}"))
+}
+
+fn process_guard_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, label: &str) {
+    let names = crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS;
+    let rows = ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let rows = table_search(
+            ui,
+            &t!("settings.process_guard_search"),
+            names,
+            |query, name| query.matches(name) || query.matches(&process_guard_description(name)),
+        );
+        ui.spacer();
+        if ui
+            .button(t!("settings.process_guard_reset"))
+            .outline()
+            .disabled(settings.global().advanced.process_guard == Default::default())
+            .clicked()
+        {
+            settings.edit_global(|draft| draft.advanced.process_guard = Default::default());
+        }
+        rows
+    });
+    let guard = t!("settings.process_guard_column");
+    let name = t!("process_list.process_name");
+    let description = t!("settings.process_guard_description_column");
+    let columns = [
+        TableColumn::new(&guard)
+            .w(72)
+            .align(Align::Center)
+            .sortable(),
+        TableColumn::new(&name).w(184).sortable(),
+        TableColumn::new(&description).sortable(),
+    ];
+    let height = (ui.window_size().1 * 0.45).clamp(216.0, 360.0);
+    ui.column().w_fill().h(height).children(|ui| {
+        let rows = rows.sorted(ui, |index, column| {
+            let name = names[index];
+            match column {
+                0 => {
+                    TableSortKey::number(settings.global().advanced.process_guard.is_enabled(name))
+                }
+                1 => TableSortKey::text(name),
+                _ => TableSortKey::text(process_guard_description(name)),
+            }
+        });
+        viewport_table(
+            ui,
+            &columns,
+            rows,
+            44,
+            &t!("common.no_process_matches"),
+            |row, index| {
+                let name = names[index];
+                let description = process_guard_description(name);
+                row.cell(|ui| {
+                    let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
+                    if ui
+                        .switch(&mut enabled, "")
+                        .aria_label(format!("{label} · {name}"))
+                        .aria_description(&description)
+                        .changed()
+                    {
+                        settings.edit_global(|draft| {
+                            draft.advanced.process_guard.set_enabled(name, enabled)
+                        });
+                    }
+                });
+                row.text(name).truncate().tooltip(name);
+                row.text(&description)
+                    .text_sm()
+                    .line_clamp(2)
+                    .tooltip(&description);
+            },
+        );
+    });
+}
+
+fn accent_swatch(ui: &mut Ui<'_>, accent: &crate::config::AccentSettings, color: u32) -> bool {
+    let label = format!("#{color:06X}");
+    let selected = accent.source == AccentColorSource::Custom && accent.custom_color == color;
+    let theme = ui.theme();
+    let (border, outline) = if selected {
+        (2, theme.foreground)
+    } else {
+        (1, theme.border)
+    };
+    ui.stack()
+        .rounded(6)
+        .bg(Color::hex(color))
+        .border(border, outline)
+        .children(|ui| {
+            let button = ui
+                .button(" ")
+                .small()
+                .ghost()
+                .w(theme.control_height_sm)
+                .aria_label(&label)
+                .tooltip(&label);
+            if selected {
+                button.icon(IconName::Check).icon_only().clicked()
+            } else {
+                button.clicked()
+            }
         })
 }
-pub(super) fn rgb(color: u32) -> Color {
-    Color::from_rgb8((color >> 16) as u8, (color >> 8) as u8, color as u8)
+
+fn accent_action(ui: &mut Ui<'_>, action: &str, icon: IconName, color: u32) -> bool {
+    let action = t!(action);
+    let label = format!("{action} #{color:06X}");
+    ui.button(&label)
+        .small()
+        .ghost()
+        .icon(icon)
+        .icon_only()
+        .tooltip(&label)
+        .clicked()
 }
-fn animation_label(value: AnimationMode) -> String {
-    t!(match value {
-        AnimationMode::On => "common.on",
-        AnimationMode::Off => "common.off",
-        AnimationMode::System => "theme.system",
+
+fn setting_select<T: Copy + PartialEq, L: std::fmt::Display>(
+    ui: &mut Ui<'_>,
+    label: &str,
+    value: &mut T,
+    choices: &[(T, L)],
+) {
+    let label = t!(label);
+    setting_row(ui, &label, None, |ui| {
+        ui.select(value, choices).aria_label(&label).w(216.0);
+    });
+}
+
+fn readout(ui: &mut Ui<'_>, label: &str, value: impl std::fmt::Display) {
+    setting_row(ui, &t!(label), None, |ui| {
+        ui.text(value);
+    });
+}
+
+fn parse_failure_threshold(value: &str) -> Option<u8> {
+    let threshold = value.trim().parse().ok()?;
+    (crate::rules::normalize_execution_failure_suppression_threshold(threshold) == threshold)
+        .then_some(threshold)
+}
+
+fn shortcut_binding(shortcut: Shortcut) -> Option<KeyboardShortcut> {
+    if shortcut.mods.cmd {
+        return None;
+    }
+    let key = match shortcut.key {
+        KeyCode::Char(key) if !key.is_whitespace() => key.to_lowercase().to_string(),
+        KeyCode::Named(key) => {
+            let label = format!("{key:?}").to_ascii_lowercase();
+            label.strip_prefix('f')?.parse::<u8>().ok()?;
+            label
+        }
+        _ => return None,
+    };
+    Some(KeyboardShortcut {
+        key,
+        enabled: true,
+        ctrl: shortcut.mods.ctrl,
+        alt: shortcut.mods.alt,
+        shift: shortcut.mods.shift,
     })
-    .to_string()
 }
-fn theme_label(v: AppThemeMode) -> String {
-    match v {
+
+fn theme_label(value: AppThemeMode) -> std::borrow::Cow<'static, str> {
+    match value {
         AppThemeMode::System => t!("theme.system"),
         AppThemeMode::Light => t!("theme.light"),
         AppThemeMode::Dark => t!("theme.dark"),
         AppThemeMode::Amoled => t!("theme.amoled"),
     }
-    .to_string()
 }
 
-fn channel_label(v: UpdateChannel) -> String {
-    match v {
+fn animation_label(value: AnimationMode) -> std::borrow::Cow<'static, str> {
+    match value {
+        AnimationMode::System => t!("theme.system"),
+        AnimationMode::On => t!("common.on"),
+        AnimationMode::Off => t!("common.off"),
+    }
+}
+
+fn channel_label(value: UpdateChannel) -> std::borrow::Cow<'static, str> {
+    match value {
         UpdateChannel::Stable => t!("update_channel.stable"),
         UpdateChannel::PreRelease => t!("update_channel.pre_release"),
     }
-    .to_string()
 }
-pub(super) fn theme(s: &GeneralSettings) -> Theme {
-    use crate::platform::windows::appearance;
-    let system = match appearance::read() {
-        Ok(appearance) => Some(appearance),
-        Err(error) => {
-            eprintln!("Unable to read Windows appearance: {error}");
-            None
+
+fn color_value(color: Color) -> u32 {
+    let component = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (component(color.r) << 16) | (component(color.g) << 8) | component(color.b)
+}
+
+fn contrast_theme(mut theme: Theme, contrast: appearance::ContrastColors) -> Theme {
+    let background = Color::hex(contrast.window);
+    let text = Color::hex(contrast.window_text);
+    let highlight = Color::hex(contrast.highlight);
+    let highlight_text = Color::hex(contrast.highlight_text);
+    theme = theme.with_accent(highlight);
+    theme.background = background;
+    theme.surface = background;
+    theme.muted = background.mix(text, 0.25);
+    theme.secondary = background;
+    theme.tooltip = background;
+    theme.foreground = text;
+    theme.muted_foreground = text;
+    theme.secondary_foreground = text;
+    theme.tooltip_foreground = text;
+    theme.border = text;
+    theme.border_strong = text;
+    theme.accent_hover = highlight;
+    theme.accent_active = highlight;
+    theme.accent_foreground = highlight_text;
+    theme.ring = highlight;
+    theme
+}
+
+fn open_link(ui: &mut Ui<'_>, url: &str) {
+    if let Err(error) = win_util::open_url(url) {
+        diagnostics::error("ui.link.open_failed", &error);
+        notifications::error(ui, format_args!("{}\n{error}", t!("common.error")));
+    }
+}
+
+#[test]
+fn contrast_theme_shows_ghost_button_hover() {
+    struct GhostButton;
+
+    impl cpui::App for GhostButton {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Close")
+                .ghost()
+                .large()
+                .icon(IconName::Close)
+                .icon_only()
+                .tooltip("Close");
         }
-    };
-    super::motion::set_enabled(
-        s.animation_mode.enabled(
-            system
-                .as_ref()
-                .is_some_and(|appearance| appearance.animations),
-        ),
+    }
+
+    let mut theme = contrast_theme(
+        Theme::dark(),
+        appearance::ContrastColors {
+            window: 0x000000,
+            window_text: 0xffffff,
+            highlight: 0xffff00,
+            highlight_text: 0x000000,
+        },
     );
-    let contrast = if s.theme_mode == AppThemeMode::System {
-        appearance::contrast_colors()
-    } else {
-        None
-    };
-    theme_from_appearance(s, system.as_ref(), contrast)
+    theme.motion = 0.0;
+    let mut context = cpui::Context::new(theme);
+    let mut surface = cpui::Offscreen::new(80.0, 48.0, 1.0).expect("caption button surface");
+    let sample = |surface: &cpui::Offscreen| surface.snapshot().pixels[20 * 80 + 8] & 0xffffff;
+    context.frame(&mut surface, &mut GhostButton);
+    assert_eq!(sample(&surface), 0);
+    context.input.pointer = Some((8.0, 20.0));
+    context.frame(&mut surface, &mut GhostButton);
+    assert_eq!(sample(&surface), 0x404040);
 }
 
-pub(super) fn theme_from_appearance(
-    s: &GeneralSettings,
-    system: Option<&crate::platform::windows::appearance::Appearance>,
-    contrast: Option<crate::platform::windows::appearance::ContrastColors>,
-) -> Theme {
-    let light = match s.theme_mode {
-        AppThemeMode::Light => true,
-        AppThemeMode::Dark | AppThemeMode::Amoled => false,
-        AppThemeMode::System => {
-            if let Some(colors) = contrast {
-                return design::contrast_theme(colors);
-            }
-            system.is_none_or(|appearance| appearance.light)
-        }
-    };
-    let accent = if s.accent.source == AccentColorSource::Custom {
-        Some(rgb(s.accent.custom_color))
-    } else {
-        system.map(|appearance| rgb(appearance.accent))
-    };
-    if s.theme_mode == AppThemeMode::Amoled {
-        return design::amoled_theme(accent);
-    }
-    let palette = design::palette(light, accent);
-    Theme::custom_with_fn("Winderust", palette, design::extended_palette)
-}
+#[test]
+fn notification_settings_stage_feature_choices_while_master_is_off() {
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
 
-fn sanitize_advanced(settings: &mut Settings) {
-    if let Some(battery) = &mut settings.on_battery {
-        sanitize_advanced(battery);
-    }
-    sanitize_visible_window_priority_values(settings);
-    settings.process_priority.background_priority = settings
-        .process_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.process_priority.foreground_priority = settings
-        .process_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings.thread_priority.background_priority = settings
-        .thread_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.thread_priority.foreground_priority = settings
-        .thread_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings.io_priority.background_priority = settings
-        .io_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.io_priority.foreground_priority = settings
-        .io_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings.gpu_priority.background_priority = settings
-        .gpu_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.gpu_priority.foreground_priority = settings
-        .gpu_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .io_priority
-        .background_priority = settings
-        .adaptive_engine_process
-        .io_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.adaptive_engine_process.background_priority = settings
-        .adaptive_engine_process
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings.adaptive_engine_process.focus_process_priority = settings
-        .adaptive_engine_process
-        .focus_process_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .io_priority
-        .foreground_priority = settings
-        .adaptive_engine_process
-        .io_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .thread_priority
-        .background_priority = settings
-        .adaptive_engine_process
-        .thread_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .thread_priority
-        .foreground_priority = settings
-        .adaptive_engine_process
-        .thread_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .gpu_priority
-        .background_priority = settings
-        .adaptive_engine_process
-        .gpu_priority
-        .background_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .gpu_priority
-        .foreground_priority = settings
-        .adaptive_engine_process
-        .gpu_priority
-        .foreground_priority
-        .safe_when_advanced_disabled();
-    for rule in &mut settings.process_priority.exclusions {
-        let foreground = rule
-            .process_priority_override(true, false)
-            .safe_when_advanced_disabled();
-        let visible_window = rule
-            .process_priority_override(false, true)
-            .safe_when_advanced_disabled();
-        let background = rule
-            .process_priority_override(false, false)
-            .safe_when_advanced_disabled();
-        rule.set_process_priority_override(true, false, foreground);
-        rule.set_process_priority_override(false, true, visible_window);
-        rule.set_process_priority_override(false, false, background);
-    }
-    for rule in &mut settings.thread_priority.exclusions {
-        let foreground = rule
-            .thread_priority_override(true, false)
-            .safe_when_advanced_disabled();
-        let visible_window = rule
-            .thread_priority_override(false, true)
-            .safe_when_advanced_disabled();
-        let background = rule
-            .thread_priority_override(false, false)
-            .safe_when_advanced_disabled();
-        rule.set_thread_priority_override(true, false, foreground);
-        rule.set_thread_priority_override(false, true, visible_window);
-        rule.set_thread_priority_override(false, false, background);
-    }
-    for rule in &mut settings.io_priority.exclusions {
-        let foreground = rule
-            .io_priority_override(true, false)
-            .safe_when_advanced_disabled();
-        let visible_window = rule
-            .io_priority_override(false, true)
-            .safe_when_advanced_disabled();
-        let background = rule
-            .io_priority_override(false, false)
-            .safe_when_advanced_disabled();
-        rule.set_io_priority_override(true, false, foreground);
-        rule.set_io_priority_override(false, true, visible_window);
-        rule.set_io_priority_override(false, false, background);
-    }
-    for rule in &mut settings.gpu_priority.exclusions {
-        let foreground = rule
-            .gpu_priority_override(true, false)
-            .safe_when_advanced_disabled();
-        let visible_window = rule
-            .gpu_priority_override(false, true)
-            .safe_when_advanced_disabled();
-        let background = rule
-            .gpu_priority_override(false, false)
-            .safe_when_advanced_disabled();
-        rule.set_gpu_priority_override(true, false, foreground);
-        rule.set_gpu_priority_override(false, true, visible_window);
-        rule.set_gpu_priority_override(false, false, background);
-    }
-}
-fn sanitize_visible_window_priority_values(settings: &mut Settings) {
-    settings.process_priority.visible_window_priority = settings
-        .process_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings.thread_priority.visible_window_priority = settings
-        .thread_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings.io_priority.visible_window_priority = settings
-        .io_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings.gpu_priority.visible_window_priority = settings
-        .gpu_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .io_priority
-        .visible_window_priority = settings
-        .adaptive_engine_process
-        .io_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings.adaptive_engine_process.visible_window_priority = settings
-        .adaptive_engine_process
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .thread_priority
-        .visible_window_priority = settings
-        .adaptive_engine_process
-        .thread_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-    settings
-        .adaptive_engine_process
-        .gpu_priority
-        .visible_window_priority = settings
-        .adaptive_engine_process
-        .gpu_priority
-        .visible_window_priority
-        .safe_when_advanced_disabled();
-}
+    struct Fixture(Editor, SettingsEditor);
 
-const ACCENT_PALETTE: [u32; 48] = [
-    0xa7e957, 0xc7f36d, 0x8fd14f, 0x65b741, 0x3f8f34, 0x2f6f34, 0xd8c75b, 0xffc857, 0xe0a93a,
-    0xb9802f, 0x8d6128, 0xff8f5a, 0xe46845, 0xbb4c38, 0x8d382f, 0x6a2f2a, 0x4fc3a5, 0x2aa889,
-    0x167c68, 0x0f5f54, 0x76d0b2, 0xa8d6a1, 0xd1e3a4, 0xf2e5a0, 0xe8d7b2, 0xc7b58f, 0xa8946d,
-    0x786a50, 0x9bbf74, 0x7fa15d, 0x5d8048, 0x3f6038, 0xd9a441, 0xbf8033, 0xa45f31, 0x7d452e,
-    0xd96f6a, 0xb85b58, 0x8d4645, 0x633839, 0x8aa49a, 0x6f877d, 0x53665f, 0x3d4d47, 0xc1b897,
-    0xa8a07d, 0x837c61, 0x625d48,
-];
-pub(super) fn parse_color(value: &str) -> Option<u32> {
-    let value = value.trim().strip_prefix('#').unwrap_or(value.trim());
-    (value.len() == 6)
-        .then(|| u32::from_str_radix(value, 16).ok())
-        .flatten()
-}
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn about_links_center_their_contents_and_open_the_matching_destination() {
-        use iced::advanced::{layout, widget::Tree, Layout, Shell};
-        use iced::{mouse, Event, Rectangle, Size};
-
-        fn links(layout: Layout<'_>) -> Option<Layout<'_>> {
-            if layout.children().count() == 4
-                && layout
-                    .children()
-                    .all(|child| child.bounds().height == design::BUTTON_HEIGHT as f32)
-            {
-                Some(layout)
-            } else {
-                layout.children().find_map(links)
-            }
-        }
-
-        let editor = Editor::default();
-        let settings = Settings::default();
-        let renderer = iced::Renderer::new(design::typography::FONT, iced::Pixels(14.0));
-        for width in [780.0, 1200.0] {
-            let mut view = editor.view(Page::About, &settings, false, None, 0.0);
-            let mut tree = Tree::new(&view);
-            let bounds = Rectangle::with_size(Size::new(width, 540.0));
-            let node = view.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &layout::Limits::new(Size::ZERO, bounds.size()),
-            );
-            let links = links(Layout::new(&node)).expect("About link buttons");
-            for (button, url) in links.children().zip([
-                "https://github.com/TatshSiow/Winderust",
-                "https://discord.gg/M7nctFZUxX",
-                "https://github.com/TatshSiow/Winderust#readme",
-                "https://github.com/TatshSiow/Winderust/blob/main/LICENSE",
-            ]) {
-                let center = button.bounds().center();
-                let mut content = button;
-                while content.children().count() == 1 {
-                    content = content.children().next().unwrap();
-                }
-                assert_eq!(content.children().count(), 2, "icon and label");
-                for child in content.children() {
-                    assert!((child.bounds().center_y() - center.y).abs() < 0.01);
-                }
-                let mut messages = Vec::new();
-                for event in [
-                    mouse::Event::ButtonPressed(mouse::Button::Left),
-                    mouse::Event::ButtonReleased(mouse::Button::Left),
-                ] {
-                    view.as_widget_mut().update(
-                        &mut tree,
-                        &Event::Mouse(event),
-                        Layout::new(&node),
-                        mouse::Cursor::Available(center),
-                        &renderer,
-                        &mut iced::advanced::clipboard::Null,
-                        &mut Shell::new(&mut messages),
-                        &bounds,
-                    );
-                }
-                assert!(matches!(messages.as_slice(), [Message::Open(actual)] if actual == url));
-            }
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = self.0.view(ui, Page::WinderustBehaviour, &mut self.1);
         }
     }
 
-    #[test]
-    fn process_guard_preferences_stage_each_entry_and_reset() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        let audiodg = "audiodg.exe";
-        let wudfhost = "wudfhost.exe";
+    let mut fixture = Fixture(
+        Editor::default(),
+        SettingsEditor::with_settings(crate::config::Settings::default()),
+    );
+    let mut surface = cpui::Offscreen::new(560.0, 720.0, 1.0).expect("settings surface");
+    let mut context = cpui::Context::new(Theme::dark());
+    context.frame(&mut surface, &mut fixture);
+    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, key: &str| {
+        let label = t!(key);
+        let switch = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(id, node)| {
+                (node.role() == Role::Switch && node.label() == Some(&label)).then_some(id)
+            })
+            .expect(&label);
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: switch,
+            data: None,
+        }));
+        context.frame(&mut surface, fixture);
+    };
 
-        let guard = |settings: &Settings, name| settings.advanced.process_guard.is_enabled(name);
-        assert!(guard(&settings, audiodg));
-        assert!(guard(&settings, wudfhost));
+    click(&mut context, &mut fixture, "settings.windows_notifications");
+    let draft = fixture.1.global();
+    assert!(!draft.general.windows_notifications);
+    assert!(draft.general.keep_running_notifications);
+    assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
 
-        editor.update(
-            &mut settings,
-            Message::SetProcessGuardEnabled(audiodg, false),
-        );
-        assert!(!guard(&settings, audiodg));
-        assert!(guard(&settings, wudfhost));
-        editor.update(
-            &mut settings,
-            Message::SetProcessGuardEnabled(wudfhost, false),
-        );
-        assert!(!guard(&settings, audiodg));
-        assert!(!guard(&settings, wudfhost));
-        editor.update(
-            &mut settings,
-            Message::SetProcessGuardEnabled(audiodg, true),
-        );
-        assert!(guard(&settings, audiodg));
-        assert!(!guard(&settings, wudfhost));
+    for key in [
+        "nav.keep_running",
+        "nav.resource_thresholds",
+        "nav.instance_limits",
+    ] {
+        click(&mut context, &mut fixture, key);
+    }
+    let draft = fixture.1.global();
+    assert!(!draft.general.keep_running_notifications);
+    assert!(!draft.resource_thresholds.notify && !draft.instance_limits.notify);
+    assert!(fixture.1.has_unsaved_changes());
 
-        editor.update(&mut settings, Message::ResetProcessGuard);
-        assert!(crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
-            .iter()
-            .all(|name| guard(&settings, name)));
+    fixture.1.cancel();
+    let draft = fixture.1.global();
+    assert!(draft.general.windows_notifications && draft.general.keep_running_notifications);
+    assert!(draft.resource_thresholds.notify && draft.instance_limits.notify);
+}
+
+#[test]
+fn accent_card_header_and_source_select_handle_clicks_independently() {
+    #[derive(Default)]
+    struct Fixture(Editor, crate::config::AccentSettings);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().p(8).children(|ui| {
+                self.0.accent_settings(ui, &mut self.1);
+            });
+        }
     }
 
-    #[test]
-    fn search_hotkey_record_clear_and_reset_keep_slots_independent() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        let original = settings.general.search_hotkeys.clone();
-        editor.update_ui(
-            settings.general.update_channel,
-            Message::RecordShortcut(ShortcutSlot::Search(SearchHotkeySlot::Primary)),
-        );
-        assert_eq!(
-            editor.hotkey_capture,
-            Some(ShortcutSlot::Search(SearchHotkeySlot::Primary))
-        );
-        assert_eq!(settings.general.search_hotkeys, original);
-        let shortcut = super::super::hotkeys::capture(
-            &iced::keyboard::Key::Character("j".into()),
-            iced::keyboard::Modifiers::CTRL,
+    let mut theme = Theme::dark();
+    theme.motion = 0.0;
+    let mut fixture = Fixture::default();
+    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("accent card surface");
+    let mut context = cpui::Context::new(theme);
+    context.frame(&mut surface, &mut fixture);
+
+    let center = |context: &cpui::Context, role, label: &str| {
+        let bounds = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.role() == role && node.label() == Some(label))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect(label);
+        (
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
         )
-        .unwrap();
-        editor.update(
-            &mut settings,
-            Message::SetSearchHotkey(SearchHotkeySlot::Primary, Some(shortcut.clone())),
-        );
-        assert_eq!(settings.general.search_hotkeys.primary, shortcut);
-        assert_eq!(
-            settings.general.search_hotkeys.secondary,
-            original.secondary
-        );
-        assert!(editor.hotkey_capture.is_none());
-        editor.update(
-            &mut settings,
-            Message::SetSearchHotkey(SearchHotkeySlot::Secondary, None),
-        );
-        assert!(!settings.general.search_hotkeys.secondary.enabled);
-        editor.update(&mut settings, Message::ResetSearchHotkeys);
-        assert_eq!(settings.general.search_hotkeys, original);
+    };
+    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, position| {
+        context.input.pointer = Some(position);
+        (context.input.pressed, context.input.down) = (true, true);
+        context.frame(&mut surface, fixture);
+        (context.input.released, context.input.down) = (true, false);
+        context.frame(&mut surface, fixture);
+    };
+    let source = t!("accent.source");
+    let header_padding = (14.0, center(&context, Role::ComboBox, &source).1);
+    click(&mut context, &mut fixture, header_padding);
+    assert_eq!(fixture.0.accent_expanded, Some(true));
+    click(&mut context, &mut fixture, header_padding);
+    assert_eq!(fixture.0.accent_expanded, Some(false));
+
+    for (label, before, after, expected_source) in [
+        (t!("accent.custom"), false, true, AccentColorSource::Custom),
+        (
+            t!("accent.windows"),
+            true,
+            false,
+            AccentColorSource::Windows,
+        ),
+    ] {
+        let select = center(&context, Role::ComboBox, &source);
+        click(&mut context, &mut fixture, select);
+        assert_eq!(fixture.0.accent_expanded, Some(before), "opening {label}");
+        let choice = center(&context, Role::ListBoxOption, &label);
+        click(&mut context, &mut fixture, choice);
+        assert_eq!(fixture.1.source, expected_source);
+        assert_eq!(fixture.0.accent_expanded, Some(after));
     }
+}
 
-    #[test]
-    fn ui_only_preferences_need_no_mutable_settings() {
-        let settings = Settings::default();
-        let channel = settings.general.update_channel;
-        let mut editor = Editor::default();
-        assert_eq!(editor.update_status(), t!("about.not_checked"));
-        editor.update_ui(channel, Message::ToggleAccent);
-        assert!(editor.accent_expanded);
-        let check = editor.begin_check(channel, true).unwrap();
-        assert_eq!(editor.update_status(), t!("about.checking"));
-        editor.update_ui(
-            channel,
-            Message::Checked(check, Ok(("next".into(), Some("url".into())))),
-        );
-        assert!(editor.active_check.is_none());
-        assert!(editor.show_update);
-        assert_eq!(editor.update_status(), t!("about.update_available"));
-        editor.update_ui(channel, Message::DismissUpdate);
-        assert!(!editor.show_update);
-        let check = editor.begin_check(channel, false).unwrap();
-        assert_eq!(editor.update_status(), t!("about.checking"));
-        editor.update_ui(channel, Message::Checked(check, Err(())));
-        assert_eq!(editor.update_status(), t!("about.update_check_failed"));
-        assert!(editor.download.is_some());
-        let check = editor.begin_check(channel, false).unwrap();
-        assert_eq!(editor.update_status(), t!("about.checking"));
-        editor.update_ui(
-            channel,
-            Message::Checked(check, Ok(("current".into(), None))),
-        );
-        assert_eq!(editor.update_status(), t!("about.up_to_date"));
-    }
+#[test]
+fn process_guard_table_filters_scrolls_and_edits_the_draft() {
+    use cpui::accesskit::{Action, ActionData, ActionRequest, Toggled, TreeId};
 
-    #[test]
-    fn replacing_with_an_existing_color_keeps_the_palette_unique() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        settings.general.accent.custom_colors = vec![0x123456, 0xabcdef];
-        editor.update(&mut settings, Message::Accent(0x123456));
-        editor.update(&mut settings, Message::ReplaceColor(0x123456, 0xabcdef));
-        assert_eq!(settings.general.accent.custom_colors, vec![0xabcdef]);
-        assert_eq!(settings.general.accent.custom_color, 0xabcdef);
-        editor.update(&mut settings, Message::ReplaceColor(0xabcdef, 0x112233));
-        assert_eq!(settings.general.accent.custom_colors, vec![0x112233]);
-        assert_eq!(settings.general.accent.custom_color, 0x112233);
-    }
-
-    #[test]
-    fn color_picker_cancel_submit_and_saved_color_edits_preserve_drafts() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        let original = settings.general.accent.custom_color;
-        editor.update(&mut settings, Message::OpenColorPicker(original));
-        assert!(editor.picker.is_some());
-        editor.update(&mut settings, Message::CancelColorPicker);
-        editor.update(&mut settings, Message::ColorPicked(rgb(0x123456)));
-        assert_eq!(settings.general.accent.custom_color, original);
-
-        editor.update(&mut settings, Message::OpenColorPicker(original));
-        editor.update(&mut settings, Message::ColorPicked(rgb(0x123456)));
-        assert_eq!(settings.general.accent.custom_color, 0x123456);
-        assert!(settings.general.accent.custom_colors.is_empty());
-        assert!(editor.picker.is_none());
-        editor.update(&mut settings, Message::AddColor);
-        editor.update(&mut settings, Message::EditColor(0x123456));
-        editor.update(&mut settings, Message::ColorPicked(rgb(0xabcdef)));
-        assert_eq!(settings.general.accent.custom_color, 0xabcdef);
-        assert_eq!(settings.general.accent.custom_colors, vec![0xabcdef]);
-        editor.update(&mut settings, Message::EditColor(0xabcdef));
-        editor.dismiss_picker();
-        editor.update(&mut settings, Message::ColorPicked(rgb(0)));
-        assert_eq!(settings.general.accent.custom_colors, vec![0xabcdef]);
-    }
-
-    #[test]
-    fn editing_saved_colors_updates_only_the_matching_swatch_and_active_accent() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        settings.general.accent.custom_colors = vec![0x123456, 0xabcdef];
-        editor.update(&mut settings, Message::Accent(0x123456));
-        editor.update(&mut settings, Message::ReplaceColor(0xabcdef, 0x112233));
-        assert_eq!(settings.general.accent.custom_color, 0x123456);
-        editor.update(&mut settings, Message::ReplaceColor(0x123456, 0x445566));
-        assert_eq!(settings.general.accent.custom_color, 0x445566);
-        assert_eq!(
-            settings.general.accent.custom_colors,
-            vec![0x445566, 0x112233]
-        );
-        editor.update(&mut settings, Message::RemoveColor(0));
-        assert_eq!(settings.general.accent.custom_colors, vec![0x112233]);
-        editor.update(&mut settings, Message::ReplaceColor(0x445566, 0));
-        assert_eq!(settings.general.accent.custom_colors, vec![0x112233]);
-    }
-
-    #[test]
-    fn global_preference_messages_ignore_the_selected_feature_profile() {
-        for existing_battery in [false, true] {
-            let mut initial = Settings::default();
-            initial.general.enabled = true;
-            if existing_battery {
-                initial.battery_profile_mut().cpu_limiter.enabled = true;
-            }
-            let mut settings = crate::application::SettingsEditor::with_settings(initial.clone());
-            settings.select_power_source(PowerSourceProfile::OnBattery);
-            let mut editor = Editor::default();
-            for message in [
-                Message::Flag(Flag::Enabled, false),
-                Message::Flag(Flag::Startup, true),
-                Message::FailureThreshold("12".into()),
-            ] {
-                settings.edit_global(|root| editor.update(root, message));
-            }
-            assert!(!settings.global().general.enabled);
-            assert!(!settings.general.enabled);
-            assert!(settings.global().general.startup_with_windows);
-            assert_eq!(
-                settings
-                    .global()
-                    .advanced
-                    .execution_failure_suppression_threshold,
-                12
-            );
-            assert_eq!(settings.cpu_limiter.enabled, existing_battery);
-            settings.cancel();
-            assert_eq!(settings.global(), &initial);
+    struct Fixture(SettingsEditor, crate::ui::interrupt_timing::Editor);
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.scroll()
+                .w_fill()
+                .h_fill()
+                .children(|ui| experimental(ui, &mut self.0, &mut self.1));
         }
     }
+    fn node(
+        context: &cpui::Context,
+        role: Role,
+        label: &str,
+    ) -> Option<(cpui::accesskit::NodeId, cpui::accesskit::Node)> {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+    }
+    fn request(
+        context: &mut cpui::Context,
+        target_node: cpui::accesskit::NodeId,
+        action: Action,
+        data: Option<ActionData>,
+    ) {
+        assert!(context.accessibility_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data
+        }));
+    }
 
-    #[test]
-    fn animation_modes_override_or_follow_system() {
-        let mut settings = crate::config::Settings::default();
-        let mut editor = super::Editor::default();
-        assert_eq!(settings.general.animation_mode, AnimationMode::System);
-        for mode in AnimationMode::ALL {
-            editor.update(&mut settings, super::Message::Animation(mode));
-            assert_eq!(settings.general.animation_mode, mode);
-            for system in [false, true] {
-                assert_eq!(
-                    mode.enabled(system),
-                    match mode {
-                        AnimationMode::On => true,
-                        AnimationMode::Off => false,
-                        AnimationMode::System => system,
-                    }
+    crate::ui::test_both_languages(|language| {
+        for name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+            let description = process_guard_description(name);
+            assert!(
+                !description.is_empty() && !description.starts_with("settings."),
+                "missing Process Guard description for {name}"
+            );
+            if language == AppLanguage::ZhTw {
+                assert!(
+                    !description.is_ascii(),
+                    "missing Chinese description for {name}"
                 );
             }
         }
-    }
-
-    use super::*;
-    #[test]
-    fn failure_threshold_retains_drafts_without_publishing_invalid_values() {
-        let mut editor = Editor::default();
-        let mut settings = Settings::default();
-        editor.update(&mut settings, Message::FailureThreshold("12".into()));
-        for draft in ["", "0", "101", "256", "invalid"] {
-            editor.update(&mut settings, Message::FailureThreshold(draft.into()));
-            assert_eq!(editor.failure_threshold.as_deref(), Some(draft));
-            assert!(editor.has_invalid_inputs());
-            assert_eq!(
-                settings.advanced.execution_failure_suppression_threshold,
-                12
-            );
-        }
-        for threshold in [1, 100] {
-            editor.update(
-                &mut settings,
-                Message::FailureThreshold(threshold.to_string()),
-            );
-            assert!(!editor.has_invalid_inputs());
-            assert_eq!(
-                settings.advanced.execution_failure_suppression_threshold,
-                threshold
-            );
-        }
-        editor.reset_drafts();
-        assert!(editor.failure_threshold.is_none());
-        assert!(!editor.has_invalid_inputs());
-        editor.update(&mut settings, Message::AccentHex("invalid".into()));
-        assert!(editor.has_invalid_inputs());
-        editor.update(&mut settings, Message::AccentHex("#123456".into()));
-        assert!(!editor.has_invalid_inputs());
-    }
-    #[test]
-    fn resetting_drafts_preserves_update_check_state() {
-        let check = Arc::new(UpdateCheck {
-            channel: UpdateChannel::Stable,
-            notify: true,
-        });
-        let mut e = Editor {
-            color: Some("#123456".into()),
-            active_check: Some(Arc::clone(&check)),
-            latest: Some("1.0.0".into()),
-            download: Some("https://example.com".into()),
-            update_failed: true,
-            show_update: true,
-            ..Editor::default()
-        };
-        e.reset_drafts();
-        assert!(Arc::ptr_eq(e.active_check.as_ref().unwrap(), &check));
-        assert!(e.color.is_none());
-        assert_eq!(e.latest.as_deref(), Some("1.0.0"));
-        assert_eq!(e.download.as_deref(), Some("https://example.com"));
-        assert!(e.update_failed);
-        assert!(e.show_update);
-    }
-
-    #[test]
-    fn windows_contrast_applies_only_to_system_and_preserves_saved_accent() {
-        use crate::platform::windows::appearance::{Appearance, ContrastColors};
-        let contrast = Some(ContrastColors {
-            window: 0x000000,
-            window_text: 0xffffff,
-            highlight: 0xfaf080,
-            highlight_text: 0x000000,
-        });
-        let mut settings = Settings::default().general;
-        settings.theme_mode = AppThemeMode::System;
-        settings.accent.source = AccentColorSource::Custom;
-        settings.accent.custom_color = 0x3366aa;
-        let windows = Appearance {
-            light: false,
-            accent: 0xabcdef,
-            animations: false,
-        };
-        let theme = theme_from_appearance(&settings, None, contrast);
-        assert!(design::is_contrast(&theme));
-        assert_eq!(theme.palette().primary, rgb(0xfaf080));
-        let theme = theme_from_appearance(&settings, Some(&windows), None);
-        assert!(!design::is_contrast(&theme));
-        assert!(theme.extended_palette().is_dark);
-        assert_eq!(theme.palette().primary, rgb(0x3366aa));
-        for mode in [
-            AppThemeMode::Light,
-            AppThemeMode::Dark,
-            AppThemeMode::Amoled,
+        for (width, height, mut theme) in [
+            (560.0, 470.0, Theme::light()),
+            (1400.0, 820.0, Theme::dark()),
         ] {
-            settings.theme_mode = mode;
-            let theme = theme_from_appearance(&settings, Some(&windows), contrast);
-            assert!(!design::is_contrast(&theme));
-            assert_eq!(
-                theme.extended_palette().is_dark,
-                mode != AppThemeMode::Light
+            let mut fixture = Fixture(
+                SettingsEditor::with_settings(crate::config::Settings::default()),
+                Default::default(),
             );
-            assert_eq!(theme.palette().primary, rgb(0x3366aa));
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            context.set_locale(crate::ui::locale(language));
+            let mut surface =
+                cpui::Offscreen::new(width, height, 1.0).expect("process guard surface");
+            let frame = |context: &mut cpui::Context,
+                         surface: &mut cpui::Offscreen,
+                         fixture: &mut Fixture| {
+                context.frame(surface, fixture);
+                context.frame(surface, fixture);
+            };
+            let guard = t!("settings.process_guard");
+            let row_label = format!("{guard} · ");
+            let switch = |name| format!("{row_label}{name}");
+            let name = "audiodg.exe";
+            let search = t!("settings.process_guard_search");
+            let reset = t!("settings.process_guard_reset");
+            let column = t!("process_list.process_name");
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(node(&context, Role::TextInput, &search).is_none());
+            let (disclosure, header) =
+                node(&context, Role::Button, &guard).expect("guard disclosure");
+            let header = header.bounds().unwrap();
+            context.input.pointer = Some((12.0, ((header.y0 + header.y1) * 0.5) as f32));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut fixture);
+            (context.input.released, context.input.down) = (true, false);
+            frame(&mut context, &mut surface, &mut fixture);
+
+            // At the minimum height, reach the table by scrolling the surrounding page first.
+            context.input.pointer = Some((5.0, (header.y0 + 10.0) as f32));
+            context.input.scroll = 2000.0;
+            frame(&mut context, &mut surface, &mut fixture);
+            let help = t!("settings.process_guard_help");
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(&help) || node.value() == Some(&help)));
+            let search_id = node(&context, Role::TextInput, &search)
+                .expect("guard search")
+                .0;
+            let filter = |context: &mut cpui::Context, text: &str| {
+                request(
+                    context,
+                    search_id,
+                    Action::SetValue,
+                    Some(ActionData::Value(text.into())),
+                );
+            };
+            let (reset_id, reset_button) =
+                node(&context, Role::Button, &reset).expect("guard reset");
+            assert!(reset_button.is_disabled());
+            let table = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.role() == Role::Table)
+                .and_then(|(_, node)| node.bounds())
+                .expect("guard table");
+            assert!(
+                table.x0 >= 0.0
+                    && table.x1 <= f64::from(width)
+                    && table.y0 >= 0.0
+                    && table.y1 <= f64::from(height),
+                "{width} x {height}: {table:?}"
+            );
+            assert!(node(
+                &context,
+                Role::ColumnHeader,
+                &t!("settings.process_guard_column")
+            )
+            .is_some());
+            assert!(node(&context, Role::Switch, &switch("wudfhost.exe")).is_none());
+            context.input.pointer = Some((
+                ((table.x0 + table.x1) / 2.0) as f32,
+                ((table.y0 + table.y1) / 2.0) as f32,
+            ));
+            context.input.scroll_began = true;
+            context.input.scroll = 4000.0;
+            frame(&mut context, &mut surface, &mut fixture);
+            let (_, last) = node(&context, Role::Switch, &switch("wudfhost.exe"))
+                .expect("last executable after scrolling");
+            let last = last.bounds().unwrap();
+            assert!(last.y0 >= table.y0 && last.y1 <= table.y1 && last.x1 <= table.x1);
+            filter(&mut context, "WmI");
+            frame(&mut context, &mut surface, &mut fixture);
+            let visible = |c: &cpui::Context| {
+                c.accessibility()
+                    .nodes
+                    .into_iter()
+                    .filter(|(_, n)| n.role() == Role::Switch)
+                    .filter_map(|(_, n)| n.label()?.strip_prefix(&row_label).map(str::to_owned))
+                    .collect::<Vec<_>>()
+            };
+            let matches = ["unsecapp.exe", "wmiprvse.exe"];
+            assert_eq!(visible(&context), matches);
+            let mut click_heading = |context: &mut cpui::Context, title: &str| {
+                let heading = node(context, Role::ColumnHeader, title)
+                    .expect("sortable guard column")
+                    .1
+                    .bounds()
+                    .unwrap();
+                context.input.pointer = Some((
+                    ((heading.x0 + heading.x1) / 2.0) as f32,
+                    ((heading.y0 + heading.y1) / 2.0) as f32,
+                ));
+                context.input.pressed = true;
+                context.frame(&mut surface, &mut fixture);
+                context.input.released = true;
+                frame(context, &mut surface, &mut fixture);
+            };
+            click_heading(&mut context, &column);
+            click_heading(&mut context, &column);
+            assert_eq!(visible(&context), ["wmiprvse.exe", "unsecapp.exe"]);
+            let mut sorted = matches;
+            sorted.sort_by_key(|name| process_guard_description(name).to_lowercase());
+            let description_heading = t!("settings.process_guard_description_column");
+            click_heading(&mut context, &description_heading);
+            assert_eq!(visible(&context), sorted);
+            sorted.reverse();
+            click_heading(&mut context, &description_heading);
+            assert_eq!(visible(&context), sorted);
+            filter(&mut context, &process_guard_description(name));
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(visible(&context), [name]);
+            let (id, row_switch) = node(&context, Role::Switch, &switch(name)).unwrap();
+            assert_eq!(row_switch.toggled(), Some(Toggled::True));
+            request(&mut context, id, Action::Focus, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(context.accessibility().focus, id);
+            assert_eq!(
+                node(&context, Role::Switch, &switch(name))
+                    .unwrap()
+                    .1
+                    .description(),
+                Some(process_guard_description(name).as_ref())
+            );
+            context.input.push_key(Key::Space);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert_eq!(
+                node(&context, Role::Switch, &switch(name))
+                    .unwrap()
+                    .1
+                    .toggled(),
+                Some(Toggled::False)
+            );
+            assert!(crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+                .iter()
+                .all(
+                    |entry| fixture.0.global().advanced.process_guard.is_enabled(entry)
+                        == (*entry != name)
+                ));
+            assert!(fixture
+                .0
+                .persisted()
+                .advanced
+                .process_guard
+                .is_enabled(name));
+
+            filter(&mut context, "no-such-process");
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(visible(&context).is_empty());
+            assert!(node(&context, Role::ColumnHeader, &column).is_some());
+            let empty = t!("common.no_process_matches");
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(&empty) || n.label() == Some(&empty)));
+            request(&mut context, reset_id, Action::Click, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(!fixture.0.has_unsaved_changes());
+            request(&mut context, disclosure, Action::Click, None);
+            frame(&mut context, &mut surface, &mut fixture);
+            assert!(node(&context, Role::TextInput, &search).is_none());
+        }
+    });
+}
+
+#[test]
+fn visible_accent_palette_and_hex_field_share_the_draft() {
+    use cpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+
+    #[derive(Default)]
+    struct Palette(Editor, crate::config::AccentSettings);
+
+    impl cpui::App for Palette {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.custom_accents(ui, &mut self.1);
         }
     }
 
-    #[test]
-    fn appearance_edits_validate_colors_and_advanced_mode_restores_safe_values() {
-        let mut e = Editor::default();
-        let mut s = Settings::default();
-        assert_eq!(parse_color("#A7e957"), Some(0xa7e957));
-        assert_eq!(parse_color("##A7e957"), None);
-        let before = s.general.accent.custom_color;
-        e.update(&mut s, Message::AccentHex("#xyzxyz".into()));
-        assert_eq!(s.general.accent.custom_color, before);
-        e.update(&mut s, Message::AddColor);
-        assert!(s.general.accent.custom_colors.is_empty());
-        e.update(&mut s, Message::AccentHex("#123456".into()));
-        e.update(&mut s, Message::AccentHex(String::new()));
-        assert!(e.has_invalid_accent());
-        e.update(&mut s, Message::AccentSource(AccentColorSource::Windows));
-        assert!(e.color.is_none() && !e.accent_expanded);
-        assert!(!e.has_invalid_inputs());
-        assert_eq!(s.general.accent.custom_color, 0x123456);
-        e.update(&mut s, Message::AccentSource(AccentColorSource::Custom));
-        assert_eq!(s.general.accent.custom_color, 0x123456);
-        e.update(&mut s, Message::AddColor);
-        e.update(&mut s, Message::AddColor);
-        assert_eq!(s.general.accent.custom_colors, vec![0x123456]);
-        s.process_priority.visible_window_priority = ProcessPrioritySetting::Realtime;
-        s.thread_priority.visible_window_priority = ProcessThreadPrioritySetting::TimeCritical;
-        s.adaptive_engine_process.gpu_priority.background_priority =
-            ProcessGpuPrioritySetting::Realtime;
-        e.update(&mut s, Message::Flag(Flag::AdvancedValues, false));
-        assert_eq!(
-            s.process_priority.visible_window_priority,
-            ProcessPrioritySetting::AboveNormal
-        );
-        assert_eq!(
-            s.thread_priority.visible_window_priority,
-            ProcessThreadPrioritySetting::Highest
-        );
-        assert_eq!(
-            s.adaptive_engine_process.gpu_priority.background_priority,
-            ProcessGpuPrioritySetting::AboveNormal
-        );
-        let once = s.clone();
-        e.update(&mut s, Message::Flag(Flag::AdvancedValues, false));
-        assert_eq!(s, once);
-        assert_eq!(ACCENT_PALETTE.len(), 48);
+    let mut fixture = Palette::default();
+    let mut context = cpui::Context::new(Theme::dark());
+    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("accent palette");
+    context.frame(&mut surface, &mut fixture);
+    let find = |context: &cpui::Context, role: Role, label: &str| {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(id, node)| {
+                (node.role() == role && node.label() == Some(label)).then_some(id)
+            })
+            .expect(label)
+    };
+    let click = |context: &mut cpui::Context, label: &str| {
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: find(context, Role::Button, label),
+            data: None,
+        }));
+    };
+    click(&mut context, &format!("#{:06X}", ACCENT_PALETTE[0]));
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fixture.1.custom_color, ACCENT_PALETTE[0]);
+    let input = find(&context, Role::TextInput, &t!("accent.hex_color"));
+    for (draft, invalid, value) in [
+        ("#123", true, ACCENT_PALETTE[0]),
+        ("#123456", false, 0x123456),
+    ] {
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: input,
+            data: Some(ActionData::Value(draft.into())),
+        }));
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(fixture.0.has_invalid_inputs(), invalid);
+        assert_eq!(fixture.1.custom_color, value);
     }
-    #[test]
-    fn only_the_current_update_check_can_publish_and_notify() {
-        let mut e = Editor::default();
-        let mut s = Settings::default();
-        let channel = s.general.update_channel;
-        let manual = e.begin_check(channel, false).unwrap();
-        assert!(e.begin_check(channel, true).is_none());
-        e.update(
-            &mut s,
-            Message::Checked(
-                manual,
-                Ok(("1.0".into(), Some("https://example.com".into()))),
-            ),
-        );
-        assert!(!e.show_update);
-        let automatic = e.begin_check(channel, true).unwrap();
-        e.update(
-            &mut s,
-            Message::Checked(
-                automatic,
-                Ok(("1.0".into(), Some("https://example.com".into()))),
-            ),
-        );
-        assert!(e.show_update);
-        e.update(&mut s, Message::Channel(channel));
-        assert_eq!(e.latest.as_deref(), Some("1.0"));
-        assert!(e.show_update);
-        let abandoned = e.begin_check(channel, true).unwrap();
-        let other = if channel == UpdateChannel::Stable {
-            UpdateChannel::PreRelease
-        } else {
-            UpdateChannel::Stable
-        };
-        e.update(&mut s, Message::Channel(other));
-        assert_eq!(e.update_status(), t!("about.not_checked"));
-        let other_check = e.begin_check(other, false).unwrap();
-        e.update(&mut s, Message::Channel(channel));
-        let current = e.begin_check(channel, false).unwrap();
-        e.update(
-            &mut s,
-            Message::Checked(abandoned, Ok(("stale".into(), Some("url".into())))),
-        );
-        e.update(&mut s, Message::Checked(other_check, Err(())));
-        assert!(e.latest.is_none());
-        assert!(!e.show_update);
-        assert_eq!(e.update_status(), t!("about.checking"));
-        e.update(
-            &mut s,
-            Message::Checked(current, Ok(("current".into(), None))),
-        );
-        assert_eq!(e.latest.as_deref(), Some("current"));
-        assert_eq!(e.update_status(), t!("about.up_to_date"));
+    click(&mut context, &t!("accent.add_color"));
+    context.frame(&mut surface, &mut fixture);
+    assert!(fixture.1.custom_colors.contains(&0x123456));
+}
+
+#[cfg(test)]
+fn test_release() -> ReleaseCheck {
+    ReleaseCheck {
+        latest_version: "v9.0.0".into(),
+        available_update: Some(update_checker::AvailableUpdate {
+            url: "https://example.invalid/release".into(),
+        }),
+    }
+}
+
+#[test]
+fn update_check_toasts_once_and_keeps_the_result_available() {
+    use std::time::{Duration, Instant};
+
+    struct Check(Editor);
+
+    impl cpui::App for Check {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.receive_check(ui);
+            notifications::position(ui, Some(0.0), false);
+        }
+    }
+
+    let label = t!("about.update_available");
+    for (manual, available) in [(false, true), (true, true), (false, false)] {
+        let (send, result) = mpsc::channel();
+        let mut release = test_release();
+        if !available {
+            release.available_update = None;
+        }
+        let detail = format!("{} {}", t!("about.latest_version"), release.latest_version);
+        send.send(Ok(release)).expect("deliver release check");
+        let mut fixture = Check(Editor {
+            pending_check: Some(PendingCheck { result, manual }),
+            ..Editor::default()
+        });
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("update toast surface");
+        let start = Instant::now();
+        for ms in [0, 4_999, 5_000, 5_100] {
+            context.input.time = Some(start + Duration::from_millis(ms));
+            surface.invalidate();
+            context.frame(&mut surface, &mut fixture);
+            let tree = context.accessibility();
+            let mut toasts = tree.nodes.iter().filter(|(_, node)| {
+                node.role() == Role::Status && node.label() == Some(label.as_ref())
+            });
+            let toast = toasts.next();
+            assert_eq!(toast.is_some(), available && ms < 5_000);
+            assert!(toasts.next().is_none());
+            if let Some((_, toast)) = toast {
+                assert_eq!(toast.description(), Some(detail.as_str()));
+            }
+            assert_eq!(fixture.0.available_update().is_some(), available);
+        }
     }
 }

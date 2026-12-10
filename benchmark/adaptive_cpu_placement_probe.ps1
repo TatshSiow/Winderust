@@ -8,6 +8,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+    $resultsDir = Join-Path $PSScriptRoot 'results'
+    [IO.Directory]::CreateDirectory($resultsDir) | Out-Null
+    $OutputPath = Join-Path $resultsDir "adaptive-cpu-placement-$(Get-Date -Format yyyyMMdd-HHmmss).json"
+}
+
 $target = [Diagnostics.Process]::GetProcessById($ProcessId)
 $originalAffinity = [int64]$target.ProcessorAffinity
 $processorCount = [Environment]::ProcessorCount
@@ -138,9 +144,6 @@ $summary = [pscustomobject]@{
     seconds_per_phase = $Seconds
     background_workers = $BackgroundWorkers
     runs = $runs
-}
-if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $PSScriptRoot "results\adaptive-cpu-placement-overwatch-screening-$(Get-Date -Format yyyyMMdd-HHmmss).json"
 }
 $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding utf8
 Write-Host "Saved $OutputPath"

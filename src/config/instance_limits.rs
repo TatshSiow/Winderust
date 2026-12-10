@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::ExecutableSelector;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceLimitsSettings {
     pub enabled: bool,
@@ -27,37 +29,53 @@ pub struct InstanceLimitsRule {
     pub enabled: bool,
     #[serde(default = "default_notify")]
     pub notify: bool,
-    pub executable_path: String,
+    #[serde(flatten)]
+    pub selector: ExecutableSelector,
     pub max_instances: u32,
 }
 
 impl InstanceLimitsRule {
+    #[cfg(test)]
     pub fn new(executable_path: String) -> Self {
+        Self::with_selector(executable_path.into())
+    }
+
+    pub fn with_selector(selector: ExecutableSelector) -> Self {
         Self {
             enabled: true,
             notify: default_notify(),
-            executable_path,
+            selector,
             max_instances: 1,
         }
     }
 
     pub(crate) fn same_monitor(&self, other: &Self) -> bool {
         self.enabled == other.enabled
-            && self.executable_path == other.executable_path
+            && self.selector == other.selector
             && self.max_instances == other.max_instances
+    }
+
+    pub(crate) fn same_target(&self, other: &ExecutableSelector) -> Result<bool, String> {
+        match (self.selector.exact_path(), other.exact_path()) {
+            (Some(path), Some(other)) => crate::control::instance_limits::paths_equal(path, other),
+            _ => Ok(self.selector.same_target(other)),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
         use crate::control::instance_limits;
-        instance_limits::validate_path(&self.executable_path)?;
         if self.max_instances == 0 {
             return Err("Instance Limits requires a maximum of at least one instance.".into());
         }
-        let name = self
-            .executable_path
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default();
+        let Some(path) = self.selector.exact_path() else {
+            if matches!(&self.selector, ExecutableSelector::ExactName { executable_name } if executable_name.eq_ignore_ascii_case("winderust.exe"))
+            {
+                return Err("Instance Limits cannot monitor Winderust itself.".into());
+            }
+            return Ok(());
+        };
+        instance_limits::validate_path(path)?;
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
         if name.eq_ignore_ascii_case("winderust.exe") {
             return Err("Instance Limits cannot monitor Winderust itself.".into());
         }
@@ -66,7 +84,7 @@ impl InstanceLimitsRule {
         let own_path = own_path
             .to_str()
             .ok_or("Winderust's executable path contains unsupported Unicode.")?;
-        if instance_limits::paths_equal(&self.executable_path, own_path)? {
+        if instance_limits::paths_equal(path, own_path)? {
             return Err("Instance Limits cannot monitor Winderust itself.".into());
         }
         Ok(())
@@ -78,11 +96,10 @@ impl InstanceLimitsSettings {
         for (index, rule) in self.rules.iter().enumerate() {
             rule.validate()?;
             for previous in &self.rules[..index] {
-                if crate::control::instance_limits::paths_equal(
-                    &rule.executable_path,
-                    &previous.executable_path,
-                )? {
-                    return Err("Instance Limits permits only one rule per executable path.".into());
+                if rule.same_target(&previous.selector)? {
+                    return Err(
+                        "Instance Limits permits only one rule per executable target.".into(),
+                    );
                 }
             }
         }

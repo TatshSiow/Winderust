@@ -4,8 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{GpuPrioritySettings, ProcessGpuPriority},
@@ -26,7 +24,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 const GPU_PRIORITY_SUMMARY_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -65,6 +63,7 @@ impl GpuPriorityManager {
         &mut self,
         controller: &mut GpuPriorityController,
         settings: &GpuPrioritySettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -94,8 +93,7 @@ impl GpuPriorityManager {
             return self.paused_snapshot(controller, action_log, "foreground app is unknown", None);
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,
@@ -158,7 +156,7 @@ impl GpuPriorityManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_process_excluded(&process.name)
+                || process_guard.excludes(&process.name)
             {
                 continue;
             }
@@ -256,7 +254,8 @@ impl GpuPriorityManager {
                         process_name,
                         PathBuf::from(executable_path.as_str()),
                         creation_time,
-                    ),
+                    )
+                    .with_process_guard(process_guard),
                     owner: ControlOwner::GpuPriority,
                     priority,
                     preservation,
@@ -727,6 +726,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(process_id),

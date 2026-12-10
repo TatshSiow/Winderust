@@ -1,8 +1,8 @@
 use std::{
     io,
     marker::PhantomData,
-    mem::{offset_of, size_of},
-    ptr::{null, null_mut},
+    mem::offset_of,
+    ptr::{null, null_mut, NonNull},
     rc::Rc,
 };
 
@@ -16,14 +16,15 @@ use windows_sys::{
             WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
+            AclSizeInformation,
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
                 SDDL_REVISION_1, SE_REGISTRY_KEY,
             },
-            GetAce, GetSecurityDescriptorControl, IsWellKnownSid, WinBuiltinAdministratorsSid,
-            WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION,
-            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-            SE_DACL_PROTECTED,
+            GetAclInformation, GetSecurityDescriptorControl, IsWellKnownSid,
+            WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACL,
+            ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
         },
         Storage::FileSystem::READ_CONTROL,
         System::{
@@ -39,7 +40,10 @@ use windows_sys::{
     },
 };
 
-use crate::win_util::{last_error, WinHandle};
+use crate::{
+    platform::windows::sid_bytes,
+    win_util::{last_error, WinHandle},
+};
 
 use super::{CaptureIdentity, InterruptTimingError, STARTUP_RECORD_LEN};
 
@@ -225,48 +229,74 @@ impl RegistryKey {
         if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
             return Err(windows_error("GetSecurityDescriptorControl", last_error()));
         }
-        if control & SE_DACL_PROTECTED == 0 || owner.is_null() || acl.is_null() {
+        if control & SE_DACL_PROTECTED == 0 || owner.is_null() {
             return Err(invalid_security());
         }
-        // SAFETY: the owner SID and ACL point into the live descriptor returned by Windows.
-        if unsafe {
-            IsWellKnownSid(owner, WinBuiltinAdministratorsSid) == 0 || (*acl).AceCount != 2
-        } {
+        let acl = NonNull::new(acl).ok_or_else(invalid_security)?;
+        // SAFETY: GetSecurityInfo returns the complete owner SID in the retained descriptor.
+        if unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } == 0 {
             return Err(invalid_security());
         }
-
-        let (mut system, mut administrators) = (false, false);
-        for index in 0..2 {
-            let mut ace = null_mut();
-            // SAFETY: the ACL has two entries, and the entry pointer output is writable.
-            if unsafe { GetAce(acl, index, &mut ace) } == 0 {
-                return Err(windows_error("GetAce", last_error()));
-            }
-            // SAFETY: GetAce succeeded and returns an entry beginning with ACE_HEADER.
-            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
-            if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-                || header.AceFlags != 0
-                || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
-            {
-                return Err(invalid_security());
-            }
-            // SAFETY: the checked entry is large enough and is an access-allowed ACE.
-            let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-            if entry.Mask != KEY_ALL_ACCESS {
-                return Err(invalid_security());
-            }
-            // SAFETY: a Windows-provided access-allowed ACE stores its SID at SidStart.
-            unsafe {
-                let sid = ace.byte_add(offset_of!(ACCESS_ALLOWED_ACE, SidStart));
-                system |= IsWellKnownSid(sid, WinLocalSystemSid) != 0;
-                administrators |= IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0;
-            }
-        }
-        if !system || !administrators {
-            return Err(invalid_security());
-        }
-        Ok(())
+        // SAFETY: GetSecurityInfo supplies an aligned DACL in the descriptor kept alive here.
+        unsafe { check_lease_acl(acl) }
     }
+}
+
+/// # Safety
+///
+/// The pointer must designate an initialized, DWORD-aligned Windows ACL kept live for this call.
+unsafe fn check_lease_acl(acl: NonNull<ACL>) -> Result<(), InterruptTimingError> {
+    let mut info = ACL_SIZE_INFORMATION::default();
+    // SAFETY: the ACL is live and info is writable for the selected information class.
+    if unsafe {
+        GetAclInformation(
+            acl.as_ptr(),
+            (&raw mut info).cast(),
+            size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(windows_error("GetAclInformation", last_error()));
+    }
+    let used = info.AclBytesInUse as usize;
+    // SAFETY: the aligned ACL remains live and begins with the complete header.
+    let len = usize::from(unsafe { acl.as_ref() }.AclSize);
+    if info.AceCount != 2 || !(size_of::<ACL>()..=len).contains(&used) {
+        return Err(invalid_security());
+    }
+    // SAFETY: Windows reports the initialized ACL header and entries. Unused allocation is omitted.
+    let bytes = unsafe { std::slice::from_raw_parts(acl.as_ptr().cast::<u8>(), used) };
+    check_lease_trustees(&bytes[size_of::<ACL>()..]).ok_or_else(invalid_security)
+}
+
+fn check_lease_trustees(mut entries: &[u8]) -> Option<()> {
+    const MASK: usize = offset_of!(ACCESS_ALLOWED_ACE, Mask);
+    const SID_START: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+
+    let (mut system, mut administrators) = (false, false);
+    for _ in 0..2 {
+        let [kind, flags, size_low, size_high] = *entries.first_chunk::<4>()?;
+        if u32::from(kind) != ACCESS_ALLOWED_ACE_TYPE || flags != 0 {
+            return None;
+        }
+        let (entry, rest) =
+            entries.split_at_checked(usize::from(u16::from_le_bytes([size_low, size_high])))?;
+        let mask = u32::from_le_bytes(*entry.get(MASK..)?.first_chunk()?);
+        if mask != KEY_ALL_ACCESS {
+            return None;
+        }
+        let tail = entry.get(SID_START..)?;
+        let sid = sid_bytes(tail.as_ptr().cast_mut().cast(), tail).ok()?;
+        let sid = sid.as_ptr().cast_mut().cast();
+        // SAFETY: sid_bytes established the SID's alignment and validity within this entry.
+        unsafe {
+            system |= IsWellKnownSid(sid, WinLocalSystemSid) != 0;
+            administrators |= IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0;
+        }
+        entries = rest;
+    }
+    (system && administrators && entries.is_empty()).then_some(())
 }
 
 impl Drop for RegistryKey {
@@ -341,5 +371,49 @@ fn windows_error(operation: &str, code: u32) -> InterruptTimingError {
             "Interrupt timing recovery lease: {operation} failed ({})",
             io::Error::from_raw_os_error(code as i32),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+
+    #[test]
+    fn lease_acl_accepts_only_its_native_system_and_administrator_grants() {
+        fn check(sddl: PCWSTR) -> Result<(), InterruptTimingError> {
+            let descriptor = SecurityDescriptor::parse(sddl)?;
+            let (mut present, mut defaulted) = (0, 0);
+            let mut acl = null_mut();
+            // SAFETY: descriptor is a live native allocation and the outputs are writable.
+            let ok = unsafe {
+                GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
+            };
+            assert_ne!(ok, 0);
+            assert_ne!(present, 0);
+            let acl = NonNull::new(acl).unwrap();
+            // SAFETY: the DACL is an output borrowed from the live test descriptor.
+            unsafe { check_lease_acl(acl) }
+        }
+
+        assert!(check(KEY_SECURITY).is_ok());
+        assert!(check(w!("O:BAD:P(A;;KA;;;BA)(A;;KA;;;SY)")).is_ok());
+        assert!(check(w!("O:BAD:P(A;;KR;;;SY)(A;;KA;;;BA)")).is_err());
+        assert!(check(w!("O:BAD:P(A;;KA;;;SY)(A;;KA;;;WD)")).is_err());
+    }
+
+    #[test]
+    fn lease_acl_rejects_truncated_entry_storage() {
+        #[repr(align(4))]
+        struct Aligned([u8; 16]);
+        const MASK: usize = offset_of!(ACCESS_ALLOWED_ACE, Mask);
+        const SID_START: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        let mut entry = Aligned([0; 16]);
+        let size = entry.0.len() as u16;
+        entry.0[2..4].copy_from_slice(&size.to_le_bytes());
+        entry.0[MASK..SID_START].copy_from_slice(&KEY_ALL_ACCESS.to_le_bytes());
+        entry.0[SID_START..].copy_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5]);
+        assert!(check_lease_trustees(&entry.0[..15]).is_none());
+        assert!(check_lease_trustees(&entry.0).is_none());
     }
 }

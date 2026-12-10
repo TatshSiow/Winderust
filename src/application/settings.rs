@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::process_priority_at_launch;
 use crate::backend::startup::{self, StartupRegistrationError};
 use crate::config::{self, PowerSourceProfile, Settings};
 use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
@@ -73,27 +75,65 @@ pub struct RuntimeSettingsSnapshot {
     pub value: Arc<Settings>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct PersistentSettingsOutcome {
     startup_registration_error: Option<StartupRegistrationError>,
+    launch_priority_error: Option<String>,
 }
 
 impl PersistentSettingsOutcome {
     pub(crate) fn startup_registration_error(&self) -> Option<&StartupRegistrationError> {
         self.startup_registration_error.as_ref()
     }
+    pub(crate) fn launch_priority_warning(&self, locale: &str) -> Option<String> {
+        self.launch_priority_error.as_ref().map(|error| {
+            rust_i18n::t!(
+                "process_priority.at_launch_reconcile_failed",
+                locale = locale,
+                error = error
+            )
+            .into_owned()
+        })
+    }
+    pub(crate) fn saved_warning(&self, locale: &str) -> Option<String> {
+        let startup = self.startup_registration_error().map(|error| {
+            rust_i18n::t!(
+                "settings.saved_startup_failed",
+                locale = locale,
+                error = error
+            )
+            .into_owned()
+        });
+        let launch = self.launch_priority_warning(locale);
+        match (startup, launch) {
+            (Some(startup), Some(launch)) => Some(format!("{startup}\n{launch}")),
+            (startup, launch) => startup.or(launch),
+        }
+    }
 }
 
-trait StartupRegistration: Send + Sync {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError>;
+trait WindowsSettings: Send + Sync {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError>;
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        previous_paths: &BTreeSet<String>,
+    ) -> Result<(), String>;
 }
 
 #[derive(Debug, Default)]
-struct WindowsStartupRegistration;
+struct SystemWindowsSettings;
 
-impl StartupRegistration for WindowsStartupRegistration {
-    fn set_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
+impl WindowsSettings for SystemWindowsSettings {
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
         startup::set_startup_with_windows(enabled)
+    }
+    fn reconcile_launch_priority(
+        &self,
+        settings: &Settings,
+        previous_paths: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        process_priority_at_launch::reconcile(settings, previous_paths)
     }
 }
 
@@ -110,7 +150,9 @@ pub(crate) struct SettingsEditor {
     coordinator: SettingsCoordinator,
     draft: SettingsDraft,
     selected_power_source: PowerSourceProfile,
-    startup_registration: Box<dyn StartupRegistration>,
+    windows: Box<dyn WindowsSettings>,
+    launch_priority_error: Option<String>,
+    previous_launch_paths: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -333,55 +375,44 @@ impl SettingsEditor {
     fn from_parts(
         coordinator: SettingsCoordinator,
         draft: SettingsDraft,
-        startup_registration: Box<dyn StartupRegistration>,
+        windows: Box<dyn WindowsSettings>,
     ) -> Self {
         Self {
             coordinator,
             draft,
             selected_power_source: PowerSourceProfile::PluggedIn,
-            startup_registration,
+            windows,
+            launch_priority_error: None,
+            previous_launch_paths: BTreeSet::new(),
         }
     }
 
     fn load_from(
         storage: Box<dyn SettingsStorage>,
-        startup_registration: Box<dyn StartupRegistration>,
+        windows: Box<dyn WindowsSettings>,
     ) -> (Self, PersistentSettingsOutcome) {
         let (coordinator, draft) = SettingsCoordinator::load_from(storage);
-        let editor = Self::from_parts(coordinator, draft, startup_registration);
+        let mut editor = Self::from_parts(coordinator, draft, windows);
         let outcome = if editor.load_error().is_some() {
-            PersistentSettingsOutcome {
-                startup_registration_error: None,
-            }
+            PersistentSettingsOutcome::default()
         } else {
-            editor.reconcile_startup_registration()
+            editor.reconcile_windows_settings()
         };
         (editor, outcome)
     }
 
     pub(crate) fn load() -> (Self, PersistentSettingsOutcome) {
-        Self::load_from(
-            Box::new(ConfigStorage),
-            Box::<WindowsStartupRegistration>::default(),
-        )
+        Self::load_from(Box::new(ConfigStorage), Box::new(SystemWindowsSettings))
     }
 
     pub(crate) fn saved_language() -> config::AppLanguage {
-        ConfigStorage
-            .load()
-            .map(|settings| settings.general.language)
+        Self::saved_general()
+            .map(|settings| settings.language)
             .unwrap_or_default()
     }
 
-    #[cfg(any(test, feature = "render-smoke"))]
-    pub(crate) fn with_settings(settings: Settings) -> Self {
-        let (coordinator, draft) =
-            SettingsCoordinator::from_loaded_settings(settings, Box::new(ConfigStorage));
-        Self::from_parts(
-            coordinator,
-            draft,
-            Box::<WindowsStartupRegistration>::default(),
-        )
+    pub(crate) fn saved_general() -> Result<config::GeneralSettings, String> {
+        ConfigStorage.load().map(|settings| settings.general)
     }
 
     pub(crate) fn load_error(&self) -> Option<&str> {
@@ -472,6 +503,23 @@ impl SettingsEditor {
         )
     }
 
+    pub(crate) fn set_process_list_settings(
+        &mut self,
+        preferences: config::ProcessListSettings,
+    ) -> SettingsResult<bool> {
+        self.coordinator.apply_runtime_patch(
+            &mut self.draft,
+            self.coordinator.persisted_revision,
+            |settings| {
+                if settings.process_list == preferences {
+                    return false;
+                }
+                settings.process_list.clone_from(&preferences);
+                true
+            },
+        )
+    }
+
     pub(crate) fn apply_auto_exclusion_patch(
         &mut self,
         patch: &AutoExclusionPatch,
@@ -481,8 +529,9 @@ impl SettingsEditor {
     }
 
     pub(crate) fn save(&mut self) -> SettingsResult<PersistentSettingsOutcome> {
+        self.remember_saved_launch_paths();
         let _ = self.coordinator.save(&mut self.draft)?;
-        Ok(self.reconcile_startup_registration())
+        Ok(self.reconcile_windows_settings())
     }
 
     pub(crate) fn import_toml_from<T>(
@@ -490,10 +539,11 @@ impl SettingsEditor {
         path: &Path,
         prepare: impl FnOnce(&Settings) -> Result<T, String>,
     ) -> SettingsResult<(PersistentSettingsOutcome, T)> {
+        self.remember_saved_launch_paths();
         let (_, prepared) = self
             .coordinator
             .import_toml_from(path, &mut self.draft, prepare)?;
-        Ok((self.reconcile_startup_registration(), prepared))
+        Ok((self.reconcile_windows_settings(), prepared))
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -512,12 +562,39 @@ impl SettingsEditor {
         self.coordinator.has_unsaved_changes(&self.draft)
     }
 
-    fn reconcile_startup_registration(&self) -> PersistentSettingsOutcome {
+    pub(crate) fn launch_priority_error(&self) -> Option<&str> {
+        self.launch_priority_error.as_deref()
+    }
+
+    fn remember_saved_launch_paths(&mut self) {
+        self.previous_launch_paths.extend(
+            self.coordinator
+                .persisted()
+                .process_priority_at_launch
+                .rules
+                .iter()
+                .map(|rule| rule.executable_path.clone()),
+        );
+    }
+
+    pub(crate) fn retry_launch_priority(&mut self) {
+        self.launch_priority_error = self
+            .windows
+            .reconcile_launch_priority(self.persisted(), &self.previous_launch_paths)
+            .err();
+        if self.launch_priority_error.is_none() {
+            self.previous_launch_paths.clear();
+        }
+    }
+
+    fn reconcile_windows_settings(&mut self) -> PersistentSettingsOutcome {
+        self.retry_launch_priority();
         PersistentSettingsOutcome {
             startup_registration_error: self
-                .startup_registration
-                .set_enabled(self.coordinator.persisted().general.startup_with_windows)
+                .windows
+                .set_startup_enabled(self.persisted().general.startup_with_windows)
                 .err(),
+            launch_priority_error: self.launch_priority_error.clone(),
         }
     }
 }
@@ -595,7 +672,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.app_suspension,
         false,
         app_suspension_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -603,7 +680,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.cpu_sets_soft,
         false,
         cpu_allocation_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -611,7 +688,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.processor_affinity_hard,
         false,
         cpu_allocation_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -619,7 +696,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.cpu_limiter,
         false,
         cpu_limiter_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -635,7 +712,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.io_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -643,7 +720,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.process_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -651,7 +728,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.thread_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -659,7 +736,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.dynamic_priority_boost,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -667,7 +744,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.gpu_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -675,7 +752,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.memory_priority,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed |= apply_auto_exclusion_paths(
@@ -683,7 +760,7 @@ fn apply_auto_exclusion_patch_to_profile(
         &patch.memory_trim,
         true,
         process_exclusion_rule,
-        |rule| Some(rule.executable_path.as_str()),
+        |rule| rule.selector.exact_path(),
         |rule, enabled| set_enabled_value(&mut rule.enabled, enabled),
     );
     changed
@@ -725,20 +802,14 @@ fn apply_auto_exclusion_paths<T>(
 fn app_suspension_rule(path: &str) -> crate::config::AppSuspensionRule {
     crate::config::AppSuspensionRule {
         enabled: false,
-        executable_path: path.to_owned(),
-        network_wake_enabled: true,
-        audio_wake_enabled: true,
-        network_download_threshold_bytes: 1,
-        network_download_threshold_unit: crate::config::NetworkThresholdUnit::Bytes,
-        network_upload_threshold_bytes: 0,
-        network_upload_threshold_unit: crate::config::NetworkThresholdUnit::Bytes,
+        ..crate::application::process_rules::new_app_suspension_rule(path.into())
     }
 }
 
 fn cpu_allocation_rule(path: &str) -> crate::config::CpuAllocationRule {
     crate::config::CpuAllocationRule {
         enabled: false,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         focus_selection: crate::cpu_topology::CpuSelection::default(),
         visible_window_selection: crate::cpu_topology::CpuSelection::default(),
         background_selection: crate::cpu_topology::CpuSelection::default(),
@@ -748,7 +819,7 @@ fn cpu_allocation_rule(path: &str) -> crate::config::CpuAllocationRule {
 fn cpu_limiter_rule(path: &str) -> crate::config::CpuLimiterRule {
     crate::config::CpuLimiterRule {
         enabled: false,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         focus_mode: crate::config::ProcessRuleMode::Default,
         visible_window_mode: crate::config::ProcessRuleMode::Default,
         background_mode: crate::config::ProcessRuleMode::Default,
@@ -762,16 +833,20 @@ fn cpu_limiter_rule(path: &str) -> crate::config::CpuLimiterRule {
 fn process_exclusion_rule(path: &str) -> crate::config::ProcessExclusionRule {
     crate::config::ProcessExclusionRule {
         enabled: true,
-        executable_path: path.to_owned(),
+        selector: path.into(),
         ..Default::default()
     }
 }
 
 pub fn runtime_settings_for(current: &Settings, persisted: &Settings) -> Settings {
     let mut projected = persisted.clone();
+    projected.process_list = config::ProcessListSettings::default();
     projected.general = current.general.clone();
     projected.general.enabled = persisted.general.enabled;
+    projected.general.windows_notifications = persisted.general.windows_notifications;
+    projected.general.keep_running_notifications = persisted.general.keep_running_notifications;
     projected.advanced = current.advanced.clone();
+    projected.advanced.action_log_mode = persisted.advanced.action_log_mode;
     projected.advanced.process_guard = persisted.advanced.process_guard.clone();
     projected.adaptive_engine_presets.clear();
     projected.adaptive_processor_power_presets.clear();

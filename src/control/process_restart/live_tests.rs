@@ -178,6 +178,7 @@ fn main() -> io::Result<()> {
     }
     let restored = coordinator.restore_adaptive_child_affinity(
         &processes,
+        &Default::default(),
         |process, _| process.id != excluded_child.id,
         false,
     );
@@ -241,7 +242,12 @@ fn main() {
         .map_err(|e| e.to_string())?;
     let mut stale = target.clone();
     stale.creation_time = stale.creation_time.wrapping_add(1);
-    let rejected = restart_app(vec![target.clone(), stale], false, |_| Ok(()));
+    let rejected = restart_app(
+        vec![target.clone(), stale],
+        false,
+        |_| Ok(()),
+        &Default::default(),
+    );
     assert!(rejected.result.is_err());
     assert!(rejected.termination_handled.is_empty());
     assert!(child.0.try_wait().map_err(|e| e.to_string())?.is_none());
@@ -301,17 +307,22 @@ fn main() {
     } else {
         None
     };
-    let restarted = restart_app(vec![other_target, target], false, |parent| {
-        if restore_affinity {
-            assert_eq!(parent.id, child.0.id());
-            if !coordinator.restore_adaptive_affinity_before_restart(parent, false)? {
-                return Err(
-                    "The fixture's Adaptive Engine processor affinity was not restored.".into(),
-                );
+    let restarted = restart_app(
+        vec![other_target, target],
+        false,
+        |parent| {
+            if restore_affinity {
+                assert_eq!(parent.id, child.0.id());
+                if !coordinator.restore_adaptive_affinity_before_restart(parent, false)? {
+                    return Err(
+                        "The fixture's Adaptive Engine processor affinity was not restored.".into(),
+                    );
+                }
             }
-        }
-        Ok(())
-    });
+            Ok(())
+        },
+        &Default::default(),
+    );
     restarted.result?;
     assert_eq!(restarted.termination_handled.len(), 2);
     other.0.wait().map_err(|e| e.to_string())?;
@@ -328,7 +339,7 @@ fn main() {
         original_affinity.map(|baseline| (baseline, fixture_affinity(&replacement)));
     // Clean up only the verified replacement from this fixture before asserting its launch context.
     super::super::process_termination::ProcessTerminationController::default()
-        .terminate_batch(vec![replacement], false)
+        .terminate_batch(vec![replacement], false, &Default::default())
         .into_termination_result()?;
     assert_ne!(first[0], second[0]);
     assert_eq!(first[1..], second[1..]);
