@@ -34,7 +34,7 @@ impl App for Preview {
         }
         self.refresh(ui);
         ui.column().w_fill().h_fill().p(20).gap(12).children(|ui| {
-            self.dashboard.view(ui);
+            self.dashboard.view(ui, false);
             ui.heading(t!("process_list.title"));
             self.process_list.view(ui);
         });

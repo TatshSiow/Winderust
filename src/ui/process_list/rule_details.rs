@@ -30,7 +30,7 @@ use super::{
         notifications,
         widgets::{
             dialog_footer, power_profile_control, setting_row, settings_card, settings_heading,
-            table_settings_select_width,
+            table_settings_select_width, with_switch_theme,
         },
     },
     actions::{priority_label, PRIORITY_KINDS},
@@ -344,10 +344,12 @@ fn adaptive_rule(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
 
 fn rule_switch(ui: &mut Ui<'_>, label: &str, value: &mut bool, disabled: bool) -> bool {
     setting_row(ui, label, None, |ui| {
-        ui.switch(value, "")
-            .aria_label(label)
-            .disabled(disabled)
-            .changed()
+        with_switch_theme(ui, |ui| {
+            ui.switch(value, "")
+                .aria_label(label)
+                .disabled(disabled)
+                .changed()
+        })
     })
 }
 

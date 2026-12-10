@@ -28,7 +28,7 @@ use super::{
     inputs::{bounded_number_input, percentage_number_input, restrict_unsigned, step_button},
     notifications::{self, Observed},
     rule_picker::PathField,
-    widgets::setting_row,
+    widgets::{setting_row, with_switch_theme},
 };
 
 use self::cpu_allocation::{
@@ -459,7 +459,7 @@ fn processor_picker_view(
 }
 
 fn switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
-    ui.switch(value, t!(key)).changed()
+    with_switch_theme(ui, |ui| ui.switch(value, t!(key)).changed())
 }
 
 fn profile_index(settings: &SettingsEditor) -> usize {

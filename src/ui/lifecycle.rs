@@ -13,7 +13,10 @@ use windows_sys::Win32::{
     UI::{
         Input::KeyboardAndMouse::VK_APPS,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{GetForegroundWindow, WM_KEYUP, WM_NCDESTROY},
+        WindowsAndMessaging::{
+            GetForegroundWindow, IsIconic, IsWindowVisible, WM_DWMCOLORIZATIONCOLORCHANGED,
+            WM_KEYUP, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+        },
     },
 };
 
@@ -98,8 +101,8 @@ impl Lifecycle {
             };
             let hwnd = handle.hwnd.get() as HWND;
             self.hwnd = hwnd;
-            if !install_context_menu_key(hwnd, ui.waker()) {
-                input_error = Some("Failed to attach the native Context Menu key.".into());
+            if !install_window_subclass(hwnd, ui.waker()) {
+                input_error = Some("Failed to attach native window events.".into());
             }
             if let Err(error) = window_dpi::install(hwnd) {
                 crate::backend::diagnostics::error("ui.window.dpi_install_failed", &error);
@@ -287,32 +290,38 @@ pub(super) fn feature_page_for_id(id: usize) -> Option<Page> {
 }
 
 #[derive(Default)]
-struct ContextMenuKey {
+pub(super) struct WindowEvents {
+    pub(super) context_menu_key: bool,
+    pub(super) appearance_changed: bool,
+}
+
+#[derive(Default)]
+struct WindowSubclass {
     waker: Option<Waker>,
-    pressed: bool,
+    events: WindowEvents,
 }
 
 thread_local! {
-    static CONTEXT_MENU_KEY: RefCell<ContextMenuKey> = const { RefCell::new(ContextMenuKey {
+    static WINDOW_SUBCLASS: RefCell<WindowSubclass> = const { RefCell::new(WindowSubclass {
         waker: None,
-        pressed: false,
+        events: WindowEvents { context_menu_key: false, appearance_changed: false },
     }) };
 }
 
-pub(super) fn take_context_menu_key() -> bool {
-    CONTEXT_MENU_KEY.with_borrow_mut(|key| std::mem::take(&mut key.pressed))
+pub(super) fn take_window_events() -> WindowEvents {
+    WINDOW_SUBCLASS.with_borrow_mut(|window| std::mem::take(&mut window.events))
 }
 
-fn install_context_menu_key(hwnd: HWND, waker: Waker) -> bool {
+fn install_window_subclass(hwnd: HWND, waker: Waker) -> bool {
     // SAFETY: hwnd came from this thread's CPUI window and the subclass keeps no borrowed data.
-    if unsafe { SetWindowSubclass(hwnd, Some(context_menu_key), 0, 0) } == 0 {
+    if unsafe { SetWindowSubclass(hwnd, Some(window_subclass), 0, 0) } == 0 {
         return false;
     }
-    CONTEXT_MENU_KEY.with_borrow_mut(|key| key.waker = Some(waker));
+    WINDOW_SUBCLASS.with_borrow_mut(|window| window.waker = Some(waker));
     true
 }
 
-unsafe extern "system" fn context_menu_key(
+unsafe extern "system" fn window_subclass(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -321,19 +330,33 @@ unsafe extern "system" fn context_menu_key(
     _data: usize,
 ) -> LRESULT {
     if message == WM_NCDESTROY {
-        CONTEXT_MENU_KEY.with_borrow_mut(|key| *key = ContextMenuKey::default());
+        WINDOW_SUBCLASS.with_borrow_mut(|window| *window = WindowSubclass::default());
         // SAFETY: remove this subclass from its live window before destruction.
-        unsafe { RemoveWindowSubclass(hwnd, Some(context_menu_key), id) };
+        unsafe { RemoveWindowSubclass(hwnd, Some(window_subclass), id) };
     } else if message == WM_KEYUP && wparam == usize::from(VK_APPS) {
         // SAFETY: this only reads the foreground window.
         if unsafe { GetForegroundWindow() } == hwnd {
-            let waker = CONTEXT_MENU_KEY.with_borrow_mut(|key| {
-                key.pressed = true;
-                key.waker.clone()
+            let waker = WINDOW_SUBCLASS.with_borrow_mut(|window| {
+                window.events.context_menu_key = true;
+                window.waker.clone()
             });
             if let Some(waker) = waker {
                 waker.wake();
             }
+        }
+    } else if matches!(
+        message,
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+    ) {
+        let waker = WINDOW_SUBCLASS.with_borrow_mut(|window| {
+            let pending = std::mem::replace(&mut window.events.appearance_changed, true);
+            (!pending).then(|| window.waker.clone()).flatten()
+        });
+        if let Some(waker) = waker.filter(|_| {
+            // SAFETY: hwnd is the live window receiving the message. Both calls read its state.
+            unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+        }) {
+            waker.wake();
         }
     }
     // SAFETY: this forwards the original message and arguments to CPUI's window.
@@ -343,6 +366,66 @@ unsafe extern "system" fn context_menu_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_messages_refresh_visible_windows_and_defer_hidden_windows() {
+        use std::{
+            ptr::{null, null_mut},
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SendMessageW, ShowWindow, SW_SHOWNOACTIVATE,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+
+        let class = crate::win_util::wide_null("STATIC");
+        // SAFETY: use a built-in class to create an owned, zero-size window on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        let installed = install_window_subclass(
+            hwnd,
+            Waker::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        // SAFETY: send a parameterless color notification only to the owned window.
+        unsafe { SendMessageW(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0) };
+        let hidden_change = take_window_events().appearance_changed;
+        let hidden_wakes = wakes.load(Ordering::Relaxed);
+        // SAFETY: display the owned window without activation and send two local notifications.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SendMessageW(hwnd, WM_SYSCOLORCHANGE, 0, 0);
+            SendMessageW(hwnd, WM_THEMECHANGED, 0, 0);
+        }
+        let visible_change = take_window_events().appearance_changed;
+        let consumed = !take_window_events().appearance_changed;
+        // SAFETY: release the owned window on the creating thread.
+        unsafe { DestroyWindow(hwnd) };
+
+        assert!(installed);
+        assert!(hidden_change);
+        assert_eq!(hidden_wakes, 0);
+        assert!(visible_change && consumed);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn tray_menu_captures_saved_profile_and_shared_values() {

@@ -372,6 +372,8 @@ pub struct AccentSettings {
     pub source: AccentColorSource,
     #[serde(default = "default_custom_accent_color")]
     pub custom_color: u32,
+    #[serde(default = "default_true")]
+    pub adjust_for_contrast: bool,
     #[serde(default, deserialize_with = "deserialize_custom_colors")]
     pub custom_colors: Vec<u32>,
 }
@@ -390,6 +392,7 @@ impl Default for AccentSettings {
         Self {
             source: AccentColorSource::Windows,
             custom_color: default_custom_accent_color(),
+            adjust_for_contrast: true,
             custom_colors: Vec::new(),
         }
     }

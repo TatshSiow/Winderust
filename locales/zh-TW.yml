@@ -228,14 +228,24 @@ theme:
 
 accent:
   hex_color: "十六進位色碼"
-  choose_color: "選擇顏色"
+  red: "紅色"
+  green: "綠色"
+  blue: "藍色"
   add_color: "加入色彩"
+  add_custom_color: "新增自訂色彩"
+  edit_custom_color: "編輯自訂色彩"
+  saved_color_actions: "按滑鼠右鍵開啟選單，按 F2 編輯，或按 Delete 移除。"
   custom_colors: "自訂色彩"
   color_palette: "調色盤"
   source: "強調色"
   windows: "跟隨系統"
   custom: "自訂"
-  invalid_hex: "請輸入 6 位十六進位色碼來設定自訂強調色，例如 #3366FF。"
+  adjust_for_contrast: "自動調整對比"
+  invalid_hex: "輸入 6 位十六進位色碼，例如 #3366FF。"
+  invalid_rgb: "各 RGB 色彩分量請輸入 0 至 255。"
+  duplicate_color: "此色彩已儲存。"
+  contrast_adjusted: "使用 %{color} 以提高可讀性。"
+  low_contrast: "此色彩在目前佈景主題中的對比不足。"
 
 status:
   readings_unavailable: "無法取得 Windows 監測資料。請重新啟動 Winderust 再試一次。"

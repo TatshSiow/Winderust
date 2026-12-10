@@ -294,6 +294,27 @@ pub(super) fn settings_heading(ui: &mut Ui<'_>, label: &str) {
         .aria_label(label);
 }
 
+pub(super) fn uses_contrast_palette(theme: &Theme) -> bool {
+    // The Windows contrast palette uses window text for neutral control borders.
+    theme.border == theme.foreground
+}
+
+pub(super) fn with_switch_theme<'a, R>(ui: &mut Ui<'a>, draw: impl FnOnce(&mut Ui<'a>) -> R) -> R {
+    let mut theme = ui.theme();
+    if uses_contrast_palette(&theme) {
+        // CPUI always paints a white thumb on an unchecked switch.
+        theme.border_strong = Color::hex(0x666666);
+        theme.muted_foreground = Color::hex(0x767676);
+        ui.with_theme(theme, draw)
+    } else {
+        draw(ui)
+    }
+}
+
+pub(super) fn row_switch(ui: &mut Ui<'_>, value: &mut bool, label: &str) -> bool {
+    with_switch_theme(ui, |ui| ui.switch(value, "").aria_label(label).changed())
+}
+
 pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
     let theme = ui.theme();
     let (_, card) = settings_card(ui)
@@ -301,7 +322,7 @@ pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: 
         .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
         .children_with_response(|ui| {
             setting_row(ui, label, help, |ui| {
-                ui.switch(value, "").aria_label(label);
+                row_switch(ui, value, label);
             });
         });
     if card.hovered() {
@@ -316,7 +337,7 @@ pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Optio
     let help = help.map(|key| t!(key));
     let title = t!(label);
     setting_row(ui, &title, help.as_deref(), |ui| {
-        ui.switch(value, "").aria_label(&title);
+        row_switch(ui, value, &title);
     });
 }
 
@@ -361,7 +382,19 @@ pub(super) fn preset_select<V: Clone + PartialEq>(
 pub(super) fn tab_theme(ui: &Ui<'_>) -> Theme {
     let mut theme = ui.theme();
     theme.shadow = theme.shadow.alpha(0.0);
+    if !uses_contrast_palette(&theme) {
+        theme.surface = selection_surface(theme);
+    }
     theme
+}
+
+pub(super) fn selection_surface(theme: Theme) -> Color {
+    if uses_contrast_palette(&theme) {
+        // Windows contrast themes pair window text with the window color.
+        theme.muted
+    } else {
+        theme.surface.mix(theme.accent, 0.14)
+    }
 }
 
 pub(super) fn tab_bar<T: Clone + PartialEq>(

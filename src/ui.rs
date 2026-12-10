@@ -4,6 +4,7 @@ mod action_log;
 mod adaptive_processor_power;
 mod advanced_controls;
 mod advanced_power_plan;
+mod colors;
 mod cpu_pages;
 mod dashboard;
 mod feature_status;

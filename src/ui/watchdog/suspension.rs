@@ -27,7 +27,7 @@ use super::super::{
     },
     widgets::{
         rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row, settings_card,
-        settings_section, stateful_dialog, toggle,
+        settings_section, stateful_dialog, toggle, with_switch_theme,
     },
 };
 
@@ -587,7 +587,9 @@ fn window_state_rows(ui: &mut Ui<'_>, policy: &mut AppSuspensionWindowPolicy, in
         }
         let label = t!(label_key);
         setting_row(ui, &label, None, |ui| {
-            ui.switch(value, "").disabled(inherited).aria_label(&label);
+            with_switch_theme(ui, |ui| {
+                ui.switch(value, "").disabled(inherited).aria_label(&label);
+            });
         });
     }
 }

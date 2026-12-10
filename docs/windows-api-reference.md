@@ -1345,21 +1345,24 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 ## Appearance change notifications
 
-- `src/backend/windows_events.rs` routes WM_SETTINGCHANGE, WM_THEMECHANGED,
-  WM_DWMCOLORIZATIONCOLORCHANGED, and WM_SYSCOLORCHANGE through AppearanceChanged.
-  The runtime generation makes the workspace refresh its CPUI themes through
-  `src/ui/settings_pages.rs`. [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange),
+- `src/ui/lifecycle.rs` receives appearance notifications on the workspace HWND
+  through its existing [window subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass).
+  The workspace refreshes its cached CPUI themes through `src/ui/settings_pages.rs`
+  regardless of which automation features are active. Hidden and minimized windows
+  defer the refresh until they next draw. The runtime event watcher also forwards
+  appearance changes when its current mode handles them. [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange),
   [WM_THEMECHANGED](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-themechanged),
   [WM_DWMCOLORIZATIONCOLORCHANGED](https://learn.microsoft.com/en-us/windows/win32/dwm/wm-dwmcolorizationcolorchanged),
   [WM_SYSCOLORCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange).
-- `src/platform/windows/appearance.rs` reads UISettings AccentLight2 via
+- `src/platform/windows/appearance.rs` reads UISettings `AccentDark1` for Light
+  and `AccentLight2` for Dark and AMOLED via
   [GetColorValue](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.getcolorvalue).
   CPUI handles system light and dark mode. Each successful
   [RoInitialize](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-roinitialize)
-  is balanced after the UISettings object is released. Explicit theme/custom accent
-  preferences override system values. The workspace uses the default palette
-  if the native accent read fails.
-- System appearance also checks `SPI_GETHIGHCONTRAST` independently of the
+  is balanced after the UISettings object is released. The custom accent overrides
+  those shades until a Windows contrast theme takes priority. The workspace uses
+  the CPUI accent as its starting color if the native accent read fails.
+- Workspace appearance also checks `SPI_GETHIGHCONTRAST` independently of the
   WinRT appearance read. If active, `src/platform/windows/appearance.rs` reads
   `COLOR_WINDOW`/`COLOR_WINDOWTEXT` and `COLOR_HIGHLIGHT`/`COLOR_HIGHLIGHTTEXT`
   and converts their COLORREF values to RGB for the shared palette. The tray

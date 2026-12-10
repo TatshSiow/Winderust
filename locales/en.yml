@@ -228,14 +228,24 @@ theme:
 
 accent:
   hex_color: "Hex color"
-  choose_color: "Choose color"
+  red: "Red"
+  green: "Green"
+  blue: "Blue"
   source: "Accent color"
   windows: "Follow system"
   custom: "Custom"
   add_color: "Add color"
+  add_custom_color: "Add custom color"
+  edit_custom_color: "Edit custom color"
+  saved_color_actions: "Right-click for options, F2 to edit, or Delete to remove."
   custom_colors: "Custom colors"
   color_palette: "Color Palette"
-  invalid_hex: "Enter a six-digit hex color for the custom accent, such as #3366FF."
+  adjust_for_contrast: "Adjust for contrast"
+  invalid_hex: "Enter 6 hex digits, like #3366FF."
+  invalid_rgb: "Enter 0–255 for each RGB channel."
+  duplicate_color: "This color is already saved."
+  contrast_adjusted: "Using %{color} for readability."
+  low_contrast: "Low contrast in this theme."
 
 status:
   readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."

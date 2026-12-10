@@ -36,7 +36,7 @@ use crate::ui::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, preset_select, setting_row, settings_card, settings_heading,
+        dialog_footer, preset_select, row_switch, setting_row, settings_card, settings_heading,
         stateful_dialog, CardDisclosure, CARD_RADIUS,
     },
 };
@@ -65,7 +65,7 @@ impl Editor {
                     let label = t!("adaptive_engine.enable");
                     let (_, row) = ui.column().w_fill().children_with_response(|ui| {
                         setting_row(ui, &label, Some(&t!("adaptive_engine.enable_help")), |ui| {
-                            ui.switch(&mut enabled, "").aria_label(&label);
+                            row_switch(ui, &mut enabled, &label);
                         });
                     });
                     if row.hovered() {
@@ -934,9 +934,7 @@ fn tuning_section(
                 setting_row(ui, &label, help, |ui| {
                     ui.row().gap(8).items_center().children(|ui| {
                         let toggled = match control {
-                            SectionControl::Toggle(value) => {
-                                ui.switch(value, "").aria_label(&label).changed()
-                            }
+                            SectionControl::Toggle(value) => row_switch(ui, value, &label),
                             SectionControl::Status(key) => {
                                 ui.text(t!(key)).muted();
                                 false
@@ -974,9 +972,7 @@ fn tuning_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
     let help_key = format!("{key}_help");
     let help = t!(help_key.as_str());
     let help = (help != help_key).then_some(help.as_ref());
-    setting_row(ui, &label, help, |ui| {
-        ui.switch(value, "").aria_label(&label).changed()
-    })
+    setting_row(ui, &label, help, |ui| row_switch(ui, value, &label))
 }
 
 fn adaptive_processors(

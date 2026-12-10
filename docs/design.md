@@ -38,7 +38,7 @@ retaining their inset layout and timestamp/series text hierarchy.
 
 Winderust is an operational Windows power and process-control utility. The UI should feel calm, scannable, and repeat-use friendly, with the light dashboard reference supplied on 2026-10-30 guiding all pages and navigation. Do not turn it into a marketing page, hero layout, or decorative dashboard.
 
-Prefer visible state, compact controls, and predictable rows. Use restrained accent-derived chrome, light/dark finely outlined panels, and more panel spacing; preserve dense operational tables.
+Prefer visible state, compact controls, and predictable rows. Use neutral chrome, lightly outlined panels, and restrained accent color for interactive states. Preserve dense operational tables.
 
 - Keep the workflow predictable. Dashboard shows current conditions and running
   processes, feature pages show live state and edit rules, and Action Log records
@@ -186,16 +186,20 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 ## Visual Language
 
 - Reuse shared theme tokens and control styles. Buttons share 6px corners, 14px labels, and stable 1px outlines. Standard text actions and utility icons are 32px high; text actions use 12px horizontal padding through the shared action helper. Primary actions use a solid accent fill; secondary actions use a neutral outline with accent text; tertiary actions use a neutral outline and text. Quiet utilities show hover feedback; destructive actions use danger colors; persistent choices use accent outlines and tint. Preserve explicit dense-row and navigation geometry, native input, disabled states, and theme/accent support. Keep action feedback distinct from persistent selection.
-- Use an accent tint for the active workspace and page list entries. Segmented page and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, one neutral outline, and an accent-tinted, outlined selected segment. Tab labels retain normal theme text colors. Weekday selectors share this design and retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent. Respect the current theme and accent without shadows or underlines.
+- Use an accent underline for the active workspace and a soft accent fill for the current page in the side navigation. Workspace counts use circled digits and follow the tab label color. Segmented page and dialog tabs and the power-source selector use a 32px height, widths that fit their centered 14px semibold labels, and an accent-tinted selected surface. Segmented labels retain normal theme text colors. Keep the shared controls shadow-free. Weekday selectors retain multiple selection. Place the live-source dot next to the label inside the corresponding Plugged In or On Battery segment or compact Select option. The live source and selected editing profile remain independent.
   When Windows confirms there is no system battery, disable On Battery in both
   controls and select Plugged In for editing. Preserve any saved battery settings
   and keep both choices available when the battery status is unknown.
 - Choose toggle knobs and checkmarks for contrast against the accent color.
 
 - The workspace row and page list use edge-aligned chrome with square outer corners and thin dividers. Cards, rules tables, dense table frames, settings groups, and settings dialogs share the surface outline (1px neutral at 75% opacity) and 10px radius. Keep dense table frames outside horizontal scrolling and preserve their borderless tiled interior for partial repaint efficiency.
-- Base surfaces use cool pale neutrals in light mode and slate tones in dark mode; panels have subtle 1px outlines. Inputs, dropdowns, and menus use the neutral control surface, distinct from cards: slightly lighter in Dark and AMOLED, darker in Light. Keep control hover fills opaque, and internal settings dividers subtler than outer card borders. AMOLED workspace and page list remain pure black. Accent color marks primary action, active navigation, selection, and important status.
-- Respect `AppThemeMode`, `AccentColorSource`, and system accent behavior through the workspace theme. Derive workspace, navigation, card/field, button, border, divider, and muted-text colors from the selected accent using restrained grayscale tints in the shared palette. Chart series and informational Process List colors also follow accent roles. Keep body/help text readable, semantic success/warning/danger distinct, and existing contrast rules for accent fills and marks. Accent changes must refresh the complete theme immediately, including cached chart/table surfaces.
-- Language and Appearance offers System, Light, Dark, and AMOLED. AMOLED uses a pure-black workspace and docked navigation with near-black accent-tinted cards and controls. System follows Windows light, dark, and contrast themes. During a Windows contrast theme, System uses the Windows window and selection color pairs and holds the saved accent for when the contrast theme is turned off. Composite rows retain readable text and icons with an outlined selection. Menus use a paired fill and foreground, and keyboard focus uses a separate outline.
+- Base surfaces, resting borders, and ordinary hover fills use CPUI's neutral palette. Keep internal settings dividers subtler than outer card borders. AMOLED uses a pure-black workspace. Accent color marks primary actions, active navigation, selection, and the keyboard focus outline. Tables use a soft accent selection fill. The Save notice uses the primary button on a neutral surface, and toast icons convey success, warnings, and errors.
+- Resolve the Windows or custom accent through the workspace theme. Start from the darker Windows accent shade in Light or the lighter shade in Dark and AMOLED. Adjust for contrast is on by default for custom accents. Turning it off uses the selected hex as the resting accent. Keep text on accent fills readable across resting, hover, and pressed states, and keep a visible keyboard focus outline. [Microsoft Windows theming](https://learn.microsoft.com/en-us/windows/apps/develop/ui/theming)
+- Reserve one inline row below the custom swatches for contrast feedback. Show the resulting hex when contrast adjustment changes the accent and flag low contrast when the exact color is in use.
+- Use wrapping 32 × 32 accent swatches at standard text size. Keep the color fill visible on hover and press, with an outline for hover, a contrasting check for selection, and the color hex as the accessible name. Use a matching plus tile to open the custom color dialog. Keep hex validation inside that dialog and stage changes on confirmation.
+- Keep Edit and Remove in the saved swatch context menu. On a focused swatch, F2 edits the color and Delete removes it from the saved list.
+- Show the saturation and brightness area and hue control directly in the custom color dialog. Keep Hex, its leading color preview, and the three bounded RGB fields in sync with the picker. Reserve one validation row and keep the dialog actions visible when the body scrolls.
+- Windows contrast themes take priority over the saved theme and accent. Use the Windows window and selection color pairs, restore the saved appearance when contrast is turned off, and retain a separate keyboard focus outline. Keep the unchecked switch track visibly distinct from its white thumb. Use readable text and explicit icons to convey status. [Microsoft contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes)
 - Do not add purple/blue gradients, decorative blobs, glow backgrounds, or one-note palettes.
 - Status colors should stay semantic: success for active/applied, warning for caution, danger for destructive or failed actions.
 - Text hierarchy is compact: small labels, body rows, muted helper text. Avoid hero-scale text inside panels.
@@ -209,12 +213,10 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - About links use bundled GitHub and Discord marks.
 - Keep action icons at existing sizes, usually 12-18 px depending on row density.
 
-Accent fills, checkbox marks, and switch thumbs use white in Light. In dark themes,
-use white when weighted RGB brightness (0.299R + 0.587G + 0.114B) is below 140,
-otherwise #111111. Windows appearance comes from `UISettings.GetColorValue`;
-explicit theme and custom accent preferences override it. Inactive navigation icons
-and resting control borders use neutral tones. Keep card outlines stable across
-hover/press; background shading supplies feedback.
+Use the shared accent foreground for primary button text, checkbox marks, and
+switch thumbs. Inactive navigation icons and resting control borders use neutral
+tones. Keep card outlines stable during hover and press. Background shading
+supplies feedback.
 
 ## Motion and scrolling
 
@@ -263,6 +265,7 @@ hover/press; background shading supplies feedback.
   align. Indent expanded group members.
 - A grouped CPU or memory total is available only when every displayed member has that measurement.
 - Keep the User column at the right edge. Show the exact process token account when available. When Windows denies token access, show `Unavailable · S#` with an explanatory tooltip; identify kernel pseudo-processes as `Windows kernel`.
+- Match Process List status labels and icons. Use blue for Active, green for Efficiency Mode, amber for Suspended, red for Access Denied, normal foreground for System Protected, and a quieter neutral for Unavailable. Keep them readable on hovered and selected rows. In Windows contrast themes, use the system foreground for every status.
 - Keep Windows-critical processes visible as read-only `Protected system process` rows in Process List, omit them from every Add process picker, and fail closed when criticality cannot be verified.
 - For other inaccessible rows, show `Administrator required` before elevation and `Access denied` when Winderust is already elevated.
 - When elevated, use normal Windows process permissions for discovery and automation while enforcing the saved Process Guard, identity checks and Windows critical/protected-process checks.
@@ -847,9 +850,8 @@ hover/press; background shading supplies feedback.
   live reading. Include physical memory used and available, and system commit
   against the Windows commit limit, in the chart tooltip.
 - Position chart samples by elapsed time, retaining fractional seconds. Allow up to 1.5 seconds between consecutive valid observations for one-second sampling with dispatch and worker jitter; larger intervals and explicit unavailable readings break the curves. Hover selects the nearest recorded observation before checking that channel's availability.
-- Windows contrast themes use a solid first series and a dashed second series,
-  with round and square markers in the plots and readouts. Leave the plot
-  background clear so both curves stay readable with the same Windows color.
+- Use the selected accent for the primary series and a shade with distinct lightness for the secondary. Adjust low-contrast colors against the chart surface and use a contrasting neutral when needed.
+- Draw the primary series solid and the secondary dashed, with round and square markers in the plots and readouts. Windows contrast themes use the system foreground for both series and leave the plot background clear.
 - While a sample is overdue, show Collecting and continue aging the history
   while Dashboard is visible.
 - Put the current power source and plan, the Enabled Features count,

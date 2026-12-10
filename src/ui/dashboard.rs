@@ -1,3 +1,4 @@
+use super::colors::{contrast_ratio, relative_luminance};
 use super::widgets::settings_card;
 use crate::application::action_log_values::{
     action_log_feature_label, action_log_result_label, action_log_time_label,
@@ -13,7 +14,10 @@ use crate::config::Settings;
 use crate::memory_units::capacity_label;
 use crate::platform::windows::local_clock::local_time;
 use crate::runtime::automation::RuntimeStatusSnapshot;
-use cpui::{accesskit::Role, Align, IconName, Key, Painter, Place, Sizing, Style, Ui};
+use cpui::{
+    accesskit::Role, Align, Color, IconName, Key, Painter, Path, Place, Rect, Sizing, StrokeStyle,
+    Style, Theme, Ui,
+};
 use jiff::Timestamp;
 use rust_i18n::t;
 use std::{
@@ -165,11 +169,11 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn view(&mut self, ui: &mut Ui<'_>) {
-        self.view_at(ui, Instant::now());
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>, contrast: bool) {
+        self.view_at(ui, Instant::now(), contrast);
     }
 
-    fn view_at(&mut self, ui: &mut Ui<'_>, now: Instant) {
+    fn view_at(&mut self, ui: &mut Ui<'_>, now: Instant, contrast: bool) {
         let end = self.latest.captured_at.map(|at| at.instant);
         let overdue = end.is_some_and(|end| now.duration_since(end) > MAX_SAMPLE_GAP);
         let timeline = Timeline::new(
@@ -189,9 +193,13 @@ impl Dashboard {
             self.latest
         };
         let wide = (ui.available_width() - 24.0) / 4.0 >= WIDE_METRIC_CARD_WIDTH;
+        let style = ChartStyle {
+            colors: chart_colors(&ui.theme(), contrast),
+            contrast,
+        };
         ui.grid_cols(4).gap(8).children(|ui| {
             for chart in [Chart::Cpu, Chart::Memory, Chart::Disk, Chart::Network] {
-                chart.card(ui, latest, &timeline, &mut self.inspection, wide);
+                chart.card(ui, latest, &timeline, &mut self.inspection, wide, style);
             }
         });
     }
@@ -207,6 +215,12 @@ enum Chart {
 
 type Details = [Option<(&'static str, String)>; 2];
 
+#[derive(Clone, Copy)]
+struct ChartStyle {
+    colors: [Color; 2],
+    contrast: bool,
+}
+
 impl Chart {
     fn card(
         self,
@@ -215,6 +229,7 @@ impl Chart {
         timeline: &Timeline<'_>,
         inspection: &mut Option<(Self, Instant)>,
         wide: bool,
+        style: ChartStyle,
     ) {
         let inspected = inspection
             .filter(|(chart, _)| *chart == self)
@@ -222,7 +237,7 @@ impl Chart {
         let (title, value, _) = self.current_values(&latest);
         let maximum = self.maximum(timeline);
         let accessibility_value = inspected
-            .map(|sample| self.readout(timeline, sample))
+            .map(|sample| self.readout(timeline, sample, false))
             .unwrap_or_else(|| value.clone());
         let plot_height = if wide {
             WIDE_PLOT_HEIGHT
@@ -234,12 +249,11 @@ impl Chart {
             .gap(2)
             .h(METRIC_CARD_HEIGHT)
             .children(|ui| {
-                let accent = ui.theme().accent;
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
                     ui.column()
                         .size(6, 6)
                         .rounded(3)
-                        .bg(accent)
+                        .bg(style.colors[0])
                         .children(|_| {});
                     ui.text(t!(title))
                         .text_size(13)
@@ -297,6 +311,7 @@ impl Chart {
                                     timeline,
                                     hovered.or(inspected),
                                     maximum.unwrap_or(1.0),
+                                    style,
                                 );
                             });
                         if let Some((range, sample)) = hover {
@@ -324,9 +339,16 @@ impl Chart {
                                             .rounded(theme.radius_sm),
                                     )
                                     .children(|ui| {
-                                        for line in self.readout(timeline, sample).lines() {
+                                        for line in self.readout(timeline, sample, true).lines() {
+                                            let label = line
+                                                .strip_prefix(series_marker(true, 0))
+                                                .or_else(|| {
+                                                    line.strip_prefix(series_marker(true, 1))
+                                                })
+                                                .unwrap_or(line);
                                             ui.text(line)
                                                 .text_sm()
+                                                .aria_value(label)
                                                 .text_color(theme.tooltip_foreground);
                                         }
                                     });
@@ -373,9 +395,16 @@ impl Chart {
                 .text_size(11)
                 .muted()
                 .truncate();
-            for (label, value) in self.series_values(timeline, sample).into_iter().flatten() {
-                let detail = format!("{} · {value}", t!(label));
-                ui.text(&detail).text_size(11).truncate().tooltip(&detail);
+            for (series, detail) in self.series_values(timeline, sample).into_iter().enumerate() {
+                if let Some((label, value)) = detail {
+                    let marker = series_marker(self != Self::Memory, series);
+                    let detail = format!("{} · {value}", t!(label));
+                    ui.text(format_args!("{marker}{detail}"))
+                        .text_size(11)
+                        .truncate()
+                        .aria_value(&detail)
+                        .tooltip(&detail);
+                }
             }
         } else {
             let (number, unit) = metric_value_parts(value);
@@ -525,12 +554,15 @@ impl Chart {
         })
     }
 
-    fn readout(self, timeline: &Timeline<'_>, sample: &Sample) -> String {
+    fn readout(self, timeline: &Timeline<'_>, sample: &Sample, show_markers: bool) -> String {
         use std::fmt::Write;
 
         let mut text = sample_time(sample);
-        for (name, value) in self.series_values(timeline, sample).into_iter().flatten() {
-            let _ = write!(text, "\n{} · {value}", t!(name));
+        for (series, detail) in self.series_values(timeline, sample).into_iter().enumerate() {
+            if let Some((name, value)) = detail {
+                let marker = series_marker(show_markers && self != Self::Memory, series);
+                let _ = write!(text, "\n{marker}{} · {value}", t!(name));
+            }
         }
         if self == Self::Memory {
             let memory = sample.memory;
@@ -599,6 +631,7 @@ impl Chart {
         timeline: &Timeline<'_>,
         selected: Option<&Sample>,
         maximum: f64,
+        style: ChartStyle,
     ) {
         let (width, height) = painter.size();
         if width < 2.0 || height < 2.0 {
@@ -609,13 +642,16 @@ impl Chart {
         let theme = painter.theme();
         let grid_color = theme.border;
         let secondary = theme.muted_foreground;
-        let series_colors = [theme.accent, secondary];
-        for y in [0.0, height] {
-            painter.line((0.0, y), (width, y), 1.0, grid_color);
+        if !style.contrast {
+            for y in [0.0, height] {
+                painter.line((0.0, y), (width, y), 1.0, grid_color);
+            }
         }
         let plot_y = |value: f64| (1.0 - (value / maximum).clamp(0.0, 1.0) as f32) * height;
 
-        for (series, color) in series_colors.into_iter().enumerate() {
+        for (series, color) in style.colors.into_iter().enumerate() {
+            let dashed = series == 1;
+            let mut path = dashed.then(Path::new);
             let mut previous = None;
             for (fraction, at, sample) in timeline.samples() {
                 let point = self.readings(timeline, sample)[series]
@@ -624,12 +660,24 @@ impl Chart {
                     (Some((previous_time, from)), Some((time, to)))
                         if time.duration_since(previous_time) <= MAX_SAMPLE_GAP =>
                     {
-                        painter.line(from, to, 1.5, color);
+                        if let Some(path) = &mut path {
+                            path.line_to(to.0, to.1);
+                        } else {
+                            painter.line(from, to, 1.5, color);
+                        }
                     }
-                    (_, Some((_, point))) => painter.circle(point, 1.0, 1.0, color),
+                    (_, Some((_, point))) => {
+                        if let Some(path) = &mut path {
+                            path.move_to(point.0, point.1);
+                        }
+                        draw_marker(painter, point, 1.0, 1.0, color, dashed);
+                    }
                     _ => {}
                 }
                 previous = point;
+            }
+            if let Some(path) = path.filter(|path| !path.is_empty()) {
+                painter.stroke_path(&path, StrokeStyle::new(1.5).dash(&[4.0, 3.0], 0.0), color);
             }
         }
         if let Some((sample, at)) =
@@ -640,13 +688,15 @@ impl Chart {
                 let y = y as f32;
                 painter.line((x, y), (x, (y + 4.0).min(height)), 1.0, secondary);
             }
-            for (value, color) in self
+            for (series, (value, color)) in self
                 .readings(timeline, sample)
                 .into_iter()
-                .zip(series_colors)
+                .zip(style.colors)
+                .enumerate()
             {
                 if let Some(value) = value {
-                    painter.circle(
+                    draw_marker(
+                        painter,
                         (
                             x.clamp(3.0, width.max(6.0) - 3.0),
                             plot_y(value).clamp(3.0, height - 3.0),
@@ -654,10 +704,71 @@ impl Chart {
                         3.0,
                         2.0,
                         color,
+                        series == 1,
                     );
                 }
             }
         }
+    }
+}
+
+fn chart_colors(theme: &Theme, contrast: bool) -> [Color; 2] {
+    if contrast {
+        return [theme.foreground; 2];
+    }
+    let surface = relative_luminance(theme.surface);
+    let ink = if contrast_ratio(surface, 0.0) > contrast_ratio(surface, 1.0) {
+        Color::hex(0x000000)
+    } else {
+        Color::hex(0xffffff)
+    };
+    // Allow for rounding to the colors painted on the chart surface.
+    let readable = |luminance| contrast_ratio(luminance, surface) >= 3.05;
+    let accent = theme.accent;
+    let primary = [accent, accent.mix(ink, 0.5)]
+        .into_iter()
+        .find(|&color| readable(relative_luminance(color)))
+        .unwrap_or(ink);
+    let primary_luminance = relative_luminance(primary);
+    let secondary = [
+        primary.mix(theme.surface, 0.40),
+        primary.mix(ink, 0.55),
+        theme.muted_foreground,
+    ]
+    .into_iter()
+    .find(|&color| {
+        let luminance = relative_luminance(color);
+        readable(luminance) && contrast_ratio(luminance, primary_luminance) >= 1.6
+    })
+    .unwrap_or(ink);
+    [primary, secondary]
+}
+
+fn series_marker(show: bool, series: usize) -> &'static str {
+    if !show {
+        ""
+    } else if series == 0 {
+        "● "
+    } else {
+        "■ "
+    }
+}
+
+fn draw_marker(
+    painter: &mut Painter<'_>,
+    (x, y): (f32, f32),
+    radius: f32,
+    stroke: f32,
+    color: Color,
+    square: bool,
+) {
+    if square {
+        painter.rect(
+            Rect::new(x - radius, y - radius, radius * 2.0, radius * 2.0),
+            color,
+        );
+    } else {
+        painter.circle((x, y), radius, stroke, color);
     }
 }
 
@@ -753,12 +864,110 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
+    fn chart_colors_follow_the_accent_and_keep_both_series_readable() {
+        use crate::application::appearance_values::ACCENT_PALETTE;
+
+        for base in [Theme::light(), Theme::dark()] {
+            let surface = relative_luminance(base.surface);
+            for seed in ACCENT_PALETTE
+                .into_iter()
+                .chain([0, 0xffffff, 0x888888, 0x0000ff, 0xff0000])
+            {
+                let accent = Color::hex(seed);
+                let theme = base.with_accent(accent);
+                let [primary, secondary] = chart_colors(&theme, false);
+                if contrast_ratio(surface, relative_luminance(accent)) >= 3.05 {
+                    assert_eq!(primary, accent);
+                }
+                let [first, second] = [primary, secondary].map(relative_luminance);
+                assert!(contrast_ratio(surface, first) >= 3.0, "{seed:06X} primary");
+                assert!(
+                    contrast_ratio(surface, second) >= 3.0,
+                    "{seed:06X} secondary"
+                );
+                assert!(contrast_ratio(first, second) >= 1.6, "{seed:06X} pair");
+                assert_eq!(chart_colors(&theme, true), [theme.foreground; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn charts_render_the_primary_solid_and_secondary_dashed() {
+        struct Plot {
+            samples: VecDeque<Sample>,
+            end: Instant,
+            contrast: bool,
+        }
+
+        impl cpui::App for Plot {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let timeline = Timeline::new(&self.samples, self.end, None);
+                let style = ChartStyle {
+                    colors: chart_colors(&ui.theme(), self.contrast),
+                    contrast: self.contrast,
+                };
+                ui.canvas(200, 65).paint(|painter| {
+                    Chart::Disk.draw(painter, &timeline, None, 100.0, style);
+                });
+            }
+        }
+
+        let end = Instant::now();
+        let samples: VecDeque<_> = (0..=60)
+            .rev()
+            .map(|seconds| {
+                let age = Duration::from_secs(seconds);
+                let mut sample = Sample {
+                    captured_at: Some(SampleTimestamp {
+                        instant: end - age,
+                        wall: SystemTime::now() - age,
+                    }),
+                    ..Sample::default()
+                };
+                sample.io.read_bytes_per_second = Some(75.0);
+                sample.io.write_bytes_per_second = Some(25.0);
+                sample
+            })
+            .collect();
+        let theme = Theme {
+            background: Color::hex(0x000000),
+            foreground: Color::hex(0xffffff),
+            ..Theme::dark()
+        };
+        for contrast in [false, true] {
+            let mut surface = cpui::Offscreen::new(200.0, 65.0, 1.0).expect("chart surface");
+            let mut context = cpui::Context::new(theme);
+            context.frame(
+                &mut surface,
+                &mut Plot {
+                    samples: samples.clone(),
+                    end,
+                    contrast,
+                },
+            );
+            let snapshot = surface.snapshot();
+            let painted = |y: usize| {
+                (30..170)
+                    .filter(|x| {
+                        (y - 1..=y + 1).any(|y| {
+                            let pixel = snapshot.pixels[y * snapshot.width as usize + x];
+                            pixel & 0xff > 0x30
+                        })
+                    })
+                    .count()
+            };
+            assert_eq!(painted(16), 140);
+            assert!((40..120).contains(&painted(48)));
+        }
+    }
+
+    #[test]
     fn chart_pointer_tracks_samples_and_gaps_and_keyboard_skips_unavailable_readings() {
         struct ChartApp(Dashboard, Instant);
 
         impl cpui::App for ChartApp {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.view_at(ui, self.1);
+                self.0.view_at(ui, self.1, false);
             }
         }
 

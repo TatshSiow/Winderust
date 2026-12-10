@@ -1,7 +1,7 @@
 //! CPUI composition root for the interactive Windows application.
 
 use super::widgets::{
-    dialog_footer, power_profile_control, reveal_progress_with_exit, CARD_RADIUS,
+    dialog_footer, power_profile_control, reveal_progress_with_exit, selection_surface, CARD_RADIUS,
 };
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -489,14 +489,17 @@ impl Workspace {
         if let Some(error) = self.lifecycle.attach_window(ui) {
             self.pending_toasts.push((Tone::Danger, error));
         }
-        let context_menu_key = lifecycle::take_context_menu_key();
+        let window_events = lifecycle::take_window_events();
+        if window_events.appearance_changed {
+            self.settings_pages.invalidate_appearance();
+        }
         if self.navigation_available(ui) {
             if ui.input().back {
                 self.navigate_history(false);
             } else if ui.input().forward {
                 self.navigate_history(true);
             }
-            if context_menu_key && self.page == Page::Dashboard {
+            if window_events.context_menu_key && self.page == Page::Dashboard {
                 self.processes.request_context_menu();
             }
         }
@@ -626,7 +629,14 @@ impl Workspace {
                 .w_fill()
                 .aria_label(t!("nav.workspace"));
         } else {
-            ui.tabs(&mut section, &sections).line();
+            let mut theme = ui.theme();
+            if !self.settings_pages.contrast_theme_active {
+                // CPUI shares the active label and underline color for line tabs.
+                theme.foreground = theme.foreground.mix(theme.accent, 0.75);
+            }
+            ui.with_theme(theme, |ui| {
+                ui.tabs(&mut section, &sections).line();
+            });
         }
         if section != self.page.section_landing_page() {
             self.navigate(section);
@@ -652,16 +662,26 @@ impl Workspace {
             .gap(4)
             .children(|ui| {
                 let mut selected = self.page;
-                let large_text = ui.theme().text_scale > 1.0;
+                let theme = ui.theme();
+                let large_text = theme.text_scale > 1.0;
+                let mut selected_theme = theme;
+                selected_theme.muted = selection_surface(theme);
                 for page in std::iter::once(section).chain(pages.iter().copied()) {
                     let label = page.label();
-                    let item = ui
-                        .sidebar_item(&mut selected, page, &label)
-                        .icon(page_icon(page))
-                        .when(large_text, |item| item.tooltip(&label));
-                    if feature_page_enabled(self.settings.global(), page) == Some(true) {
-                        item.badge("●");
-                    }
+                    let row_theme = if selected == page {
+                        selected_theme
+                    } else {
+                        theme
+                    };
+                    ui.with_theme(row_theme, |ui| {
+                        let item = ui
+                            .sidebar_item(&mut selected, page, &label)
+                            .icon(page_icon(page))
+                            .when(large_text, |item| item.tooltip(&label));
+                        if feature_page_enabled(self.settings.global(), page) == Some(true) {
+                            item.badge("●");
+                        }
+                    });
                 }
                 self.navigate(selected);
             });
@@ -777,7 +797,8 @@ impl Workspace {
     fn content(&mut self, ui: &mut Ui<'_>) {
         match self.page {
             Page::Dashboard => {
-                self.dashboard.view(ui);
+                self.dashboard
+                    .view(ui, self.settings_pages.contrast_theme_active);
                 let plan = self
                     .power_pages
                     .current_plan_label(ui, &self.status.power_plan_status);

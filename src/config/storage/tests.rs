@@ -1294,6 +1294,7 @@ fn load_and_import_normalize_saved_colors_without_rewriting_the_file() {
     let mut settings = Settings::default();
     settings.general.accent.source = crate::config::AccentColorSource::Custom;
     settings.general.accent.custom_color = 0xabcdef;
+    settings.general.accent.adjust_for_contrast = false;
     settings.general.accent.custom_colors = vec![0xabcdef, 0xabcdef, 0x112233, 0xabcdef, 0x112233];
     let raw = toml::to_string_pretty(&settings).unwrap();
     fs::write(&path, &raw).unwrap();
@@ -1306,6 +1307,7 @@ fn load_and_import_normalize_saved_colors_without_rewriting_the_file() {
             vec![0xabcdef, 0x112233]
         );
         assert_eq!(parsed.general.accent.custom_color, 0xabcdef);
+        assert!(!parsed.general.accent.adjust_for_contrast);
         assert_eq!(
             parsed.general.accent.source,
             crate::config::AccentColorSource::Custom
@@ -1314,6 +1316,7 @@ fn load_and_import_normalize_saved_colors_without_rewriting_the_file() {
     }
     fs::remove_file(path).unwrap();
     let empty: AccentSettings = toml::from_str("").unwrap();
+    assert!(empty.adjust_for_contrast);
     assert!(empty.custom_colors.is_empty());
     assert!(toml::from_str::<AccentSettings>("custom_colors = [1, 'invalid']").is_err());
 }

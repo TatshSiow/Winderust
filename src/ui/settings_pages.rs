@@ -3,21 +3,21 @@ use std::{
     thread,
 };
 
-#[cfg(test)]
 use cpui::accesskit::Role;
 use cpui::{
-    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Shortcut, TableColumn,
-    Theme, Tone, Ui, Waker,
+    Align, Appearance, Bitmap, Color, CursorIcon, IconName, Key, KeyCode, Response, Shortcut,
+    TableColumn, Theme, Tone, Ui, Waker,
 };
 use rust_i18n::t;
 
+use super::colors::{contrast_ratio, relative_luminance};
 use super::icons::{about_brand_button, about_brand_icons, APP_LOGO};
-use super::inputs::{restrict, stepper, InputFormat};
+use super::inputs::{restrict, restrict_unsigned, stepper, InputFormat};
 use super::notifications;
 use super::table::{table_search, viewport_table, TableSortKey};
 use super::widgets::{
-    setting_row, settings_card, settings_heading, settings_section, toggle, toggle_card,
-    CardDisclosure, CARD_RADIUS,
+    dialog_footer, row_switch, setting_row, settings_card, settings_heading, settings_section,
+    stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure, CARD_RADIUS,
 };
 
 use crate::{
@@ -33,16 +33,21 @@ use crate::{
         win_util,
     },
     config::{
-        AccentColorSource, AnimationMode, AppLanguage, AppThemeMode, GeneralSettings,
-        KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut, UpdateChannel,
+        AccentColorSource, AccentSettings, AnimationMode, AppLanguage, AppThemeMode,
+        GeneralSettings, KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut, UpdateChannel,
     },
     platform::windows::appearance,
 };
 
+mod accent_picker;
+
+use accent_picker::AccentPicker;
+
 const REPLACE_DIALOG: &str = "replace_settings";
+const ACCENT_DIALOG: &str = "custom_accent";
 
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
-    ui.is_dialog_open(REPLACE_DIALOG)
+    ui.is_dialog_open(REPLACE_DIALOG) || ui.is_dialog_open(ACCENT_DIALOG)
 }
 
 pub(super) enum Action {
@@ -81,14 +86,98 @@ struct PendingCheck {
     manual: bool,
 }
 
+struct AccentDraft {
+    original: Option<u32>,
+    picker: AccentPicker,
+    hex: String,
+    rgb: [String; 3],
+}
+
+impl AccentDraft {
+    fn fields(&mut self, ui: &mut Ui<'_>, picker_height: f32) -> Result<u32, &'static str> {
+        if self.picker.view(ui, picker_height) {
+            let color = color_value(self.picker.color());
+            self.hex = format!("#{color:06X}");
+            self.rgb = accent_rgb(color);
+        }
+        let rgb_changed = ui.grid_cols(5).w_fill().gap(8).children(|ui| {
+            let hex_changed = ui.column().w_fill().col_span(2).children(|ui| {
+                ui.field("Hex").children(|ui| {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        let border = ui.theme().border;
+                        ui.column()
+                            .w(16)
+                            .h(16)
+                            .rounded(4)
+                            .bg(self.picker.color())
+                            .border(1, border)
+                            .children(|_| {});
+                        restrict(ui, &mut self.hex, InputFormat::HexColor, |ui, hex| {
+                            ui.text_input(hex)
+                                .aria_label(t!("accent.hex_color"))
+                                .w_fill()
+                                .autofocus()
+                                .response()
+                        })
+                        .1
+                    })
+                })
+            });
+            if let Some(color) = parse_color(&self.hex).filter(|_| hex_changed) {
+                self.rgb = accent_rgb(color);
+                self.picker.set_color(Color::hex(color));
+                ui.request_repaint();
+            }
+            let mut changed = false;
+            for ((label, key), channel) in [
+                ("R", "accent.red"),
+                ("G", "accent.green"),
+                ("B", "accent.blue"),
+            ]
+            .into_iter()
+            .zip(&mut self.rgb)
+            {
+                changed |= ui.field(label).children(|ui| {
+                    restrict_unsigned(ui, channel, &(0_u8..=255), |ui, channel| {
+                        ui.text_input(channel)
+                            .aria_label(t!(key))
+                            .w_fill()
+                            .response()
+                    })
+                    .1
+                });
+            }
+            changed
+        });
+        let [r, g, b] = self.rgb.each_ref().map(|value| value.parse::<u8>().ok());
+        let rgb = r
+            .zip(g)
+            .zip(b)
+            .map(|((r, g), b)| u32::from_be_bytes([0, r, g, b]));
+        if let Some(color) = rgb.filter(|_| rgb_changed) {
+            self.hex = format!("#{color:06X}");
+            self.picker.set_color(Color::hex(color));
+            ui.request_repaint();
+        }
+        let hex = parse_color(&self.hex).ok_or("accent.invalid_hex")?;
+        rgb.ok_or("accent.invalid_rgb")?;
+        Ok(hex)
+    }
+}
+
+fn accent_rgb(color: u32) -> [String; 3] {
+    let [_, r, g, b] = color.to_be_bytes();
+    [r, g, b].map(|channel| channel.to_string())
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     failure_threshold: Option<String>,
     shortcut_capture: Option<ShortcutSlot>,
     accent_expanded: Option<bool>,
-    accent_hex: Option<String>,
-    editing_color: Option<(u32, Color)>,
-    appearance: Option<(AppLanguage, AppThemeMode, AnimationMode, Option<u32>)>,
+    accent_draft: Option<AccentDraft>,
+    appearance: Option<AppearanceOptions>,
+    adjusted_custom_accents: [u32; 2],
     pub(super) contrast_theme_active: bool,
     about_icons: Option<(Color, [Bitmap; 2])>,
     channel: Option<UpdateChannel>,
@@ -98,9 +187,17 @@ pub(super) struct Editor {
     startup_checked: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AppearanceOptions {
+    language: AppLanguage,
+    theme_mode: AppThemeMode,
+    animation_mode: AnimationMode,
+    custom_accent: Option<(u32, bool)>,
+}
+
 impl Editor {
     pub(super) fn has_invalid_inputs(&self) -> bool {
-        self.has_invalid_failure_threshold() || self.has_invalid_accent()
+        self.has_invalid_failure_threshold()
     }
 
     fn has_invalid_failure_threshold(&self) -> bool {
@@ -109,17 +206,10 @@ impl Editor {
             .is_some_and(|value| parse_failure_threshold(value).is_none())
     }
 
-    fn has_invalid_accent(&self) -> bool {
-        self.accent_hex
-            .as_deref()
-            .is_some_and(|value| parse_color(value).is_none())
-    }
-
     pub(super) fn reset_drafts(&mut self) {
         self.failure_threshold = None;
         self.cancel_shortcut_capture();
-        self.editing_color = None;
-        self.accent_hex = None;
+        self.accent_draft = None;
     }
 
     pub(super) fn recording_shortcut(&self) -> bool {
@@ -511,7 +601,7 @@ impl Editor {
         }
     }
 
-    fn accent_settings(&mut self, ui: &mut Ui<'_>, accent: &mut crate::config::AccentSettings) {
+    fn accent_settings(&mut self, ui: &mut Ui<'_>, accent: &mut AccentSettings) {
         let mut expanded = self
             .accent_expanded
             .unwrap_or(accent.source == AccentColorSource::Custom);
@@ -550,13 +640,8 @@ impl Editor {
             }
             if select.changed() {
                 expanded = accent.source == AccentColorSource::Custom;
-                self.editing_color = None;
-                self.accent_hex = None;
             } else if header.clicked() || disclosure.clicked() {
                 expanded = !expanded;
-                if !expanded {
-                    self.accent_hex = None;
-                }
             }
             card.body(ui, expanded, |ui| {
                 ui.column().w_fill().px(16).pb(16).gap(12).children(|ui| {
@@ -566,130 +651,205 @@ impl Editor {
             });
         });
         self.accent_expanded = Some(expanded);
+        self.accent_dialog(ui, accent);
     }
 
-    fn custom_accents(&mut self, ui: &mut Ui<'_>, accent: &mut crate::config::AccentSettings) {
+    fn custom_accents(&mut self, ui: &mut Ui<'_>, accent: &mut AccentSettings) {
         settings_heading(ui, &t!("accent.color_palette"));
         ui.flow().w_fill().gap(8).children(|ui| {
             for color in ACCENT_PALETTE {
                 ui.key(("palette", color), |ui| {
-                    if accent_swatch(ui, accent, color) {
-                        self.select_accent(accent, color);
+                    if accent_swatch(ui, accent, color, None).clicked() {
+                        select_accent(accent, color);
                     }
                 });
             }
         });
         ui.separator();
         settings_heading(ui, &t!("accent.custom_colors"));
-        ui.flow().w_fill().gap(8).items_center().children(|ui| {
-            let mut color = Color::hex(accent.custom_color);
-            if ui
-                .color_picker(&mut color)
-                .aria_label(t!("accent.choose_color"))
-                .changed()
-            {
-                self.select_accent(accent, color_value(color));
-            }
-            let label = t!("accent.hex_color");
-            let mut draft = self
-                .accent_hex
-                .clone()
-                .unwrap_or_else(|| format!("#{:06X}", accent.custom_color));
-            let (_, changed) = restrict(ui, &mut draft, InputFormat::HexColor, |ui, draft| {
-                ui.text_input(draft)
-                    .placeholder("#RRGGBB")
-                    .aria_label(&label)
-                    .w(112)
-                    .response()
+        ui.column()
+            .w_fill()
+            .disabled(accent.source != AccentColorSource::Custom)
+            .children(|ui| {
+                toggle(
+                    ui,
+                    &mut accent.adjust_for_contrast,
+                    "accent.adjust_for_contrast",
+                    None,
+                );
             });
-            if changed {
-                if let Some(value) = parse_color(&draft) {
-                    self.select_accent(accent, value);
-                }
-                self.accent_hex = Some(draft);
-            }
-            if ui
-                .button(t!("accent.add_color"))
-                .outline()
-                .disabled(
-                    self.has_invalid_accent()
-                        || accent.custom_colors.contains(&accent.custom_color),
-                )
-                .clicked()
+        ui.flow().w_fill().gap(8).children(|ui| {
+            let theme = ui.theme();
+            if accent_tile(
+                ui,
+                &t!("accent.add_custom_color"),
+                theme.surface,
+                false,
+                Some((IconName::Plus, theme.foreground)),
+                None,
+            )
+            .clicked()
             {
-                accent.custom_colors.push(accent.custom_color);
+                self.open_accent_dialog(ui, None, accent.custom_color);
             }
-        });
-        if self.has_invalid_accent() {
-            ui.alert(t!("accent.invalid_hex")).danger();
-        }
-        ui.flow().w_fill().gap(12).children(|ui| {
-            for original in accent.custom_colors.clone() {
-                ui.key(("saved-accent", original), |ui| {
-                    ui.row().gap(4).items_center().children(|ui| {
-                        if accent_swatch(ui, accent, original) {
-                            self.select_accent(accent, original);
-                        }
-                        if accent_action(ui, "common.edit", IconName::Edit, original) {
-                            self.editing_color = Some((original, Color::hex(original)));
-                        }
-                        if accent_action(ui, "common.remove", IconName::Trash, original) {
-                            accent.custom_colors.retain(|&color| color != original);
-                            self.editing_color.take_if(|(entry, _)| *entry == original);
-                        }
-                    });
+            let actions = t!("accent.saved_color_actions");
+            for color in accent.custom_colors.clone() {
+                ui.key(("saved-accent", color), |ui| {
+                    let tile = accent_swatch(ui, accent, color, Some(&actions));
+                    if tile.clicked() {
+                        select_accent(accent, color);
+                    }
+                    if tile.secondary_clicked() {
+                        ui.focus(&tile);
+                    }
+                    let (edit, remove) = ui
+                        .context_menu(&tile)
+                        .children(|ui| {
+                            let edit = ui
+                                .menu_item(t!("common.edit"))
+                                .icon(IconName::Edit)
+                                .shortcut(Shortcut::new(Key::F2))
+                                .clicked();
+                            let remove = ui
+                                .menu_item(t!("common.remove"))
+                                .icon(IconName::Trash)
+                                .danger()
+                                .shortcut(Shortcut::new(Key::Delete))
+                                .clicked();
+                            (edit, remove)
+                        })
+                        .unwrap_or_default();
+                    if edit || ui.key_pressed_on(&tile, Key::F2) {
+                        ui.focus(&tile);
+                        self.open_accent_dialog(ui, Some(color), color);
+                    } else if remove || ui.key_pressed_on(&tile, Key::Delete) {
+                        accent.custom_colors.retain(|&saved| saved != color);
+                    }
                 });
             }
         });
-        if let Some((original, color)) = &mut self.editing_color {
-            let original = *original;
-            let mut done = false;
-            ui.row().gap(8.0).children(|ui| {
-                ui.color_picker(color).aria_label(t!("accent.choose_color"));
-                if ui.button(t!("common.cancel")).ghost().clicked() {
-                    done = true;
-                }
-                if ui.button(t!("common.done")).primary().clicked() {
-                    let replacement = color_value(*color);
-                    if replacement != original {
-                        if accent.custom_colors.contains(&replacement) {
-                            accent.custom_colors.retain(|&color| color != original);
-                        } else if let Some(entry) = accent
-                            .custom_colors
-                            .iter_mut()
-                            .find(|color| **color == original)
-                        {
-                            *entry = replacement;
-                        }
-                        if accent.custom_color == original {
-                            accent.custom_color = replacement;
-                        }
+        self.accent_feedback(ui, accent);
+    }
+
+    fn open_accent_dialog(&mut self, ui: &mut Ui<'_>, original: Option<u32>, color: u32) {
+        self.accent_draft = Some(AccentDraft {
+            original,
+            picker: AccentPicker::new(Color::hex(color)),
+            hex: format!("#{color:06X}"),
+            rgb: accent_rgb(color),
+        });
+        ui.open_dialog(ACCENT_DIALOG);
+    }
+
+    fn accent_dialog(&mut self, ui: &mut Ui<'_>, accent: &mut AccentSettings) {
+        let Some(draft) = &mut self.accent_draft else {
+            return;
+        };
+        let editing = draft.original.is_some();
+        let title = t!(if editing {
+            "accent.edit_custom_color"
+        } else {
+            "accent.add_custom_color"
+        });
+        let (replacement, finished) = stateful_dialog(ui, ACCENT_DIALOG, title, |ui, open| {
+            let theme = ui.theme();
+            let viewport = (ui.window_size().1 - 116.0 - 56.0 * theme.text_scale).max(120.0);
+            // Fit the hue strip, numeric fields, and validation row before using the rest for color.
+            let picker_height = (viewport - 42.0 - 66.0 * theme.text_scale).clamp(64.0, 148.0);
+            let color = ui.scroll().w_fill().max_h(viewport).gap(8).children(|ui| {
+                let color = draft.fields(ui, picker_height).and_then(|color| {
+                    if !editing && accent.custom_colors.contains(&color) {
+                        Err("accent.duplicate_color")
+                    } else {
+                        Ok(color)
                     }
-                    done = true;
-                }
+                });
+                accent_feedback_row(
+                    ui,
+                    color.err().map(|key| t!(key)),
+                    IconName::Error,
+                    theme.danger,
+                );
+                color.ok()
             });
-            if done {
-                self.editing_color = None;
-                self.accent_hex = None;
+            dialog_footer(ui, |ui| {
+                let cancel = ui.button(t!("common.cancel")).outline().clicked();
+                let confirm = ui
+                    .button(t!(if editing {
+                        "common.save"
+                    } else {
+                        "accent.add_color"
+                    }))
+                    .primary()
+                    .disabled(color.is_none())
+                    .clicked();
+                if open && (cancel || confirm) {
+                    ui.close_dialog(ACCENT_DIALOG);
+                }
+                color.filter(|_| open && confirm)
+            })
+        });
+        if let Some(replacement) = replacement.flatten() {
+            if let Some(original) = draft.original {
+                if replacement != original {
+                    if accent.custom_colors.contains(&replacement) {
+                        accent.custom_colors.retain(|&color| color != original);
+                    } else if let Some(color) = accent
+                        .custom_colors
+                        .iter_mut()
+                        .find(|color| **color == original)
+                    {
+                        *color = replacement;
+                    }
+                    if accent.custom_color == original {
+                        accent.custom_color = replacement;
+                    }
+                }
+            } else {
+                accent.custom_colors.push(replacement);
+                select_accent(accent, replacement);
             }
+        }
+        if finished {
+            self.accent_draft = None;
         }
     }
 
-    fn select_accent(&mut self, accent: &mut crate::config::AccentSettings, color: u32) {
-        accent.custom_color = color;
-        accent.source = AccentColorSource::Custom;
-        self.accent_hex = None;
+    fn accent_feedback(&self, ui: &mut Ui<'_>, accent: &AccentSettings) {
+        let theme = ui.theme();
+        let feedback = if accent.source == AccentColorSource::Custom
+            && !self.contrast_theme_active
+            && self.appearance.is_some_and(|options| {
+                options.custom_accent == Some((accent.custom_color, accent.adjust_for_contrast))
+            }) {
+            // Use the resolved color while CPUI animates between themes.
+            let adjusted = self.adjusted_custom_accents[usize::from(theme.is_dark())];
+            (adjusted != accent.custom_color).then(|| {
+                if accent.adjust_for_contrast {
+                    t!(
+                        "accent.contrast_adjusted",
+                        color = format!("#{adjusted:06X}")
+                    )
+                } else {
+                    t!("accent.low_contrast")
+                }
+            })
+        } else {
+            None
+        };
+        accent_feedback_row(ui, feedback, IconName::Warning, theme.warning);
     }
 
     fn sync_appearance(&mut self, ui: &mut Ui<'_>, general: &GeneralSettings) {
-        let custom_color = (general.accent.source == AccentColorSource::Custom)
-            .then_some(general.accent.custom_color);
-        let options = (
-            general.language,
-            general.theme_mode,
-            general.animation_mode,
-            custom_color,
-        );
+        let options = AppearanceOptions {
+            language: general.language,
+            theme_mode: general.theme_mode,
+            animation_mode: general.animation_mode,
+            custom_accent: (general.accent.source == AccentColorSource::Custom).then_some((
+                general.accent.custom_color,
+                general.accent.adjust_for_contrast,
+            )),
+        };
         if self.appearance == Some(options) {
             return;
         }
@@ -697,13 +857,27 @@ impl Editor {
         rust_i18n::set_locale(general.language.locale());
         ui.set_locale(super::locale(general.language));
         let system = appearance::read().ok();
-        let accent = custom_color.or_else(|| system.as_ref().map(|system| system.accent));
-        let mut light = Theme::light();
-        let mut dark = Theme::dark();
-        if let Some(accent) = accent.map(Color::hex) {
-            light = light.with_accent(accent);
-            dark = dark.with_accent(accent);
-        }
+        let resolve = |theme, system_shade| {
+            let seed = options
+                .custom_accent
+                .map(|(color, _)| color)
+                .or(system_shade);
+            let readable = accessible_accent(theme, seed.map(Color::hex));
+            let rendered = match options.custom_accent {
+                Some((color, false)) => exact_accent(theme, Color::hex(color), readable.ring),
+                _ => readable,
+            };
+            (rendered, color_value(readable.accent))
+        };
+        let (mut light, light_adjusted) = resolve(
+            Theme::light(),
+            system.as_ref().map(|system| system.light_accent),
+        );
+        let (mut dark, dark_adjusted) = resolve(
+            Theme::dark(),
+            system.as_ref().map(|system| system.dark_accent),
+        );
+        self.adjusted_custom_accents = [light_adjusted, dark_adjusted];
         let motion = if general
             .animation_mode
             .enabled(system.is_some_and(|settings| settings.animations))
@@ -718,9 +892,7 @@ impl Editor {
         if general.theme_mode == AppThemeMode::Amoled {
             dark.background = Color::hex(0x000000);
         }
-        let contrast = (general.theme_mode == AppThemeMode::System)
-            .then(appearance::contrast_colors)
-            .flatten();
+        let contrast = appearance::contrast_colors();
         self.contrast_theme_active = contrast.is_some();
         if let Some(contrast) = contrast {
             light = contrast_theme(light, contrast);
@@ -850,9 +1022,7 @@ impl Editor {
             let mut startup = settings.global().general.check_for_updates;
             let startup_label = t!("about.automatic_check_for_updates_on_startup");
             if setting_row(ui, &startup_label, None, |ui| {
-                ui.switch(&mut startup, "")
-                    .aria_label(&startup_label)
-                    .changed()
+                row_switch(ui, &mut startup, &startup_label)
             }) {
                 settings.edit_global(|draft| draft.general.check_for_updates = startup);
             }
@@ -1055,12 +1225,12 @@ fn process_guard_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, label: &s
                 let description = process_guard_description(name);
                 row.cell(|ui| {
                     let mut enabled = settings.global().advanced.process_guard.is_enabled(name);
-                    if ui
-                        .switch(&mut enabled, "")
-                        .aria_label(format!("{label} · {name}"))
-                        .aria_description(&description)
-                        .changed()
-                    {
+                    if with_switch_theme(ui, |ui| {
+                        ui.switch(&mut enabled, "")
+                            .aria_label(format!("{label} · {name}"))
+                            .aria_description(&description)
+                            .changed()
+                    }) {
                         settings.edit_global(|draft| {
                             draft.advanced.process_guard.set_enabled(name, enabled)
                         });
@@ -1076,45 +1246,88 @@ fn process_guard_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, label: &s
     });
 }
 
-fn accent_swatch(ui: &mut Ui<'_>, accent: &crate::config::AccentSettings, color: u32) -> bool {
+fn select_accent(accent: &mut AccentSettings, color: u32) {
+    accent.custom_color = color;
+    accent.source = AccentColorSource::Custom;
+}
+
+fn accent_feedback_row(
+    ui: &mut Ui<'_>,
+    message: Option<impl AsRef<str>>,
+    icon: IconName,
+    color: Color,
+) {
+    let height = ui.theme().control_height_sm;
+    ui.row()
+        .w_fill()
+        .h(height)
+        .items_center()
+        .gap(6)
+        .children(|ui| {
+            if let Some(message) = message {
+                ui.icon(icon).size(14).text_color(color);
+                ui.text(message.as_ref())
+                    .w_fill()
+                    .text_sm()
+                    .truncate()
+                    .aria_role(Role::Alert)
+                    .aria_value(message.as_ref());
+            }
+        });
+}
+
+fn accent_swatch(
+    ui: &mut Ui<'_>,
+    accent: &AccentSettings,
+    color: u32,
+    description: Option<&str>,
+) -> Response {
     let label = format!("#{color:06X}");
     let selected = accent.source == AccentColorSource::Custom && accent.custom_color == color;
+    let fill = Color::hex(color);
+    let check = selected.then(|| (IconName::Check, contrasting_foregrounds(fill).0));
+    accent_tile(ui, &label, fill, selected, check, description)
+}
+
+fn accent_tile(
+    ui: &mut Ui<'_>,
+    label: &str,
+    fill: Color,
+    selected: bool,
+    icon: Option<(IconName, Color)>,
+    description: Option<&str>,
+) -> Response {
     let theme = ui.theme();
     let (border, outline) = if selected {
         (2, theme.foreground)
     } else {
         (1, theme.border)
     };
-    ui.stack()
-        .rounded(6)
-        .bg(Color::hex(color))
+    let button = ui
+        .stack()
+        .w(theme.control_height)
+        .center()
+        .rounded(theme.radius)
+        .bg(fill)
         .border(border, outline)
+        .hover(|style| style.border(border, theme.foreground))
         .children(|ui| {
-            let button = ui
-                .button(" ")
-                .small()
-                .ghost()
-                .w(theme.control_height_sm)
-                .aria_label(&label)
-                .tooltip(&label);
-            if selected {
-                button.icon(IconName::Check).icon_only().clicked()
-            } else {
-                button.clicked()
+            if let Some((icon, foreground)) = icon {
+                ui.icon(icon).size(16).text_color(foreground);
             }
-        })
-}
-
-fn accent_action(ui: &mut Ui<'_>, action: &str, icon: IconName, color: u32) -> bool {
-    let action = t!(action);
-    let label = format!("{action} #{color:06X}");
-    ui.button(&label)
-        .small()
-        .ghost()
-        .icon(icon)
-        .icon_only()
-        .tooltip(&label)
-        .clicked()
+            ui.button(" ")
+                .link()
+                .w_fill()
+                .aria_label(label)
+                .when_some(description, |button, description| {
+                    button.aria_description(description)
+                })
+                .response()
+        });
+    if button.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    button
 }
 
 fn setting_select<T: Copy + PartialEq, L: std::fmt::Display>(
@@ -1192,6 +1405,137 @@ fn color_value(color: Color) -> u32 {
     (component(color.r) << 16) | (component(color.g) << 8) | component(color.b)
 }
 
+fn accessible_accent(mut theme: Theme, seed: Option<Color>) -> Theme {
+    let black = Color::hex(0x000000);
+    let white = Color::hex(0xffffff);
+    let (foreground, toward) = if theme.is_dark() {
+        (black, white)
+    } else {
+        (white, black)
+    };
+    let backgrounds = [
+        theme.background,
+        theme.surface,
+        theme.muted,
+        theme.secondary,
+        foreground,
+    ];
+    let luminances = backgrounds.map(relative_luminance);
+    let minimum_contrast = |color| {
+        let luminance = relative_luminance(color);
+        luminances
+            .into_iter()
+            .map(|background| contrast_ratio(luminance, background))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let readable = |color: Color| {
+        // Leave a little room for quantization when CPUI paints the color.
+        if minimum_contrast(color) >= 4.55 {
+            return color;
+        }
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..10 {
+            let blend = low.midpoint(high);
+            if minimum_contrast(color.mix(toward, blend)) >= 4.55 {
+                high = blend;
+            } else {
+                low = blend;
+            }
+        }
+        color.mix(toward, high)
+    };
+    let accent = readable(seed.unwrap_or(theme.accent));
+    // Move pronounced accents toward the surface and near-threshold accents away from it.
+    let state_target = if minimum_contrast(accent) >= 7.0 {
+        theme.surface
+    } else {
+        toward
+    };
+    theme = theme.with_accent(accent);
+    theme.accent_foreground = foreground;
+    theme.accent_hover = readable(accent.mix(state_target, 0.10));
+    theme.accent_active = readable(accent.mix(state_target, 0.20));
+    theme.ring = accent;
+    theme
+}
+
+fn exact_accent(base: Theme, accent: Color, ring: Color) -> Theme {
+    let (foreground, opposite) = contrasting_foregrounds(accent);
+    let foreground_luminance = relative_luminance(foreground);
+    let state = |amount| {
+        let tinted = accent.mix(foreground, amount);
+        if contrast_ratio(relative_luminance(tinted), foreground_luminance) >= 4.55 {
+            tinted
+        } else {
+            accent.mix(opposite, amount)
+        }
+    };
+    let mut theme = base.with_accent(accent);
+    theme.accent_foreground = foreground;
+    theme.accent_hover = state(0.10);
+    theme.accent_active = state(0.20);
+    theme.ring = ring;
+    theme
+}
+
+fn contrasting_foregrounds(color: Color) -> (Color, Color) {
+    let black = Color::hex(0x000000);
+    let white = Color::hex(0xffffff);
+    let luminance = relative_luminance(color);
+    if contrast_ratio(luminance, 0.0) >= contrast_ratio(luminance, 1.0) {
+        (black, white)
+    } else {
+        (white, black)
+    }
+}
+
+#[test]
+fn accent_states_read_on_buttons_and_neutral_surfaces() {
+    for base in [Theme::light(), Theme::dark()] {
+        for seed in ACCENT_PALETTE
+            .into_iter()
+            .chain([0, 0xffffff, 0x888888, 0x0000ff, 0xff0000])
+        {
+            let theme = accessible_accent(base, Some(Color::hex(seed)));
+            let backgrounds = [
+                base.background,
+                base.surface,
+                base.muted,
+                base.secondary,
+                theme.accent_foreground,
+            ];
+            for state in [theme.accent, theme.accent_hover, theme.accent_active] {
+                let state = relative_luminance(Color::hex(color_value(state)));
+                for background in backgrounds.map(relative_luminance) {
+                    let ratio = (state.max(background) + 0.05) / (state.min(background) + 0.05);
+                    assert!(
+                        ratio >= 4.5,
+                        "#{seed:06x} in dark={}: {ratio}",
+                        base.is_dark()
+                    );
+                }
+            }
+            assert_ne!(theme.accent, theme.accent_hover);
+            assert_ne!(theme.accent_hover, theme.accent_active);
+            assert_eq!(theme.ring, theme.accent);
+            assert_eq!(
+                (theme.surface, theme.muted, theme.danger),
+                (base.surface, base.muted, base.danger)
+            );
+
+            let raw = Color::hex(seed);
+            let exact = exact_accent(base, raw, theme.ring);
+            assert_eq!(exact.accent, raw);
+            assert_eq!(exact.ring, theme.ring);
+            assert_ne!(exact.accent_hover, exact.accent_active);
+            for state in [exact.accent, exact.accent_hover, exact.accent_active] {
+                let state = relative_luminance(Color::hex(color_value(state)));
+                assert!(contrast_ratio(state, relative_luminance(exact.accent_foreground)) >= 4.5);
+            }
+        }
+    }
+}
+
 fn contrast_theme(mut theme: Theme, contrast: appearance::ContrastColors) -> Theme {
     let background = Color::hex(contrast.window);
     let text = Color::hex(contrast.window_text);
@@ -1256,6 +1600,41 @@ fn contrast_theme_shows_ghost_button_hover() {
     context.input.pointer = Some((8.0, 20.0));
     context.frame(&mut surface, &mut GhostButton);
     assert_eq!(sample(&surface), 0x404040);
+}
+
+#[test]
+fn contrast_theme_keeps_the_unchecked_switch_thumb_visible() {
+    struct Switch(bool);
+
+    impl cpui::App for Switch {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            row_switch(ui, &mut self.0, "Enabled");
+        }
+    }
+
+    let mut theme = contrast_theme(
+        Theme::dark(),
+        appearance::ContrastColors {
+            window: 0x000000,
+            window_text: 0xffffff,
+            highlight: 0xffff00,
+            highlight_text: 0x000000,
+        },
+    );
+    theme.motion = 0.0;
+    let mut context = cpui::Context::new(theme);
+    let mut surface = cpui::Offscreen::new(80.0, 48.0, 1.0).expect("switch surface");
+    let mut switch = Switch(false);
+    context.frame(&mut surface, &mut switch);
+    let pixel =
+        |surface: &cpui::Offscreen, x: usize| surface.snapshot().pixels[10 * 80 + x] & 0xffffff;
+    assert_eq!(pixel(&surface, 9), 0xffffff);
+    assert_eq!(pixel(&surface, 28), 0x666666);
+
+    context.input.pointer = Some((28.0, 10.0));
+    context.frame(&mut surface, &mut switch);
+    assert_eq!(pixel(&surface, 9), 0xffffff);
+    assert!(pixel(&surface, 28) < 0x767676);
 }
 
 #[test]
@@ -1630,7 +2009,7 @@ fn process_guard_table_filters_scrolls_and_edits_the_draft() {
 }
 
 #[test]
-fn visible_accent_palette_and_hex_field_share_the_draft() {
+fn accent_tiles_select_and_open_a_local_color_draft() {
     use cpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 
     #[derive(Default)]
@@ -1639,11 +2018,14 @@ fn visible_accent_palette_and_hex_field_share_the_draft() {
     impl cpui::App for Palette {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             self.0.custom_accents(ui, &mut self.1);
+            self.0.accent_dialog(ui, &mut self.1);
         }
     }
 
     let mut fixture = Palette::default();
-    let mut context = cpui::Context::new(Theme::dark());
+    let mut theme = Theme::dark();
+    theme.motion = 0.0;
+    let mut context = cpui::Context::new(theme);
     let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("accent palette");
     context.frame(&mut surface, &mut fixture);
     let find = |context: &cpui::Context, role: Role, label: &str| {
@@ -1651,40 +2033,268 @@ fn visible_accent_palette_and_hex_field_share_the_draft() {
             .accessibility()
             .nodes
             .into_iter()
-            .find_map(|(id, node)| {
-                (node.role() == role && node.label() == Some(label)).then_some(id)
-            })
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
             .expect(label)
     };
-    let click = |context: &mut cpui::Context, label: &str| {
+    let click = |context: &mut cpui::Context, role: Role, label: &str| {
         assert!(context.accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
-            target_node: find(context, Role::Button, label),
+            target_node: find(context, role, label).0,
             data: None,
         }));
     };
-    click(&mut context, &format!("#{:06X}", ACCENT_PALETTE[0]));
+    let first = format!("#{:06X}", ACCENT_PALETTE[0]);
+    let add_tile = t!("accent.add_custom_color");
+    for label in [&first, add_tile.as_ref()] {
+        let bounds = find(&context, Role::Button, label).1.bounds().unwrap();
+        assert_eq!((bounds.width(), bounds.height()), (32.0, 32.0));
+    }
+    let bounds = find(&context, Role::Button, &first).1.bounds().unwrap();
+    let x = bounds.x0.midpoint(bounds.x1) as usize;
+    let y = bounds.y0.midpoint(bounds.y1) as usize;
+    let fill = |surface: &cpui::Offscreen| {
+        let snapshot = surface.snapshot();
+        snapshot.pixels[y * snapshot.width as usize + x] & 0xffffff
+    };
+    assert_eq!(fill(&surface), ACCENT_PALETTE[0]);
+    context.input.pointer = Some((x as f32, y as f32));
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fill(&surface), ACCENT_PALETTE[0]);
+    (context.input.pressed, context.input.down) = (true, true);
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fill(&surface), ACCENT_PALETTE[0]);
+    (context.input.released, context.input.down) = (true, false);
     context.frame(&mut surface, &mut fixture);
     assert_eq!(fixture.1.custom_color, ACCENT_PALETTE[0]);
-    let input = find(&context, Role::TextInput, &t!("accent.hex_color"));
-    for (draft, invalid, value) in [
-        ("#123", true, ACCENT_PALETTE[0]),
-        ("#123456", false, 0x123456),
-    ] {
+    assert!(fixture.1.adjust_for_contrast);
+    click(
+        &mut context,
+        Role::Switch,
+        &t!("accent.adjust_for_contrast"),
+    );
+    context.frame(&mut surface, &mut fixture);
+    assert!(!fixture.1.adjust_for_contrast);
+    let set_text = |context: &mut cpui::Context, label: &str, value: &str| {
         assert!(context.accessibility_action(ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
-            target_node: input,
-            data: Some(ActionData::Value(draft.into())),
+            target_node: find(context, Role::TextInput, label).0,
+            data: Some(ActionData::Value(value.into())),
         }));
-        context.frame(&mut surface, &mut fixture);
-        assert_eq!(fixture.0.has_invalid_inputs(), invalid);
-        assert_eq!(fixture.1.custom_color, value);
-    }
-    click(&mut context, &t!("accent.add_color"));
+    };
+    let hex_label = t!("accent.hex_color");
+    let set_hex = |context: &mut cpui::Context, hex: &str| set_text(context, &hex_label, hex);
+    click(&mut context, Role::Button, &add_tile);
     context.frame(&mut surface, &mut fixture);
-    assert!(fixture.1.custom_colors.contains(&0x123456));
+    assert_eq!(
+        context
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Slider)
+            .count(),
+        2,
+    );
+    let plane = context
+        .accessibility()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Slider)
+        .filter_map(|(_, node)| node.bounds())
+        .find(|bounds| bounds.height() > 100.0)
+        .expect("inline color plane");
+    context.input.pointer = Some((
+        plane.x0.midpoint(plane.x1) as f32,
+        plane.y0.midpoint(plane.y1) as f32,
+    ));
+    (context.input.pressed, context.input.down) = (true, true);
+    context.frame(&mut surface, &mut fixture);
+    (context.input.released, context.input.down) = (true, false);
+    context.frame(&mut surface, &mut fixture);
+    let checked = fixture.0.accent_draft.as_ref().unwrap();
+    let picked = color_value(checked.picker.color());
+    assert_ne!(picked, ACCENT_PALETTE[0]);
+    assert_eq!(checked.hex, format!("#{picked:06X}"));
+    assert_eq!(checked.rgb, accent_rgb(picked));
+    assert_eq!(fixture.1.custom_color, ACCENT_PALETTE[0]);
+    let confirm = t!("accent.add_color");
+    for (hex, invalid) in [("#123", true), ("#123456", false)] {
+        set_hex(&mut context, hex);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(
+            find(&context, Role::Button, &confirm).1.is_disabled(),
+            invalid
+        );
+        assert_eq!(fixture.1.custom_color, ACCENT_PALETTE[0]);
+        assert!(fixture.1.custom_colors.is_empty());
+    }
+    let red = t!("accent.red");
+    assert_eq!(find(&context, Role::TextInput, &red).1.value(), Some("18"));
+    set_text(&mut context, &red, "");
+    context.frame(&mut surface, &mut fixture);
+    assert!(find(&context, Role::Button, &confirm).1.is_disabled());
+    set_text(&mut context, &red, "300");
+    context.frame(&mut surface, &mut fixture);
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(find(&context, Role::TextInput, &red).1.value(), Some("255"));
+    assert_eq!(
+        find(&context, Role::TextInput, &hex_label).1.value(),
+        Some("#FF3456")
+    );
+    context.input.push_key(Key::Escape);
+    context.frame(&mut surface, &mut fixture);
+    assert!(fixture.1.custom_colors.is_empty());
+    assert!(fixture.0.accent_draft.is_none());
+
+    click(&mut context, Role::Button, &add_tile);
+    context.frame(&mut surface, &mut fixture);
+    set_hex(&mut context, "#123400");
+    context.frame(&mut surface, &mut fixture);
+    set_text(&mut context, &t!("accent.blue"), "86");
+    context.frame(&mut surface, &mut fixture);
+    click(&mut context, Role::Button, &confirm);
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fixture.1.custom_color, 0x123456);
+    assert_eq!(fixture.1.custom_colors, [0x123456]);
+
+    click(&mut context, Role::Button, &add_tile);
+    context.frame(&mut surface, &mut fixture);
+    assert!(find(&context, Role::Button, &confirm).1.is_disabled());
+    click(&mut context, Role::Button, &t!("common.cancel"));
+    context.frame(&mut surface, &mut fixture);
+    assert!(context.accessibility_action(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: find(&context, Role::Button, "#123456").0,
+        data: None,
+    }));
+    context.frame(&mut surface, &mut fixture);
+    context.input.push_key(Key::F2);
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(
+        fixture.0.accent_draft.as_ref().unwrap().original,
+        Some(0x123456)
+    );
+    context.input.push_key(Key::Escape);
+    context.frame(&mut surface, &mut fixture);
+    let open_menu = |context: &mut cpui::Context, color| {
+        let swatch = find(context, Role::Button, color);
+        let bounds = swatch.1.bounds().unwrap();
+        let edit = format!("{} {color}", t!("common.edit"));
+        let remove = format!("{} {color}", t!("common.remove"));
+        assert!(context.accessibility().nodes.iter().all(|(_, node)| {
+            node.role() != Role::MenuItem
+                && ![Some(edit.as_str()), Some(remove.as_str())].contains(&node.label())
+        }));
+        context.input.pointer = Some((
+            bounds.x0.midpoint(bounds.x1) as f32,
+            bounds.y0.midpoint(bounds.y1) as f32,
+        ));
+        context.input.secondary = true;
+    };
+    open_menu(&mut context, "#123456");
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fixture.1.custom_colors, [0x123456]);
+    click(&mut context, Role::MenuItem, &t!("common.edit"));
+    context.frame(&mut surface, &mut fixture);
+    set_hex(&mut context, "#426789");
+    context.frame(&mut surface, &mut fixture);
+    click(&mut context, Role::Button, &t!("common.save"));
+    context.frame(&mut surface, &mut fixture);
+    assert_eq!(fixture.1.custom_color, 0x426789);
+    assert_eq!(fixture.1.custom_colors, [0x426789]);
+
+    open_menu(&mut context, "#426789");
+    context.frame(&mut surface, &mut fixture);
+    click(&mut context, Role::MenuItem, &t!("common.remove"));
+    context.frame(&mut surface, &mut fixture);
+    assert!(fixture.1.custom_colors.is_empty());
+    assert_eq!(fixture.1.custom_color, 0x426789);
+}
+
+#[test]
+fn accent_feedback_keeps_saved_colors_stationary() {
+    struct Palette(Editor, AccentSettings);
+
+    impl cpui::App for Palette {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.custom_accents(ui, &mut self.1);
+        }
+    }
+
+    super::test_both_languages(|language| {
+        let custom = AccentColorSource::Custom;
+        let windows = AccentColorSource::Windows;
+        let base = Theme::dark();
+        let seed = 0x123456;
+        let adjusted = color_value(accessible_accent(base, Some(Color::hex(seed))).accent);
+        let warning = t!(
+            "accent.contrast_adjusted",
+            color = format!("#{adjusted:06X}")
+        );
+        let low_contrast = t!("accent.low_contrast");
+        for (width, scale) in [(560.0, 1.0), (560.0, 2.0), (1120.0, 1.0)] {
+            let mut reference = None;
+            for (source, contrast, adjust, readable, expected) in [
+                (custom, false, true, seed, None),
+                (custom, false, true, adjusted, Some(warning.as_ref())),
+                (custom, false, false, adjusted, Some(low_contrast.as_ref())),
+                (custom, false, false, seed, None),
+                (windows, false, true, adjusted, None),
+                (custom, true, true, adjusted, None),
+            ] {
+                let mut context = cpui::Context::new(base);
+                context.set_locale(super::locale(language));
+                context.set_text_scale(cpui::TextScale::Fixed(scale));
+                let mut surface = cpui::Offscreen::new(width, 900.0, 1.0).expect("accent feedback");
+                let mut app = Palette(
+                    Editor {
+                        appearance: Some(AppearanceOptions {
+                            language,
+                            theme_mode: AppThemeMode::Dark,
+                            animation_mode: AnimationMode::Off,
+                            custom_accent: (source == custom).then_some((seed, adjust)),
+                        }),
+                        adjusted_custom_accents: [readable; 2],
+                        contrast_theme_active: contrast,
+                        ..Editor::default()
+                    },
+                    AccentSettings {
+                        custom_color: seed,
+                        adjust_for_contrast: adjust,
+                        custom_colors: vec![0x112233],
+                        source,
+                    },
+                );
+                context.frame(&mut surface, &mut app);
+                let tree = context.accessibility();
+                let feedback = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Alert);
+                assert_eq!(feedback.and_then(|(_, node)| node.value()), expected);
+                let (_, saved) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.label() == Some("#112233")
+                    })
+                    .expect("saved swatch");
+                let bounds = saved.bounds().expect("saved swatch bounds");
+                assert_eq!(bounds, *reference.get_or_insert(bounds));
+                let (_, switch) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Switch
+                            && node.label() == Some(t!("accent.adjust_for_contrast").as_ref())
+                    })
+                    .expect("contrast switch");
+                assert_eq!(switch.is_disabled(), source == windows);
+            }
+        }
+    });
 }
 
 #[cfg(test)]

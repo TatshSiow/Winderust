@@ -61,7 +61,8 @@ pub(crate) fn contrast_colors() -> Option<ContrastColors> {
 }
 
 pub(crate) struct Appearance {
-    pub accent: u32,
+    pub light_accent: u32,
+    pub dark_accent: u32,
     pub animations: bool,
 }
 
@@ -79,11 +80,15 @@ pub(crate) fn read() -> windows::core::Result<Appearance> {
     }
     let result = (|| {
         let settings = UISettings::new()?;
-        // Winderust uses the second light accent shade in both app themes.
-        let accent = settings.GetColorValue(UIColorType::AccentLight2)?;
+        let accent = |shade| -> windows::core::Result<u32> {
+            let color = settings.GetColorValue(shade)?;
+            Ok(u32::from_be_bytes([0, color.R, color.G, color.B]))
+        };
         Ok(Appearance {
             animations: settings.AnimationsEnabled()?,
-            accent: (u32::from(accent.R) << 16) | (u32::from(accent.G) << 8) | u32::from(accent.B),
+            // Match WinUI's default accent fill for each appearance.
+            light_accent: accent(UIColorType::AccentDark1)?,
+            dark_accent: accent(UIColorType::AccentLight2)?,
         })
     })();
     // SAFETY: All UISettings objects were released above; balance this call's successful initialization.

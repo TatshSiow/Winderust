@@ -5,7 +5,7 @@ use super::table::{
     app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove,
     rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
-use super::widgets::{setting_row, settings_card, settings_section, toggle_card};
+use super::widgets::{row_switch, setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
 use crate::application::navigation::Page;
 use crate::application::priority_control::{self, Kind, Message, Tier, Value};
@@ -460,9 +460,7 @@ fn setting_select<V: Clone + PartialEq, L: std::fmt::Display>(
 
 fn priority_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
     let label = t!(key);
-    setting_row(ui, &label, None, |ui| {
-        ui.switch(value, "").aria_label(&label).changed()
-    })
+    setting_row(ui, &label, None, |ui| row_switch(ui, value, &label))
 }
 
 #[cfg(test)]

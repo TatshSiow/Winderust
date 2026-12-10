@@ -4,7 +4,7 @@ use rust_i18n::t;
 use crate::{
     application::SettingsEditor,
     config::PowerSourceProfile,
-    ui::widgets::{setting_row, settings_card, settings_section, toggle_card},
+    ui::widgets::{setting_row, settings_card, settings_section, toggle_card, with_switch_theme},
 };
 
 use super::{plan_field, slider_value, Editor};
@@ -66,10 +66,12 @@ impl Editor {
                     let label = t!(key);
                     let last = selected == 1 && *input;
                     if setting_row(ui, &label, None, |ui| {
-                        ui.switch(input, "")
-                            .aria_label(&label)
-                            .disabled(last)
-                            .changed()
+                        with_switch_theme(ui, |ui| {
+                            ui.switch(input, "")
+                                .aria_label(&label)
+                                .disabled(last)
+                                .changed()
+                        })
                     }) {
                         draft.switch_to_performance_on_resume = true;
                     }

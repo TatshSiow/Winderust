@@ -8,7 +8,8 @@ use std::{
 };
 
 use cpui::{
-    Align, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn, Tone, Ui,
+    Align, Color, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
+    Theme, Tone, Ui,
 };
 use foldhash::fast::RandomState;
 use rust_i18n::t;
@@ -35,7 +36,8 @@ use crate::{
         table::{table_empty_state, table_fill_width, ExecutableIcons},
         widgets::{
             reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
-            table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
+            table_settings_dialog, table_settings_grid, table_settings_select_width,
+            uses_contrast_palette, BulkSelection,
         },
     },
 };
@@ -1182,16 +1184,7 @@ impl Row {
 }
 
 fn status_cell(ui: &mut Ui<'_>, status: Status) -> Response {
-    let theme = ui.theme();
-    let muted = theme.muted_foreground;
-    let (icon, color) = match status {
-        Status::Suspended => (IconName::Pause, theme.warning),
-        Status::EfficiencyMode => (IconName::Leaf, theme.success),
-        Status::Active => (IconName::Play, theme.accent),
-        Status::SystemProtected => (IconName::Shield, muted),
-        Status::AccessDenied => (IconName::Ban, muted),
-        Status::Unavailable => (IconName::Help, muted),
-    };
+    let (icon, color) = status_style(&ui.theme(), status);
     let label = t!(status.label_key());
     ui.row().items_center().gap(6).children(|ui| {
         let icon = ui
@@ -1203,6 +1196,24 @@ fn status_cell(ui: &mut Ui<'_>, status: Status) -> Response {
         ui.text(&label).text_color(color).truncate();
         icon
     })
+}
+
+fn status_style(theme: &Theme, status: Status) -> (IconName, Color) {
+    let (icon, tones) = match status {
+        Status::Active => (IconName::Play, Some((0x255580, 0x9ac4ef))),
+        Status::EfficiencyMode => (IconName::Leaf, Some((0x166138, 0x79db9a))),
+        Status::Suspended => (IconName::Pause, Some((0x7d4c00, 0xf5bf56))),
+        Status::AccessDenied => (IconName::Ban, Some((0xa12536, 0xffa6af))),
+        Status::SystemProtected => (IconName::Shield, None),
+        Status::Unavailable => (IconName::Help, Some((0x575761, 0xb6b7bf))),
+    };
+    let color = match tones {
+        Some((light, dark)) if !uses_contrast_palette(theme) => {
+            Color::hex(if theme.is_dark() { dark } else { light })
+        }
+        _ => theme.foreground,
+    };
+    (icon, color)
 }
 
 fn status_help(status: Status) -> Option<&'static str> {
@@ -1245,7 +1256,30 @@ mod interaction_tests {
     use super::*;
     use crate::application::priority_control::Kind;
     use crate::platform::windows::gpu_memory::GpuMemorySample;
-    use cpui::{accesskit::Role, App, Offscreen, Theme};
+    use cpui::{accesskit::Role, App, Offscreen};
+
+    #[test]
+    fn status_text_keeps_contrast_on_hovered_and_selected_rows() {
+        use crate::ui::colors::{contrast_ratio, relative_luminance};
+
+        for base in [Theme::light(), Theme::dark()] {
+            let contrast_theme = Theme {
+                border: base.foreground,
+                ..base
+            };
+            for status in super::Status::ALL {
+                assert_eq!(status_style(&contrast_theme, status).1, base.foreground);
+                let luminance = relative_luminance(status_style(&base, status).1);
+                // The 14% selection tint can use any custom accent. Black and white bound it.
+                for background in [base.background, base.surface, base.muted] {
+                    for tint in [background, Color::hex(0x000000), Color::hex(0xffffff)] {
+                        let row = relative_luminance(background.mix(tint, 0.14));
+                        assert!(contrast_ratio(luminance, row) >= 4.5, "{status:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn status_hover_explains_only_protection_and_access_denial() {
