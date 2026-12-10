@@ -802,13 +802,7 @@ fn apply_auto_exclusion_paths<T>(
 fn app_suspension_rule(path: &str) -> crate::config::AppSuspensionRule {
     crate::config::AppSuspensionRule {
         enabled: false,
-        selector: path.into(),
-        network_wake_enabled: true,
-        audio_wake_enabled: true,
-        network_download_threshold_bytes: 1,
-        network_download_threshold_unit: crate::config::NetworkThresholdUnit::Bytes,
-        network_upload_threshold_bytes: 0,
-        network_upload_threshold_unit: crate::config::NetworkThresholdUnit::Bytes,
+        ..crate::application::process_rules::new_app_suspension_rule(path.into())
     }
 }
 

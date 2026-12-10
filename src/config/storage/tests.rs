@@ -1705,7 +1705,8 @@ fn toml_round_trip_preserves_settings() {
         app_suspension: AppSuspensionSettings {
             enabled: true,
             background_delay_seconds: 120,
-            auto_resume_when_focused: false,
+            suspend_visible_window_apps: true,
+            suspend_background_apps: false,
             temporary_thaw_enabled: true,
             temporary_thaw_interval_seconds: 600,
             temporary_thaw_duration_seconds: 15,
@@ -1717,6 +1718,7 @@ fn toml_round_trip_preserves_settings() {
                 AppSuspensionRule {
                     enabled: true,
                     selector: "chat.exe".to_owned().into(),
+                    window_policy: Some(crate::config::AppSuspensionWindowPolicy::default()),
                     network_wake_enabled: true,
                     audio_wake_enabled: true,
                     network_download_threshold_bytes: 1,
@@ -1727,6 +1729,7 @@ fn toml_round_trip_preserves_settings() {
                 AppSuspensionRule {
                     enabled: false,
                     selector: "comma,app.exe".to_owned().into(),
+                    window_policy: None,
                     network_wake_enabled: false,
                     audio_wake_enabled: false,
                     network_download_threshold_bytes: 1,

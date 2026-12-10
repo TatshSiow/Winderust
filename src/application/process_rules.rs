@@ -211,6 +211,7 @@ pub(crate) fn new_app_suspension_rule(selector: ExecutableSelector) -> AppSuspen
     AppSuspensionRule {
         enabled: true,
         selector,
+        window_policy: None,
         network_wake_enabled: true,
         audio_wake_enabled: true,
         network_download_threshold_bytes: 1,

@@ -30,6 +30,7 @@ pub use process_priority_at_launch::{
 };
 pub mod storage;
 
+pub use settings::AppSuspensionWindowPolicy;
 pub use settings::{
     AccentColorSource, AccentSettings, ActionLogMode, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,

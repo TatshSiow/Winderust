@@ -1089,23 +1089,26 @@ layout. An incomplete table reports network detection unavailable.
 
 User-facing behavior:
 
-- Winderust finds selected background apps from `Suspendable Apps`.
+- Winderust finds selected apps from the App Suspension custom rules.
 - Automatic rules and Suspend on the App Suspension page require a foreground
   image for the catalog generation. `catalog_process_executable_path` in
   `src/foreground/process_list.rs` uses the cached native path when available or
   checks creation time and reads the image on one handle. If the image cannot be
   established, new freezes pause.
   [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes), [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew)
+- When an enabled rule has different actions for Visible Window and Background,
+  App Suspension uses the shared visible-window observation described in the
+  CPU Allocation APIs table above. Unavailable visibility pauses new freezes.
 - When a rule candidate lacks a catalog image, `verified_process_executable_path`
   checks creation time and reads the executable path on the same query handle.
   A candidate whose image cannot be verified remains unresolved.
-- After the configured background delay, Winderust opens and revalidates PID, creation time, executable path, session, service account, critical/PPL state, and job-assignment rights on the same target handle before assigning an instance-bound named Windows Job Object.
-- It freezes that job with `SetInformationJobObject`. The default Auto resume when focused option also releases app suspensions on focus or detected restore intent. Rule withdrawal, feature shutdown, explicit Resume, Exit, and crash recovery retain their ownership and cleanup checks.
+- After the configured suspension delay, Winderust opens and revalidates PID, creation time, executable path, session, service account, critical/PPL state, and job-assignment rights on the same target handle before assigning an instance-bound named Windows Job Object.
+- It freezes that job with `SetInformationJobObject`. App Suspension releases the freeze when the app gains focus and can temporarily thaw it on detected restore intent. Rule withdrawal, feature shutdown, explicit Resume, Exit, and crash recovery retain their ownership and cleanup checks.
 - Automatic rules, Suspend on the App Suspension page, and Process List Suspend/Resume all use typed RuntimeCore commands and the same controller. New acquisition honors the current cross-session setting; restoration of an already-owned exact job does not reapply that acquisition gate.
 - Process List Resume treats a group member without an App Suspension claim as already resumed after verifying its live identity and eligibility. That read-only check leaves other suspension owners and manual thaw timers alone.
 - Windows keeps a Job Object alive until both its last handle is closed and all associated processes exit. A released live process therefore remains in its exact named, thawed job. A later Suspend may reuse that existing name only after `IsProcessInJob` proves the exact target is already a member; an unrelated name collision fails closed.
 - A failed thaw retains the frozen job for bounded retry. If thaw succeeds but recovery-journal cleanup fails, status changes to thawed while a cleanup-only record remains; later App Suspension passes reconcile both pending states without another user action. The controller does not falsely report the process as frozen or reapply the OS mutation during cleanup retry, and the feature prunes its exact record once compensation removes controller ownership.
-- With Auto resume when focused enabled, app-switch shortcuts temporarily thaw suspended processes that own top-level windows. Taskbar and tray shell interaction can temporarily thaw all App Suspension freezes so apps with no enumerated window can restore. Repeated shell interaction keeps the existing thaw window.
+- App-switch shortcuts temporarily thaw suspended processes that own top-level windows. Taskbar and tray shell interaction can temporarily thaw all App Suspension freezes so apps with no enumerated window can restore. Repeated shell interaction keeps the existing thaw window.
 
 Network wake in `src/features/watchdog/app_suspension/wake_activity.rs`
 enumerates IPv4 and IPv6 TCP connections with their owning PIDs. It compares the
@@ -1134,7 +1137,7 @@ constant, structure, freeze/thaw call sites, and layout test aligned between
 `platform/windows/suspension.rs` and `backend/crash_recovery.rs`; revalidate
 this boundary against supported Windows versions when it changes.
 
-Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. The shared built-in process list also blocks Windows shell, input, and UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if they are added to Suspendable Apps.
+Winderust keeps App Suspension opt-in and limited to explicitly selected apps because freezing a process is disruptive by design. The shared built-in process list also blocks Windows shell, input, and UWP lifecycle processes such as `SearchApp.exe`, `SearchHost.exe`, and `SystemSettings.exe`, even if App Suspension custom rules match them.
 
 ### Safety And Filtering APIs
 

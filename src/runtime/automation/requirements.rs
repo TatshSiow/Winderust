@@ -285,7 +285,6 @@ pub(super) fn app_suspension_required(settings: &Settings) -> bool {
 
 pub(super) fn app_suspension_focus_hooks_required(settings: &Settings) -> bool {
     feature_refresh_required(settings, settings.app_suspension.enabled)
-        && settings.app_suspension.auto_resume_when_focused
 }
 
 #[derive(Clone, Copy)]

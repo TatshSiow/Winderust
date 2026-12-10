@@ -1813,6 +1813,7 @@ mod tests {
             suspendable_apps: vec![AppSuspensionRule {
                 enabled: true,
                 selector: path.to_owned().into(),
+                window_policy: None,
                 network_wake_enabled: false,
                 audio_wake_enabled: false,
                 network_download_threshold_bytes: 0,

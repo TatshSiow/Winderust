@@ -6,7 +6,10 @@ use rust_i18n::t;
 use crate::{
     app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
-    config::{AppSuspensionRule, AppSuspensionSettings, ExecutableSelector, NetworkThresholdUnit},
+    config::{
+        AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, ExecutableSelector,
+        NetworkThresholdUnit,
+    },
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         inputs::{restrict, InputFormat},
@@ -39,6 +42,7 @@ pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RuleTab {
+    WindowState,
     Audio,
     Network,
     Preview,
@@ -131,8 +135,11 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui<'_>, draft: &mut AppSuspensionSettings) {
+        let mut window_policy = draft.window_policy();
         settings_section(ui, &t!("nav.settings"), |ui| {
             settings_card(ui).children(|ui| {
+                window_state_rows(ui, &mut window_policy, false);
+                ui.separator();
                 self.delays.uint(
                     ui,
                     ("app_suspension.background_delay", None),
@@ -140,15 +147,10 @@ impl Editor {
                     1..=AppSuspensionSettings::MAX_DELAY_SECONDS,
                     "s",
                 );
-                ui.separator();
-                toggle(
-                    ui,
-                    &mut draft.auto_resume_when_focused,
-                    "app_suspension.auto_resume_when_focused",
-                    None,
-                );
             });
         });
+        draft.suspend_visible_window_apps = window_policy.suspend_visible_window_apps;
+        draft.suspend_background_apps = window_policy.suspend_background_apps;
         settings_section(ui, &t!("app_suspension.tcp_detection_section"), |ui| {
             settings_card(ui).children(|ui| {
                 toggle(
@@ -427,7 +429,7 @@ impl Editor {
             ui.open_dialog(RULE_DIALOG);
         }
         if let Some(editor) = &mut self.draft {
-            let (saved, finished) = editor.view(ui);
+            let (saved, finished) = editor.view(ui, draft.window_policy());
             if let Some(rule) = saved {
                 commit_rule(&mut draft.suspendable_apps, editor.index, rule);
             }
@@ -451,7 +453,7 @@ impl RuleDraft {
                 rule.network_upload_threshold_unit,
             ),
             rule,
-            tab: RuleTab::Audio,
+            tab: RuleTab::WindowState,
             preview: MatchPreview::default(),
         }
     }
@@ -460,7 +462,11 @@ impl RuleDraft {
         self.download.value().is_some() && self.upload.value().is_some()
     }
 
-    fn view(&mut self, ui: &mut Ui<'_>) -> (Option<AppSuspensionRule>, bool) {
+    fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        setup: AppSuspensionWindowPolicy,
+    ) -> (Option<AppSuspensionRule>, bool) {
         let editing = self.index.is_some();
         let title = t!(if editing {
             "common.edit_rule"
@@ -468,11 +474,12 @@ impl RuleDraft {
             "common.add_rule"
         });
         let tabs = [
+            (RuleTab::WindowState, t!("app_suspension.window_state")),
             (RuleTab::Audio, t!("app_suspension.audio")),
             (RuleTab::Network, t!("app_suspension.network")),
             (RuleTab::Preview, t!("common.preview_matches")),
         ];
-        let tabs = if editing { &tabs[..] } else { &tabs[..2] };
+        let tabs = if editing { &tabs[..] } else { &tabs[..3] };
         let height = rule_editor_body_height(ui);
         let (saved, finished) = stateful_dialog(ui, RULE_DIALOG, title, |ui, open| {
             rule_target(ui, &self.rule.selector);
@@ -489,6 +496,7 @@ impl RuleDraft {
                         self.preview = MatchPreview::default();
                     }
                     match tab {
+                        RuleTab::WindowState => self.window_state(ui, setup),
                         RuleTab::Audio => enable_card(
                             ui,
                             "app_suspension.audio_detection",
@@ -516,6 +524,22 @@ impl RuleDraft {
         (saved.flatten(), finished)
     }
 
+    fn window_state(&mut self, ui: &mut Ui<'_>, setup: AppSuspensionWindowPolicy) {
+        settings_card(ui).children(|ui| {
+            let mut inherited = self.rule.window_policy.is_none();
+            toggle(
+                ui,
+                &mut inherited,
+                "app_suspension.use_setup_defaults",
+                None,
+            );
+            ui.separator();
+            let mut policy = self.rule.window_policy.unwrap_or(setup);
+            window_state_rows(ui, &mut policy, inherited);
+            self.rule.window_policy = (!inherited).then_some(policy);
+        });
+    }
+
     fn network_fields(&mut self, ui: &mut Ui<'_>) {
         enable_card(
             ui,
@@ -541,6 +565,30 @@ impl RuleDraft {
             ui.alert(t!("app_suspension.invalid_network_threshold"))
                 .danger();
         }
+    }
+}
+
+fn window_state_rows(ui: &mut Ui<'_>, policy: &mut AppSuspensionWindowPolicy, inherited: bool) {
+    for (index, (label_key, value)) in [
+        (
+            "app_suspension.visible_window_suspension",
+            &mut policy.suspend_visible_window_apps,
+        ),
+        (
+            "app_suspension.background_suspension",
+            &mut policy.suspend_background_apps,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            ui.separator();
+        }
+        let label = t!(label_key);
+        setting_row(ui, &label, None, |ui| {
+            ui.switch(value, "").disabled(inherited).aria_label(&label);
+        });
     }
 }
 
@@ -708,6 +756,98 @@ mod tests {
             target_node: *id,
             data: value.map(|raw| ActionData::Value(raw.into())),
         }));
+    }
+
+    #[test]
+    fn suspension_setup_switches_stage_independent_tier_settings() {
+        let settings = crate::config::Settings::default();
+        let initial = settings.app_suspension.clone();
+        let mut page = Rules {
+            editor: Editor::default(),
+            settings: SettingsEditor::with_memory_storage(settings),
+            tab: Tab::Setup,
+            status: RuntimeFeatureStatus::default(),
+        };
+        let mut surface = Offscreen::new(520.0, 600.0, 1.0).expect("create setup surface");
+        let mut context = Context::new(Theme::dark());
+        assert!(context.frame(&mut surface, &mut page).drawn);
+
+        for (action, expected) in [
+            ("app_suspension.visible_window_suspension", [true, true]),
+            ("app_suspension.background_suspension", [true, false]),
+        ] {
+            invoke(&mut context, Role::Switch, &t!(action), None);
+            context.frame(&mut surface, &mut page);
+            let draft = &page.settings.global().app_suspension;
+            assert_eq!(
+                [
+                    draft.suspend_visible_window_apps,
+                    draft.suspend_background_apps,
+                ],
+                expected,
+            );
+        }
+        assert!(page.settings.has_unsaved_changes());
+        assert_eq!(page.settings.persisted().app_suspension, initial);
+        page.settings.cancel();
+        assert_eq!(page.settings.global().app_suspension, initial);
+    }
+
+    #[test]
+    fn suspension_rule_can_override_and_restore_setup_defaults() {
+        let mut settings = crate::config::Settings::default();
+        settings.app_suspension.suspend_background_apps = false;
+        let mut expected = settings.app_suspension.window_policy();
+        let rule = process_rules::new_app_suspension_rule("C:/Apps/sample.exe".into());
+        settings.app_suspension.suspendable_apps.push(rule.clone());
+        let mut app = Rules {
+            editor: Editor::default(),
+            settings: SettingsEditor::with_memory_storage(settings),
+            tab: Tab::Rules,
+            status: RuntimeFeatureStatus::default(),
+        };
+        let mut surface = Offscreen::new(1180.0, 640.0, 1.0).expect("create rules surface");
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let visible = t!("app_suspension.visible_window_suspension");
+        let inherited = t!("app_suspension.use_setup_defaults");
+        let save = t!("common.save");
+        let disabled = |context: &Context| {
+            context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Switch && node.label() == Some(&visible) && node.is_disabled()
+            })
+        };
+
+        context.frame(&mut surface, &mut app);
+        invoke(&mut context, Role::Button, &t!("common.edit"), None);
+        context.frame(&mut surface, &mut app);
+        assert!(disabled(&context));
+        invoke(&mut context, Role::Switch, &inherited, None);
+        context.frame(&mut surface, &mut app);
+        assert!(!disabled(&context));
+        invoke(&mut context, Role::Switch, &visible, None);
+        context.frame(&mut surface, &mut app);
+        invoke(&mut context, Role::Button, &save, None);
+        context.frame(&mut surface, &mut app);
+        expected.suspend_visible_window_apps = true;
+        assert_eq!(
+            app.settings.global().app_suspension.suspendable_apps[0].window_policy,
+            Some(expected)
+        );
+
+        invoke(&mut context, Role::Button, &t!("common.edit"), None);
+        context.frame(&mut surface, &mut app);
+        invoke(&mut context, Role::Switch, &inherited, None);
+        context.frame(&mut surface, &mut app);
+        assert!(disabled(&context));
+        invoke(&mut context, Role::Button, &save, None);
+        context.frame(&mut surface, &mut app);
+        assert_eq!(
+            app.settings.global().app_suspension.suspendable_apps,
+            [rule]
+        );
+        assert!(!app.settings.has_unsaved_changes());
     }
 
     #[test]

@@ -695,7 +695,8 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
     let mut settings = AppSuspensionSettings {
         enabled: true,
         background_delay_seconds: 60,
-        auto_resume_when_focused: true,
+        suspend_visible_window_apps: false,
+        suspend_background_apps: true,
         temporary_thaw_enabled: false,
         temporary_thaw_interval_seconds: default_temporary_thaw_interval_seconds(),
         temporary_thaw_duration_seconds: default_temporary_thaw_duration_seconds(),
@@ -706,6 +707,7 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         suspendable_apps: vec![AppSuspensionRule {
             enabled: false,
             selector: excluded.into(),
+            window_policy: None,
             network_wake_enabled: true,
             audio_wake_enabled: true,
             network_download_threshold_bytes: 1,
@@ -715,28 +717,48 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         }],
     };
 
+    let custom = AppSuspensionWindowPolicy {
+        suspend_visible_window_apps: true,
+        suspend_background_apps: false,
+    };
     let pattern = AppSuspensionRule {
         enabled: true,
         selector: ExecutableSelector::from_name("chat*.exe").unwrap(),
+        window_policy: Some(custom),
         ..settings.suspendable_apps[0].clone()
     };
     settings.suspendable_apps.insert(0, pattern);
     assert!(!settings.suspendable_app_enabled_for(excluded));
+    assert_eq!(
+        settings.window_policy_for(excluded),
+        settings.window_policy()
+    );
     assert!(!settings.network_wake_enabled_for(excluded));
     assert!(!settings.audio_wake_enabled_for(excluded));
     assert_eq!(settings.network_wake_thresholds_for(excluded), None);
     assert!(settings.suspendable_app_enabled_for(matched));
+    assert_eq!(settings.window_policy_for(matched), custom);
     assert!(settings.network_wake_enabled_for(matched));
     assert!(settings.audio_wake_enabled_for(matched));
     assert_eq!(settings.network_wake_thresholds_for(matched), Some((1, 0)));
+
+    settings.suspendable_apps[1].enabled = true;
+    assert!(settings.suspendable_app_enabled_for(excluded));
+    assert_eq!(
+        settings.window_policy_for(excluded),
+        settings.window_policy()
+    );
 }
 
 #[test]
-fn app_suspension_enables_focus_resume_by_default() {
+fn app_suspension_defaults_to_background_only() {
     let settings: AppSuspensionSettings =
         toml::from_str("enabled = false\nbackground_delay_seconds = 300").unwrap();
-    assert!(settings.auto_resume_when_focused);
-    assert!(AppSuspensionSettings::default().auto_resume_when_focused);
+    assert_eq!(settings, AppSuspensionSettings::default());
+    assert!(!settings.suspend_visible_window_apps);
+    assert!(settings.suspend_background_apps);
+    let rule: AppSuspensionRule = toml::from_str("executable_name = 'chat.exe'").unwrap();
+    assert_eq!(rule.window_policy, None);
 }
 
 #[test]

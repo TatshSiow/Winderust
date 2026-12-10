@@ -27,7 +27,7 @@ use crate::foreground::{
     process_list::{
         catalog_process_executable_path, normalize_path_slashes, verified_process_executable_path,
     },
-    process_session_id, same_executable_path, ProcessActionTarget,
+    process_session_id, same_executable_path, ProcessActionTarget, ProtectedProcesses,
 };
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -38,6 +38,7 @@ use crate::{
             SuspensionError, SuspensionFreezeOutcome, SuspensionTarget,
         },
     },
+    features::priority_control::PriorityProcessTier,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
@@ -84,6 +85,7 @@ pub enum AppSuspensionStatus {
     NoRulesConfigured,
     Unsupported,
     ForegroundUnknown,
+    VisibleWindowsUnknown,
     SessionUnknown,
     Active,
     Error(String),
@@ -97,6 +99,7 @@ impl fmt::Display for AppSuspensionStatus {
             Self::NoRulesConfigured => "app_suspension.status.no_rules_configured",
             Self::Unsupported => "app_suspension.status.unsupported",
             Self::ForegroundUnknown => "app_suspension.status.foreground_unknown",
+            Self::VisibleWindowsUnknown => "app_suspension.status.visible_windows_unknown",
             Self::SessionUnknown => "app_suspension.status.session_unknown",
             Self::Active => "app_suspension.status.active",
             Self::Error(error) => return formatter.write_str(error),
@@ -209,6 +212,8 @@ enum WakeActivity {
 const USER_INTENT_THAW_SECONDS: u64 = 10;
 const MAX_SUSPENSION_DURATION_SECONDS: u64 = 3_600;
 const RULE_NO_LONGER_MATCHES: &str = "process no longer matches an App Suspension rule";
+const WINDOW_POLICY_NO_LONGER_APPLIES: &str =
+    "App Suspension rule or window policy no longer applies";
 
 fn bounded_suspension_duration(seconds: u64) -> Duration {
     Duration::from_secs(seconds.min(MAX_SUSPENSION_DURATION_SECONDS))
@@ -567,6 +572,14 @@ impl AppSuspensionManager {
                 .clone()
                 .any(|rule| rule.selector.basename_may_match(name))
         };
+        let setup_policy = settings.window_policy();
+        let window_owners = rules
+            .clone()
+            .any(|rule| {
+                let policy = rule.window_policy.unwrap_or(setup_policy);
+                policy.suspend_visible_window_apps != policy.suspend_background_apps
+            })
+            .then(|| observations.visible_window_process_ids());
         let processes = match observations.processes_for_path_matching(|process| {
             process.id == foreground_process_id || matches_enabled_name(&process.name)
         }) {
@@ -603,6 +616,48 @@ impl AppSuspensionManager {
                 foreground_process_id,
                 &foreground_executable_path,
             )
+        };
+        let visible_processes = match window_owners {
+            Some(Ok(window_owners)) => {
+                ProtectedProcesses::capture(&processes, false, None, window_owners)
+            }
+            Some(Err(_)) => {
+                let ineligible_processes = self
+                    .suspended
+                    .iter()
+                    .filter_map(|(&id, process)| {
+                        if process.manual {
+                            return None;
+                        }
+                        if should_skip_foreground_process(
+                            id,
+                            &process.executable_path,
+                            foreground_process_id,
+                            &foreground_executable_path,
+                        ) {
+                            return Some(id);
+                        }
+                        let policy = settings.window_policy_for(process.executable_path.to_str()?);
+                        (!policy.suspend_visible_window_apps && !policy.suspend_background_apps)
+                            .then_some(id)
+                    })
+                    .collect::<Vec<_>>();
+                failed_actions += self.release_processes(
+                    controller,
+                    &ineligible_processes,
+                    action_log,
+                    WINDOW_POLICY_NO_LONGER_APPLIES,
+                );
+                return self.pause_for_unknown_observations(
+                    controller,
+                    settings,
+                    AppSuspensionStatus::VisibleWindowsUnknown,
+                    failed_actions,
+                    None,
+                    action_log,
+                );
+            }
+            None => ProtectedProcesses::default(),
         };
         let delay = Duration::from_secs(settings.background_delay_seconds);
         let mut target_processes = BTreeMap::new();
@@ -654,19 +709,32 @@ impl AppSuspensionManager {
             let Some(executable_path) = executable_path.to_str() else {
                 continue;
             };
-            if !settings.suspendable_app_enabled_for(executable_path) {
+            let Some(rule) = settings.matching_suspendable_app(executable_path) else {
                 continue;
-            }
+            };
+            let policy = rule.window_policy.unwrap_or(setup_policy);
 
-            let app_key = normalize_path_slashes(executable_path);
             let focused = is_focused(process.id, executable_path);
-            if focused {
-                self.tracked.remove(app_key.as_ref());
-            }
-            running_apps.insert(app_key.into_owned());
-            if focused
-                && (settings.auto_resume_when_focused || !self.suspended.contains_key(&process.id))
-            {
+            let visible = !focused
+                && policy.suspend_visible_window_apps != policy.suspend_background_apps
+                && visible_processes.contains(process.id, Path::new(executable_path));
+            let tier = PriorityProcessTier::from_flags(focused, visible);
+            let eligible = tier.select(
+                false,
+                policy.suspend_visible_window_apps,
+                policy.suspend_background_apps,
+            );
+            running_apps.insert(normalize_path_slashes(executable_path).into_owned());
+            if !eligible {
+                if let Some(requested_path) =
+                    matching_process_path(manual_freeze_processes, executable_path)
+                {
+                    self.record_manual_freeze_result(
+                        requested_path,
+                        Err(rust_i18n::t!("app_suspension.window_state_blocks_suspend")
+                            .into_owned()),
+                    );
+                }
                 continue;
             }
 
@@ -732,8 +800,12 @@ impl AppSuspensionManager {
         }
         self.action_failure_suppression
             .retain_keys(&active_action_failure_keys);
-        failed_actions +=
-            self.release_non_targets(controller, &target_ids, action_log, RULE_NO_LONGER_MATCHES);
+        failed_actions += self.release_non_targets(
+            controller,
+            &target_ids,
+            action_log,
+            WINDOW_POLICY_NO_LONGER_APPLIES,
+        );
         self.tracked
             .retain(|path, _process| active_target_paths.contains(path));
         self.temporary_thawed
@@ -863,11 +935,6 @@ impl AppSuspensionManager {
         let mut wake_detection_unavailable_apps = BTreeSet::new();
         let mut suspended_app_names = BTreeSet::new();
         for (process_id, process) in target_processes {
-            if !settings.auto_resume_when_focused
-                && is_focused(process_id, &process.executable_path)
-            {
-                continue;
-            }
             let process_name = process.process_name.clone();
             let manual_freeze_path =
                 matching_process_path(manual_freeze_processes, &process.executable_path);
@@ -955,7 +1022,7 @@ impl AppSuspensionManager {
                         if lifecycle.is_manual_freeze() {
                             "Suspended manually."
                         } else {
-                            "Suspended after background delay."
+                            "Suspended after the configured delay."
                         },
                     );
                     suspended_app_names.insert(process.key());
@@ -1307,9 +1374,10 @@ impl AppSuspensionManager {
         window_owner_process_ids: &BTreeSet<u32>,
         action_log: &mut ActionLog,
     ) -> Option<AppSuspensionSnapshot> {
-        let process_ids = self
-            .window_owner_suspended_process_ids(window_owner_process_ids)
-            .into_iter()
+        let process_ids = window_owner_process_ids
+            .iter()
+            .copied()
+            .filter(|id| self.suspended.contains_key(id))
             .collect::<Vec<_>>();
         if process_ids.is_empty() {
             return None;
@@ -1537,17 +1605,6 @@ impl AppSuspensionManager {
         let (_process_name, path) = self.controlled_process(process_id)?;
         path.to_str()
             .map(|path| normalize_path_slashes(path).into_owned())
-    }
-
-    fn window_owner_suspended_process_ids(
-        &self,
-        window_owner_process_ids: &BTreeSet<u32>,
-    ) -> BTreeSet<u32> {
-        window_owner_process_ids
-            .iter()
-            .copied()
-            .filter(|process_id| self.suspended.contains_key(process_id))
-            .collect()
     }
 
     fn release_for_temporary_thaw(
@@ -2139,6 +2196,7 @@ mod tests {
         crate::config::AppSuspensionRule {
             enabled: true,
             selector: executable_path.to_owned().into(),
+            window_policy: None,
             network_wake_enabled: false,
             audio_wake_enabled: false,
             network_download_threshold_bytes: 0,
@@ -2469,7 +2527,8 @@ mod tests {
                 UNRESOLVED => None,
                 _ => panic!("an unrelated executable must not require a path"),
             };
-        });
+        })
+        .with_visible_windows(BTreeSet::new());
         let mut log = ActionLog::default();
         let status = AppSuspensionManager::default().update(
             &mut SuspensionController::default(),
@@ -2559,7 +2618,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_thaws_only_when_enabled_and_always_blocks_new_suspension() {
+    fn focused_app_resumes_and_cannot_be_suspended_by_its_rule() {
         let process_id = u32::MAX - 1;
         let name = "chat.exe";
         let path = r"C:\Apps\chat.exe";
@@ -2585,10 +2644,15 @@ mod tests {
             },
         );
 
-        let mut settings = AppSuspensionSettings {
+        let settings = AppSuspensionSettings {
             enabled: true,
-            auto_resume_when_focused: false,
-            suspendable_apps: vec![suspension_rule(path)],
+            suspendable_apps: vec![AppSuspensionRule {
+                window_policy: Some(crate::config::AppSuspensionWindowPolicy {
+                    suspend_visible_window_apps: true,
+                    suspend_background_apps: false,
+                }),
+                ..suspension_rule(path)
+            }],
             ..Default::default()
         };
         let mut log = ActionLog::default();
@@ -2604,33 +2668,150 @@ mod tests {
                 is_service_account: Some(false),
                 is_critical: Some(false),
                 can_set_information: true,
-            }]);
+            }])
+            .with_visible_windows(BTreeSet::from([process_id]));
 
         let requests = [path.to_owned()];
-        for (auto_resume, manual_request, expected_frozen) in [
-            (false, false, true),
-            (true, false, false),
-            (false, true, false),
-        ] {
-            settings.auto_resume_when_focused = auto_resume;
-            let status = manager.update(
-                &mut controller,
-                &settings,
+        let status = manager.update(
+            &mut controller,
+            &settings,
+            &Default::default(),
+            true,
+            true,
+            Some(process_id),
+            &requests,
+            &mut observations,
+            &mut log,
+        );
+        assert!(!controller.is_frozen_process(process_id));
+        assert_eq!(status.suspended_processes, 0);
+        assert!(manager.tracked.is_empty());
+        assert!(manager.manual_freeze_result(path).is_err());
+    }
+
+    #[test]
+    fn visible_window_policy_applies_to_all_instances_of_the_same_executable() {
+        const FOCUSED: u32 = u32::MAX;
+        const WINDOW_OWNER: u32 = FOCUSED - 1;
+        const OTHER_INSTANCE: u32 = FOCUSED - 2;
+        let path = r"C:\Apps\chat.exe";
+        let process = |id, name: &str, path: &str| crate::foreground::ProcessInfo {
+            id,
+            name: name.into(),
+            image_path: Some(path.into()),
+            creation_time: Some(u64::from(id) + 1),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+        };
+        let processes = vec![
+            process(FOCUSED, "focused.exe", r"C:\Apps\focused.exe"),
+            process(WINDOW_OWNER, "chat.exe", path),
+            process(OTHER_INSTANCE, "chat.exe", path),
+        ];
+        let mut manager = AppSuspensionManager::default();
+        let mut controller = SuspensionController::default();
+        let mut log = ActionLog::default();
+        let mut settings = AppSuspensionSettings {
+            enabled: true,
+            suspendable_apps: vec![suspension_rule(path)],
+            ..Default::default()
+        };
+        let update = |manager: &mut AppSuspensionManager,
+                      controller: &mut SuspensionController,
+                      settings: &AppSuspensionSettings,
+                      log: &mut ActionLog,
+                      visible_windows| {
+            let observations = CycleObservations::with_processes(processes.clone());
+            let mut observations = match visible_windows {
+                Some(ids) => observations.with_visible_windows(ids),
+                None => observations.with_visible_window_source(|| None),
+            };
+            manager.update(
+                controller,
+                settings,
                 &Default::default(),
                 true,
                 true,
-                Some(process_id),
-                if manual_request { &requests } else { &[] },
+                Some(FOCUSED),
+                &[],
                 &mut observations,
-                &mut log,
+                log,
+            )
+        };
+
+        let background = update(
+            &mut manager,
+            &mut controller,
+            &settings,
+            &mut log,
+            Some(BTreeSet::new()),
+        );
+        assert_eq!(background.background_grace_apps, [path]);
+
+        let freeze_fixture = |manager: &mut AppSuspensionManager,
+                              controller: &mut SuspensionController| {
+            insert_inert(controller, OTHER_INSTANCE, "chat.exe", path, true);
+            manager.suspended.insert(
+                OTHER_INSTANCE,
+                SuspendedProcess {
+                    process_name: "chat.exe".into(),
+                    executable_path: path.into(),
+                    creation_time: u64::from(OTHER_INSTANCE) + 1,
+                    suspended_since: Instant::now(),
+                    manual: false,
+                },
             );
-            assert_eq!(controller.is_frozen_process(process_id), expected_frozen);
-            assert_eq!(status.suspended_processes, usize::from(expected_frozen));
-            assert!(manager.tracked.is_empty());
-            if manual_request {
-                assert!(manager.manual_freeze_result(path).is_err());
-            }
-        }
+        };
+        freeze_fixture(&mut manager, &mut controller);
+        let window = Some(BTreeSet::from([WINDOW_OWNER]));
+        let visible = update(
+            &mut manager,
+            &mut controller,
+            &settings,
+            &mut log,
+            window.clone(),
+        );
+        assert_eq!(visible.running_apps, [path]);
+        assert_eq!(visible.grace_apps, 0);
+        assert!(!controller.is_frozen_process(OTHER_INSTANCE));
+
+        settings.suspend_visible_window_apps = true;
+        settings.suspendable_apps[0].window_policy =
+            Some(crate::config::AppSuspensionWindowPolicy {
+                suspend_background_apps: false,
+                ..settings.window_policy()
+            });
+        let visible = update(&mut manager, &mut controller, &settings, &mut log, window);
+        assert_eq!(visible.background_grace_apps, [path]);
+        let unavailable = update(&mut manager, &mut controller, &settings, &mut log, None);
+        assert_eq!(
+            unavailable.status,
+            AppSuspensionStatus::VisibleWindowsUnknown
+        );
+        assert_eq!(unavailable.grace_apps, 0);
+
+        settings.suspendable_apps.push(AppSuspensionRule {
+            window_policy: Some(Default::default()),
+            ..suspension_rule(r"C:\Apps\other.exe")
+        });
+        settings.suspendable_apps[0]
+            .window_policy
+            .as_mut()
+            .unwrap()
+            .suspend_visible_window_apps = false;
+        freeze_fixture(&mut manager, &mut controller);
+        let unavailable = update(&mut manager, &mut controller, &settings, &mut log, None);
+        assert_eq!(unavailable.suspended_processes, 0);
+        assert!(!controller.is_frozen_process(OTHER_INSTANCE));
+
+        settings.suspendable_apps.pop();
+        settings.suspendable_apps[0].window_policy = None;
+        let equivalent = update(&mut manager, &mut controller, &settings, &mut log, None);
+        assert_eq!(equivalent.background_grace_apps, [path]);
     }
 
     #[test]

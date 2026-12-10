@@ -708,7 +708,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   for these views and file commands.
 - Automatic rules and Suspend on the App Suspension page require an absolute
   foreground image for the catalog process generation. An unavailable image pauses
-  new freezes and restarts background grace when observations return.
+  new freezes and restarts the suspension delay when observations return.
 - When a rule candidate is missing its catalog image, App Suspension verifies its
   process generation before accepting an absolute image from the fallback lookup.
   An unverified candidate keeps the rule's observation unresolved and cannot
@@ -720,15 +720,26 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Network wake compares payload byte counts across two samples of the same
   IPv4 or IPv6 TCP connection.
 - App Suspension shares one policy across power sources. Power-source changes
-  preserve background grace, rule-owned freezes, and active thaw holds.
+  preserve suspension grace, rule-owned freezes, and active thaw holds.
+- App Suspension uses the Priority Control order of Focus, Visible Window, and
+  Background. A verified executable path groups instances of the same app.
+  Visible Window defaults to keeping the app running, and Background defaults
+  to suspending after the shared delay. Window enumeration is needed only when
+  an enabled rule uses different actions for those two states. If visibility
+  cannot be observed, new freezes pause and grace timers reset. The pass can
+  still resume an app when its policy allows it without window visibility.
+- In a non-focused state where suspension is off, App Suspension releases
+  rule-owned freezes and resets the delay for matched apps. Suspend on the App
+  Suspension page follows the same window policy and skips the delay for an
+  eligible app. Process List commands retain their own explicit target policy.
 - An exact path rule wins even when disabled, which lets one installation opt
   out of a broader rule. Otherwise, the most specific enabled name rule wins, with
-  ties in configured order. The selected rule supplies both its suspend decision
-  and its wake settings.
-- Auto resume when focused defaults on. Turning it off stops foreground and
-  app-switch resume, including taskbar and tray restore pre-wakes. A focused app
-  remains exempt from new rule freezes. Manual resume, configured temporary
-  resumes, and cleanup continue to work.
+  ties in configured order. The selected rule supplies its wake settings and,
+  when customized, its Visible Window and Background actions. Rules
+  using Setup defaults follow changes there.
+- Focus keeps apps running and resumes earlier rule freezes. App-switch
+  and taskbar restore can wake a suspended app before it gains focus.
+  Manual resume, configured temporary resumes, and cleanup remain available.
 - App Suspension releases a rule-owned freeze when its verified executable path
   no longer matches an enabled rule, even if focus, session, or process
   observations are unavailable. Process List freezes have separate ownership.

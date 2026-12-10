@@ -569,13 +569,16 @@ hover/press; background shading supplies feedback.
   Plugged In and On Battery selector.
 - Resource Thresholds keeps shared options under Settings below its enable
   switch. Settings remain editable while the feature is off.
-- App Suspension Setup puts Background Suspension Delay and Auto resume when focused
-  under Settings. Follow with TCP detection, Audio detection, and Temporary resume
+- App Suspension Setup puts the Visible Window Suspension and Background
+  Suspension switches under Settings with the shared Suspension delay.
+  Follow with TCP detection, Audio detection, and Temporary resume
   sections. Group Detect TCP activity and Detect audio playback with their own
   delays. Put Resume periodically, Resume every, and Resume duration together in
   Temporary resume. Keep the timers editable while their switches are off.
-  Per-app policies live in Custom Rules, with a Status column for observed app
-  state. Show one warning on both tabs when Windows suspension support is unavailable.
+  The Custom Rules editor uses the same rows in its Window state tab. Rules use
+  Setup defaults until the user turns off Use Setup defaults and sets the
+  switches for that rule. Show observed app state in the rules table. Show one
+  warning on both page tabs when Windows suspension support is unavailable.
 - Memory Trim starts with a Manual trim card above the Memory Trim switch. Trim now
   sits on the right and uses saved settings and exclusions even when the master
   switch or automatic trimming is off.

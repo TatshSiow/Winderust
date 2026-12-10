@@ -754,8 +754,10 @@ impl BackgroundProcessorSelection {
 pub struct AppSuspensionSettings {
     pub enabled: bool,
     pub background_delay_seconds: u64,
+    #[serde(default)]
+    pub suspend_visible_window_apps: bool,
     #[serde(default = "default_true")]
-    pub auto_resume_when_focused: bool,
+    pub suspend_background_apps: bool,
     #[serde(default)]
     pub temporary_thaw_enabled: bool,
     #[serde(default = "default_temporary_thaw_interval_seconds")]
@@ -772,6 +774,21 @@ pub struct AppSuspensionSettings {
     pub audio_wake_duration_seconds: u64,
     #[serde(default)]
     pub suspendable_apps: Vec<AppSuspensionRule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSuspensionWindowPolicy {
+    pub suspend_visible_window_apps: bool,
+    pub suspend_background_apps: bool,
+}
+
+impl Default for AppSuspensionWindowPolicy {
+    fn default() -> Self {
+        Self {
+            suspend_visible_window_apps: false,
+            suspend_background_apps: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2130,6 +2147,8 @@ pub struct AppSuspensionRule {
     pub enabled: bool,
     #[serde(flatten)]
     pub selector: ExecutableSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_policy: Option<AppSuspensionWindowPolicy>,
     #[serde(default = "default_true")]
     pub network_wake_enabled: bool,
     #[serde(default = "default_true")]
@@ -2711,10 +2730,12 @@ fn threshold_exponent(value: &str) -> Option<i64> {
 
 impl Default for AppSuspensionSettings {
     fn default() -> Self {
+        let window_policy = AppSuspensionWindowPolicy::default();
         Self {
             enabled: false,
             background_delay_seconds: 300,
-            auto_resume_when_focused: true,
+            suspend_visible_window_apps: window_policy.suspend_visible_window_apps,
+            suspend_background_apps: window_policy.suspend_background_apps,
             temporary_thaw_enabled: false,
             temporary_thaw_interval_seconds: default_temporary_thaw_interval_seconds(),
             temporary_thaw_duration_seconds: default_temporary_thaw_duration_seconds(),
@@ -3077,7 +3098,20 @@ impl MemoryTrimSettings {
 }
 
 impl AppSuspensionSettings {
-    fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
+    pub(crate) fn window_policy(&self) -> AppSuspensionWindowPolicy {
+        AppSuspensionWindowPolicy {
+            suspend_visible_window_apps: self.suspend_visible_window_apps,
+            suspend_background_apps: self.suspend_background_apps,
+        }
+    }
+
+    pub(crate) fn window_policy_for(&self, path: &str) -> AppSuspensionWindowPolicy {
+        self.matching_suspendable_app(path)
+            .and_then(|rule| rule.window_policy)
+            .unwrap_or_else(|| self.window_policy())
+    }
+
+    pub(crate) fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
         self.suspendable_apps
             .iter()
             // A disabled exact path is also used by the runtime to exclude an app after failures.

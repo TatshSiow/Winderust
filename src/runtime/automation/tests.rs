@@ -233,6 +233,7 @@ fn app_suspension_rule(executable_path: &str) -> AppSuspensionRule {
     AppSuspensionRule {
         enabled: true,
         selector: executable_path.to_owned().into(),
+        window_policy: None,
         network_wake_enabled: false,
         audio_wake_enabled: false,
         network_download_threshold_bytes: 0,
@@ -2569,10 +2570,6 @@ fn input_hook_is_needed_for_activity_input_or_app_suspension() {
     settings.app_suspension.enabled = true;
     assert_ne!(input_hook_config(&settings), inactive);
 
-    settings.app_suspension.auto_resume_when_focused = false;
-    assert_eq!(input_hook_config(&settings), inactive);
-
-    settings.app_suspension.auto_resume_when_focused = true;
     settings.general.enabled = false;
     assert_eq!(input_hook_config(&settings), inactive);
 }
@@ -2804,13 +2801,18 @@ fn adaptive_engine_skips_appearance_only_windows_events() {
         &settings,
         input_events
     ));
-    settings.app_suspension.auto_resume_when_focused = false;
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::ForegroundChanged
+    ));
+
+    settings.app_suspension.enabled = false;
     assert!(!input_hook_should_check_app_switch(&settings, input_events));
     assert!(!input_hook_should_check_app_switch_mouse_click(
         &settings,
         input_events
     ));
-    assert!(windows_event_wake_required(
+    assert!(!windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::ForegroundChanged
     ));
