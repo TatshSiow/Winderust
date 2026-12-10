@@ -628,6 +628,16 @@ mod tests {
                 assert_eq!(battery.is_disabled(), status.no_system_battery);
                 click(&mut context, &mut surface, &mut profiles, battery);
                 assert_eq!(profiles.selected, expected);
+                if compact && status.no_system_battery {
+                    assert!(control(&context, role, Some(&label)).is_disabled());
+                    context.input.push_key(cpui::Key::Escape);
+                    context.frame(&mut surface, &mut profiles);
+                    assert!(!context
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.role() == role));
+                }
             }
         }
     }

@@ -3301,6 +3301,14 @@ mod tests {
                     );
                 }
                 activate(&mut context, &mut surface, &mut content, &label);
+                // A disabled option leaves the dropdown open for another choice.
+                if width == 560.0
+                    && source.no_system_battery
+                    && profile == PowerSourceProfile::OnBattery
+                {
+                    context.input.push_key(Key::Escape);
+                    context.frame(&mut surface, &mut content);
+                }
                 let expected = if source.no_system_battery {
                     PowerSourceProfile::PluggedIn
                 } else {
