@@ -3,6 +3,8 @@ use std::fmt::Display;
 use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Sizing, Theme, Ui};
 use rust_i18n::t;
 
+use crate::{backend::power_source::PowerSourceStatus, config::PowerSourceProfile};
+
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
     reveal_progress_with_exit(ui, key, visible, Motion::new(0.0))
 }
@@ -436,12 +438,303 @@ pub(super) fn rule_editor_body_height(ui: &Ui<'_>) -> f32 {
     (ui.window_size().1 - 248.0).clamp(100.0, 400.0)
 }
 
+pub(super) fn power_profile_control(
+    ui: &mut Ui<'_>,
+    profile: &mut PowerSourceProfile,
+    compact: bool,
+    invalid: [bool; 2],
+    status: PowerSourceStatus,
+) {
+    if status.no_system_battery {
+        *profile = PowerSourceProfile::PluggedIn;
+    }
+    let plugged_in = status
+        .plugged_in
+        .filter(|&on_ac| on_ac || !status.no_system_battery);
+    if compact {
+        let profiles = power_profile_options(plugged_in, invalid);
+        let width = (144.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
+        ui.select(profile, &profiles)
+            .w(width)
+            .when(status.no_system_battery, |select| {
+                select.disabled_options(&[PowerSourceProfile::OnBattery])
+            })
+            .aria_label(power_profile_label(plugged_in));
+    } else {
+        power_profile_tabs(ui, profile, plugged_in, invalid, status.no_system_battery);
+    }
+}
+
+fn power_profile_tabs(
+    ui: &mut Ui<'_>,
+    profile: &mut PowerSourceProfile,
+    plugged_in: Option<bool>,
+    invalid: [bool; 2],
+    no_system_battery: bool,
+) {
+    let profiles = power_profile_options(None, invalid);
+    let width = (240.0 * ui.theme().text_scale).min((ui.window_size().0 - 96.0).max(0.0));
+    ui.row().w(width).children(|ui| {
+        ui.with_theme(tab_theme(ui), |ui| {
+            ui.segmented(profile)
+                .aria_label(power_profile_label(plugged_in))
+                .w_fill()
+                .children(|group| {
+                    for (choice, label) in profiles {
+                        let live = plugged_in == Some(choice == PowerSourceProfile::PluggedIn);
+                        group
+                            .item(choice, label)
+                            .disabled(no_system_battery && choice == PowerSourceProfile::OnBattery)
+                            .when(live, |item| item.badge("•"));
+                    }
+                });
+        });
+    });
+}
+
+fn power_profile_label(plugged_in: Option<bool>) -> String {
+    let editing = t!("power_source.editing_profile");
+    let Some(on_ac) = plugged_in else {
+        return editing.into_owned();
+    };
+    let power_source = t!(if on_ac {
+        "power_source.plugged_in"
+    } else {
+        "power_source.on_battery"
+    });
+    format!(
+        "{editing} · {}",
+        t!("power_source.live_status", source = power_source)
+    )
+}
+
+pub(super) fn power_profile_options(
+    plugged_in: Option<bool>,
+    invalid: [bool; 2],
+) -> [(PowerSourceProfile, String); 2] {
+    [
+        (
+            PowerSourceProfile::PluggedIn,
+            t!("power_source.plugged_in"),
+            true,
+        ),
+        (
+            PowerSourceProfile::OnBattery,
+            t!("power_source.on_battery"),
+            false,
+        ),
+    ]
+    .map(|(profile, label, source)| {
+        let indicator = if plugged_in == Some(source) {
+            " •"
+        } else {
+            ""
+        };
+        let index = usize::from(profile == PowerSourceProfile::OnBattery);
+        (
+            profile,
+            tab_label(format_args!("{label}{indicator}"), invalid[index]),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use cpui::Theme;
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn battery_profile_is_disabled_only_when_windows_confirms_no_battery() {
+        use PowerSourceProfile::{OnBattery, PluggedIn};
+
+        struct Profiles {
+            selected: PowerSourceProfile,
+            compact: bool,
+            status: PowerSourceStatus,
+        }
+
+        impl cpui::App for Profiles {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                power_profile_control(
+                    ui,
+                    &mut self.selected,
+                    self.compact,
+                    [false; 2],
+                    self.status,
+                );
+            }
+        }
+
+        let label = t!("power_source.on_battery");
+        for compact in [false, true] {
+            let mut theme = Theme::dark();
+            theme.motion = 0.0;
+            let mut context = cpui::Context::new(theme);
+            let mut surface = cpui::Offscreen::new(560.0, 220.0, 1.0).unwrap();
+            let mut profiles = Profiles {
+                selected: PluggedIn,
+                compact,
+                status: PowerSourceStatus::default(),
+            };
+            let role = if compact {
+                Role::ListBoxOption
+            } else {
+                Role::RadioButton
+            };
+            let control = |context: &cpui::Context, role, label: Option<&str>| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == role && label.is_none_or(|label| node.label() == Some(label))
+                    })
+                    .map(|(_, node)| node)
+                    .expect("power source control")
+            };
+            let click = |context: &mut cpui::Context,
+                         surface: &mut cpui::Offscreen,
+                         profiles: &mut Profiles,
+                         node: cpui::accesskit::Node| {
+                let bounds = node.bounds().expect("visible power source control");
+                context.input.pointer = Some((
+                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                ));
+                (context.input.pressed, context.input.down) = (true, true);
+                context.frame(surface, profiles);
+                (context.input.released, context.input.down) = (true, false);
+                context.frame(surface, profiles);
+            };
+            for (status, expected) in [
+                (PowerSourceStatus::default(), OnBattery),
+                (
+                    PowerSourceStatus {
+                        plugged_in: Some(true),
+                        no_system_battery: true,
+                    },
+                    PluggedIn,
+                ),
+            ] {
+                profiles.status = status;
+                context.frame(&mut surface, &mut profiles);
+                if compact {
+                    let select = control(&context, Role::ComboBox, None);
+                    click(&mut context, &mut surface, &mut profiles, select);
+                }
+                let battery = control(&context, role, Some(&label));
+                assert_eq!(battery.is_disabled(), status.no_system_battery);
+                click(&mut context, &mut surface, &mut profiles, battery);
+                assert_eq!(profiles.selected, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn live_power_source_marks_only_the_matching_profile() {
+        for (source, expected) in [
+            (Some(true), [true, false]),
+            (Some(false), [false, true]),
+            (None, [false, false]),
+        ] {
+            assert_eq!(
+                power_profile_options(source, [false; 2]).map(|(_, label)| label.ends_with('•')),
+                expected
+            );
+        }
+        let labels = power_profile_options(Some(true), [false; 2]);
+        let invalid = power_profile_options(Some(true), [false, true]);
+        assert_eq!(invalid[0], labels[0]);
+        assert_eq!(invalid[1].0, labels[1].0);
+        assert_eq!(invalid[1].1, tab_label(&labels[1].1, true));
+    }
+
+    #[test]
+    fn power_source_tabs_keep_bounds_while_the_live_source_changes() {
+        use PowerSourceProfile::{OnBattery, PluggedIn};
+
+        struct ProfileTabs {
+            selected: PowerSourceProfile,
+            source: Option<bool>,
+        }
+
+        impl cpui::App for ProfileTabs {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                power_profile_control(
+                    ui,
+                    &mut self.selected,
+                    false,
+                    [false; 2],
+                    PowerSourceStatus {
+                        plugged_in: self.source,
+                        ..PowerSourceStatus::default()
+                    },
+                );
+            }
+        }
+
+        let choices = [
+            (PluggedIn, t!("power_source.plugged_in")),
+            (OnBattery, t!("power_source.on_battery")),
+        ];
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 120.0, 1.0).expect("profile tabs surface");
+        let mut baseline = None;
+        for (source, selected) in [
+            (Some(true), PluggedIn),
+            (Some(true), OnBattery),
+            (Some(false), OnBattery),
+            (Some(false), PluggedIn),
+            (None, PluggedIn),
+        ] {
+            let mut app = ProfileTabs { selected, source };
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            let tree = context.accessibility();
+            let bounds = choices.each_ref().map(|(profile, label)| {
+                let tab = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.role() == Role::RadioButton && node.label() == Some(label.as_ref())
+                    })
+                    .expect("profile segment with its plain label");
+                assert_eq!(
+                    tab.toggled(),
+                    Some(if *profile == selected {
+                        cpui::accesskit::Toggled::True
+                    } else {
+                        cpui::accesskit::Toggled::False
+                    })
+                );
+                assert_eq!(
+                    tab.description()
+                        .filter(|description| !description.is_empty()),
+                    source
+                        .filter(|&on_ac| on_ac == (*profile == PluggedIn))
+                        .map(|_| "•")
+                );
+                tab.bounds().expect("visible profile tab")
+            });
+            assert_eq!(bounds, *baseline.get_or_insert(bounds));
+
+            if let Some(plugged_in) = source {
+                let label = &choices[usize::from(!plugged_in)].1;
+                let expected = t!("power_source.live_status", source = label);
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::RadioGroup
+                        && node
+                            .label()
+                            .is_some_and(|label| label.ends_with(expected.as_ref()))
+                }));
+            }
+        }
+    }
 
     #[test]
     fn card_disclosure_reveals_its_body_and_disables_it_while_closing() {

@@ -205,6 +205,9 @@ User-facing behavior:
 `src/backend/power_source.rs` reports an unknown source for a failed read or
 an unknown `ACLineStatus`. `src/runtime/automation/requirements.rs` uses that
 result to defer ordinary plan rules when their policy depends on the source.
+`src/ui/widgets.rs` disables On Battery profile editing when the same read
+reports `BATTERY_FLAG_NO_BATTERY`. A failed read or `BATTERY_FLAG_UNKNOWN`
+keeps both editing profiles available.
 [GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus), [SYSTEM_POWER_STATUS](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-system_power_status).
 
 ## Automation Event Watcher

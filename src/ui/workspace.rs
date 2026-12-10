@@ -1,6 +1,8 @@
 //! CPUI composition root for the interactive Windows application.
 
-use super::widgets::{dialog_footer, reveal_progress_with_exit, tab_theme, CARD_RADIUS};
+use super::widgets::{
+    dialog_footer, power_profile_control, reveal_progress_with_exit, CARD_RADIUS,
+};
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
     dashboard, feature_status,
@@ -15,6 +17,7 @@ use crate::application::navigation::{
 };
 use crate::application::SettingsEditor;
 use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
+use crate::backend::power_source;
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings};
 use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
@@ -732,7 +735,13 @@ impl Workspace {
     fn profile_selector(&mut self, ui: &mut Ui<'_>, compact: bool) {
         if self.page == Page::AdvancedPowerPlanTuning {
             let invalid = self.advanced_power_plan.invalid_profiles();
-            power_profile_control(ui, &mut self.advanced_power_plan.profile, compact, invalid);
+            power_profile_control(
+                ui,
+                &mut self.advanced_power_plan.profile,
+                compact,
+                invalid,
+                power_source::read(),
+            );
             return;
         }
         if !self.page.supports_power_source_profiles() || self.priority.at_launch(self.page) {
@@ -743,7 +752,7 @@ impl Workspace {
             Page::ByActivity => self.power_pages.invalid_activity_profiles(),
             _ => self.cpu.invalid_profiles(self.page),
         };
-        power_profile_control(ui, &mut profile, compact, invalid);
+        power_profile_control(ui, &mut profile, compact, invalid, power_source::read());
         self.settings.select_power_source(profile);
     }
 
@@ -1495,93 +1504,6 @@ impl Drop for Workspace {
     }
 }
 
-fn power_profile_control(
-    ui: &mut Ui<'_>,
-    profile: &mut PowerSourceProfile,
-    compact: bool,
-    invalid: [bool; 2],
-) {
-    let plugged_in = crate::backend::power_source::is_plugged_in();
-    if compact {
-        let profiles = power_profile_options(plugged_in, invalid);
-        let width = (144.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
-        ui.select(profile, &profiles)
-            .w(width)
-            .aria_label(power_profile_label(plugged_in));
-    } else {
-        power_profile_tabs(ui, profile, plugged_in, invalid);
-    }
-}
-
-fn power_profile_tabs(
-    ui: &mut Ui<'_>,
-    profile: &mut PowerSourceProfile,
-    plugged_in: Option<bool>,
-    invalid: [bool; 2],
-) {
-    let profiles = power_profile_options(None, invalid);
-    let width = (240.0 * ui.theme().text_scale).min((ui.window_size().0 - 96.0).max(0.0));
-    ui.row().w(width).children(|ui| {
-        ui.with_theme(tab_theme(ui), |ui| {
-            ui.segmented(profile)
-                .aria_label(power_profile_label(plugged_in))
-                .w_fill()
-                .children(|group| {
-                    for (choice, label) in profiles {
-                        let live = plugged_in == Some(choice == PowerSourceProfile::PluggedIn);
-                        group.item(choice, label).when(live, |item| item.badge("•"));
-                    }
-                });
-        });
-    });
-}
-
-fn power_profile_label(plugged_in: Option<bool>) -> String {
-    let editing = t!("power_source.editing_profile");
-    let Some(on_ac) = plugged_in else {
-        return editing.into_owned();
-    };
-    let power_source = t!(if on_ac {
-        "power_source.plugged_in"
-    } else {
-        "power_source.on_battery"
-    });
-    format!(
-        "{editing} · {}",
-        t!("power_source.live_status", source = power_source)
-    )
-}
-
-fn power_profile_options(
-    plugged_in: Option<bool>,
-    invalid: [bool; 2],
-) -> [(PowerSourceProfile, String); 2] {
-    [
-        (
-            PowerSourceProfile::PluggedIn,
-            t!("power_source.plugged_in"),
-            true,
-        ),
-        (
-            PowerSourceProfile::OnBattery,
-            t!("power_source.on_battery"),
-            false,
-        ),
-    ]
-    .map(|(profile, label, source)| {
-        let indicator = if plugged_in == Some(source) {
-            " •"
-        } else {
-            ""
-        };
-        let index = usize::from(profile == PowerSourceProfile::OnBattery);
-        (
-            profile,
-            super::widgets::tab_label(format_args!("{label}{indicator}"), invalid[index]),
-        )
-    })
-}
-
 fn update_badge_theme(ui: &Ui<'_>) -> cpui::Theme {
     let theme = ui.theme();
     cpui::Theme {
@@ -2005,34 +1927,21 @@ mod tests {
     }
 
     #[test]
-    fn live_power_source_marks_only_the_matching_profile() {
-        for (source, expected) in [
-            (Some(true), [true, false]),
-            (Some(false), [false, true]),
-            (None, [false, false]),
-        ] {
-            assert_eq!(
-                power_profile_options(source, [false; 2]).map(|(_, label)| label.ends_with('•')),
-                expected
-            );
-        }
-        let labels = power_profile_options(Some(true), [false; 2]);
-        let invalid = power_profile_options(Some(true), [false, true]);
-        assert_eq!(invalid[0], labels[0]);
-        assert_eq!(invalid[1].0, labels[1].0);
-        assert_eq!(
-            invalid[1].1,
-            super::super::widgets::tab_label(&labels[1].1, true)
-        );
-    }
-
-    #[test]
     fn selected_tabs_render_without_a_shadow_at_scaled_dpi() {
         struct Tabs(PowerSourceProfile, bool);
 
         impl App for Tabs {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                power_profile_tabs(ui, &mut self.0, Some(true), [false; 2]);
+                power_profile_control(
+                    ui,
+                    &mut self.0,
+                    false,
+                    [false; 2],
+                    power_source::PowerSourceStatus {
+                        plugged_in: Some(true),
+                        ..Default::default()
+                    },
+                );
                 tab_bar(ui, &mut self.1, &[(false, "Setup"), (true, "Rules")]);
             }
         }
@@ -2055,82 +1964,6 @@ mod tests {
                 render(theme) == render(shadowless),
                 "tab selection painted a shadow"
             );
-        }
-    }
-
-    #[test]
-    fn power_source_tabs_keep_bounds_while_the_live_source_changes() {
-        use PowerSourceProfile::{OnBattery, PluggedIn};
-
-        struct ProfileTabs {
-            selected: PowerSourceProfile,
-            source: Option<bool>,
-        }
-
-        impl App for ProfileTabs {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                power_profile_tabs(ui, &mut self.selected, self.source, [false; 2]);
-            }
-        }
-
-        let choices = [
-            (PluggedIn, t!("power_source.plugged_in")),
-            (OnBattery, t!("power_source.on_battery")),
-        ];
-        let mut theme = cpui::Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        let mut surface = cpui::Offscreen::new(560.0, 120.0, 1.0).expect("profile tabs surface");
-        let mut baseline = None;
-        for (source, selected) in [
-            (Some(true), PluggedIn),
-            (Some(true), OnBattery),
-            (Some(false), OnBattery),
-            (Some(false), PluggedIn),
-            (None, PluggedIn),
-        ] {
-            let mut app = ProfileTabs { selected, source };
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
-            let tree = context.accessibility();
-            let bounds = choices.each_ref().map(|(profile, label)| {
-                let tab = tree
-                    .nodes
-                    .iter()
-                    .map(|(_, node)| node)
-                    .find(|node| {
-                        node.role() == Role::RadioButton && node.label() == Some(label.as_ref())
-                    })
-                    .expect("profile segment with its plain label");
-                assert_eq!(
-                    tab.toggled(),
-                    Some(if *profile == selected {
-                        cpui::accesskit::Toggled::True
-                    } else {
-                        cpui::accesskit::Toggled::False
-                    })
-                );
-                assert_eq!(
-                    tab.description()
-                        .filter(|description| !description.is_empty()),
-                    source
-                        .filter(|&on_ac| on_ac == (*profile == PluggedIn))
-                        .map(|_| "•")
-                );
-                tab.bounds().expect("visible profile tab")
-            });
-            assert_eq!(bounds, *baseline.get_or_insert(bounds));
-
-            if let Some(plugged_in) = source {
-                let label = &choices[usize::from(!plugged_in)].1;
-                let expected = t!("power_source.live_status", source = label);
-                assert!(tree.nodes.iter().any(|(_, node)| {
-                    node.role() == Role::RadioGroup
-                        && node
-                            .label()
-                            .is_some_and(|label| label.ends_with(expected.as_ref()))
-                }));
-            }
         }
     }
 
@@ -3303,10 +3136,12 @@ mod tests {
             let settings_profile = content.0.settings.selected_power_source();
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            for (profile, label) in power_profile_options(
+            let source = power_source::read();
+            for (profile, label) in super::super::widgets::power_profile_options(
                 (width == 560.0)
-                    .then(crate::backend::power_source::is_plugged_in)
-                    .flatten(),
+                    .then_some(source.plugged_in)
+                    .flatten()
+                    .filter(|&on_ac| on_ac || !source.no_system_battery),
                 [false; 2],
             )
             .into_iter()
@@ -3344,7 +3179,12 @@ mod tests {
                     );
                 }
                 activate(&mut context, &mut surface, &mut content, &label);
-                assert_eq!(content.0.advanced_power_plan.profile, profile);
+                let expected = if source.no_system_battery {
+                    PowerSourceProfile::PluggedIn
+                } else {
+                    profile
+                };
+                assert_eq!(content.0.advanced_power_plan.profile, expected);
                 assert_eq!(content.0.settings.selected_power_source(), settings_profile);
             }
             feature_view(

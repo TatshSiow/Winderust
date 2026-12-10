@@ -10,7 +10,8 @@ use crate::{
         },
         SettingsEditor,
     },
-    config::{CpuAllocationRule, CpuAllocationSettings, PowerSourceProfile, Settings},
+    backend::power_source,
+    config::{CpuAllocationRule, CpuAllocationSettings, Settings},
     cpu_allocation,
     cpu_topology::CpuTopology,
     foreground::process_list::normalize_path_slashes,
@@ -21,7 +22,7 @@ use super::super::{
     cpu_pages::{all_processors, limiter_rule, processor_picker},
     job::Job,
     notifications,
-    widgets::settings_heading,
+    widgets::{power_profile_control, settings_heading},
 };
 
 #[derive(Default)]
@@ -149,22 +150,12 @@ impl Controls {
 }
 
 pub(super) fn select_profile(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-    let choices = [
-        (PowerSourceProfile::PluggedIn, t!("power_source.plugged_in")),
-        (PowerSourceProfile::OnBattery, t!("power_source.on_battery")),
-    ];
-    let label = t!("power_source.editing_profile");
     let mut profile = settings.selected_power_source();
     ui.row().gap(8).items_center().children(|ui| {
-        ui.text(&label);
-        if ui
-            .select(&mut profile, &choices)
-            .aria_label(&label)
-            .changed()
-        {
-            settings.select_power_source(profile);
-        }
+        ui.text(t!("power_source.editing_profile"));
+        power_profile_control(ui, &mut profile, true, [false; 2], power_source::read());
     });
+    settings.select_power_source(profile);
 }
 
 fn allocation(settings: &Settings, hard: bool) -> &CpuAllocationSettings {
