@@ -579,10 +579,9 @@ impl Editor {
             if editable {
                 let mut name = preset.name.clone();
                 let label = t!("processor_power.preset_name");
-                let mut field = ui.field(&label).required();
-                if duplicate_name {
-                    field = field.error(t!("processor_power.duplicate_preset_name"));
-                }
+                let field = ui.field(&label).required().when(duplicate_name, |field| {
+                    field.error(t!("processor_power.duplicate_preset_name"))
+                });
                 field.children(|ui| {
                     if ui
                         .text_input(&mut name)

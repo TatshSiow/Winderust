@@ -24,8 +24,8 @@ use super::super::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row,
-        settings_card, settings_heading, stateful_dialog, toggle_card,
+        confirmation_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
+        setting_row, settings_card, settings_heading, stateful_dialog, toggle_card,
     },
 };
 use super::{
@@ -344,18 +344,11 @@ impl Editor {
                 });
                 let valid =
                     draft.affinity_limit.is_some() && limiter_valid(draft, topology, numbers);
-                dialog_footer(ui, |ui| {
-                    let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                    let save = ui
-                        .button(t!("common.done"))
-                        .primary()
-                        .disabled(!valid)
-                        .clicked();
-                    if cancel || save {
-                        ui.close_dialog(LIMITER_EDIT);
-                    }
-                    save
-                })
+                let (cancel, done) = confirmation_footer(ui, t!("common.done"), valid);
+                if cancel || done {
+                    ui.close_dialog(LIMITER_EDIT);
+                }
+                done
             });
             if save == Some(true) {
                 if *scope == LimiterEditScope::Add {

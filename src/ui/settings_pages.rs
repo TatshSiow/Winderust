@@ -16,8 +16,9 @@ use super::inputs::{restrict, restrict_unsigned, stepper, InputFormat};
 use super::notifications;
 use super::table::{table_search, viewport_table, TableSortKey};
 use super::widgets::{
-    dialog_footer, row_switch, setting_row, settings_card, settings_heading, settings_section,
-    stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure, CARD_RADIUS,
+    confirmation_footer, row_switch, setting_row, settings_card, settings_heading,
+    settings_section, stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure,
+    CARD_RADIUS,
 };
 
 use crate::{
@@ -559,16 +560,14 @@ impl Editor {
                 );
             });
         ui.flow().w_fill().gap(8).children(|ui| {
-            let theme = ui.theme();
-            if accent_tile(
-                ui,
-                &t!("accent.add_custom_color"),
-                theme.surface,
-                false,
-                Some((IconName::Plus, theme.foreground)),
-                None,
-            )
-            .clicked()
+            let add = t!("accent.add_custom_color");
+            if ui
+                .button(&add)
+                .outline()
+                .icon(IconName::Plus)
+                .icon_only()
+                .tooltip(&add)
+                .clicked()
             {
                 self.open_accent_dialog(ui, None, accent.custom_color);
             }
@@ -652,22 +651,16 @@ impl Editor {
                 );
                 color.ok()
             });
-            dialog_footer(ui, |ui| {
-                let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                let confirm = ui
-                    .button(t!(if editing {
-                        "common.save"
-                    } else {
-                        "accent.add_color"
-                    }))
-                    .primary()
-                    .disabled(color.is_none())
-                    .clicked();
-                if open && (cancel || confirm) {
-                    ui.close_dialog(ACCENT_DIALOG);
-                }
-                color.filter(|_| open && confirm)
-            })
+            let label = if editing {
+                "common.save"
+            } else {
+                "accent.add_color"
+            };
+            let (cancel, confirm) = confirmation_footer(ui, t!(label), color.is_some());
+            if open && (cancel || confirm) {
+                ui.close_dialog(ACCENT_DIALOG);
+            }
+            color.filter(|_| open && confirm)
         });
         if let Some(replacement) = replacement.flatten() {
             if let Some(original) = draft.original {
@@ -1165,18 +1158,6 @@ fn accent_swatch(
     let label = format!("#{color:06X}");
     let selected = accent.source == AccentColorSource::Custom && accent.custom_color == color;
     let fill = Color::hex(color);
-    let check = selected.then(|| (IconName::Check, contrasting_foregrounds(fill).0));
-    accent_tile(ui, &label, fill, selected, check, description)
-}
-
-fn accent_tile(
-    ui: &mut Ui<'_>,
-    label: &str,
-    fill: Color,
-    selected: bool,
-    icon: Option<(IconName, Color)>,
-    description: Option<&str>,
-) -> Response {
     let theme = ui.theme();
     let (border, outline) = if selected {
         (2, theme.foreground)
@@ -1192,13 +1173,15 @@ fn accent_tile(
         .border(border, outline)
         .hover(|style| style.border(border, theme.foreground))
         .children(|ui| {
-            if let Some((icon, foreground)) = icon {
-                ui.icon(icon).size(16).text_color(foreground);
+            if selected {
+                ui.icon(IconName::Check)
+                    .size(16)
+                    .text_color(contrasting_foregrounds(fill).0);
             }
             ui.button(" ")
                 .link()
                 .w_fill()
-                .aria_label(label)
+                .aria_label(&label)
                 .when_some(description, |button, description| {
                     button.aria_description(description)
                 })

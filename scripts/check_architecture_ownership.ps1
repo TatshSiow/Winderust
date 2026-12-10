@@ -786,7 +786,7 @@ Assert-SourceMatchCount `
 
 $workspaceSource = Get-Content -LiteralPath 'src/ui/workspace.rs' -Encoding utf8 -Raw
 $workspaceFields = [regex]::Match($workspaceSource, '(?ms)^struct Workspace\s*\{(.*?)^\}').Groups[1].Value
-foreach ($fieldType in @('SettingsEditor', 'Page', 'RuntimeStatusSnapshot', 'process_list::ProcessList', 'dashboard::Dashboard', 'settings_pages::Editor')) {
+foreach ($fieldType in @('SettingsEditor', 'Page', 'RuntimeStatusSnapshot', 'process_list::LiveList', 'dashboard::Dashboard', 'settings_pages::Editor')) {
     if ([regex]::Matches($workspaceFields, "(?m)^\s*\w+:\s*$fieldType,").Count -ne 1) {
         throw "CPUI Workspace must own exactly one $fieldType field."
     }

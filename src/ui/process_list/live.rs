@@ -241,7 +241,7 @@ struct RowProjection {
     user_locale: Option<String>,
 }
 
-pub(super) struct List {
+pub(in crate::ui) struct List {
     snapshot: Option<LiveSnapshot>,
     icons: ExecutableIcons,
     sample_error: Observed,
@@ -280,7 +280,7 @@ impl Default for List {
 }
 
 impl List {
-    pub(super) fn record(&mut self, snapshot: LiveSnapshot) {
+    pub(in crate::ui) fn record(&mut self, snapshot: LiveSnapshot) {
         if let Some(snapshot) = snapshot.as_ref().ok().filter(|_| !self.icons.is_empty()) {
             let paths: HashSet<_> = snapshot
                 .population
@@ -294,25 +294,25 @@ impl List {
         self.projection = RowProjection::default();
     }
 
-    pub(super) fn clear_snapshot(&mut self) {
+    pub(in crate::ui) fn clear_snapshot(&mut self) {
         self.snapshot = None;
         self.icons = ExecutableIcons::default();
         self.projection = RowProjection::default();
     }
 
-    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
+    pub(in crate::ui) fn poll_action(&mut self, ui: &mut Ui<'_>) {
         self.actions.poll_action(ui);
     }
 
-    pub(super) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
+    pub(in crate::ui) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
         self.context.is_some() || ui.is_dialog_open(SETTINGS_DIALOG) || actions::overlay_open(ui)
     }
 
-    pub(super) fn request_context_menu(&mut self) {
+    pub(in crate::ui) fn request_context_menu(&mut self) {
         self.context_requested = true;
     }
 
-    pub(super) fn view(
+    pub(in crate::ui) fn view(
         &mut self,
         ui: &mut Ui<'_>,
         runtime: &Arc<RuntimeHandle>,

@@ -55,6 +55,18 @@ pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui
     ui.row().w_fill().gap(8).justify_end().children(content)
 }
 
+pub(super) fn confirmation_footer(
+    ui: &mut Ui<'_>,
+    confirm: impl Display,
+    enabled: bool,
+) -> (bool, bool) {
+    dialog_footer(ui, |ui| {
+        let cancel = ui.button(t!("common.cancel")).outline().clicked();
+        let confirm = ui.button(confirm).primary().disabled(!enabled).clicked();
+        (cancel, confirm)
+    })
+}
+
 pub(super) fn table_settings_dialog<'a>(
     ui: &mut Ui<'a>,
     key: &str,
@@ -131,22 +143,16 @@ pub(super) fn table_settings_select_width(ui: &Ui<'_>) -> f32 {
 }
 
 pub(super) fn rule_editor_buttons(ui: &mut Ui<'_>, key: &str, valid: bool, editing: bool) -> bool {
-    dialog_footer(ui, |ui| {
-        let cancel = ui.button(t!("common.cancel")).outline().clicked();
-        let save = ui
-            .button(t!(if editing {
-                "common.save"
-            } else {
-                "common.add_rule"
-            }))
-            .primary()
-            .disabled(!valid)
-            .clicked();
-        if cancel || save {
-            ui.close_dialog(key);
-        }
-        save
-    })
+    let label = if editing {
+        "common.save"
+    } else {
+        "common.add_rule"
+    };
+    let (cancel, save) = confirmation_footer(ui, t!(label), valid);
+    if cancel || save {
+        ui.close_dialog(key);
+    }
+    save
 }
 
 pub(super) const CARD_RADIUS: i32 = 10;

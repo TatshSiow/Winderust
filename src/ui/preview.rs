@@ -6,7 +6,7 @@ use rust_i18n::t;
 
 struct Preview {
     dashboard: dashboard::Dashboard,
-    process_list: process_list::ProcessList,
+    process_list: process_list::PreviewList,
     process_reader: ReaderState,
     metrics_reader: ReaderState,
     settings_unavailable: bool,
@@ -65,7 +65,7 @@ pub(crate) fn run_preview() -> Result<(), cpui::Error> {
         options,
         Preview {
             dashboard: dashboard::Dashboard::default(),
-            process_list: process_list::ProcessList::default(),
+            process_list: process_list::PreviewList::default(),
             process_reader: ReaderState::Parked,
             metrics_reader: ReaderState::Parked,
             settings_unavailable,

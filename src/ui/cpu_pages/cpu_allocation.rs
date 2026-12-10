@@ -21,8 +21,8 @@ use super::super::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
-        settings_card, settings_heading, stateful_dialog, toggle_card,
+        confirmation_footer, dialog_footer, rule_editor_body_height, rule_editor_buttons,
+        rule_editor_tabs, settings_card, settings_heading, stateful_dialog, toggle_card,
     },
 };
 use super::{
@@ -358,19 +358,11 @@ fn allocation_rule_dialog(
                 });
             });
         });
-        let valid = valid(selections[tier]);
-        dialog_footer(ui, |ui| {
-            let cancel = ui.button(t!("common.cancel")).outline().clicked();
-            let done = ui
-                .button(t!("common.done"))
-                .primary()
-                .disabled(!valid)
-                .clicked();
-            if cancel || done {
-                ui.close_dialog(ALLOCATION_EDIT);
-            }
-            done
-        })
+        let (cancel, done) = confirmation_footer(ui, t!("common.done"), valid(selections[tier]));
+        if cancel || done {
+            ui.close_dialog(ALLOCATION_EDIT);
+        }
+        done
     });
     if save == Some(true) {
         if scope == AllocationEditScope::Add {
@@ -573,10 +565,9 @@ fn allocation_preset_editor(
         );
         ui.scroll().w_fill().h(height).gap(8).children(|ui| {
             let label = t!("cpu_allocation.preset_name");
-            let mut field = ui.field(&label);
-            if duplicate {
-                field = field.error(t!("cpu_allocation.duplicate_preset_name"));
-            }
+            let field = ui.field(&label).when(duplicate, |field| {
+                field.error(t!("cpu_allocation.duplicate_preset_name"))
+            });
             field.children(|ui| {
                 ui.text_input(&mut preset.name)
                     .placeholder(t!("cpu_allocation.preset_name_placeholder"))
@@ -601,21 +592,12 @@ fn allocation_preset_editor(
                 }
             }
         });
-        dialog_footer(ui, |ui| {
-            let cancel = ui.button(t!("common.cancel")).outline().clicked();
-            let save = ui
-                .button(t!("common.save"))
-                .primary()
-                .disabled(
-                    preset.name.trim().is_empty()
-                        || duplicate
-                        || !topology.as_ref().is_ok_and(|topology| {
-                            valid_selection(&preset.selection, topology, hard)
-                        }),
-                )
-                .clicked();
-            (cancel, save)
-        })
+        let valid = !preset.name.trim().is_empty()
+            && !duplicate
+            && topology
+                .as_ref()
+                .is_ok_and(|topology| valid_selection(&preset.selection, topology, hard));
+        confirmation_footer(ui, t!("common.save"), valid)
     });
     let (mut close, save) = buttons.unwrap_or_default();
     if save {

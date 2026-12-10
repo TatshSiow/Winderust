@@ -31,7 +31,7 @@ use crate::{
 
 use super::{
     job::Job,
-    widgets::{dialog_footer, stateful_dialog, tab_bar},
+    widgets::{confirmation_footer, stateful_dialog, tab_bar},
 };
 
 const BROWSE: &str = "cpui-rule-executable";
@@ -156,15 +156,7 @@ impl PathField {
         if open {
             self.target_valid = target.is_some();
         }
-        let (cancel, confirm) = dialog_footer(ui, |ui| {
-            let cancel = ui.button(t!("common.cancel")).outline().clicked();
-            let confirm = ui
-                .button(t!(label))
-                .primary()
-                .disabled(!self.target_valid)
-                .clicked();
-            (cancel, confirm)
-        });
+        let (cancel, confirm) = confirmation_footer(ui, t!(label), self.target_valid);
         let result = target.filter(|_| !cancel && (confirm || submitted));
         if open && (cancel || result.is_some()) {
             ui.close_dialog(dialog);
@@ -708,22 +700,21 @@ impl MatchPreview {
                     .h(height)
                     .bordered()
                     .rounded_md()
+                    .row_key(|index| matches[index].pid)
                     .show(|ui, index| {
                         let entry = &matches[index];
-                        ui.key(entry.pid, |ui| {
-                            ui.column().w_fill().gap(0).px(8).children(|ui| {
-                                ui.row().items_center().gap(8).children(|ui| {
-                                    if let Some(icon) = &entry.icon {
-                                        ui.image(icon).size(20, 20);
-                                    } else {
-                                        ui.icon(IconName::FloatingWindow).size(20);
-                                    }
-                                    ui.text(t!("common.match_preview_pid", pid = entry.pid));
-                                    ui.text(&entry.name).truncate();
-                                });
-                                let path = entry.path.to_string_lossy();
-                                ui.text(&path).text_sm().muted().truncate().tooltip(&path);
+                        ui.column().w_fill().gap(0).px(8).children(|ui| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                if let Some(icon) = &entry.icon {
+                                    ui.image(icon).size(20, 20);
+                                } else {
+                                    ui.icon(IconName::FloatingWindow).size(20);
+                                }
+                                ui.text(t!("common.match_preview_pid", pid = entry.pid));
+                                ui.text(&entry.name).truncate();
                             });
+                            let path = entry.path.to_string_lossy();
+                            ui.text(&path).text_sm().muted().truncate().tooltip(&path);
                         });
                     });
             }

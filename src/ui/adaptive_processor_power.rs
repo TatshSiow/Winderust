@@ -12,7 +12,7 @@ use super::{
     inputs::bounded_number_input,
     table::{preset_table, PresetAction},
     widgets::{
-        dialog_footer, preset_select, rule_editor_tabs, setting_row, settings_card,
+        confirmation_footer, preset_select, rule_editor_tabs, setting_row, settings_card,
         settings_heading, settings_section, stateful_dialog, toggle_card,
     },
 };
@@ -120,18 +120,12 @@ impl PresetEdit {
                     tuning(ui, tab, &mut self.values, self.source);
                 },
             );
-            dialog_footer(ui, |ui| {
-                let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                let save = ui
-                    .button(t!("common.save"))
-                    .primary()
-                    .disabled(self.name.trim().is_empty() || self.duplicate)
-                    .clicked();
-                if open && (cancel || save) {
-                    ui.close_dialog(EDIT);
-                }
-                save
-            })
+            let valid = !(self.name.trim().is_empty() || self.duplicate);
+            let (cancel, save) = confirmation_footer(ui, t!("common.save"), valid);
+            if open && (cancel || save) {
+                ui.close_dialog(EDIT);
+            }
+            save
         })
     }
 }
@@ -269,14 +263,11 @@ impl Editor {
                             settings_heading(ui, &preset.name);
                             preset_preview(ui, &values, source);
                         });
-                    dialog_footer(ui, |ui| {
-                        let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                        let apply = ui.button(t!("common.use_preset")).primary().clicked();
-                        if open && (cancel || apply) {
-                            ui.close_dialog(PREVIEW);
-                        }
-                        apply
-                    })
+                    let (cancel, apply) = confirmation_footer(ui, t!("common.use_preset"), true);
+                    if open && (cancel || apply) {
+                        ui.close_dialog(PREVIEW);
+                    }
+                    apply
                 },
             );
             if apply == Some(true) {

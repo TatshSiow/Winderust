@@ -122,7 +122,7 @@ impl Workspace {
             reader: ReaderState::Parked,
             metrics_reader: ReaderState::Parked,
             dashboard: dashboard::Dashboard::default(),
-            processes: process_list::ProcessList::default(),
+            processes: process_list::LiveList::default(),
             settings_pages: settings_pages::Editor::default(),
             watchdog: watchdog::Editor::default(),
             action_log: action_log::Editor::default(),
@@ -159,7 +159,7 @@ struct Workspace {
     reader: ReaderState,
     metrics_reader: ReaderState,
     dashboard: dashboard::Dashboard,
-    processes: process_list::ProcessList,
+    processes: process_list::LiveList,
     settings_pages: settings_pages::Editor,
     watchdog: watchdog::Editor,
     action_log: action_log::Editor,
@@ -529,7 +529,7 @@ impl Workspace {
             self.reader
                 .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
         {
-            self.processes.record_live(processes);
+            self.processes.record(processes);
         }
         window_events
     }
@@ -561,7 +561,7 @@ impl Workspace {
     fn park_readings(&mut self) {
         self.reader.park();
         self.metrics_reader.park();
-        self.processes.clear_live();
+        self.processes.clear_snapshot();
     }
 
     fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
@@ -841,7 +841,7 @@ impl Workspace {
                         ui.request_repaint();
                     }
                 }
-                if let Some(path) = self.processes.view_interactive(
+                if let Some(path) = self.processes.view(
                     ui,
                     &self.runtime,
                     &self.status.feature_status,
@@ -1712,24 +1712,24 @@ fn update_badge_theme(ui: &Ui<'_>) -> cpui::Theme {
 
 fn close_caption_button(ui: &mut Ui<'_>, label: &str) -> Response {
     let theme = ui.theme();
-    let size = theme.control_height_lg;
-    ui.stack()
-        .size(size, size)
-        .items_center()
-        .justify_center()
-        .hover(|style| style.bg(Color::hex(0xe81123)))
-        .active(|style| style.bg(Color::hex(0xcf181f)))
-        .children(|ui| {
-            // Place the button over the icon so the center receives the same input as the edges.
-            ui.icon(IconName::Close).size(theme.font_size + 3.0);
-            ui.button("")
-                .link()
-                .large()
-                .w(size)
-                .aria_label(label)
-                .tooltip(label)
-                .response()
-        })
+    let hover = Color::hex(0xe81123);
+    let caption_theme = cpui::Theme {
+        danger: hover.alpha(0.0),
+        danger_hover: hover,
+        danger_active: Color::hex(0xcf181f),
+        danger_foreground: theme.foreground,
+        radius: 0.0,
+        ..theme
+    };
+    ui.with_theme(caption_theme, |ui| {
+        ui.button(label)
+            .danger()
+            .large()
+            .icon(IconName::Close)
+            .icon_only()
+            .tooltip(label)
+            .response()
+    })
 }
 
 fn appearance(theme: AppThemeMode) -> Appearance {
@@ -2244,8 +2244,19 @@ mod tests {
         let mut surface = cpui::Offscreen::new(80.0, 48.0, 1.0).expect("caption button surface");
         let corner = |surface: &cpui::Offscreen| surface.snapshot().pixels[81] & 0xffffff;
         context.frame(&mut surface, &mut fixture);
+        let (button_id, button) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == cpui::accesskit::Role::Button && node.label() == Some("Close")
+            })
+            .expect("accessible Close button");
+        let bounds = button.bounds().expect("Close button bounds");
+        let size = f64::from(theme.control_height_lg);
+        assert_eq!((bounds.width(), bounds.height()), (size, size));
         let idle = corner(&surface);
-        context.input.pointer = Some((20.0, 20.0));
+        context.input.pointer = Some((1.0, 1.0));
         context.frame(&mut surface, &mut fixture);
         assert_eq!(corner(&surface), 0xe81123);
 
@@ -2259,6 +2270,14 @@ mod tests {
         context.input.pointer = None;
         context.frame(&mut surface, &mut fixture);
         assert_eq!(corner(&surface), idle);
+
+        fixture.0 = false;
+        context.input.push_key(Key::Tab);
+        context.frame(&mut surface, &mut fixture);
+        assert_eq!(context.accessibility().focus, button_id);
+        context.input.push_key(Key::Enter);
+        context.frame(&mut surface, &mut fixture);
+        assert!(fixture.0);
     }
 
     #[test]
@@ -3294,9 +3313,7 @@ mod tests {
         plan_status.target_guid = Some("adaptive-fixture".into());
         plan_status.owner =
             Some(crate::control::power_plan::PowerPlanOwner::AdaptiveProcessorPower);
-        workspace
-            .processes
-            .record_live(process_list::grouped_fixture());
+        workspace.processes.record(process_list::grouped_fixture());
         let mut content = Content(workspace);
         let column_bounds = |context: &cpui::Context, label: &str| {
             context

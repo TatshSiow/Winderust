@@ -36,8 +36,8 @@ use crate::ui::{
     },
     watchdog::remove_rule,
     widgets::{
-        dialog_footer, preset_select, row_switch, setting_row, settings_card, settings_heading,
-        stateful_dialog, CardDisclosure, CARD_RADIUS,
+        confirmation_footer, dialog_footer, preset_select, row_switch, setting_row, settings_card,
+        settings_heading, stateful_dialog, CardDisclosure, CARD_RADIUS,
     },
 };
 
@@ -341,10 +341,9 @@ fn adaptive_presets(
             );
             let valid = ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                 let label = t!("adaptive_engine.preset_name");
-                let mut field = ui.field(&label);
-                if conflict {
-                    field = field.error(t!("adaptive_engine.duplicate_preset_name"));
-                }
+                let field = ui.field(&label).when(conflict, |field| {
+                    field.error(t!("adaptive_engine.duplicate_preset_name"))
+                });
                 let name_changed = field.children(|ui| {
                     ui.text_input(&mut preset.name)
                         .w_fill()
@@ -415,15 +414,7 @@ fn adaptive_presets(
                     && invalid.is_none()
                     && numbers.is_empty()
             });
-            dialog_footer(ui, |ui| {
-                let cancel = ui.button(t!("common.cancel")).outline().clicked();
-                let save = ui
-                    .button(t!("common.save"))
-                    .primary()
-                    .disabled(!valid)
-                    .clicked();
-                (cancel, save)
-            })
+            confirmation_footer(ui, t!("common.save"), valid)
         });
         let (cancel, save) = buttons.unwrap_or_default();
         if save {

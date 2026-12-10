@@ -3,16 +3,12 @@ mod live;
 mod menu;
 mod rule_details;
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use cpui::{Align, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
-use crate::{
-    application::SettingsEditor,
-    foreground::process_list::list_process_entries,
-    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
-};
+use crate::foreground::process_list::list_process_entries;
 
 use super::{
     notifications::Observed,
@@ -21,7 +17,7 @@ use super::{
 
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
-pub(super) use live::{LiveSampler, LiveSnapshot};
+pub(super) use live::{List as LiveList, LiveSampler, LiveSnapshot};
 
 fn search_placeholder(count: Option<usize>) -> Cow<'static, str> {
     match count {
@@ -65,45 +61,14 @@ pub(super) fn sample() -> Snapshot {
 }
 
 #[derive(Default)]
-pub(super) struct ProcessList {
+pub(super) struct PreviewList {
     snapshot: Option<Snapshot>,
     sample_error: Observed,
     search: String,
     matches: Vec<usize>,
-    live: live::List,
 }
 
-impl ProcessList {
-    pub(super) fn record_live(&mut self, snapshot: LiveSnapshot) {
-        self.live.record(snapshot);
-    }
-
-    pub(super) fn clear_live(&mut self) {
-        self.live.clear_snapshot();
-    }
-
-    pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
-        self.live.poll_action(ui);
-    }
-
-    pub(super) fn overlay_open(&self, ui: &Ui<'_>) -> bool {
-        self.live.overlay_open(ui)
-    }
-
-    pub(super) fn request_context_menu(&mut self) {
-        self.live.request_context_menu();
-    }
-
-    pub(super) fn view_interactive(
-        &mut self,
-        ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
-        settings: &mut SettingsEditor,
-    ) -> Option<String> {
-        self.live.view(ui, runtime, status, settings)
-    }
-
+impl PreviewList {
     pub(super) fn record(&mut self, snapshot: Snapshot) {
         self.snapshot = Some(snapshot);
         self.update_matches();
@@ -203,7 +168,7 @@ mod tests {
 
     #[test]
     fn search_matches_names_and_pids_after_population_changes() {
-        let mut list = ProcessList {
+        let mut list = PreviewList {
             search: " ÉD ".into(),
             ..Default::default()
         };

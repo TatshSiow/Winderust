@@ -2,15 +2,15 @@ use cpui::{accesskit::Role, Key, KeyCode, Shortcut, Ui};
 use rust_i18n::t;
 
 use super::{
-    dialog_footer, notifications, setting_row, settings_card, settings_section, stateful_dialog,
-    Editor, GeneralSettings, SettingsEditor,
+    notifications, setting_row, settings_card, settings_section, stateful_dialog, Editor,
+    GeneralSettings, SettingsEditor,
 };
 use crate::application::navigation::{workspace_sections, workspace_shortcut_defaults};
 use crate::config::{
     KeyboardShortcut, ShortcutAction, ShortcutAssignmentError, SystemWideShortcut,
     WorkspaceShortcut,
 };
-use crate::ui::widgets::editor_tabs;
+use crate::ui::widgets::{dialog_footer, editor_tabs};
 
 pub(super) const ASSIGN_SHORTCUT_DIALOG: &str = "assign_shortcut";
 
