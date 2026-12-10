@@ -626,13 +626,15 @@ by_focus:
 
 by_time:
   schedule: "Schedule"
+  repeat_on: "Repeat on"
   invalid_time: "Enter a 24-hour time from 00:00 to 23:59."
   no_days: "Select at least one day for this rule to apply."
   equal_times: "Choose different start and end times for this rule to apply."
+  ends_next_day: "Ends the next day"
   enable: "By Time"
   enable_help: "Switch power plans on the schedule you set."
-  start: "Start"
-  end: "End"
+  start: "Start time"
+  end: "End time"
 
 weekday:
   mon: "Mon"

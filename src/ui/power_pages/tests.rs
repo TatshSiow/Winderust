@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
-    use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+    use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, Toggled, TreeId};
     use cpui::{App, Context, Key, Offscreen, Theme};
 
-    use crate::config::AppLanguage;
+    use crate::config::{AppLanguage, WeekdaySetting};
 
     struct Rules(Editor, SettingsEditor, Page);
 
@@ -162,11 +162,63 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         let start = t!("by_time.start");
         let end = t!("by_time.end");
         if page == Page::ByTime {
+            let cancel = t!("common.cancel");
+            let footer_bounds = |context: &Context| {
+                context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&cancel))
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("By Time dialog footer")
+            };
+            let footer = footer_bounds(&context);
+            assert!(footer.y1 < opened.y1 - 10.0);
             click_tab(&mut context, &t!("common.power_plan"));
             context.frame(&mut surface, &mut app);
             assert_eq!(dialog_bounds(&context, &add), opened);
+            assert_eq!(footer_bounds(&context), footer);
             click_tab(&mut context, &t!("by_time.schedule"));
             context.frame(&mut surface, &mut app);
+            let tree = context.accessibility();
+            let weekday_bounds = [
+                "weekday.mon",
+                "weekday.tue",
+                "weekday.wed",
+                "weekday.thu",
+                "weekday.fri",
+                "weekday.sat",
+                "weekday.sun",
+            ]
+            .map(|key| {
+                let label = t!(key);
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button
+                            && node.label() == Some(&label)
+                            && node.toggled() == Some(Toggled::False)
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("missing weekday toggle {label}"))
+            });
+            for pair in weekday_bounds.windows(2) {
+                assert_eq!(pair[0].y0, pair[1].y0);
+                assert_eq!(pair[0].y1, pair[1].y1);
+                assert!(pair[0].x1 <= pair[1].x0);
+            }
+            for day in [t!("weekday.mon"), t!("weekday.fri")] {
+                click(&mut context, &day);
+                context.frame(&mut surface, &mut app);
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label() == Some(&day)
+                        && node.toggled() == Some(Toggled::True)
+                }));
+            }
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == Role::Label && node.value() == Some(&t!("by_time.ends_next_day"))
+            }));
             for (part, original, rejected) in
                 [(locale.hour, "22", "24"), (locale.minute, "00", "60")]
             {
@@ -220,6 +272,10 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
         assert_eq!(rule_count(&app), 1);
         if page == Page::ByTime {
             assert_eq!(app.1.by_time.rules[0].start_time.to_string(), "22:15");
+            assert_eq!(
+                app.1.by_time.rules[0].days,
+                [WeekdaySetting::Mon, WeekdaySetting::Fri]
+            );
         } else {
             assert!(app.1.by_cpu_load.rules[0].stability.is_none());
         }

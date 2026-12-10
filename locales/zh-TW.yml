@@ -627,13 +627,15 @@ by_focus:
 
 by_time:
   schedule: "排程"
+  repeat_on: "每週重複"
   invalid_time: "請輸入 00:00 至 23:59 的 24 小時制時間。"
   no_days: "請至少選擇一天，規則才會套用。"
   equal_times: "請設定不同的開始與結束時間，規則才會套用。"
+  ends_next_day: "隔日結束"
   enable: "時間規則"
   enable_help: "依設定的星期與時段切換電源計畫。"
-  start: "開始"
-  end: "結束"
+  start: "開始時間"
+  end: "結束時間"
 
 weekday:
   mon: "週一"

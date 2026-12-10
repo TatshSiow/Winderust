@@ -425,8 +425,11 @@ hover/press; background shading supplies feedback.
 - By Focus, By Running App, and By Time keep their rule editors without separate
   restoration controls. By Focus and By Running App derive the rule name from
   the app target on creation. Their setup shows the target and power plan selector.
-  By Time uses Schedule and Power plan tabs. By CPU Load
-  puts the condition, sustained time, Target plan, and optional Else plan in
+  By Time keeps a compact, stable height across the Schedule and Power plan
+  tabs. Schedule groups Repeat on weekday toggles, Start time, and End time in
+  a shared settings card. Show Ends the next day for overnight ranges. Power
+  plan uses a shared settings card for the selector. By CPU Load puts the
+  condition, sustained time, Target plan, and optional Else plan in
   Setup. Its separate Switching stability tab exposes release thresholds and
   minimum hold. Stability applies automatically. Enable stays in the rule table.
   By Activity places its enable switch above both selectors under Power plans. The
