@@ -113,7 +113,7 @@ impl Editor {
             ui,
             &mut enabled,
             &t!(format!("{}.enable", kind.key())),
-            None,
+            Some(&t!(format!("{}.enable_help", kind.key()))),
         );
         if enabled != kind.enabled(settings) {
             priority_control::update(settings, kind, Message::Enabled(enabled));
@@ -242,7 +242,12 @@ impl Editor {
             return;
         }
         let mut enabled = settings.efficiency_mode.enabled;
-        toggle_card(ui, &mut enabled, &t!("efficiency_mode.enable"), None);
+        toggle_card(
+            ui,
+            &mut enabled,
+            &t!("efficiency_mode.enable"),
+            Some(&t!("efficiency_mode.enable_help")),
+        );
         if enabled != settings.efficiency_mode.enabled {
             efficiency_mode::update(settings, Message::Enabled(enabled));
         }

@@ -150,7 +150,7 @@ Prefer visible state, compact controls, and predictable rows. Use restrained acc
 - Reuse the shared settings rows, cards, and numeric controls. Use CPUI
   buttons, checkboxes, Select controls, text inputs, and sliders for their
   natural control types.
-- Main feature switches use toggle cards. Checkboxes are for rule activation and multi-selection.
+- Main feature switches use toggle cards labeled with the feature name. Use action labels for settings such as Detect TCP activity. Checkboxes are for rule activation and multi-selection.
 - Keep primary settings visible and put related controls in one card. Use
   disclosure for optional detail and settings subordinate to a visible toggle.
   Destination cards share a height and use a right chevron to open a page.
@@ -347,16 +347,15 @@ hover/press; background shading supplies feedback.
   switching rules in Automation, and the tuning editors in Advanced. Advanced Power Plan
   Tuning uses Setup and Presets with a shared target plan and Plugged In and On Battery
   profiles. Keep the target and both drafts available across those tabs.
-- Adaptive Engine opens on Setup. Group the enable switch, CPU preset, and the
-  selected preset's practical effect in one card. First enable stages Balanced
-  when the selected source has factory tuning. Show a message if the engine is
-  enabled with no CPU policy configured.
+- Adaptive Engine opens on Setup. Group the enable switch and CPU preset in one
+  card. First enable stages Balanced when the selected source has factory tuning.
+  Show a message if the engine is enabled with no CPU policy configured.
 - Setup puts collapsible CPU settings below the preset card. The Exclusions tab
   contains Exclude service hosts and per-app exclusions. In short workspaces the
   enable switch and preset picker scroll with the tuning cards. In taller
   workspaces they stay visible above the cards.
 - Open the shared preset library and live status from the Presets and Status page tabs.
-  Built-in previews show the same brief explanation as Setup. Add preset copies
+  Built-in previews describe each preset's practical effect. Add preset copies
   the selected source's tuning into a separate draft. Focus the name field and
   keep optional tuning under Adjust CPU tuning, including Exclude service hosts.
   Preset selection and enablement stage changes for the selected source through
@@ -379,7 +378,7 @@ hover/press; background shading supplies feedback.
   and Demand Profiles tabs with a shared name field and fixed footer. List edits and
   tuning use the shared Save and Discard flow.
   Configuration remains editable while the feature is off.
-- The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab explains automatic profile selection and shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
+- The Base Processor Policy tab groups Idle settings into Core parking, Processor performance, and Processor boost. These values are the baseline inherited by higher-demand profiles. The Demand Profiles tab shows one boost policy and one boost mode each for Background Pressure and Focus and Launch.
 - The source profile selected for Adaptive Processor Power can differ from the live
   power source. Power Plan Control shows the active plan. Report Adaptive Processor
   Power failures in a toast.
@@ -417,13 +416,12 @@ hover/press; background shading supplies feedback.
 - Keep the Power Plan Control landing page in one scroll area. Align the active
   plan card, Switching settings group, and Automation and Advanced destination
   cards to the same width.
-- Keep the shared A/C pause, Restore previous plan when no rule selects a plan,
+- Keep the shared A/C pause, Automatic power plan restoration,
   and Fallback polling interval under Switching settings. Windows events and
   scheduled changes can trigger checks sooner than the fallback interval.
-  Restoration defaults off and applies to both power profiles. Help explains
-  that every selected rule, including explicit Else and Active plans, takes
-  precedence and external plan changes are kept. Overlapping rules share the
-  plan captured before automatic switching began.
+  Restoration defaults off and applies to both power profiles. Restore the plan
+  captured before automatic switching began once all switching rules yield.
+  Explicit Else and Active plans take precedence. Keep external plan changes.
 - By Focus, By Running App, and By Time keep their rule editors without separate
   restoration controls. By Focus and By Running App derive the rule name from
   the app target on creation. Their setup shows the target and power plan selector.
@@ -507,8 +505,8 @@ hover/press; background shading supplies feedback.
   that state. Open a tier's cell to edit its mode and, for Custom, its cap
   with the 1% to 100% Allowed CPU Time slider. At 100%, Winderust applies no
   CPU time cap.
-  CPU Limiter uses Setup and Rules page tabs. Setup shows the Enable CPU Limiter
-  card followed by the selected profile's three default limit cards under CPU time.
+  CPU Limiter uses Setup and Rules page tabs. Setup shows the CPU Limiter switch
+  followed by the selected profile's three default limit cards under CPU time.
   Inactive rules retain their selections.
   Explain both methods beside the selector. The Load-triggered affinity form
   shows the CPU trigger, sustained duration, and selected processor count.
@@ -575,7 +573,7 @@ hover/press; background shading supplies feedback.
   Temporary resume. Keep the timers editable while their switches are off.
   Per-app policies live in Custom Rules, with a Status column for observed app
   state. Show one warning on both tabs when Windows suspension support is unavailable.
-- Memory Trim starts with a Manual trim card above Enable Memory Trim. Trim now
+- Memory Trim starts with a Manual trim card above the Memory Trim switch. Trim now
   sits on the right and uses saved settings and exclusions even when the master
   switch or automatic trimming is off.
   Show the running state while a request is pending. Report the outcome in a
@@ -600,7 +598,7 @@ hover/press; background shading supplies feedback.
 - Put Temporary keep awake and Temporary keep display on under one Temporary timers
   heading with separate action rows. Show an editable duration and Start when idle, then the end time
   and Stop when active.
-- Show active Windows sleep and display requests beside Enable Sleep Prevention.
+- Show active Windows sleep and display requests beside the Sleep Prevention switch.
   Use the observed requests from rules and temporary timers.
 - Put Custom Rules directly below the Instance Limits enable switch on one
   page. Keep the table focused on the configured maximum and rule controls, and

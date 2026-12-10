@@ -195,7 +195,7 @@ impl Editor {
             ui,
             &mut draft.adaptive_processor_power_enabled,
             &t!("adaptive_processor_power.enable"),
-            None,
+            Some(&t!("adaptive_processor_power.enable_help")),
         );
         settings_section(ui, &t!("common.presets"), |ui| {
             settings_card(ui).children(|ui| {
@@ -335,8 +335,6 @@ fn tuning(
     match tab {
         Tab::BasePolicy => base_policy(ui, values),
         Tab::DemandProfiles => {
-            ui.text(t!("adaptive_processor_power.demand_profiles_help"))
-                .muted();
             boost_profile(
                 ui,
                 "adaptive_processor_power.background_pressure_profile",
@@ -483,8 +481,6 @@ fn base_policy(ui: &mut Ui<'_>, draft: &mut AdaptiveEngineSettings) {
     let effective = base.normalized();
     let mut performance_min = effective.performance_min;
     let mut performance_max = effective.performance_max;
-    ui.text(t!("adaptive_processor_power.base_processor_policy_help"))
-        .muted();
     let mut restraint = u32::from(draft.restraint_core_parking_min);
     let mut class_1 = u32::from(draft.restraint_core_parking_min_class1);
     settings_section(

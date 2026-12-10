@@ -23,7 +23,12 @@ impl Editor {
         status: &RuntimeStatusSnapshot,
     ) {
         let mut enabled = settings.by_time.enabled;
-        toggle_card(ui, &mut enabled, &t!("by_time.enable"), None);
+        toggle_card(
+            ui,
+            &mut enabled,
+            &t!("by_time.enable"),
+            Some(&t!("by_time.enable_help")),
+        );
         if enabled != settings.by_time.enabled {
             settings.by_time.enabled = enabled;
         }

@@ -24,7 +24,7 @@ use super::super::{
     },
     widgets::{
         rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row, settings_card,
-        settings_section, stateful_dialog, toggle, toggle_card,
+        settings_section, stateful_dialog, toggle,
     },
 };
 
@@ -109,7 +109,12 @@ impl Editor {
         let mut draft = settings.global().app_suspension.clone();
         let status = &status.app_suspension;
         if tab == Tab::Setup {
-            enable_card(ui, "app_suspension.enable", None, &mut draft.enabled);
+            enable_card(
+                ui,
+                "app_suspension.enable",
+                Some("app_suspension.enable_help"),
+                &mut draft.enabled,
+            );
         }
         if status.unsupported {
             ui.alert(t!("app_suspension.status.unsupported"))
@@ -150,7 +155,7 @@ impl Editor {
                     ui,
                     &mut draft.network_wake_enabled,
                     "app_suspension.network_detection",
-                    Some("app_suspension.tcp_thresholds_help"),
+                    Some("app_suspension.network_detection_help"),
                 );
                 ui.separator();
                 self.delays.uint(
@@ -171,7 +176,7 @@ impl Editor {
                     ui,
                     &mut draft.audio_wake_enabled,
                     "app_suspension.audio_detection",
-                    None,
+                    Some("app_suspension.audio_detection_help"),
                 );
                 ui.separator();
                 self.delays.uint(
@@ -484,11 +489,11 @@ impl RuleDraft {
                         self.preview = MatchPreview::default();
                     }
                     match tab {
-                        RuleTab::Audio => toggle_card(
+                        RuleTab::Audio => enable_card(
                             ui,
+                            "app_suspension.audio_detection",
+                            Some("app_suspension.audio_detection_help"),
                             &mut self.rule.audio_wake_enabled,
-                            &t!("app_suspension.audio_detection"),
-                            None,
                         ),
                         RuleTab::Network => self.network_fields(ui),
                         RuleTab::Preview => {
@@ -512,11 +517,11 @@ impl RuleDraft {
     }
 
     fn network_fields(&mut self, ui: &mut Ui<'_>) {
-        toggle_card(
+        enable_card(
             ui,
+            "app_suspension.network_detection",
+            Some("app_suspension.tcp_thresholds_help"),
             &mut self.rule.network_wake_enabled,
-            &t!("app_suspension.network_detection"),
-            None,
         );
         settings_card(ui).children(|ui| {
             if let Some(bytes) = self

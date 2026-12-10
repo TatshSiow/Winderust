@@ -381,11 +381,13 @@ impl Editor {
                 }
                 ui.separator();
                 let mut restore = settings.global().general.restore_previous_power_plan;
-                let label = t!("power_plan_control.restore_previous_plan");
+                let label = t!("power_plan_control.automatic_power_plan_restoration");
                 if setting_row(
                     ui,
                     &label,
-                    Some(&t!("power_plan_control.restore_previous_plan_help")),
+                    Some(&t!(
+                        "power_plan_control.automatic_power_plan_restoration_help"
+                    )),
                     |ui| ui.switch(&mut restore, "").aria_label(&label).changed(),
                 ) {
                     settings.edit_global(|settings| {

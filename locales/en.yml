@@ -1,8 +1,8 @@
 _version: 1
 
 instance_balancing:
-  enable: "Enable Instance Balancing"
-  enable_help: "Balance instances in your Windows session across eligible whole cores in one processor group. Explicit CPU selection takes priority."
+  enable: "Instance Balancing"
+  enable_help: "Give matching app instances in your Windows session separate sets of preferred CPU cores. Explicit CPU selection takes priority."
   conflict: "Equivalent executable paths cannot have separate Instance Balancing rules."
   changed: "Instance Balancing withdrew the plan because its context or membership changed."
   missing_live: "A previously observed live instance is missing from the process catalog."
@@ -18,7 +18,7 @@ instance_balancing:
 
 app:
   name: "Winderust"
-  description: "Windows Performance & Power Manager"
+  description: "Monitor system resources, tune app performance, and automate power plan switching."
 
 read_only_preview:
   label: "Read-only preview"
@@ -37,7 +37,7 @@ window:
   restore: "Restore"
 
 instance_limits:
-  enable: "Enable Instance Limits"
+  enable: "Instance Limits"
   enable_help: "Monitors instance counts without stopping apps."
   maximum: "Maximum processes"
   invalid: "Choose a supported absolute executable path and a maximum from 1 to 4294967295. Each path can have only one rule. Winderust and protected system apps cannot be selected."
@@ -52,8 +52,8 @@ keep_running:
   launch_path: "Launch path"
   launch_path_help: "Choose a full executable path that matches this rule."
   relaunched: "Relaunched app."
-  enable: "Enable Keep Running"
-  enable_help: "Automatically restart apps in Custom Rules when they exit or crash."
+  enable: "Keep Running"
+  enable_help: "Automatically restart matching apps after they exit or crash."
   arguments: "Arguments"
   edit_arguments: "Edit arguments"
   launch_help: "Include required quotes when entering arguments. Arguments are saved as plain text."
@@ -408,7 +408,6 @@ settings:
   save_backup: "Save backup"
   restore_backup: "Restore backup"
   action_log_mode: "Capture Mode"
-  action_log_mode_help: "Applies to new entries after you save. WARN includes ERROR."
   action_log_mode_full: "All levels"
   action_log_mode_warning: "WARN"
   action_log_mode_error: "ERROR"
@@ -609,8 +608,8 @@ by_activity:
   input_detection_help: "Keep at least one input selected so Winderust can detect activity."
   invalid_idle_timeout: "Enter an idle timeout from 1 to 3600 seconds."
   zero_idle_timeout: "By Activity idle timeout must be greater than zero."
-  enable: "Enable By Activity"
-  enable_help: "Switch between the Active Plan and Idle Plan based on input and idle time."
+  enable: "By Activity"
+  enable_help: "Switch between the Active Plan and Idle Plan based on detected input and idle time."
   idle_plan: "Idle Plan"
   active_plan: "Active Plan"
   keyboard_input: "Keyboard input detection"
@@ -620,8 +619,8 @@ by_activity:
   idle_timeout_help: "Time without activity from the selected inputs before Winderust considers the system idle."
 
 by_focus:
-  enable: "Enable By Focus"
-  enable_help: "While an app has focus, use the first enabled matching rule with a selected plan in the configured order."
+  enable: "By Focus"
+  enable_help: "Switch power plans based on which app has focus."
   preview_other_matches: "Other matching rules"
   preview_failed: "Could not check By Focus rules. %{error}"
 
@@ -630,8 +629,8 @@ by_time:
   invalid_time: "Enter a 24-hour time from 00:00 to 23:59."
   no_days: "Select at least one day for this rule to apply."
   equal_times: "Choose different start and end times for this rule to apply."
-  enable: "Enable By Time"
-  enable_help: "Switch power plans during the days and times you set. A range continues into the next day if its end time is earlier than its start."
+  enable: "By Time"
+  enable_help: "Switch power plans on the schedule you set."
   start: "Start"
   end: "End"
 
@@ -646,8 +645,8 @@ weekday:
 
 by_cpu_load:
   when_usage: "When CPU usage is"
-  enable: "Enable By CPU Load"
-  enable_help: "Switch the Windows power plan when total CPU usage meets a rule for the configured duration."
+  enable: "By CPU Load"
+  enable_help: "Switch power plans when total CPU usage meets a rule for the set duration."
   threshold: "Threshold"
   lower_threshold: "Lower threshold"
   upper_threshold: "Upper threshold"
@@ -679,8 +678,8 @@ efficiency_mode:
   release_reason_unavailable_processes: "process list unavailable"
   release_reason_no_longer_matches: "process no longer matches Efficiency Mode rules"
   release_reason_retry_completed: "restoration retry completed"
-  enable: "Enable automatic Efficiency Mode"
-  enable_help: "Apply Idle priority and EcoQoS to eligible apps while they keep running."
+  enable: "Automatic Efficiency Mode"
+  enable_help: "Lower app priority and favor power-efficient CPU scheduling."
   tier_setting: "efficiency mode"
   rule_default_help: "Default in a rule uses the setting for the matching app state."
 
@@ -743,9 +742,8 @@ adaptive_engine:
   total_cpu: "Total CPU"
   busiest_cpu: "Busiest CPU"
   busiest_gpu: "Busiest GPU engine"
-  enable: "Enable Adaptive Engine"
-  enable_help: "Manage busy apps when they compete for CPU time."
-  enable_balanced_help: "Starts with Balanced for this power source."
+  enable: "Adaptive Engine"
+  enable_help: "Temporarily limit busy background apps during high CPU load to keep the system responsive."
   preset: "CPU preset"
   custom_tuning: "Custom tuning"
   no_cpu_policies: "No CPU policies selected. Choose a preset to start."
@@ -770,8 +768,8 @@ adaptive_processor_power:
   core_parking_section: "Core parking"
   processor_performance_section: "Processor performance"
   processor_boost_section: "Processor boost"
-  enable: "Enable Adaptive Processor Power"
-  enable_help: "Adjust processor performance and boost through Winderust Adaptive for this power source. While this temporary plan is active, manual switching and other rules wait. Disabling the feature releases the plan."
+  enable: "Adaptive Processor Power"
+  enable_help: "Adjust core parking, processor performance, and boost in Winderust Adaptive based on system demand."
   cleanup_retry_failed: "Could not clean up the temporary power plan. %{detail}"
   preset: "Preset"
   custom_preset_option: "%{name} (Custom)"
@@ -780,7 +778,6 @@ adaptive_processor_power:
   duplicate_preset_name: "A preset with this name already exists."
   use_current_settings: "Use current settings"
   base_processor_policy: "Base Processor Policy"
-  base_processor_policy_help: "Sets the exact Idle values and the minimum percentages kept by higher-demand profiles. Boost mode is Idle-only."
   core_parking_min_help: "Minimum percentage of logical processors Windows keeps unparked. The active profiles can raise this value."
   restraint_core_parking_min: "Class 0 unparked minimum during CPU restraint"
   restraint_core_parking_min_class1: "Class 1 unparked minimum during CPU restraint"
@@ -790,7 +787,6 @@ adaptive_processor_power:
   processor_max_help: "Sets the idle performance ceiling and the starting ceiling for active profiles. Keep this at or above Processor min."
   base_boost_policy_help: "Base boost preference from 0 to 100. Active profiles can raise this value; their boost mode still decides how Windows boosts."
   demand_profiles: "Demand Profiles"
-  demand_profiles_help: "Winderust selects Idle, Responsive, Background Pressure, or Focus and Launch as demand changes. Idle uses the base policy, and Responsive is managed automatically."
   background_pressure_profile: "Background Pressure Profile"
   focus_and_launch_profile: "Focus and Launch Profile"
   profile_boost_policy_help: "Boost preference from 0 to 100 for this profile and power source. A higher Base boost policy can raise it."
@@ -798,8 +794,8 @@ adaptive_processor_power:
 app_suspension:
   download: "Download"
   upload: "Upload"
-  enable: "Enable App Suspension"
-  enable_help: "Suspend background apps after a delay to reduce CPU usage."
+  enable: "App Suspension"
+  enable_help: "Suspend matching background apps after a delay to reduce CPU usage."
   background_delay: "Background Suspension Delay"
   auto_resume_when_focused: "Auto resume when focused"
   temporary_resume_section: "Temporary resume"
@@ -808,16 +804,18 @@ app_suspension:
   resume_duration: "Resume duration"
   audio_detection_section: "Audio detection"
   audio_detection: "Detect audio playback"
+  audio_detection_help: "Keep apps running or briefly resume them when Windows detects audio playback."
   audio: "Audio"
   suspend_after_audio: "Delay after audio playback"
   tcp_detection_section: "TCP detection"
   network_detection: "Detect TCP activity"
+  network_detection_help: "Keep apps running or briefly resume them when an existing TCP connection reaches a rule’s download or upload threshold."
   network: "TCP"
   network_suspension_delay: "Delay after TCP activity"
-  network_suspension_delay_help: "Continued activity can extend the suspension delay up to twice this value."
+  network_suspension_delay_help: "Continued traffic can extend this delay up to twice the set time."
   suspendable_help: "Choose which background apps can be suspended."
   invalid_network_threshold: "Enter an App Suspension TCP threshold from 0 to 9,223,372,036,854,775,807 bytes."
-  tcp_thresholds_help: "Download and Upload measure data on one TCP connection between samples. Set both thresholds to 0 to match any transfer. Set only one to 0 to ignore that direction."
+  tcp_thresholds_help: "Check transfers on each connection between samples. Set both thresholds to 0 for any transfer, or one to 0 to ignore that direction."
   suspend: "Suspend"
   resume_temporarily: "Temporarily resume"
   suspend_completed: "App Suspension suspended the app."
@@ -869,7 +867,6 @@ adaptive_engine_process:
   zone_waiting: "Waiting for fresh foreground pressure and eligible competing background work."
   zone_grace: "Waiting for foreground startup grace to end."
   zone_selection: "Background zone processor selection"
-  zone_warning: "CPU Sets guide scheduling without reserving physical cores. Explicit app and thread restrictions still apply."
   cpu_triggers: "CPU triggers and recovery"
   app_recovery: "App recovery"
   limit_background_processors: "Limit background processors"
@@ -945,8 +942,8 @@ priority_control:
   rule_default_help: "Default in a rule restores the app’s previous setting and leaves it unmanaged."
 
 io_priority:
-  enable: "Enable I/O Priority"
-  enable_help: "Set the Windows I/O priority hint for eligible processes."
+  enable: "I/O Priority"
+  enable_help: "Set the priority of an app’s I/O requests."
   tier_setting: "I/O priority level"
   priority_default: "Default"
   priority_critical: "Critical"
@@ -959,19 +956,19 @@ process_priority:
   at_launch: "At launch"
   at_launch_retry: "Retry saved launch rules"
   at_launch_self: "Winderust cannot change its own priority at launch."
-  at_launch_help: "Windows applies these priorities when the executable starts, for all users on AC and battery. Save as administrator. Rules stay in effect after Winderust exits. To add a guarded app, turn off its switch in Experimental → Process Guard."
   at_launch_open: "Open At launch rules"
   at_launch_unchanged: "Unchanged"
   at_launch_priority_help: "High requires Expose all priority values in Experimental. Select at least one priority per rule."
   at_launch_unchanged_help: "Unchanged keeps the Windows launch value for this priority. Select at least one priority per rule."
   at_launch_session: "New rules start disabled. To enable them, turn on Allow cross-session process control in Winderust Behaviour."
   at_launch_guarded: "Guarded"
+  at_launch_guarded_help: "Turn off this app’s protection in Experimental → Process Guard to enable the rule."
   at_launch_path_placeholder: "Enter a full .exe path or search running apps"
   at_launch_reconcile_failed: "Settings were saved, but Windows could not apply every At launch change. %{error}"
   at_launch_invalid: "At launch requires a full .exe path and at least one supported priority. Check “%{path}”."
   at_launch_duplicate: "At launch already has a rule for “%{path}”."
-  enable: "Enable Process Priority"
-  enable_help: "Apply a CPU scheduling priority class to eligible processes."
+  enable: "Process Priority"
+  enable_help: "Set how Windows prioritizes CPU time for each app."
   tier_setting: "priority level"
   priority_default: "Default"
   priority_realtime: "Realtime"
@@ -982,8 +979,8 @@ process_priority:
   priority_idle: "Idle"
 
 thread_priority:
-  enable: "Enable Thread Priority"
-  enable_help: "Adjust thread scheduling priority alongside the process priority class. New threads are picked up on the next refresh."
+  enable: "Thread Priority"
+  enable_help: "Set the CPU scheduling priority of an app’s threads."
   tier_setting: "thread priority level"
   priority_default: "Default"
   priority_time_critical: "Time Critical"
@@ -995,16 +992,16 @@ thread_priority:
   priority_idle: "Idle"
 
 dynamic_priority_boost:
-  enable: "Enable Dynamic Priority Boost"
-  enable_help: "Control whether Windows can briefly boost thread priorities to improve responsiveness."
+  enable: "Dynamic Priority Boost"
+  enable_help: "Control whether Windows can temporarily raise an app’s thread priorities."
   tier_setting: "dynamic priority boost"
   boost_default: "Default"
   boost_enabled: "Enabled"
   boost_disabled: "Disabled"
 
 gpu_priority:
-  enable: "Enable GPU Priority"
-  enable_help: "Set Windows graphics scheduling priority. In Experimental Features, turn on Expose all priority values to show High and Realtime."
+  enable: "GPU Priority"
+  enable_help: "Set how Windows prioritizes an app’s GPU work."
   tier_setting: "GPU priority level"
   priority_default: "Default"
   priority_realtime: "Realtime"
@@ -1015,8 +1012,8 @@ gpu_priority:
   priority_idle: "Idle"
 
 memory_priority:
-  enable: "Enable Memory Priority"
-  enable_help: "Windows prefers to reclaim lower-priority pages first when memory runs low."
+  enable: "Memory Priority"
+  enable_help: "Set how readily Windows reclaims an app’s memory pages."
   tier_setting: "memory priority level"
   priority_default: "Default"
   priority_very_low: "Very Low"
@@ -1038,8 +1035,8 @@ sleep_prevention:
   temporary_interrupted: "Windows interrupted the request. Start the timer again when ready."
   temporary_failed: "Windows did not accept the temporary request."
   watcher_unavailable: "Sleep Prevention is unavailable because Windows sleep notifications are not active."
-  enable: "Enable Sleep Prevention"
-  enable_help: "Prevent idle sleep or screen timeout while selected apps are running."
+  enable: "Sleep Prevention"
+  enable_help: "Prevent idle sleep while matching apps run. Each rule can also keep the display on."
   keep_display_on: "Keep display on"
   status_system: "System request active"
   status_system_and_display: "System and display requests active"
@@ -1050,7 +1047,7 @@ sleep_prevention:
   log_failed: "Sleep Prevention request failed: %{error}"
 
 timer_resolution:
-  enable: "Enable Timer Resolution Control"
+  enable: "Timer Resolution"
   enable_help: "Request a timer period for Winderust itself while a matching app has focus. Shorter periods can increase CPU wakeups and battery use."
   requested_help: "Winderust rounds up to a whole millisecond within the range Windows supports."
   requested: "Winderust request"
@@ -1068,7 +1065,7 @@ timer_resolution:
   log_period_changed_without_bounds: "the requested period changed and Windows could not verify the supported range"
 
 memory_trim:
-  enable: "Enable Memory Trim"
+  enable: "Memory Trim"
   enable_help: "Automatically trim the working sets of eligible idle apps when system memory use reaches the configured threshold."
   memory_threshold: "System Memory Load Threshold"
   memory_threshold_help: "Minimum system memory load for automatic trimming."
@@ -1093,12 +1090,12 @@ memory_trim:
   manual_partial_reduction: "Observed a working-set reduction of %{reduction} across %{measured} of %{trimmed} trimmed processes."
 
 cpu_sets_soft:
-  enable: "Enable CPU Sets (Soft)"
-  enable_help: "Prefer selected logical processors across processor groups. Windows can schedule elsewhere. Thread CPU Sets and affinity restrictions take precedence."
+  enable: "CPU Sets (Soft)"
+  enable_help: "Set preferred logical processors for matching apps. Windows can also schedule them on other processors."
 
 processor_affinity_hard:
-  enable: "Enable Processor Affinity (Hard)"
-  enable_help: "Restrict apps that use only processor group 0 to selected logical processors. This can reduce performance and responsiveness."
+  enable: "Processor Affinity (Hard)"
+  enable_help: "Restrict apps that use only processor group 0 to the logical processors you select."
 
 cpu_allocation:
   reported_clock: "Windows-reported clock · %{frequency}"
@@ -1169,8 +1166,8 @@ action_log:
   time: "Time"
 
 by_running_app:
-  enable: "Enable By Running App"
-  enable_help: "Use the first enabled matching rule with a selected plan in the configured order, including for apps running in the background."
+  enable: "By Running App"
+  enable_help: "Switch power plans while a matching app is running, including in the background."
   rules_help: "Choose a power plan for an executable path or filename while it runs."
   preview_loading: "Checking running processes…"
   preview_failed: "Could not check running processes. %{error}"
@@ -1186,7 +1183,8 @@ by_running_app:
 cpu_limiter:
   waiting_for_power_source: "CPU limits stay paused until Windows reports the power source."
   invalid_limit: "Enter a CPU time value from 1 to 100."
-  enable: "Enable CPU Limiter"
+  enable: "CPU Limiter"
+  enable_help: "Cap CPU time by app state or limit which processors an app uses under sustained CPU load."
   cpu_time_defaults_help: "Set the share of each 100 ms cycle an app can run. At 100%, there is no time cap. Very low targets are approximate and can interrupt audio, video, networking, or interaction."
   cpu_time_scope_help: "The cap covers the matching process and children it launches after limiting begins. Existing children outside the managed group keep their settings. Very low caps are approximate and can cause stutter."
   limit_method: "Limit method"
@@ -1220,8 +1218,6 @@ cpu_limiter:
   active_varies: "Target or method varies by process"
 
 about:
-  intro_1: "Winderust is a local Windows power automation utility."
-  intro_2: "Version and project details are shown below."
   github: "GitHub"
   discord: "Discord"
   documentation: "Documentation"
@@ -1249,7 +1245,7 @@ power_plan_control:
   automation: "Automation"
   switching_settings: "Switching settings"
   fallback_polling_interval: "Fallback polling interval"
-  fallback_polling_interval_help: "Applies to both power profiles. Windows events and scheduled changes can trigger checks sooner."
+  fallback_polling_interval_help: "Check power plan rules at this interval when Windows events or the next scheduled check time are unavailable."
   invalid_fallback_polling_interval: "Enter a fallback polling interval from 250 to 60000 milliseconds."
   requested_plan: "Requested plan is %{plan}"
   automation_switch_failed: "Could not switch to %{plan}"
@@ -1270,8 +1266,8 @@ power_plan_control:
   active_plan_read_failed: "Could not read the current power plan."
   pause_plugged: "Pause power plan switching on A/C"
   rule_priority: "If multiple switching modes select a plan, the first one listed takes priority."
-  restore_previous_plan: "Restore previous plan when no rule selects a plan"
-  restore_previous_plan_help: "When all rules stop selecting a plan, return to the plan active before automatic switching began. Else and Active choices take priority; choose None there to allow restoration. External plan changes are kept. Applies to both power profiles."
+  automatic_power_plan_restoration: "Automatic power plan restoration"
+  automatic_power_plan_restoration_help: "When no switching rule selects a plan, restore the plan that was active before automatic switching began."
 power_source:
   live_status: "Current power source · %{source}"
   editing_profile: "Editing profile"
@@ -1309,8 +1305,8 @@ resource_thresholds:
   cpu_critical: "CPU Critical"
   memory_warning: "Memory Warning"
   memory_critical: "Memory Critical"
-  enable: "Enable Resource Thresholds"
-  enable_help: "Totals CPU and memory usage across processes with the same executable path."
+  enable: "Resource Thresholds"
+  enable_help: "Monitor an app’s CPU or memory usage and run the configured action when it stays at or above a threshold."
   cpu: "CPU (%)"
   memory_unit: "Memory unit"
   memory_percent: "Working Set (%)"

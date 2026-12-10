@@ -430,7 +430,7 @@ Read the relevant section before changing feature policy, ownership, restoration
   additional Windows queries or evaluate ordinary alternatives while paused
   or while Adaptive Processor Power owns the plan. By CPU Load selections
   identify Else plans and show when a release threshold or minimum hold retained a match.
-- Restore previous plan when no rule selects a plan is one global setting on the
+- Automatic power plan restoration is one global setting on the
   Power Plan Control landing page. It defaults off, applies to both power
   profiles, and is stored as `general.restore_previous_power_plan`. Target,
   Else, Idle, and Active plans remain local selections and take precedence
@@ -644,7 +644,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 ## Memory Trim
 
-- Trim now runs with the Winderust master switch or Enable Memory Trim off.
+- Trim now runs with the Winderust master switch or the Memory Trim switch off.
   It uses saved exclusions and protected-process checks.
 - Automatic trimming and Trim now honor Exclude focused apps and Exclude apps
   with visible windows on either power source. Focus exclusion is on by

@@ -75,18 +75,17 @@ impl Editor {
         hard: bool,
         status: &CpuAllocationSnapshot,
     ) {
-        let key = if hard {
-            "processor_affinity_hard.enable"
+        let (label, help) = if hard {
+            (
+                t!("processor_affinity_hard.enable"),
+                t!("processor_affinity_hard.enable_help"),
+            )
         } else {
-            "cpu_sets_soft.enable"
+            (t!("cpu_sets_soft.enable"), t!("cpu_sets_soft.enable_help"))
         };
+        let help = format!("{help} {}", t!("cpu_allocation.rule_scope"));
         let mut enabled = allocation_settings(settings, hard).enabled;
-        toggle_card(
-            ui,
-            &mut enabled,
-            &t!(key),
-            Some(&t!("cpu_allocation.rule_scope")),
-        );
+        toggle_card(ui, &mut enabled, &label, Some(&help));
         if enabled != allocation_settings(settings, hard).enabled {
             allocation_settings_mut(settings, hard).enabled = enabled;
         }

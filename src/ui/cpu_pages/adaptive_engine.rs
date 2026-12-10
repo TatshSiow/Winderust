@@ -62,11 +62,9 @@ impl Editor {
                 let numbers = &mut self.adaptive_numbers[source];
                 settings_card(ui).children(|ui| {
                     let mut enabled = settings.adaptive_engine.enabled;
-                    let help = (!enabled && has_default_tuning(&settings.adaptive_engine_process))
-                        .then(|| t!("adaptive_engine.enable_balanced_help"));
                     let label = t!("adaptive_engine.enable");
                     let (_, row) = ui.column().w_fill().children_with_response(|ui| {
-                        setting_row(ui, &label, help.as_deref(), |ui| {
+                        setting_row(ui, &label, Some(&t!("adaptive_engine.enable_help")), |ui| {
                             ui.switch(&mut enabled, "").aria_label(&label);
                         });
                     });
@@ -93,11 +91,8 @@ impl Editor {
                         .enumerate()
                         .map(|(index, (_, name))| (Some(index), name))
                         .collect();
-                    let help = selected
-                        .and_then(|index| BuiltInAdaptiveEnginePreset::ALL.get(index))
-                        .map(|preset| t!(preset.help_key()));
                     let label = t!("adaptive_engine.preset");
-                    let next = setting_row(ui, &label, help.as_deref(), |ui| {
+                    let next = setting_row(ui, &label, None, |ui| {
                         preset_select(
                             ui,
                             &label,
@@ -848,7 +843,6 @@ fn adaptive_tuning(
         SectionControl::Toggle(&mut tuning.dynamic_resource_zones_enabled),
         |ui| {
             let zoning = &mut tuning.dynamic_resource_zone_settings;
-            ui.text(t!("adaptive_engine_process.zone_warning")).muted();
             changed |= adaptive_processors(
                 ui,
                 true,

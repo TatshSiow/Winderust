@@ -497,8 +497,8 @@ fn page_search_text(page: Page) -> String {
         ),
         Page::PowerPlanControl => format!(
             "{label} {section} {} {} power plan automation foreground focused app running app performance mode cpu load activity idle schedule time battery plugged ac dc",
-            t!("power_plan_control.restore_previous_plan"),
-            t!("power_plan_control.restore_previous_plan_help"),
+            t!("power_plan_control.automatic_power_plan_restoration"),
+            t!("power_plan_control.automatic_power_plan_restoration_help"),
         ),
         Page::Watchdog => format!("{label} {section} app automation"),
         Page::CpuControl => format!(
@@ -690,9 +690,10 @@ fn page_search_text(page: Page) -> String {
             t!("settings.win32_priority_separation_foreground_boost_help"),
         ),
         Page::About => format!(
-            "{label} {section} {} {} about version project winderust update automatic check startup stable pre-release channel",
-            t!("about.intro_1"),
-            t!("about.intro_2"),
+            "{label} {section} {} {} {} about version project winderust update automatic check startup stable pre-release channel",
+            t!("app.description"),
+            t!("about.current_version"),
+            t!("about.update_channel"),
         ),
     };
     if page != Page::PriorityControl && page.section_landing_page() == Page::PriorityControl {

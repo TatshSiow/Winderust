@@ -432,6 +432,7 @@ impl Editor {
         let mut draft = settings.global().sleep_prevention.clone();
         if tab == Tab::Setup {
             let live = &status.sleep_prevention;
+            let help = t!("sleep_prevention.enable_help");
             let detail = if let Some(error) = &live.last_error {
                 Some(error.as_str().into())
             } else if live.display_requested {
@@ -443,11 +444,15 @@ impl Editor {
             } else {
                 None
             };
+            let help = match detail {
+                Some(detail) => format!("{help}\n{detail}").into(),
+                None => help,
+            };
             toggle_card(
                 ui,
                 &mut draft.enabled,
                 &t!("sleep_prevention.enable"),
-                detail.as_deref(),
+                Some(&help),
             );
             settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
                 settings_card(ui).children(|ui| {
@@ -622,7 +627,12 @@ impl Editor {
     ) {
         let dialog = KEEP_RUNNING_DIALOG;
         let mut draft = settings.global().keep_running.clone();
-        enable_card(ui, "keep_running.enable", None, &mut draft.enabled);
+        enable_card(
+            ui,
+            "keep_running.enable",
+            Some("keep_running.enable_help"),
+            &mut draft.enabled,
+        );
         self.keep_running_error.update(
             ui,
             "keep-running-status-error",
@@ -1300,15 +1310,18 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|(_, node)| node.value() == Some(&status)));
-            if let Some(detail) = key.map(|key| t!(key)).or(error.map(Into::into)) {
-                let bounds = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| node.value() == Some(&detail))
-                    .and_then(|(_, node)| node.bounds())
-                    .unwrap_or_else(|| panic!("missing Sleep Prevention state {detail}"));
-                assert!(bounds.x0 >= 0.0 && bounds.x1 <= 440.0);
-            }
+            let help = t!("sleep_prevention.enable_help");
+            let text = key
+                .map(|key| t!(key))
+                .or(error.map(Into::into))
+                .map_or_else(|| help.to_string(), |detail| format!("{help}\n{detail}"));
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.value() == Some(text.as_str()))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("missing Sleep Prevention help and state {text}"));
+            assert!(bounds.x0 >= 0.0 && bounds.x1 <= 440.0);
         }
         assert!(!setup.1.has_unsaved_changes());
     }

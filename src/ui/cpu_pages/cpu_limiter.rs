@@ -77,7 +77,12 @@ impl Editor {
     ) {
         if self.tab(Page::CpuLimiter) == Tab::Setup {
             let mut enabled = settings.cpu_limiter.enabled;
-            toggle_card(ui, &mut enabled, &t!("cpu_limiter.enable"), None);
+            toggle_card(
+                ui,
+                &mut enabled,
+                &t!("cpu_limiter.enable"),
+                Some(&t!("cpu_limiter.enable_help")),
+            );
             if enabled != settings.cpu_limiter.enabled {
                 settings.cpu_limiter.enabled = enabled;
             }

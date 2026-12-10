@@ -154,7 +154,7 @@ User-facing behavior:
   The foreground observation reads the image path and critical state from the
   same query handle in `src/foreground/process_list.rs`. By Focus and Timer
   Resolution require a confirmed noncritical process. [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew), [IsProcessCritical](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocesscritical)
-- The global Restore previous plan when no rule selects a plan policy belongs to
+- The global Automatic power plan restoration policy belongs to
   the Power Plan Control landing page and `src/control/power_plan.rs`. Capture the
   actual active GUID before the first verified automatic switch, preserve it
   across all ordinary feature, CPU Else, and Activity Active plan handoffs, and

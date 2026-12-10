@@ -26,7 +26,12 @@ impl Editor {
         status: &RuntimeStatusSnapshot,
     ) {
         let mut enabled = settings.by_cpu_load.enabled;
-        toggle_card(ui, &mut enabled, &t!("by_cpu_load.enable"), None);
+        toggle_card(
+            ui,
+            &mut enabled,
+            &t!("by_cpu_load.enable"),
+            Some(&t!("by_cpu_load.enable_help")),
+        );
         if enabled != settings.by_cpu_load.enabled {
             settings.by_cpu_load.enabled = enabled;
         }

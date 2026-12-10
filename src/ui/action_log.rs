@@ -139,9 +139,6 @@ impl Editor {
                     .aria_label(&label)
                     .changed()
                 });
-                ui.text(t!("settings.action_log_mode_help"))
-                    .text_size(13)
-                    .muted();
                 if mode_changed {
                     settings.edit_global(|settings| {
                         settings.advanced.action_log_mode = mode;

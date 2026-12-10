@@ -23,9 +23,6 @@ impl Editor {
         settings: &mut SettingsEditor,
         kind: Kind,
     ) {
-        ui.text(t!("process_priority.at_launch_help"))
-            .w_fill()
-            .muted();
         if let Some(error) = settings.launch_priority_error() {
             ui.alert(t!(
                 "process_priority.at_launch_reconcile_failed",
@@ -138,7 +135,7 @@ impl Editor {
                         {
                             (
                                 "process_priority.at_launch_guarded",
-                                "process_priority.at_launch_help",
+                                "process_priority.at_launch_guarded_help",
                             )
                         } else if !settings
                             .global()

@@ -14,7 +14,12 @@ impl Editor {
         let mut draft = settings.by_activity.clone();
         let source = usize::from(settings.selected_power_source() == PowerSourceProfile::OnBattery);
         let timeout = &mut self.activity_timeout[source];
-        toggle_card(ui, &mut draft.enabled, &t!("by_activity.enable"), None);
+        toggle_card(
+            ui,
+            &mut draft.enabled,
+            &t!("by_activity.enable"),
+            Some(&t!("by_activity.enable_help")),
+        );
         settings_section(ui, &t!("by_activity.power_plans"), |ui| {
             settings_card(ui).children(|ui| {
                 plan_field(

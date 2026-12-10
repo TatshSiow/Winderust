@@ -3495,10 +3495,12 @@ mod tests {
                 &Page::AdaptiveProcessorPower.label(),
             );
             assert_eq!(content.0.page, Page::AdaptiveProcessorPower);
-            assert!(contains_label(
-                &context,
-                &t!("adaptive_processor_power.enable")
-            ));
+            let label = t!("adaptive_processor_power.enable");
+            assert!(context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.role() == Role::Switch && node.label() == Some(&label) }));
             feature_view(
                 &mut context,
                 &mut surface,
