@@ -1923,6 +1923,39 @@ impl RuntimeCore {
         )
     }
 
+    fn restore_process_list_setting(
+        &mut self,
+        target: &ProcessActionTarget,
+        expected: ProcessListSetting,
+        settings: &Settings,
+    ) -> Result<bool, ProcessControlError> {
+        let allow = settings.general.allow_cross_session_process_control;
+        let guard = &settings.advanced.process_guard;
+        match expected {
+            ProcessListSetting::ProcessPriority(value) => self
+                .priority_efficiency_controller
+                .restore_process_list_priority(target, value, allow, guard),
+            ProcessListSetting::EfficiencyMode(value) => self
+                .priority_efficiency_controller
+                .restore_process_list_efficiency_mode(target, value, allow, guard),
+            ProcessListSetting::DynamicPriorityBoost(value) => self
+                .dynamic_priority_boost_controller
+                .restore_process_list_action(target, value, allow, guard),
+            ProcessListSetting::ThreadPriority(value) => self
+                .thread_priority_controller
+                .restore_process_list_action(target, value, allow, guard),
+            ProcessListSetting::IoPriority(value) => self
+                .io_priority_controller
+                .restore_process_list_action(target, value, allow, guard),
+            ProcessListSetting::GpuPriority(value) => self
+                .gpu_priority_controller
+                .restore_process_list_action(target, value, allow, guard),
+            ProcessListSetting::MemoryPriority(value) => self
+                .memory_priority_controller
+                .restore_process_list_action(target, value, allow, guard),
+        }
+    }
+
     pub(super) fn run_process_control_commands(
         &mut self,
         shared: &SharedAutomationState,
@@ -2088,6 +2121,35 @@ impl RuntimeCore {
                         })
                         .collect();
                     let _ = result.try_send(Ok(ProcessControlBatchResult { results }));
+                }
+                ProcessControlCommand::RestoreProcessListSetting {
+                    targets,
+                    expected,
+                    result,
+                } => {
+                    let results: Vec<_> = targets
+                        .into_iter()
+                        .filter_map(|target| {
+                            let restored =
+                                target
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|target| {
+                                        self.restore_process_list_setting(
+                                            &target, expected, settings,
+                                        )
+                                        .map_err(|error| error.to_string())
+                                    });
+                            restored.map(|changed| changed.then_some(())).transpose()
+                        })
+                        .collect();
+                    let batch = if results.is_empty() {
+                        Err(RuntimeCommandError::InvalidRequest(
+                            t!("process_list.no_override_to_restore").into_owned(),
+                        ))
+                    } else {
+                        Ok(ProcessControlBatchResult { results })
+                    };
+                    let _ = result.try_send(batch);
                 }
                 ProcessControlCommand::AppSuspension {
                     targets,
@@ -2354,6 +2416,14 @@ impl RuntimeCore {
         if self.io_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
             let retries = self.io_priority_controller.retry_pending_releases(now);
             record_adaptive_io_releases(&mut self.action_log, retries.adaptive_engine);
+            errors.extend(retries.process_list.failures.into_iter().map(|failure| {
+                process_failure(
+                    "I/O Priority",
+                    failure.process_name,
+                    failure.process_id,
+                    failure.error,
+                )
+            }));
             let status = current_feature_status(shared, |features| &features.io_priority);
             update_io_priority_status(
                 shared,

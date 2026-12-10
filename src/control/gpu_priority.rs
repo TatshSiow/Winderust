@@ -199,6 +199,49 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         )
     }
 
+    pub(crate) fn restore_process_list_action(
+        &mut self,
+        target: &ProcessActionTarget,
+        priority: ProcessGpuPriority,
+        allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let (identity, process) = match self
+            .platform
+            .open(&target, allow_cross_session_process_control)
+        {
+            Ok(opened) => opened,
+            Err(ProcessControlError::ProcessExited) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !self.managed.get(&identity).is_some_and(|managed| {
+            managed.owner == ControlOwner::ProcessList
+                && managed.expected == gpu_priority_raw(priority)
+        }) {
+            return Ok(false);
+        }
+        let result = match self.release_opened(&identity, &process) {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish(&identity).map(|()| false)
+            }
+            result => result,
+        };
+        match result {
+            Ok(restored) => {
+                self.managed.remove(&identity);
+                self.pending_releases.remove(&identity);
+                Ok(restored)
+            }
+            Err(error) => {
+                self.pending_releases.insert(identity);
+                self.next_release_retry
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                Err(error)
+            }
+        }
+    }
+
     fn apply_claim(
         &mut self,
         claim: GpuPriorityClaim,
@@ -434,18 +477,26 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
+        let target = identity.target();
+        let (_, process) = self.platform.open(&target, true)?;
+        self.release_opened(identity, &process)
+    }
+
+    fn release_opened(
+        &mut self,
+        identity: &ProcessIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed.get(identity) else {
             return Ok(false);
         };
-        let target = identity.target();
-        let (_, process) = self.platform.open(&target, true)?;
-        let current = self.platform.query(&process)?;
+        let current = self.platform.query(process)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish(identity)?;
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(&mut self.platform, &process, current, baseline) {
+        match apply_transition(&mut self.platform, process, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)

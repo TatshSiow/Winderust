@@ -250,8 +250,8 @@ hover/press; background shading supplies feedback.
   per second while Dashboard is visible. In CPUI, show the running-process count
   in the search placeholder and place the labeled Process List Settings button
   at the end of the row.
-- Show Process List action results in a bottom-center toast. Use the same toast
-  for actions in process details.
+- Show Process List action results in a bottom-center toast. Name the completed
+  action and its value when applicable. Use the same toast in Process Rule Details.
 - Page visits and periodic ticks share the same refresh deadline; quick returns
   reuse the current rows. Load the power-plan catalog when the Power plans tab
   first opens in Process Rule Details.
@@ -281,6 +281,8 @@ hover/press; background shading supplies feedback.
 - Use CPUI icons for context menu commands and place submenu chevrons at the
   trailing edge. Tint Suspend amber. Keep a leading checkmark for the current
   Efficiency or Priority choice and leave that space blank for other choices.
+  Selecting a checked choice removes its manual Process List override and
+  restores the captured value when the override still applies.
   Size menu panels for their localized labels within the window.
 - With the rows focused, Delete opens confirmation for the selected process or stack members without descendants. Tree termination remains an explicit context-menu action. Escape or Cancel dismisses confirmation.
 - If the focused row moves offscreen, opening its context menu, Enter, Space, or Delete first scrolls it

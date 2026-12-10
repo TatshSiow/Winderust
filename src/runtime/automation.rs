@@ -221,6 +221,17 @@ struct TemporarySleepPreventionCommand {
     result: SyncSender<Result<(), RuntimeCommandError>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProcessListSetting {
+    ProcessPriority(ProcessPrioritySetting),
+    EfficiencyMode(bool),
+    DynamicPriorityBoost(DynamicPriorityBoostState),
+    ThreadPriority(ProcessThreadPrioritySetting),
+    IoPriority(ProcessIoPriority),
+    GpuPriority(ProcessGpuPriority),
+    MemoryPriority(ProcessMemoryPriority),
+}
+
 enum ProcessControlCommand {
     ProcessPriority {
         targets: Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
@@ -255,6 +266,11 @@ enum ProcessControlCommand {
     MemoryPriority {
         targets: Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
         priority: ProcessMemoryPriority,
+        result: SyncSender<Result<ProcessControlBatchResult, RuntimeCommandError>>,
+    },
+    RestoreProcessListSetting {
+        targets: Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
+        expected: ProcessListSetting,
         result: SyncSender<Result<ProcessControlBatchResult, RuntimeCommandError>>,
     },
     AppSuspension {
@@ -301,6 +317,7 @@ impl ProcessControlCommand {
             | Self::IoPriority { result, .. }
             | Self::GpuPriority { result, .. }
             | Self::MemoryPriority { result, .. }
+            | Self::RestoreProcessListSetting { result, .. }
             | Self::ProcessMemoryTrim { result, .. }
             | Self::AppSuspension { result, .. } => {
                 let _ = result.try_send(Err(error));
@@ -959,6 +976,50 @@ impl RuntimeHandle {
         self.enqueue_process_control_command(ProcessControlCommand::MemoryPriority {
             targets,
             priority,
+            result,
+        })?;
+        Ok(receiver)
+    }
+
+    pub(crate) fn request_process_list_setting(
+        &self,
+        targets: Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
+        setting: ProcessListSetting,
+    ) -> Result<ProcessControlActionReceiver, RuntimeCommandError> {
+        match setting {
+            ProcessListSetting::ProcessPriority(value) => {
+                self.request_process_priority_action(targets, value)
+            }
+            ProcessListSetting::EfficiencyMode(value) => {
+                self.request_efficiency_mode_action(targets, value)
+            }
+            ProcessListSetting::DynamicPriorityBoost(value) => {
+                self.request_dynamic_priority_boost_action(targets, value)
+            }
+            ProcessListSetting::ThreadPriority(value) => {
+                self.request_thread_priority_action(targets, value)
+            }
+            ProcessListSetting::IoPriority(value) => {
+                self.request_io_priority_action(targets, value)
+            }
+            ProcessListSetting::GpuPriority(value) => {
+                self.request_gpu_priority_action(targets, value)
+            }
+            ProcessListSetting::MemoryPriority(value) => {
+                self.request_memory_priority_action(targets, value)
+            }
+        }
+    }
+
+    pub(crate) fn request_restore_process_list_setting(
+        &self,
+        targets: Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
+        expected: ProcessListSetting,
+    ) -> Result<ProcessControlActionReceiver, RuntimeCommandError> {
+        let (result, receiver) = sync_channel(1);
+        self.enqueue_process_control_command(ProcessControlCommand::RestoreProcessListSetting {
+            targets,
+            expected,
             result,
         })?;
         Ok(receiver)
@@ -1899,6 +1960,11 @@ fn run_background_automation(
                     command,
                     ProcessControlCommand::ProcessPriority { .. }
                         | ProcessControlCommand::EfficiencyMode { .. }
+                        | ProcessControlCommand::RestoreProcessListSetting {
+                            expected: ProcessListSetting::ProcessPriority(_)
+                                | ProcessListSetting::EfficiencyMode(_),
+                            ..
+                        }
                 )
             }))
         .then(|| runner.verified_restraint_targets().collect::<Vec<_>>());

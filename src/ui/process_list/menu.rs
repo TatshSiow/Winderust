@@ -137,8 +137,14 @@ impl Menu {
             Some(Submenu::Efficiency) => EFFICIENCY_OPTIONS
                 .into_iter()
                 .map(|(value, key)| {
-                    let mut item = MenuItem::action(t!(key), Action::Efficiency(value), enabled);
-                    item.current = current.efficiency_mode.map(|observed| observed == value);
+                    let checked = current.efficiency_mode.map(|observed| observed == value);
+                    let action = if checked == Some(true) {
+                        Action::RestoreEfficiency(value)
+                    } else {
+                        Action::Efficiency(value)
+                    };
+                    let mut item = MenuItem::action(t!(key), action, enabled);
+                    item.current = checked;
                     item
                 })
                 .collect(),
@@ -156,12 +162,14 @@ impl Menu {
                 .into_iter()
                 .filter(|&value| !is_default(value))
                 .map(|value| {
-                    let mut item = MenuItem::action(
-                        value.to_string().into(),
-                        Action::Priority(value),
-                        enabled,
-                    );
-                    item.current = Some(current.priorities.contains(&value));
+                    let checked = current.priorities.contains(&value);
+                    let action = if checked {
+                        Action::RestorePriority(value)
+                    } else {
+                        Action::Priority(value)
+                    };
+                    let mut item = MenuItem::action(value.to_string().into(), action, enabled);
+                    item.current = Some(checked);
                     item
                 })
                 .collect(),
@@ -429,7 +437,10 @@ fn panel(
                                     let choice = matches!(
                                         item.command,
                                         Command::Action(
-                                            Action::Efficiency(_) | Action::Priority(_)
+                                            Action::Efficiency(_)
+                                                | Action::RestoreEfficiency(_)
+                                                | Action::Priority(_)
+                                                | Action::RestorePriority(_)
                                         )
                                     );
                                     let menu_row = |ui: &mut Ui<'_>| {
@@ -532,13 +543,16 @@ mod tests {
         root: [MenuItem; 2],
         current: CurrentControls,
         suspend_width: f64,
+        action: Option<Action>,
     }
 
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let font = Font::ui(ui.theme().font_size);
             self.suspend_width = f64::from(ui.font_system().measure(font, &self.root[1].label));
-            self.menu.view(ui, &self.root, true, &self.current, 1.0);
+            if let Outcome::Run(action) = self.menu.view(ui, &self.root, true, &self.current, 1.0) {
+                self.action = Some(action);
+            }
         }
     }
 
@@ -567,6 +581,7 @@ mod tests {
                     ..Default::default()
                 },
                 suspend_width: 0.0,
+                action: None,
             };
             context.frame(&mut surface, &mut app);
             context.frame(&mut surface, &mut app);
@@ -647,6 +662,79 @@ mod tests {
                     .iter()
                     .all(|&pixel| pixel == after.pixels[offset + left - 1]));
             }
+        }
+    }
+
+    #[test]
+    fn checked_options_request_restore_and_other_options_request_apply() {
+        use crate::{application::priority_control::Value, config::ProcessPrioritySetting};
+
+        let mut theme = Theme::dark();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut surface = Offscreen::new(840.0, 470.0, 1.0).expect("process menu surface");
+        let normal = Value::Process(ProcessPrioritySetting::Normal);
+        let below_normal = Value::Process(ProcessPrioritySetting::BelowNormal);
+        let mut app = Fixture {
+            menu: Menu::new((24.0, 36.0), None, true),
+            root: [
+                MenuItem::branch(
+                    t!("process_list.efficiency_mode"),
+                    Submenu::Efficiency,
+                    true,
+                ),
+                MenuItem::branch(t!("nav.priority_control"), Submenu::Priority, true),
+            ],
+            current: CurrentControls {
+                priorities: vec![normal],
+                efficiency_mode: Some(true),
+                ..Default::default()
+            },
+            suspend_width: 0.0,
+            action: None,
+        };
+        for (branch, label, expected) in [
+            (
+                Submenu::Values(Kind::Process),
+                normal.to_string(),
+                Action::RestorePriority(normal),
+            ),
+            (
+                Submenu::Values(Kind::Process),
+                below_normal.to_string(),
+                Action::Priority(below_normal),
+            ),
+            (
+                Submenu::Efficiency,
+                t!("common.enabled").into_owned(),
+                Action::RestoreEfficiency(true),
+            ),
+            (
+                Submenu::Efficiency,
+                t!("common.disabled").into_owned(),
+                Action::Efficiency(false),
+            ),
+        ] {
+            app.menu.branch = Some(branch);
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            let target = context
+                .accessibility()
+                .nodes
+                .into_iter()
+                .find_map(|(id, node)| {
+                    (node.role() == Role::MenuItem && node.label() == Some(label.as_str()))
+                        .then_some(id)
+                })
+                .unwrap_or_else(|| panic!("missing menu item {label}"));
+            assert!(context.accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            }));
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), Some(expected));
         }
     }
 }

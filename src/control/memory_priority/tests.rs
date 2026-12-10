@@ -550,6 +550,38 @@ fn process_list_action_is_immediate_then_automatic_policy_supersedes_it() {
 }
 
 #[test]
+fn process_list_restore_retry_recovers_before_the_next_policy_claim() {
+    let mut controller = MemoryPriorityController::with_platform(platform_with(7, 1, 5));
+    let policy = claim(
+        7,
+        1,
+        ControlOwner::AdaptiveEngine,
+        ProcessMemoryPriority::Low,
+    );
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let manual = ProcessMemoryPriority::Medium;
+    controller.apply_policy_claim(policy.clone(), true).unwrap();
+    controller
+        .apply_process_list_action(&target, manual, true, &guard)
+        .unwrap();
+    controller.platform.deny_query = true;
+    assert!(controller
+        .restore_process_list_action(&target, manual, true, &guard)
+        .is_err());
+    assert_eq!(controller.platform.processes[&7].value, 3);
+
+    controller.platform.deny_query = false;
+    let retry = controller.retry_pending_releases(Instant::now() + Duration::from_secs(2));
+    assert!(retry.failures.is_empty());
+    assert_eq!(controller.platform.processes[&7].value, 5);
+    assert!(!controller.has_managed_state());
+
+    controller.apply_policy_claim(policy, true).unwrap();
+    assert_eq!(controller.platform.processes[&7].value, 2);
+}
+
+#[test]
 fn preservation_uses_the_original_baseline() {
     let mut controller = MemoryPriorityController::with_platform(platform_with(7, 1, 5));
     let mut lower = claim(

@@ -60,6 +60,7 @@ pub(crate) struct IoPriorityReleaseSummary {
 pub(crate) struct IoPriorityReleaseRetries {
     pub(crate) static_policy: IoPriorityReleaseSummary,
     pub(crate) adaptive_engine: IoPriorityReleaseSummary,
+    pub(crate) process_list: IoPriorityReleaseSummary,
 }
 
 struct PendingIoPriorityRelease {
@@ -250,6 +251,48 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
             episode.manual_yield = true;
         }
         Ok(outcome)
+    }
+
+    pub(crate) fn restore_process_list_action(
+        &mut self,
+        target: &ProcessActionTarget,
+        priority: ProcessIoPriority,
+        allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let (identity, process) = match self
+            .platform
+            .open(&target, allow_cross_session_process_control)
+        {
+            Ok(opened) => opened,
+            Err(ProcessControlError::ProcessExited) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !self.managed.get(&identity).is_some_and(|managed| {
+            managed.owner == ControlOwner::ProcessList
+                && managed.expected == io_priority_raw(priority)
+        }) {
+            return Ok(false);
+        }
+        let result = match self.release_opened(&identity, &process) {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish(&identity).map(|()| false)
+            }
+            result => result,
+        };
+        let key = identity.key();
+        match result {
+            Ok(restored) => {
+                self.managed.remove(&identity);
+                self.pending_releases.remove(&key);
+                Ok(restored)
+            }
+            Err(error) => {
+                self.defer_release(key, identity, ControlOwner::ProcessList, error.clone());
+                Err(error)
+            }
+        }
     }
 
     fn apply_claim(
@@ -485,12 +528,13 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         }
         let mut static_identities = Vec::new();
         let mut adaptive_identities = Vec::new();
+        let mut manual_identities = Vec::new();
         for pending in self.pending_releases.values() {
             if let Some(managed) = self.managed.get(&pending.identity) {
                 let identities = match pending.owner {
                     ControlOwner::IoPriority => &mut static_identities,
                     ControlOwner::AdaptiveEngine => &mut adaptive_identities,
-                    // Only policy withdrawal can queue an automatic release.
+                    ControlOwner::ProcessList => &mut manual_identities,
                     _ => continue,
                 };
                 identities.push((managed.apply_sequence, pending.identity.clone()));
@@ -500,6 +544,8 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
             self.release_identities(static_identities, Some(ControlOwner::IoPriority));
         let adaptive_engine =
             self.release_identities(adaptive_identities, Some(ControlOwner::AdaptiveEngine));
+        let process_list =
+            self.release_identities(manual_identities, Some(ControlOwner::ProcessList));
         self.pending_releases
             .retain(|_, pending| self.managed.contains_key(&pending.identity));
         self.next_release_retry =
@@ -507,6 +553,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         IoPriorityReleaseRetries {
             static_policy,
             adaptive_engine,
+            process_list,
         }
     }
 
@@ -610,18 +657,26 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
+        let target = identity.target();
+        let (_, process) = self.platform.open(&target, true)?;
+        self.release_opened(identity, &process)
+    }
+
+    fn release_opened(
+        &mut self,
+        identity: &ProcessIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed.get(identity) else {
             return Ok(false);
         };
-        let target = identity.target();
-        let (_, process) = self.platform.open(&target, true)?;
-        let current = self.platform.query(&process)?;
+        let current = self.platform.query(process)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish(identity)?;
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(&mut self.platform, &process, current, baseline) {
+        match apply_transition(&mut self.platform, process, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -1292,6 +1347,71 @@ mod tests {
         assert_eq!(managed.baseline, 2);
         assert_eq!(managed.expected, 0);
         assert_eq!(managed.owner, ControlOwner::IoPriority);
+        assert!(!controller
+            .restore_process_list_action(
+                &action_target(),
+                ProcessIoPriority::VeryLow,
+                true,
+                &Default::default(),
+            )
+            .unwrap());
+        assert_eq!(controller.platform.processes[&42].priority, 0);
+        assert_eq!(
+            controller.policy_managed_process_count(ControlOwner::IoPriority),
+            1
+        );
+    }
+
+    #[test]
+    fn process_list_restore_preserves_external_changes_and_reused_ids() {
+        let mut controller = IoPriorityController::with_platform(FakePlatform::new(2));
+        let target = action_target();
+        let guard = Default::default();
+        let low = ProcessIoPriority::Low;
+        assert!(!controller
+            .restore_process_list_action(&target, low, true, &guard)
+            .unwrap());
+
+        controller
+            .apply_process_list_action(&target, low, true, &guard)
+            .unwrap();
+        controller.platform.processes.get_mut(&42).unwrap().priority = 0;
+        assert!(!controller
+            .restore_process_list_action(&target, low, true, &guard)
+            .unwrap());
+        assert_eq!(controller.platform.processes[&42].priority, 0);
+        assert!(!controller.has_managed_state());
+
+        controller
+            .apply_process_list_action(&target, low, true, &guard)
+            .unwrap();
+        controller.platform.processes.get_mut(&42).unwrap().identity = identity(42, 8);
+        assert!(!controller
+            .restore_process_list_action(&target, low, true, &guard)
+            .unwrap());
+        assert_eq!(controller.platform.processes[&42].priority, 1);
+    }
+
+    #[test]
+    fn failed_process_list_restore_retries_without_losing_the_baseline() {
+        let mut controller = IoPriorityController::with_platform(FakePlatform::new(2));
+        let target = action_target();
+        let guard = Default::default();
+        let low = ProcessIoPriority::Low;
+        controller
+            .apply_process_list_action(&target, low, true, &guard)
+            .unwrap();
+        controller.platform.fail_next(FakeFailure::QueryDenied);
+        assert!(controller
+            .restore_process_list_action(&target, low, true, &guard)
+            .is_err());
+        assert_eq!(controller.platform.processes[&42].priority, 1);
+        assert_eq!(controller.pending_releases.len(), 1);
+
+        let retries = controller.retry_pending_releases(Instant::now() + Duration::from_secs(2));
+        assert_eq!(retries.process_list.restored_processes, 1);
+        assert_eq!(controller.platform.processes[&42].priority, 2);
+        assert!(!controller.has_managed_state());
     }
 
     #[test]
@@ -1768,6 +1888,8 @@ mod tests {
         executable_path.push(r"System32\PING.EXE");
         let child = Command::new(&executable_path)
             .args(["-t", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|error| format!("Could not start disposable process: {error}"))?;
         let child = DisposableProcess(child);
@@ -1823,8 +1945,11 @@ mod tests {
             assert_eq!(release.restored_processes, 0);
         }
         assert_eq!(current_process_io_priority(&target, true)?, expected);
-        controller.shutdown()?;
+        assert!(controller
+            .restore_process_list_action(&target, expected, true, &Default::default())
+            .map_err(|error| error.to_string())?);
         assert_eq!(current_process_io_priority(&target, true)?, baseline);
+        controller.shutdown()?;
         Ok(())
     }
 }

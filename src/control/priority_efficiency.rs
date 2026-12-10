@@ -224,8 +224,38 @@ struct ManagedValue<T> {
     baseline: T,
     expected: T,
     owner: ControlOwner,
+    process_list_efficiency: Option<bool>,
     apply_sequence: u64,
     verified: bool,
+}
+
+impl<T> ManagedValue<T> {
+    fn is_process_list_override(&self, efficiency: Option<bool>) -> bool {
+        self.owner == ControlOwner::ProcessList && self.process_list_efficiency == efficiency
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CompoundAction {
+    Owner(ControlOwner),
+    ProcessList(bool),
+    RestoreProcessList(bool),
+}
+
+impl CompoundAction {
+    fn owner(self) -> ControlOwner {
+        match self {
+            Self::Owner(owner) => owner,
+            Self::ProcessList(_) | Self::RestoreProcessList(_) => ControlOwner::ProcessList,
+        }
+    }
+
+    fn process_list_efficiency(self) -> Option<bool> {
+        match self {
+            Self::Owner(_) => None,
+            Self::ProcessList(enabled) | Self::RestoreProcessList(enabled) => Some(enabled),
+        }
+    }
 }
 
 pub(crate) trait PriorityEfficiencyRecoveryIntent {
@@ -786,7 +816,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             current_power,
             desired_priority,
             desired_power,
-            ControlOwner::ProcessList,
+            CompoundAction::ProcessList(enabled),
         )?;
         let key = control_target.key();
         if self.pending_power_releases.get(&key).is_some_and(|entry| {
@@ -799,6 +829,153 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         }
         self.note_manual_priority(key);
         Ok(outcome)
+    }
+
+    pub(crate) fn restore_process_list_priority(
+        &mut self,
+        target: &ProcessActionTarget,
+        expected: ProcessPrioritySetting,
+        allow: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let Some(expected) =
+            PriorityClassValue::from_setting(expected).map(PriorityClassValue::raw)
+        else {
+            return Ok(false);
+        };
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let Some((identity, process)) = self.open_process_list_restore(&target, allow)? else {
+            return Ok(false);
+        };
+        if !self
+            .managed_priorities
+            .get(&identity)
+            .is_some_and(|value| value.is_process_list_override(None) && value.expected == expected)
+        {
+            return Ok(false);
+        }
+        let result = match self.release_open_priority(&identity, &process) {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish_priority(&identity).map(|()| false)
+            }
+            result => result,
+        };
+        let key = identity.key();
+        match result {
+            Ok(restored) => {
+                self.managed_priorities.remove(&identity);
+                self.pending_priority_releases.remove(&key);
+                Ok(restored)
+            }
+            Err(error) => {
+                self.defer_priority_release(
+                    ControlOwner::ProcessList,
+                    &key,
+                    release_failure_for_identity(&identity, "Process Priority", error.clone()),
+                    None,
+                );
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn restore_process_list_efficiency_mode(
+        &mut self,
+        target: &ProcessActionTarget,
+        expected: bool,
+        allow: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let Some((identity, process)) = self.open_process_list_restore(&target, allow)? else {
+            return Ok(false);
+        };
+        let priority = self.platform.query_priority(&process)?;
+        let power = self.platform.query_power(&process)?;
+        if efficiency_mode_enabled(priority, power) != expected {
+            return Ok(false);
+        }
+        let mut priority_baseline = None;
+        if let Some(value) = self
+            .managed_priorities
+            .get(&identity)
+            .filter(|value| value.is_process_list_override(Some(expected)))
+        {
+            if value.expected == priority {
+                priority_baseline = Some(value.baseline);
+            } else {
+                self.rebase_broken_priority(&identity, priority)?;
+            }
+        }
+        let mut power_baseline = None;
+        if let Some(value) = self
+            .managed_power
+            .get(&identity)
+            .filter(|value| value.is_process_list_override(Some(expected)))
+        {
+            if value.expected == power {
+                power_baseline = Some(value.baseline);
+            } else {
+                self.rebase_broken_power(&identity, power)?;
+            }
+        }
+        if priority_baseline.is_none() && power_baseline.is_none() {
+            return Ok(false);
+        }
+        let result = self.apply_compound_values(
+            identity.clone(),
+            process,
+            priority,
+            power,
+            priority_baseline.unwrap_or(priority),
+            power_baseline.unwrap_or(power),
+            CompoundAction::RestoreProcessList(expected),
+        );
+        let key = identity.key();
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // The compound transition may have verified only one baseline.
+                // Finish both owned releases through the usual verified retry path.
+                if priority_baseline.is_some() {
+                    self.defer_priority_release(
+                        ControlOwner::ProcessList,
+                        &key,
+                        release_failure_for_identity(&identity, "Process Priority", error.clone()),
+                        None,
+                    );
+                }
+                if power_baseline.is_some() {
+                    self.defer_power_release(
+                        ControlOwner::ProcessList,
+                        &key,
+                        release_failure_for_identity(&identity, "Power Throttling", error.clone()),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if priority_baseline.is_some() {
+            self.managed_priorities.remove(&identity);
+            self.pending_priority_releases.remove(&key);
+        }
+        if power_baseline.is_some() {
+            self.managed_power.remove(&identity);
+            self.pending_power_releases.remove(&key);
+        }
+        Ok(outcome == ProcessPropertyApplyOutcome::Applied)
+    }
+
+    fn open_process_list_restore(
+        &mut self,
+        target: &ProcessControlTarget,
+        allow: bool,
+    ) -> Result<Option<(ProcessIdentity, P::Process)>, ProcessControlError> {
+        match self.platform.open(target, allow) {
+            Ok(opened) => Ok(Some(opened)),
+            Err(ProcessControlError::ProcessExited) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn note_manual_priority(&mut self, key: ProcessTargetKey) {
@@ -847,7 +1024,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             current_power,
             desired_priority,
             desired_power,
-            priority_claim.owner,
+            CompoundAction::Owner(priority_claim.owner),
         )
     }
 
@@ -863,8 +1040,11 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         current_power: PowerThrottlingState,
         desired_priority: u32,
         desired_power: PowerThrottlingState,
-        owner: ControlOwner,
+        action: CompoundAction,
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
+        let owner = action.owner();
+        let process_list_efficiency = action.process_list_efficiency();
+        let restoring = matches!(action, CompoundAction::RestoreProcessList(_));
         let previous_priority_managed = self.managed_priorities.get(&identity).cloned();
         let previous_power_managed = self.managed_power.get(&identity).cloned();
         let priority_baseline = previous_priority_managed
@@ -886,6 +1066,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                             baseline: power_baseline,
                             expected: desired_power,
                             owner,
+                            process_list_efficiency,
                             apply_sequence: sequence,
                             verified: true,
                         },
@@ -896,15 +1077,16 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         identity,
                         power_baseline,
                         desired_power,
-                        owner,
+                        action,
                         sequence,
                         previous_power_managed,
                         failure,
                     ));
                 }
             }
-        } else if let Some(mut managed) = previous_power_managed.clone() {
+        } else if let Some(mut managed) = previous_power_managed.clone().filter(|_| !restoring) {
             managed.owner = owner;
+            managed.process_list_efficiency = process_list_efficiency;
             managed.expected = desired_power;
             self.managed_power.insert(identity.clone(), managed);
         }
@@ -926,6 +1108,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                             baseline: priority_baseline,
                             expected: desired_priority,
                             owner,
+                            process_list_efficiency,
                             apply_sequence: sequence,
                             verified: true,
                         },
@@ -938,7 +1121,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         identity.clone(),
                         priority_baseline,
                         desired_priority,
-                        owner,
+                        action,
                         sequence,
                         previous_priority_managed.clone(),
                         failure,
@@ -946,7 +1129,14 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 }
             }
         } else {
-            if let Some(mut managed) = previous_priority_managed.clone() {
+            if let Some(mut managed) = previous_priority_managed.clone().filter(|_| !restoring) {
+                // An unchanged standalone Process Priority choice keeps its
+                // own restore behavior even when Efficiency Mode touches power.
+                if managed.owner != ControlOwner::ProcessList
+                    || managed.process_list_efficiency.is_some()
+                {
+                    managed.process_list_efficiency = process_list_efficiency;
+                }
                 managed.owner = owner;
                 managed.expected = desired_priority;
                 self.managed_priorities.insert(identity.clone(), managed);
@@ -980,7 +1170,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                             identity,
                             power_baseline,
                             current_power,
-                            owner,
+                            action,
                             rollback_sequence,
                             rollback_previous,
                             failure,
@@ -1054,6 +1244,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             if let Some(mut managed) = managed {
                 if claim.owner.is_automatic() || managed.owner == ControlOwner::AdaptiveEngine {
                     managed.owner = claim.owner;
+                    managed.process_list_efficiency = None;
                 }
                 managed.expected = current;
                 self.managed_priorities.insert(identity, managed);
@@ -1070,6 +1261,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         baseline,
                         expected: desired,
                         owner: claim.owner,
+                        process_list_efficiency: None,
                         apply_sequence: sequence,
                         verified: true,
                     },
@@ -1080,7 +1272,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 identity,
                 baseline,
                 desired,
-                claim.owner,
+                CompoundAction::Owner(claim.owner),
                 sequence,
                 managed,
                 failure,
@@ -1121,6 +1313,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             if let Some(mut managed) = managed {
                 if owner.is_automatic() || managed.owner == ControlOwner::ProcessList {
                     managed.owner = owner;
+                    managed.process_list_efficiency = None;
                 }
                 managed.expected = current;
                 self.managed_power.insert(identity, managed);
@@ -1137,6 +1330,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         baseline,
                         expected: desired,
                         owner,
+                        process_list_efficiency: None,
                         apply_sequence: sequence,
                         verified: true,
                     },
@@ -1144,7 +1338,13 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 Ok(ProcessPropertyApplyOutcome::Applied)
             }
             Err(failure) => Err(self.finish_power_failure(
-                identity, baseline, desired, owner, sequence, managed, failure,
+                identity,
+                baseline,
+                desired,
+                CompoundAction::Owner(owner),
+                sequence,
+                managed,
+                failure,
             )),
         }
     }
@@ -1158,7 +1358,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         identity: ProcessIdentity,
         baseline: u32,
         desired: u32,
-        owner: ControlOwner,
+        action: CompoundAction,
         sequence: u64,
         previous: Option<ManagedValue<u32>>,
         failure: TransitionFailure,
@@ -1169,7 +1369,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 ManagedValue {
                     baseline,
                     expected: desired,
-                    owner,
+                    owner: action.owner(),
+                    process_list_efficiency: action.process_list_efficiency(),
                     apply_sequence: sequence,
                     verified: false,
                 },
@@ -1189,7 +1390,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         identity: ProcessIdentity,
         baseline: PowerThrottlingState,
         desired: PowerThrottlingState,
-        owner: ControlOwner,
+        action: CompoundAction,
         sequence: u64,
         previous: Option<ManagedValue<PowerThrottlingState>>,
         failure: TransitionFailure,
@@ -1200,7 +1401,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 ManagedValue {
                     baseline,
                     expected: desired,
-                    owner,
+                    owner: action.owner(),
+                    process_list_efficiency: action.process_list_efficiency(),
                     apply_sequence: sequence,
                     verified: false,
                 },
@@ -1480,9 +1682,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let failures = summary.failures.len();
         self.reconcile_priority_key_once(owner, key, identity.as_ref(), summary);
         if let Some(failure) = summary.failures.get(failures) {
-            if self.pending_priority_releases.is_empty() && self.pending_power_releases.is_empty() {
-                self.release_retry_at = Some(Instant::now() + Duration::from_secs(1));
-            }
             let adaptive_restraint = if was_adaptive_restraint {
                 identity
             } else {
@@ -1490,17 +1689,30 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                     .get_mut(key)
                     .and_then(|pending| pending.adaptive_restraint.take())
             };
-            self.pending_priority_releases.insert(
-                key.clone(),
-                PendingRelease {
-                    owner,
-                    failure: failure.clone(),
-                    adaptive_restraint,
-                },
-            );
+            self.defer_priority_release(owner, key, failure.clone(), adaptive_restraint);
         } else {
             self.pending_priority_releases.remove(key);
         }
+    }
+
+    fn defer_priority_release(
+        &mut self,
+        owner: ControlOwner,
+        key: &ProcessTargetKey,
+        failure: PriorityEfficiencyReleaseFailure,
+        adaptive_restraint: Option<ProcessIdentity>,
+    ) {
+        if self.pending_priority_releases.is_empty() && self.pending_power_releases.is_empty() {
+            self.release_retry_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+        self.pending_priority_releases.insert(
+            key.clone(),
+            PendingRelease {
+                owner,
+                failure,
+                adaptive_restraint,
+            },
+        );
     }
 
     fn reconcile_priority_key_once(
@@ -1518,7 +1730,11 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if releasing_owner == ControlOwner::ProcessList && !was_owned {
             return;
         }
-        if let Some(claim) = self.effective_priority_claim(key).cloned() {
+        if let Some(claim) = self
+            .effective_priority_claim(key)
+            .filter(|_| releasing_owner != ControlOwner::ProcessList)
+            .cloned()
+        {
             match self.apply_effective_priority(claim.clone(), true) {
                 Ok(_) => summary.restored_processes += usize::from(was_owned),
                 Err(ProcessControlError::ProcessExited) => {
@@ -1609,13 +1825,12 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if releasing_owner == ControlOwner::ProcessList && !was_owned {
             return;
         }
-        let fallback_claim = if releasing_owner == ControlOwner::AdaptiveEngine {
-            if !was_owned {
+        let fallback_claim = match releasing_owner {
+            ControlOwner::AdaptiveEngine if !was_owned => {
                 return;
             }
-            None
-        } else {
-            self.effective_power_claim(key).cloned()
+            ControlOwner::AdaptiveEngine | ControlOwner::ProcessList => None,
+            _ => self.effective_power_claim(key).cloned(),
         };
         if let Some(claim) = fallback_claim {
             match self.apply_effective_power(claim.clone(), true) {
@@ -1659,16 +1874,24 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
+        let (_, process) = self.platform.open(&identity.target(), true)?;
+        self.release_open_priority(identity, &process)
+    }
+
+    fn release_open_priority(
+        &mut self,
+        identity: &ProcessIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed_priorities.get(identity).cloned() else {
             return Ok(false);
         };
-        let (_, process) = self.platform.open(&identity.target(), true)?;
-        let current = self.platform.query_priority(&process)?;
+        let current = self.platform.query_priority(process)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish_priority(identity)?;
             return Ok(false);
         }
-        match apply_priority_transition(&mut self.platform, &process, current, managed.baseline) {
+        match apply_priority_transition(&mut self.platform, process, current, managed.baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -2443,7 +2666,11 @@ pub(crate) fn current_efficiency_mode(
     let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
     let priority = platform.query_priority(&process)?;
     let power = platform.query_power(&process)?;
-    Ok(power.execution_speed_enabled() && priority == windows_priority_efficiency::PRIORITY_IDLE)
+    Ok(efficiency_mode_enabled(priority, power))
+}
+
+fn efficiency_mode_enabled(priority: u32, power: PowerThrottlingState) -> bool {
+    power.execution_speed_enabled() && priority == windows_priority_efficiency::PRIORITY_IDLE
 }
 
 #[cfg(test)]

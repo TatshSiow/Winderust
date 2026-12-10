@@ -225,6 +225,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   and `PowerPlanController` own automatic restoration order; `RuntimeHandle`
   restores Winderust self-power. Manual reversible Process List actions remain
   owned by `RuntimeCore`.
+- Re-selecting a checked priority or Efficiency Mode setting in the Process List
+  restores its controller-owned baseline for matching manual overrides. The worker
+  rechecks identity, the expected value, and ownership. Group actions restore each
+  eligible process or thread to its own baseline and preserve external changes.
 
 - Thread Priority, I/O Priority, GPU Priority, Memory Priority, and Dynamic
   Priority Boost retain exact identities for failed automatic releases and retry

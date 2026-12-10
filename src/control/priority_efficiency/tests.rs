@@ -271,6 +271,7 @@ fn stale_policy_discovery_keeps_exact_active_and_pending_identities() {
         baseline: 0,
         expected: 1,
         owner,
+        process_list_efficiency: None,
         apply_sequence: 1,
         verified: true,
     };
@@ -524,6 +525,234 @@ fn process_list_action_is_immediate_then_automatic_policy_supersedes_it() {
         controller.platform.processes[&7].priority,
         NORMAL_PRIORITY_CLASS
     );
+}
+
+#[test]
+fn checked_process_list_priority_restores_the_original_class() {
+    let mut controller = PriorityEfficiencyController::with_platform(platform_with(
+        7,
+        1,
+        BELOW_NORMAL_PRIORITY_CLASS,
+    ));
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let choice = ProcessPrioritySetting::AboveNormal;
+    assert_eq!(
+        controller.restore_process_list_priority(&target, choice, true, &guard),
+        Ok(false)
+    );
+    for priority in [ProcessPrioritySetting::Normal, choice] {
+        controller
+            .apply_process_list_priority(&target, priority, true, &guard)
+            .unwrap();
+    }
+    assert_eq!(
+        controller.restore_process_list_priority(
+            &target,
+            ProcessPrioritySetting::Normal,
+            true,
+            &guard
+        ),
+        Ok(false)
+    );
+    assert_eq!(
+        controller.restore_process_list_priority(&target, choice, true, &guard),
+        Ok(true)
+    );
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        BELOW_NORMAL_PRIORITY_CLASS
+    );
+    assert_eq!(
+        controller.restore_process_list_priority(&target, choice, true, &guard),
+        Ok(false)
+    );
+}
+
+#[test]
+fn checked_process_list_priority_preserves_external_values_and_reused_pids() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let choice = ProcessPrioritySetting::AboveNormal;
+    controller
+        .apply_process_list_priority(&target, choice, true, &guard)
+        .unwrap();
+    controller.platform.processes.get_mut(&7).unwrap().priority = BELOW_NORMAL_PRIORITY_CLASS;
+    assert_eq!(
+        controller.restore_process_list_priority(&target, choice, true, &guard),
+        Ok(false)
+    );
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        BELOW_NORMAL_PRIORITY_CLASS
+    );
+
+    controller
+        .apply_process_list_priority(&target, choice, true, &guard)
+        .unwrap();
+    controller.platform.processes.get_mut(&7).unwrap().identity = identity(7, 2);
+    assert_eq!(
+        controller.restore_process_list_priority(&target, choice, true, &guard),
+        Ok(false)
+    );
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        ABOVE_NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn checked_efficiency_mode_restores_both_original_properties() {
+    for initially_enabled in [false, true] {
+        let priority = if initially_enabled {
+            IDLE_PRIORITY_CLASS
+        } else {
+            ABOVE_NORMAL_PRIORITY_CLASS
+        };
+        let power = if initially_enabled {
+            baseline_power().with_execution_speed_enabled()
+        } else {
+            baseline_power()
+        };
+        let mut platform = platform_with(7, 1, priority);
+        platform.processes.get_mut(&7).unwrap().power = power;
+        let mut controller = PriorityEfficiencyController::with_platform(platform);
+        let target = action_target(7, 1);
+        let guard = Default::default();
+        let choice = !initially_enabled;
+        assert_eq!(
+            controller.restore_process_list_efficiency_mode(
+                &target,
+                initially_enabled,
+                true,
+                &guard
+            ),
+            Ok(false)
+        );
+        controller
+            .apply_process_list_efficiency_mode(&target, choice, true, &guard)
+            .unwrap();
+        let changed_priority = controller.platform.processes[&7].priority;
+        let changed_power = controller.platform.processes[&7].power;
+        assert_eq!(
+            efficiency_mode_enabled(changed_priority, changed_power),
+            choice
+        );
+
+        controller.platform.fail_next_priority_apply = true;
+        assert!(controller
+            .restore_process_list_efficiency_mode(&target, choice, true, &guard)
+            .is_err());
+        assert_eq!(controller.platform.processes[&7].priority, changed_priority);
+        assert_eq!(controller.platform.processes[&7].power, changed_power);
+        assert_eq!(
+            controller.restore_process_list_efficiency_mode(&target, choice, true, &guard),
+            Ok(true)
+        );
+        assert_eq!(controller.platform.processes[&7].priority, priority);
+        assert_eq!(controller.platform.processes[&7].power, power);
+        assert!(!controller.has_managed_state());
+    }
+}
+
+#[test]
+fn incomplete_efficiency_undo_retries_both_owned_properties() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    controller
+        .apply_process_list_efficiency_mode(&target, true, true, &guard)
+        .unwrap();
+
+    controller.platform.fail_next_power_commit = true;
+    assert!(controller
+        .restore_process_list_efficiency_mode(&target, true, true, &guard)
+        .is_err());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        IDLE_PRIORITY_CLASS
+    );
+    assert_eq!(controller.platform.processes[&7].power, baseline_power());
+
+    let now = Instant::now();
+    let wait = controller.release_retry_delay(now).expect("queued undo");
+    let retries = controller.retry_pending_releases(now + wait);
+    assert!(retries.other.failures.is_empty());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        NORMAL_PRIORITY_CLASS
+    );
+    assert_eq!(controller.platform.processes[&7].power, baseline_power());
+    assert!(!controller.has_managed_state());
+}
+
+#[test]
+fn checked_efficiency_mode_and_standalone_priority_revert_their_owned_changes() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let idle = ProcessPrioritySetting::Idle;
+    controller
+        .apply_process_list_efficiency_mode(&target, true, true, &guard)
+        .unwrap();
+    assert_eq!(
+        controller.restore_process_list_priority(&target, idle, true, &guard),
+        Ok(false)
+    );
+    assert_eq!(
+        controller.restore_process_list_efficiency_mode(&target, true, true, &guard),
+        Ok(true)
+    );
+
+    controller
+        .apply_process_list_priority(&target, idle, true, &guard)
+        .unwrap();
+    controller
+        .apply_process_list_efficiency_mode(&target, true, true, &guard)
+        .unwrap();
+    assert_eq!(
+        controller.restore_process_list_efficiency_mode(&target, true, true, &guard),
+        Ok(true)
+    );
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        IDLE_PRIORITY_CLASS
+    );
+    assert_eq!(controller.platform.processes[&7].power, baseline_power());
+    assert_eq!(
+        controller.restore_process_list_priority(&target, idle, true, &guard),
+        Ok(true)
+    );
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn checked_efficiency_mode_preserves_an_external_priority_change() {
+    let power = baseline_power().with_execution_speed_enabled();
+    let mut platform = platform_with(7, 1, IDLE_PRIORITY_CLASS);
+    platform.processes.get_mut(&7).unwrap().power = power;
+    let mut controller = PriorityEfficiencyController::with_platform(platform);
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    controller
+        .apply_process_list_efficiency_mode(&target, false, true, &guard)
+        .unwrap();
+    controller.platform.processes.get_mut(&7).unwrap().priority = ABOVE_NORMAL_PRIORITY_CLASS;
+    assert_eq!(
+        controller.restore_process_list_efficiency_mode(&target, false, true, &guard),
+        Ok(true)
+    );
+    let process = &controller.platform.processes[&7];
+    assert_eq!(process.priority, ABOVE_NORMAL_PRIORITY_CLASS);
+    assert_eq!(process.power, power);
+    assert!(!controller.has_managed_state());
 }
 
 #[test]
@@ -1450,16 +1679,60 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
         current_efficiency_mode(&target, true).map_err(|error| error.to_string())?;
     let expected_efficiency = !baseline_efficiency;
     let mut controller = PriorityEfficiencyController::default();
+    let guard = Default::default();
 
     verify_live_adaptive_restraint_power(&mut controller, &target)?;
 
+    let process =
+        open_process_for_property_query(&target, true).map_err(|error| error.to_string())?;
+    let baseline_power = controller
+        .platform
+        .query_power(&process)
+        .map_err(|error| error.to_string())?;
+    let priority = if baseline_priority == ProcessPrioritySetting::AboveNormal {
+        ProcessPrioritySetting::BelowNormal
+    } else {
+        ProcessPrioritySetting::AboveNormal
+    };
     controller
-        .apply_process_list_efficiency_mode(&target, expected_efficiency, true, &Default::default())
+        .apply_process_list_priority(&target, priority, true, &guard)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        current_process_priority(&target, true).map_err(|error| error.to_string())?,
+        priority
+    );
+    assert!(controller
+        .restore_process_list_priority(&target, priority, true, &guard)
+        .map_err(|error| error.to_string())?);
+    assert_eq!(
+        current_process_priority(&target, true).map_err(|error| error.to_string())?,
+        baseline_priority
+    );
+
+    controller
+        .apply_process_list_efficiency_mode(&target, expected_efficiency, true, &guard)
         .map_err(|error| error.to_string())?;
     assert_eq!(
         current_efficiency_mode(&target, true).map_err(|error| error.to_string())?,
         expected_efficiency
     );
+    assert!(controller
+        .restore_process_list_efficiency_mode(&target, expected_efficiency, true, &guard)
+        .map_err(|error| error.to_string())?);
+    assert_eq!(
+        current_process_priority(&target, true).map_err(|error| error.to_string())?,
+        baseline_priority
+    );
+    assert_eq!(
+        controller
+            .platform
+            .query_power(&process)
+            .map_err(|error| error.to_string())?,
+        baseline_power
+    );
+    controller
+        .apply_process_list_efficiency_mode(&target, expected_efficiency, true, &guard)
+        .map_err(|error| error.to_string())?;
     controller.shutdown()?;
     assert_eq!(
         current_process_priority(&target, true).map_err(|error| error.to_string())?,

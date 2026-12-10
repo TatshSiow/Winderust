@@ -761,6 +761,22 @@ fn manual_process_priority_request_uses_the_shared_worker_queue_and_replies() {
         .expect("runtime should process the batch");
 
     assert!(batch.into_process_list_result().is_err());
+
+    let receiver = automation
+        .request_restore_process_list_setting(
+            Vec::new(),
+            ProcessListSetting::ProcessPriority(ProcessPrioritySetting::Normal),
+        )
+        .expect("restore should queue");
+    let result = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker should reply");
+    assert!(matches!(
+        result,
+        Err(RuntimeCommandError::InvalidRequest(message))
+            if message == t!("process_list.no_override_to_restore")
+    ));
+
     automation.shutdown().expect("shutdown");
 }
 

@@ -340,6 +340,53 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         )
     }
 
+    pub(crate) fn restore_process_list_action(
+        &mut self,
+        target: &ProcessActionTarget,
+        priority: ProcessThreadPrioritySetting,
+        allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let Some(expected) = thread_priority_value(priority) else {
+            return Ok(false);
+        };
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let (process_identity, process) = match self
+            .platform
+            .open_process(&target, allow_cross_session_process_control)
+        {
+            Ok(opened) => opened,
+            Err(ProcessControlError::ProcessExited) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let mut identities = self
+            .managed
+            .iter()
+            .filter(|(identity, managed)| {
+                identity.process == process_identity
+                    && managed.owner == ControlOwner::ProcessList
+                    && managed.expected == expected
+            })
+            .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
+            .collect::<Vec<_>>();
+        identities.sort_by_key(|(sequence, _)| std::cmp::Reverse(*sequence));
+        let mut restored = false;
+        let mut first_error = None;
+        for (_, identity) in identities {
+            let result = self.release_opened(&identity, &process);
+            match self.finish_release(&identity, result) {
+                Ok(released) => restored |= released,
+                Err(error) => {
+                    self.pending_releases.insert(identity);
+                    self.next_release_retry
+                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(restored), Err)
+    }
+
     fn apply_process_claim(
         &mut self,
         inventory: &mut ThreadInventory,
@@ -719,39 +766,52 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         identities.sort_by_key(|identity| std::cmp::Reverse(identity.0));
         let mut summary = ThreadPriorityReleaseSummary::default();
         for (_, identity) in identities {
-            match self.release_identity(&identity) {
-                Ok(restored) => {
-                    summary.restored_threads += usize::from(restored);
-                    self.managed.remove(&identity);
-                    self.pending_releases.remove(&identity);
-                }
-                Err(ProcessControlError::ProcessExited) => {
-                    match self.platform.relinquish(&identity) {
-                        Ok(()) => {
-                            self.managed.remove(&identity);
-                            self.pending_releases.remove(&identity);
-                        }
-                        Err(error) => summary.failures.push(release_failure(&identity, error)),
-                    }
-                }
+            let result = self.release_identity(&identity);
+            match self.finish_release(&identity, result) {
+                Ok(restored) => summary.restored_threads += usize::from(restored),
                 Err(error) => summary.failures.push(release_failure(&identity, error)),
             }
         }
         summary
     }
 
-    fn release_identity(&mut self, identity: &ThreadIdentity) -> Result<bool, ProcessControlError> {
-        let Some(managed) = self.managed.get(identity) else {
-            return Ok(false);
+    fn finish_release(
+        &mut self,
+        identity: &ThreadIdentity,
+        result: Result<bool, ProcessControlError>,
+    ) -> Result<bool, ProcessControlError> {
+        let restored = match result {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish(identity)?;
+                false
+            }
+            result => result?,
         };
+        self.managed.remove(identity);
+        self.pending_releases.remove(identity);
+        Ok(restored)
+    }
+
+    fn release_identity(&mut self, identity: &ThreadIdentity) -> Result<bool, ProcessControlError> {
         let target = identity.process.target();
         let (process_identity, process) = self.platform.open_process(&target, true)?;
         if process_identity != identity.process {
             return Err(ProcessControlError::ProcessExited);
         }
+        self.release_opened(identity, &process)
+    }
+
+    fn release_opened(
+        &mut self,
+        identity: &ThreadIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
+        let Some(managed) = self.managed.get(identity) else {
+            return Ok(false);
+        };
         let (current_identity, thread) =
             self.platform
-                .open_thread(&process, &process_identity, identity.id)?;
+                .open_thread(process, &identity.process, identity.id)?;
         if current_identity != *identity {
             return Err(ProcessControlError::ProcessExited);
         }
@@ -761,7 +821,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(&mut self.platform, &process, &thread, current, baseline) {
+        match apply_transition(&mut self.platform, process, &thread, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -1709,17 +1769,42 @@ mod tests {
     fn mixed_process_list_baselines_are_captured_and_restored_individually() {
         let platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_LOWEST]);
         let mut controller = ThreadPriorityController::with_platform(platform);
+        let target = action_target();
+        let guard = Default::default();
 
         let result = controller
             .apply_process_list_action(
-                &action_target(),
+                &target,
                 ProcessThreadPrioritySetting::AboveNormal,
                 true,
-                &Default::default(),
+                &guard,
             )
             .unwrap();
         assert_eq!(result.applied_threads, 2);
-        controller.shutdown().unwrap();
+        controller
+            .apply_process_list_action(
+                &target,
+                ProcessThreadPrioritySetting::BelowNormal,
+                true,
+                &guard,
+            )
+            .unwrap();
+        assert!(!controller
+            .restore_process_list_action(
+                &target,
+                ProcessThreadPrioritySetting::AboveNormal,
+                true,
+                &guard,
+            )
+            .unwrap());
+        assert!(controller
+            .restore_process_list_action(
+                &target,
+                ProcessThreadPrioritySetting::BelowNormal,
+                true,
+                &guard,
+            )
+            .unwrap());
 
         assert_eq!(
             controller.platform.process.threads[&100].priority,
@@ -1729,6 +1814,7 @@ mod tests {
             controller.platform.process.threads[&101].priority,
             THREAD_PRIORITY_LOWEST
         );
+        assert!(!controller.has_managed_state());
     }
 
     #[test]

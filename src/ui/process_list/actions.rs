@@ -15,7 +15,9 @@ use crate::{
     config::{ProcessDynamicPriorityBoostSetting, ProcessGuardSettings},
     control::dynamic_priority_boost::DynamicPriorityBoostState,
     foreground::{self, ProcessInfo},
-    runtime::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
+    runtime::automation::{
+        ProcessControlActionReceiver, ProcessListSetting, RuntimeFeatureStatus, RuntimeHandle,
+    },
 };
 
 use super::{
@@ -125,9 +127,11 @@ enum Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Efficiency(bool),
+    RestoreEfficiency(bool),
     Suspend(bool),
     Trim,
     Priority(Value),
+    RestorePriority(Value),
     Details,
     RuleDetails,
     CopyPath,
@@ -320,13 +324,13 @@ impl Panel {
         items
     }
     pub(super) fn poll_action(&mut self, ui: &mut Ui<'_>) {
-        match self.job.take() {
-            Some(Ok(message)) => {
-                self.readback = Readback::default();
-                notifications::report(ui, &message, Tone::Success);
-            }
-            Some(Err(error)) => notifications::error(ui, error),
-            None => {}
+        let Some(result) = self.job.take() else {
+            return;
+        };
+        self.readback = Readback::default();
+        match result {
+            Ok(message) => notifications::report(ui, &message, Tone::Success),
+            Err(error) => notifications::error(ui, error),
         }
     }
 
@@ -551,7 +555,7 @@ impl Panel {
                     .map_err(|error| error.to_string())?
                     .into_process_list_result()?,
             }
-            Ok(t!("process_list.action_completed", name = name).into_owned())
+            completion_message(action, &name)
         })
     }
 
@@ -588,7 +592,7 @@ impl Panel {
                 .map_err(|error| error.to_string())?
                 .map_err(|error| error.to_string())?
                 .into_termination_result()?;
-            Ok(t!("process_list.action_completed", name = selection.name).into_owned())
+            completion_message(Action::Stop(tree), &selection.name)
         }) {
             notifications::error(ui, error);
         }
@@ -815,6 +819,43 @@ pub(super) fn priority_label(kind: Kind) -> &'static str {
     }
 }
 
+fn completion_message(action: Action, name: &str) -> Result<String, String> {
+    let restored = |setting| {
+        Ok(t!(
+            "process_list.setting_restored",
+            setting = t!(setting),
+            name = name
+        )
+        .into_owned())
+    };
+    let key = match action {
+        Action::Priority(value) => {
+            return Ok(t!(
+                "process_list.priority_set",
+                setting = t!(priority_label(value_kind(value))),
+                value = value,
+                name = name
+            )
+            .into_owned());
+        }
+        Action::RestorePriority(value) => return restored(priority_label(value_kind(value))),
+        Action::RestoreEfficiency(_) => "process_list.efficiency_override_removed",
+        Action::Efficiency(true) => "process_list.efficiency_enabled",
+        Action::Efficiency(false) => "process_list.efficiency_disabled",
+        Action::Suspend(true) => "process_list.suspended",
+        Action::Suspend(false) => "process_list.temporarily_resumed",
+        Action::Trim => "process_list.memory_trimmed",
+        Action::Location => "process_list.location_opened",
+        Action::Properties => "process_list.properties_opened",
+        Action::Stop(false) => "process_list.stop_requested",
+        Action::Stop(true) => "process_list.stop_tree_requested",
+        Action::Details | Action::RuleDetails | Action::CopyPath => {
+            return Err(t!("process_list.no_action_targets").into_owned());
+        }
+    };
+    Ok(t!(key, name = name).into_owned())
+}
+
 fn request(
     runtime: &RuntimeHandle,
     action: Action,
@@ -830,6 +871,10 @@ fn request(
     let unsupported = || t!("process_list.no_action_targets").into_owned();
     match action {
         Action::Efficiency(value) => runtime.request_efficiency_mode_action(targets(), value),
+        Action::RestoreEfficiency(value) => runtime.request_restore_process_list_setting(
+            targets(),
+            ProcessListSetting::EfficiencyMode(value),
+        ),
         Action::Suspend(value) => runtime.request_app_suspension_process_action(targets(), value),
         Action::Trim => runtime.request_process_memory_trim(
             processes
@@ -838,30 +883,37 @@ fn request(
                 .map(|p| snapshot_target(p, guard))
                 .collect(),
         ),
-        Action::Priority(value) => match value {
-            Value::Process(value) => runtime.request_process_priority_action(targets(), value),
-            Value::Thread(value) => runtime.request_thread_priority_action(targets(), value),
-            Value::Io(value) => runtime
-                .request_io_priority_action(targets(), value.priority().ok_or_else(unsupported)?),
-            Value::Gpu(value) => runtime
-                .request_gpu_priority_action(targets(), value.priority().ok_or_else(unsupported)?),
-            Value::Memory(value) => runtime.request_memory_priority_action(
-                targets(),
-                value.priority().ok_or_else(unsupported)?,
-            ),
-            Value::DynamicBoost(value) => {
-                let state = match value {
-                    ProcessDynamicPriorityBoostSetting::Enabled => {
-                        DynamicPriorityBoostState::Enabled
-                    }
-                    ProcessDynamicPriorityBoostSetting::Disabled => {
-                        DynamicPriorityBoostState::Disabled
-                    }
-                    ProcessDynamicPriorityBoostSetting::Default => return Err(unsupported()),
-                };
-                runtime.request_dynamic_priority_boost_action(targets(), state)
+        Action::Priority(value) | Action::RestorePriority(value) => {
+            let setting = match value {
+                Value::Process(value) => ProcessListSetting::ProcessPriority(value),
+                Value::Thread(value) => ProcessListSetting::ThreadPriority(value),
+                Value::Io(value) => {
+                    ProcessListSetting::IoPriority(value.priority().ok_or_else(unsupported)?)
+                }
+                Value::Gpu(value) => {
+                    ProcessListSetting::GpuPriority(value.priority().ok_or_else(unsupported)?)
+                }
+                Value::Memory(value) => {
+                    ProcessListSetting::MemoryPriority(value.priority().ok_or_else(unsupported)?)
+                }
+                Value::DynamicBoost(value) => {
+                    ProcessListSetting::DynamicPriorityBoost(match value {
+                        ProcessDynamicPriorityBoostSetting::Enabled => {
+                            DynamicPriorityBoostState::Enabled
+                        }
+                        ProcessDynamicPriorityBoostSetting::Disabled => {
+                            DynamicPriorityBoostState::Disabled
+                        }
+                        ProcessDynamicPriorityBoostSetting::Default => return Err(unsupported()),
+                    })
+                }
+            };
+            if matches!(action, Action::RestorePriority(_)) {
+                runtime.request_restore_process_list_setting(targets(), setting)
+            } else {
+                runtime.request_process_list_setting(targets(), setting)
             }
-        },
+        }
         _ => return Err(unsupported()),
     }
     .map_err(|error| error.to_string())
@@ -870,6 +922,34 @@ fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn priority_completion_names_the_setting_value_and_process() {
+        let value = Value::Process(crate::config::ProcessPrioritySetting::AboveNormal);
+        let name = "worker.exe";
+        let message = completion_message(Action::Priority(value), name).expect("completion");
+        assert!(message.contains(t!("nav.process_priority").as_ref()));
+        assert!(message.contains(&value.to_string()));
+        assert!(message.contains(name));
+    }
+
+    #[test]
+    fn override_completion_names_the_restored_setting_and_process() {
+        let value = Value::Process(crate::config::ProcessPrioritySetting::AboveNormal);
+        let name = "worker.exe";
+        assert_eq!(
+            completion_message(Action::RestorePriority(value), name).expect("priority restore"),
+            t!(
+                "process_list.setting_restored",
+                setting = t!("nav.process_priority"),
+                name = name
+            )
+        );
+        assert_eq!(
+            completion_message(Action::RestoreEfficiency(true), name).expect("efficiency restore"),
+            t!("process_list.efficiency_override_removed", name = name)
+        );
+    }
 
     #[test]
     fn process_action_failure_shows_a_toast_without_moving_the_details_dialog() {

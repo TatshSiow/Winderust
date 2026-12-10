@@ -56,10 +56,13 @@ fn thread_priority_live_apply_and_clean_release() -> Result<(), String> {
         current_process_thread_priority(&target, true, &mut ThreadInventory::default())?,
         Some(expected)
     );
-    controller.shutdown()?;
+    assert!(controller
+        .restore_process_list_action(&target, expected, true, &Default::default())
+        .map_err(|error| error.to_string())?);
     assert_eq!(
         current_process_thread_priority(&target, true, &mut ThreadInventory::default())?,
         Some(baseline)
     );
+    controller.shutdown()?;
     Ok(())
 }
