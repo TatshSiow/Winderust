@@ -348,6 +348,8 @@ pinned in `Cargo.toml`; do not merge a major-version bump merely because
 Dependabot opened it. Run the default checks above, confirm CI passes, then merge
 or close the PR. Keep unrelated dependency updates in separate commits so a bad
 bump is easy to identify and revert.
+Keep the `cpui` and `cpui-render` pins on the same release. The About page uses
+the renderer's PNG decoder for its brand icon masks.
 
 For other chores, keep the diff limited to the requested maintenance, reuse the
 existing scripts and workflows, and run the same default checks before pushing.

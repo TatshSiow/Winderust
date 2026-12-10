@@ -13,8 +13,9 @@ use crate::{
         inputs::{restrict_unsigned, slider_stepper},
         rule_picker::{MatchPreview, PathField},
         table::{
-            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
-            rule_notify, rule_target, rule_toolbar, table_fill_width, TableSortKey,
+            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions,
+            rule_checkbox_column, rule_enabled, rule_notify, rule_target, rule_toolbar,
+            table_fill_width, TableSortKey,
         },
         widgets::{
             rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row,
@@ -141,14 +142,8 @@ impl Editor {
         let memory = t!("resource_thresholds.memory_tab");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(64)
-                .align(Align::Center),
-            TableColumn::new(&notify)
-                .sortable()
-                .w(64)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 64),
+            rule_checkbox_column(&notify, 64),
             TableColumn::new(&app)
                 .sortable()
                 .w(table_fill_width(ui, 680.0, 130.0)),

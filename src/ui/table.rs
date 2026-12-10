@@ -16,6 +16,13 @@ use rust_i18n::t;
 use super::{icons::executable_icon, job::Job, widgets::dialog_footer};
 use crate::{backend::diagnostics, config::ExecutableSelector};
 
+pub(super) fn rule_checkbox_column(label: &str, width: i32) -> TableColumn<'_> {
+    TableColumn::new(label)
+        .sortable()
+        .w(width)
+        .align(Align::Center)
+}
+
 pub(super) fn rule_enabled(ui: &mut Ui<'_>, enabled: &mut bool) {
     ui.checkbox(enabled, "").aria_label(t!("common.enable"));
 }

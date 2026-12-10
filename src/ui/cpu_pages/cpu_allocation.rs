@@ -16,8 +16,9 @@ use crate::{
 
 use super::super::{
     table::{
-        app_rule_table, preset_table, quick_edit_trigger, rule_actions, rule_enabled, rule_target,
-        rule_toolbar, table_fill_width, PresetAction, TableRows, TableSortKey,
+        app_rule_table, preset_table, quick_edit_trigger, rule_actions, rule_checkbox_column,
+        rule_enabled, rule_target, rule_toolbar, table_fill_width, PresetAction, TableRows,
+        TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -183,10 +184,7 @@ fn allocation_rule_table(
     .map(|key| t!(key));
     let [focus, window, background] = ALLOCATION_TIERS.map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable)
-            .sortable()
-            .w(64)
-            .align(Align::Center),
+        rule_checkbox_column(&enable, 64),
         TableColumn::new(&state).sortable().w(114),
         TableColumn::new(&app).sortable().w(table_fill_width(
             ui,
@@ -571,7 +569,6 @@ fn allocation_preset_editor(
             field.children(|ui| {
                 ui.text_input(&mut preset.name)
                     .placeholder(t!("cpu_allocation.preset_name_placeholder"))
-                    .aria_label(&label)
                     .autofocus()
                     .w_fill();
             });

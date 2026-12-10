@@ -24,8 +24,8 @@ use crate::{
     ui::{
         notifications,
         table::{
-            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_target,
-            rule_toolbar_with_action, table_fill_width, TableSortKey,
+            app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column,
+            rule_enabled, rule_target, rule_toolbar_with_action, table_fill_width, TableSortKey,
         },
         widgets::{
             dialog_footer, rule_editor_body_height, rule_editor_tabs, settings_heading,
@@ -528,10 +528,7 @@ fn app_rules<T: Clone + PartialEq>(
     ]
     .map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable)
-            .sortable()
-            .w(56)
-            .align(Align::Center),
+        rule_checkbox_column(&enable, 56),
         TableColumn::new(&state).sortable().w(88),
         TableColumn::new(&app)
             .sortable()
@@ -613,9 +610,7 @@ fn app_rules<T: Clone + PartialEq>(
                         let mut value = ui.local("plan", || selected.clone());
                         let choices = plan_choices(plans, value.as_ref(), false);
                         ui.field(&plan).children(|ui| {
-                            ui.select(&mut value, &choices)
-                                .w(cpui::Sizing::FILL)
-                                .aria_label(&plan);
+                            ui.select(&mut value, &choices).w_fill();
                         });
                         ui.local_mut(
                             "plan",

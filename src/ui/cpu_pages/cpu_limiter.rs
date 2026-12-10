@@ -19,8 +19,8 @@ use crate::{
 use super::super::{
     inputs::restrict_unsigned,
     table::{
-        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
-        rule_target, rule_toolbar, table_fill_width, TableSortKey,
+        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_checkbox_column,
+        rule_enabled, rule_target, rule_toolbar, table_fill_width, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -146,10 +146,7 @@ impl Editor {
         ]
         .map(|key| t!(key));
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(64)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 64),
             TableColumn::new(&status).sortable().w(192),
             TableColumn::new(&app).sortable().w(table_fill_width(
                 ui,

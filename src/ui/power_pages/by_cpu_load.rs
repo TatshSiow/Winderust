@@ -334,7 +334,7 @@ mod tests {
     fn power_intervals_bound_edits_before_updating_settings() {
         use cpui::{
             accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-            App, Context, Offscreen, Theme,
+            App, Context, Locale, Offscreen, Theme,
         };
 
         struct Intervals {
@@ -412,6 +412,31 @@ mod tests {
                 input(&context).1.value(),
                 Some(expected.to_string().as_str())
             );
+        }
+
+        for locale in [Locale::en(), Locale::zh_tw()] {
+            context.set_locale(locale);
+            for (label, expected) in [
+                (locale.decrease, CHECK_INTERVAL_MAX_MS - 250),
+                (locale.increase, CHECK_INTERVAL_MAX_MS),
+            ] {
+                surface.invalidate();
+                context.frame(&mut surface, &mut app);
+                let (id, _) = context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                    .expect("localized step button");
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: id,
+                    data: None,
+                }));
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.polling, expected);
+            }
         }
     }
 }

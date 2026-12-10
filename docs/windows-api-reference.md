@@ -116,10 +116,13 @@ The UI logs typed failure details while retaining its localized failure message.
 
 `src/backend/process_icon.rs` draws extracted icons into a private DIB section.
 It calls [GdiFlush](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
-and checks drawing/flush success before copying the pixels into a BMP. This
+and checks drawing and flush success before copying the pixels. This
 synchronizes direct pixel access with GDI drawing as required by
 [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection).
 The selected object is restored before releasing the bitmap and device context.
+The [32-bit top-down BI_RGB format](https://learn.microsoft.com/en-us/previous-versions/dd183376(v=vs.85))
+stores pixels in BGR byte order with an unused high byte. The backend converts
+the copy to opaque RGBA for direct use in a CPUI bitmap.
 
 ## Power Plan Switching
 

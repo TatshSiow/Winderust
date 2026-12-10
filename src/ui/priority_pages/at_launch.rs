@@ -2,7 +2,7 @@ use super::{
     app_rule_table, priority_label, rule_remove, rule_select, table_fill_width, Editor,
     TableSortKey,
 };
-use crate::ui::table::rule_toolbar_with_query;
+use crate::ui::table::{rule_checkbox_column, rule_toolbar_with_query};
 use crate::{
     application::{
         priority_control::{Kind, Value},
@@ -99,10 +99,7 @@ impl Editor {
         let memory = t!("nav.memory_priority");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(62)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 62),
             TableColumn::new(&app)
                 .sortable()
                 .w(table_fill_width(ui, 680.0, 158.0)),

@@ -29,12 +29,13 @@ use crate::{
 };
 
 use super::{
-    inputs::restrict_unsigned,
+    inputs::{restrict_unsigned, step_button},
     notifications::{self, Observed},
     rule_picker::{MatchPreview, PathField},
     rule_table,
     table::{
-        clear_rule_sort, rule_actions, rule_enabled, rule_toolbar, table_fill_width, TableSortKey,
+        clear_rule_sort, rule_actions, rule_checkbox_column, rule_enabled, rule_toolbar,
+        table_fill_width, TableSortKey,
     },
     widgets::{
         row_switch, rule_editor_buttons, setting_row, settings_card, settings_heading,
@@ -584,10 +585,7 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
     ]
     .map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable)
-            .sortable()
-            .w(64)
-            .align(Align::Center),
+        rule_checkbox_column(&enable, 64),
         TableColumn::new(&state).sortable().w(88),
         TableColumn::new(&name)
             .sortable()
@@ -816,16 +814,7 @@ fn slider_value(
             if ui.slider(value, range.clone()).aria_label(label).changed() {
                 raw = value.to_string();
             }
-            let decrease = ui.locale().decrease;
-            if ui
-                .button(decrease)
-                .icon(IconName::Minus)
-                .icon_only()
-                .outline()
-                .tooltip(decrease)
-                .disabled(*value <= *range.start())
-                .clicked()
-            {
+            if step_button(ui, false, *value > *range.start()) {
                 raw = value
                     .saturating_sub(step)
                     .clamp(*range.start(), *range.end())
@@ -834,16 +823,7 @@ fn slider_value(
             restrict_unsigned(ui, &mut raw, &range, |ui, text| {
                 ui.text_input(text).w(72).aria_label(label).response()
             });
-            let increase = ui.locale().increase;
-            if ui
-                .button(increase)
-                .icon(IconName::Plus)
-                .icon_only()
-                .outline()
-                .tooltip(increase)
-                .disabled(*value >= *range.end())
-                .clicked()
-            {
+            if step_button(ui, true, *value < *range.end()) {
                 raw = value
                     .saturating_add(step)
                     .clamp(*range.start(), *range.end())
@@ -920,7 +900,7 @@ fn plan_choices<'a>(
 fn rule_name_field(ui: &mut Ui<'_>, name: &mut String) {
     let label = t!("common.rule_name");
     ui.field(&label).children(|ui| {
-        ui.text_input(name).aria_label(&label).w_fill();
+        ui.text_input(name).w_fill();
     });
 }
 

@@ -19,8 +19,9 @@ use super::{
     notifications::{self, Observed},
     rule_picker::{MatchPreview, PathField, RuleCandidates},
     table::{
-        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled,
-        rule_notify, rule_remove, rule_target, rule_toolbar, table_fill_width, TableSortKey,
+        app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_checkbox_column,
+        rule_enabled, rule_notify, rule_remove, rule_target, rule_toolbar, table_fill_width,
+        TableSortKey,
     },
     widgets::{
         editor_tabs_with_errors, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
@@ -375,10 +376,7 @@ impl Editor {
             let enable = t!("common.enable");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&enable)
-                    .sortable()
-                    .w(86)
-                    .align(Align::Center),
+                rule_checkbox_column(&enable, 86),
                 TableColumn::new(&app)
                     .sortable()
                     .w(table_fill_width(ui, 400.0, 182.0)),
@@ -559,10 +557,7 @@ impl Editor {
             let display = t!("sleep_prevention.keep_display_on");
             let actions = t!("common.actions");
             let columns = [
-                TableColumn::new(&enable)
-                    .sortable()
-                    .w(86)
-                    .align(Align::Center),
+                rule_checkbox_column(&enable, 86),
                 TableColumn::new(&app)
                     .sortable()
                     .w(table_fill_width(ui, 520.0, 150.0)),
@@ -658,14 +653,8 @@ impl Editor {
         ]
         .map(|label| t!(label));
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(56)
-                .align(Align::Center),
-            TableColumn::new(&notify)
-                .sortable()
-                .w(56)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 56),
+            rule_checkbox_column(&notify, 56),
             TableColumn::new(&state).sortable().w(136),
             TableColumn::new(&app)
                 .sortable()
@@ -966,14 +955,8 @@ impl Editor {
         let maximum = t!("instance_limits.maximum");
         let actions = t!("common.actions");
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(68)
-                .align(Align::Center),
-            TableColumn::new(&notify)
-                .sortable()
-                .w(68)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 68),
+            rule_checkbox_column(&notify, 68),
             TableColumn::new(&app)
                 .sortable()
                 .w(table_fill_width(ui, 600.0, 118.0)),

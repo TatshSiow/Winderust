@@ -31,8 +31,8 @@ use super::{
 use crate::ui::{
     rule_picker::RuleCandidates,
     table::{
-        app_rule_table, preset_table, rule_enabled, rule_remove, rule_toolbar, table_fill_width,
-        PresetAction, TableRows, TableSortKey,
+        app_rule_table, preset_table, rule_checkbox_column, rule_enabled, rule_remove,
+        rule_toolbar, table_fill_width, PresetAction, TableRows, TableSortKey,
     },
     watchdog::remove_rule,
     widgets::{
@@ -198,10 +198,7 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
     let [enable, app, actions] =
         ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
     let columns = [
-        TableColumn::new(&enable)
-            .sortable()
-            .w(64)
-            .align(Align::Center),
+        rule_checkbox_column(&enable, 64),
         TableColumn::new(&app)
             .sortable()
             .w(table_fill_width(ui, 600.0, 400.0)),
@@ -348,7 +345,6 @@ fn adaptive_presets(
                     ui.text_input(&mut preset.name)
                         .w_fill()
                         .placeholder(t!("adaptive_engine.preset_name_placeholder"))
-                        .aria_label(&label)
                         .autofocus()
                         .changed()
                 });

@@ -583,12 +583,7 @@ impl Editor {
                     field.error(t!("processor_power.duplicate_preset_name"))
                 });
                 field.children(|ui| {
-                    if ui
-                        .text_input(&mut name)
-                        .aria_label(&label)
-                        .autofocus()
-                        .changed()
-                    {
+                    if ui.text_input(&mut name).autofocus().changed() {
                         message = Some(Message::PresetName(name));
                     }
                 });

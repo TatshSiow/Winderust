@@ -2,8 +2,8 @@ mod at_launch;
 
 use super::rule_picker::PathField;
 use super::table::{
-    app_rule_table, quick_edit_popover, quick_edit_trigger, rule_enabled, rule_remove,
-    rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
+    app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column, rule_enabled,
+    rule_remove, rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
 use super::widgets::{row_switch, setting_row, settings_card, settings_section, toggle_card};
 use crate::application::efficiency_mode;
@@ -398,10 +398,7 @@ fn policy_table<'a>(
     let [focus, window, background] = Tier::ALL.map(Tier::label);
     let actions = t!("common.actions");
     let columns = [
-        TableColumn::new(&enabled)
-            .sortable()
-            .w(64)
-            .align(Align::Center),
+        rule_checkbox_column(&enabled, 64),
         TableColumn::new(&app)
             .sortable()
             .w(table_fill_width(ui, 884.0, 174.0)),

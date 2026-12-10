@@ -22,8 +22,8 @@ use super::super::{
     job::Job,
     rule_picker::{MatchPreview, PathField, RuleCandidates},
     table::{
-        quick_edit_popover, quick_edit_trigger, rule_actions, rule_enabled, rule_target,
-        rule_toolbar, table_fill_width, TableSortKey,
+        quick_edit_popover, quick_edit_trigger, rule_actions, rule_checkbox_column, rule_enabled,
+        rule_target, rule_toolbar, table_fill_width, TableSortKey,
     },
     widgets::{
         rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row, settings_card,
@@ -248,10 +248,7 @@ impl Editor {
         ]
         .map(|label| t!(label));
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(62)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 62),
             TableColumn::new(&state).sortable().w(146),
             TableColumn::new(&app)
                 .sortable()

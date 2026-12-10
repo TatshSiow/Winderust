@@ -80,10 +80,7 @@ impl PresetEdit {
         stateful_dialog(ui, EDIT, title, |ui, open| {
             let label = t!("adaptive_processor_power.preset_name");
             ui.field(&label).required().children(|ui| {
-                ui.text_input(&mut self.name)
-                    .w_fill()
-                    .aria_label(&label)
-                    .autofocus();
+                ui.text_input(&mut self.name).w_fill().autofocus();
             });
             if open {
                 let name = self.name.trim().to_lowercase();

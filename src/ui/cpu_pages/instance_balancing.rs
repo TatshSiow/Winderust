@@ -11,7 +11,8 @@ use crate::{
 use super::super::{
     rule_picker::PathField,
     table::{
-        app_rule_table, rule_actions, rule_enabled, rule_toolbar, table_fill_width, TableSortKey,
+        app_rule_table, rule_actions, rule_checkbox_column, rule_enabled, rule_toolbar,
+        table_fill_width, TableSortKey,
     },
     widgets::{settings_heading, stateful_dialog, toggle_card},
 };
@@ -53,10 +54,7 @@ impl Editor {
         ]
         .map(|key| t!(key));
         let columns = [
-            TableColumn::new(&enable)
-                .sortable()
-                .w(64)
-                .align(Align::Center),
+            rule_checkbox_column(&enable, 64),
             TableColumn::new(&state).sortable().w(104),
             TableColumn::new(&app)
                 .sortable()

@@ -5,42 +5,41 @@ use cpui::{Bitmap, Color, IconName};
 use crate::application::navigation::Page;
 
 pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
-    let bytes = crate::process_icon::load_process_icon_bmp(path)?;
-    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
-        .ok()?
-        .into_rgba8();
-    Bitmap::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+    let pixels = crate::process_icon::load_process_icon(path)?;
+    Bitmap::from_rgba(pixels.edge, pixels.edge, pixels.rgba)
 }
 
-pub(super) static APP_LOGO: LazyLock<Option<Bitmap>> = LazyLock::new(|| {
-    let image = image::load_from_memory(include_bytes!("../../image/winderust-logo.png"))
-        .ok()?
-        .into_rgba8();
-    Bitmap::from_rgba(image.width(), image.height(), image.into_raw())
-});
+pub(super) static APP_LOGO: LazyLock<Option<Bitmap>> =
+    LazyLock::new(|| Bitmap::from_png(include_bytes!("../../image/winderust-logo.png")).ok());
 
 pub(super) fn about_brand_icons(foreground: Color) -> [Bitmap; 2] {
-    // Each bundled PNG stores the alpha channel of the corresponding 64 px SVG raster.
-    static MASKS: LazyLock<[image::GrayImage; 2]> = LazyLock::new(|| {
+    // The grayscale pixels store the alpha channel of each SVG raster.
+    const MASK_EDGE: u32 = 64;
+    static MASKS: LazyLock<[Vec<u8>; 2]> = LazyLock::new(|| {
         [
             include_bytes!("../../image/github-mask.png").as_slice(),
             include_bytes!("../../image/discord-mask.png").as_slice(),
         ]
         .map(|bytes| {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-                .expect("valid bundled brand mask")
-                .into_luma8()
+            let (width, height, rgba) =
+                cpui_render::png::decode(bytes, (MASK_EDGE * MASK_EDGE) as usize)
+                    .expect("valid bundled brand mask");
+            assert_eq!((width, height), (MASK_EDGE, MASK_EDGE));
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[0])
+                .collect()
         })
     });
     let [red, green, blue] =
         [foreground.r, foreground.g, foreground.b].map(|value| (value * 255.0).round() as u8);
     MASKS.each_ref().map(|mask| {
         let rgba: Vec<_> = mask
-            .as_raw()
             .iter()
             .flat_map(|&alpha| [red, green, blue, alpha])
             .collect();
-        Bitmap::from_rgba(mask.width(), mask.height(), rgba).expect("bundled brand mask dimensions")
+        Bitmap::from_rgba(MASK_EDGE, MASK_EDGE, rgba).expect("bundled brand mask dimensions")
     })
 }
 

@@ -14,9 +14,9 @@ recovery-smoke = []
 [dependencies]
 atomic-write-file = "0.3.0"
 cpui = { version = "=0.2.1", default-features = false }
+cpui-render = "=0.2.1"
 csv = "1.4.0"
 foldhash = "0.2.0"
-image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 rfd = { version = "0.17.2", default-features = false }
 rust-i18n = "4"
