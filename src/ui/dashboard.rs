@@ -4,12 +4,13 @@ use crate::application::action_log_values::{
 };
 use crate::application::dashboard_status::dashboard_status;
 use crate::application::dashboard_values::{
-    cpu_frequency_label, format_memory_capacity, io_rate_label, memory_available_value_label,
-    memory_range_label, memory_usage_value_label, metric_value_parts, usage_percentage_label,
+    cpu_frequency_label, io_rate_label, memory_available_value_label, memory_range_label,
+    memory_usage_value_label, metric_value_parts, usage_percentage_label,
 };
 use crate::application::navigation::Page;
 use crate::backend::dashboard_metrics::{Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::config::Settings;
+use crate::memory_units::capacity_label;
 use crate::platform::windows::local_clock::local_time;
 use crate::runtime::automation::RuntimeStatusSnapshot;
 use cpui::{accesskit::Role, Align, IconName, Key, Painter, Place, Sizing, Style, Ui};
@@ -248,10 +249,7 @@ impl Chart {
                     if wide {
                         let ceiling = match self {
                             Self::Cpu => Some("100%".to_owned()),
-                            Self::Memory => latest
-                                .memory
-                                .total_physical_bytes
-                                .map(format_memory_capacity),
+                            Self::Memory => latest.memory.total_physical_bytes.map(capacity_label),
                             Self::Disk | Self::Network => {
                                 maximum.map(|value| io_rate_label(Some(value)))
                             }

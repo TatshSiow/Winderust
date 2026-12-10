@@ -5,6 +5,7 @@ use crate::{
     cpu_topology::{
         CacheKind, CpuSelection, CpuTopology, ProcessorId, SavedSelectionError, SelectionError,
     },
+    memory_units::capacity_label,
 };
 
 pub(crate) fn core_presets(
@@ -80,11 +81,7 @@ pub(crate) fn cache_presets(
         .enumerate()
         .filter(|(_, domain)| domain.processors.iter().all(|id| available.contains(id)))
         .map(|(index, domain)| {
-            let size = if domain.size_bytes >= 1_000_000 {
-                format!("{:.1} MB", f64::from(domain.size_bytes) / 1_000_000.0)
-            } else {
-                format!("{:.1} KB", f64::from(domain.size_bytes) / 1_000.0)
-            };
+            let size = capacity_label(u64::from(domain.size_bytes));
             let groups = domain
                 .processors
                 .iter()

@@ -699,15 +699,6 @@ fn both_trim_modes_wait_after_working_set_falls_below_minimum() {
 }
 
 #[test]
-fn working_set_reduction_uses_decimal_byte_units() {
-    assert_eq!(size_label(999), "999 B");
-    assert_eq!(size_label(1_000), "1 KB");
-    assert_eq!(size_label(999_999), "999 KB");
-    assert_eq!(size_label(1_000_000), "1 MB");
-    assert_eq!(size_label(256_000_000), "256 MB");
-}
-
-#[test]
 fn trim_failure_suppression_preserves_native_executable_paths() {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
@@ -1090,7 +1081,7 @@ fn invalid_cpu_deltas_break_idleness_without_rearming() {
 #[test]
 fn trim_reason_reports_working_set_reduction_without_claiming_reclaimed_ram() {
     for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
-        assert!(trim_reason(mode, Some(MB)).ends_with("working-set reduction 1 MB."));
+        assert!(trim_reason(mode, Some(MB)).ends_with("working-set reduction 976.6 KiB."));
         assert!(trim_reason(mode, None).ends_with("working-set reduction unavailable."));
     }
 }

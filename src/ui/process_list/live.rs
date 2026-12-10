@@ -16,7 +16,7 @@ use rust_i18n::t;
 use crate::{
     application::{
         process_list_values::{
-            compare_measurements, compare_process_names, format_cpu_time, format_megabytes,
+            compare_measurements, compare_process_names, format_cpu_time, format_mebibytes,
             format_memory_usage, live_action_available, load_population, protected, Population,
         },
         SettingsEditor,
@@ -27,6 +27,7 @@ use crate::{
     },
     cpu::process_cpu_usage_batch,
     foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    memory_units::MEBIBYTE,
     platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
@@ -686,7 +687,7 @@ impl List {
                     let width = table_settings_select_width(ui);
                     ui.select(
                         &mut self.preferences.memory_percentage,
-                        &[(false, "MB"), (true, "%")],
+                        &[(false, "MiB"), (true, "%")],
                     )
                     .aria_label(&label)
                     .w(width);
@@ -1123,12 +1124,12 @@ impl Row {
                     memory_percentage,
                 )
             }),
-            Column::PrivateCommit => self.quantity(column, snapshot).map(format_megabytes),
+            Column::PrivateCommit => self.quantity(column, snapshot).map(format_mebibytes),
             Column::DedicatedGpuMemory | Column::SharedGpuMemory => {
                 self.quantity(column, snapshot).map(|bytes| match bytes {
-                    0 => "0 MB".to_owned(),
-                    1..=49_999 => "<0.1 MB".to_owned(),
-                    _ => format_megabytes(bytes),
+                    0 => "0 MiB".to_owned(),
+                    bytes if bytes <= MEBIBYTE / 20 => "<0.1 MiB".to_owned(),
+                    _ => format_mebibytes(bytes),
                 })
             }
         };
@@ -1399,7 +1400,7 @@ mod interaction_tests {
             (
                 first.id,
                 GpuMemorySample {
-                    dedicated_bytes: Some(1),
+                    dedicated_bytes: Some(52_428),
                     shared_bytes: Some(0),
                 },
             ),
@@ -1407,7 +1408,7 @@ mod interaction_tests {
                 second.id,
                 GpuMemorySample {
                     dedicated_bytes: Some(0),
-                    shared_bytes: Some(1),
+                    shared_bytes: Some(52_429),
                 },
             ),
         ]);
@@ -1429,11 +1430,15 @@ mod interaction_tests {
         let first_row = Row::process(0, first);
         assert_eq!(
             first_row.text(Column::DedicatedGpuMemory, &snapshot, false),
-            "<0.1 MB"
+            "<0.1 MiB"
         );
         assert_eq!(
             first_row.text(Column::SharedGpuMemory, &snapshot, false),
-            "0 MB"
+            "0 MiB"
+        );
+        assert_eq!(
+            Row::process(1, second).text(Column::SharedGpuMemory, &snapshot, false),
+            "0.1 MiB"
         );
     }
 
@@ -1748,7 +1753,7 @@ mod interaction_tests {
 
             test.move_to(Role::ComboBox, &t!("process_list.working_set_units"));
             test.click();
-            assert!(test.bounds(Role::ListBoxOption, "MB").is_some());
+            assert!(test.bounds(Role::ListBoxOption, "MiB").is_some());
             test.move_to(Role::ListBoxOption, "%");
             test.click();
             assert!(test.fixture.list.preferences.memory_percentage);

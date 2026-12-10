@@ -2615,7 +2615,7 @@ impl RuntimeCore {
         settings: &Settings,
     ) -> Result<(), String> {
         use crate::control::memory_trim::MemoryTrimOutcome;
-        use crate::memory_trim::size_label;
+        use crate::memory_units::capacity_label;
 
         let result = self.memory_trim_controller.trim(
             &ProcessControlTarget::from_action_target(target)
@@ -2630,7 +2630,7 @@ impl RuntimeCore {
                 ActionLogResult::Applied,
                 t!(
                     "memory_trim.manual_reduction",
-                    reduction = size_label(*bytes)
+                    reduction = capacity_label(*bytes)
                 )
                 .into_owned(),
             ),

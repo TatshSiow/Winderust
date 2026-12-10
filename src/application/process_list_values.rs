@@ -16,6 +16,7 @@ use crate::{
     foreground::{
         self, ProcessActionTarget, ProcessActionTargetError, ProcessInfo, ProcessResourceSample,
     },
+    memory_units::MEBIBYTE,
     platform::windows::{
         gpu_memory::{GpuMemorySample, GpuMemorySampler},
         gpu_usage::GpuUsageQuery,
@@ -89,12 +90,22 @@ pub(crate) fn format_memory_usage(bytes: u64, total: Option<u64>, percentage: bo
             None => t!("common.unknown").to_string(),
         }
     } else {
-        format_megabytes(bytes)
+        format_mebibytes(bytes)
     }
 }
 
-pub(crate) fn format_megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+pub(crate) fn format_mebibytes(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / MEBIBYTE as f64)
+}
+
+#[cfg(test)]
+#[test]
+fn working_set_uses_mebibytes_or_percentage_of_physical_ram() {
+    assert_eq!(format_memory_usage(MEBIBYTE, None, false), "1.0 MiB");
+    assert_eq!(
+        format_memory_usage(MEBIBYTE, Some(2 * MEBIBYTE), true),
+        "50.0%"
+    );
 }
 
 pub(crate) fn compare_measurements<T>(

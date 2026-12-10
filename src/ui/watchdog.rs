@@ -37,7 +37,8 @@ use crate::{
     control::instance_limits::validate_path,
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
-    memory_trim::{size_label, MemoryTrimSnapshot, MemoryTrimStatus},
+    memory_trim::{MemoryTrimSnapshot, MemoryTrimStatus},
+    memory_units::capacity_label,
     platform::windows::local_clock::local_time,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
@@ -1198,13 +1199,13 @@ fn trim_summary(snapshot: &MemoryTrimSnapshot) -> std::borrow::Cow<'static, str>
     match snapshot.readback {
         Some(readback) if readback.processes < snapshot.trimmed_processes => t!(
             "memory_trim.manual_partial_reduction",
-            reduction = size_label(readback.reduction_bytes),
+            reduction = capacity_label(readback.reduction_bytes),
             measured = readback.processes,
             trimmed = snapshot.trimmed_processes
         ),
         Some(readback) => t!(
             "memory_trim.manual_reduction",
-            reduction = size_label(readback.reduction_bytes)
+            reduction = capacity_label(readback.reduction_bytes)
         ),
         None => t!("memory_trim.manual_reduction_unavailable"),
     }
@@ -1335,7 +1336,7 @@ mod tests {
                 status: MemoryTrimStatus::ManualCompleted,
                 trimmed_processes: 2,
                 readback: Some(MemoryTrimReadback {
-                    reduction_bytes: 1_000_000,
+                    reduction_bytes: crate::memory_units::MEBIBYTE,
                     processes: 1,
                 }),
                 ..MemoryTrimSnapshot::default()
@@ -1363,7 +1364,7 @@ mod tests {
         let message = t!("memory_trim.manual_completed", count = 2);
         let detail = t!(
             "memory_trim.manual_partial_reduction",
-            reduction = "1 MB",
+            reduction = "1.0 MiB",
             measured = 1,
             trimmed = 2
         );
@@ -1387,7 +1388,7 @@ mod tests {
         context.input.time = Some(start + std::time::Duration::from_secs(6));
         surface.invalidate();
         context.frame(&mut surface, &mut app);
-        let inline_summary = t!("memory_trim.manual_reduction", reduction = "1 MB");
+        let inline_summary = t!("memory_trim.manual_reduction", reduction = "1.0 MiB");
         assert!(context.accessibility().nodes.iter().all(|(_, node)| {
             node.role() != Role::Label
                 || (node.value() != Some(&inline_summary) && node.value() != Some(&detail))

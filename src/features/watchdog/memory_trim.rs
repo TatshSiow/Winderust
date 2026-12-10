@@ -20,6 +20,7 @@ use crate::{
         executable_grouping_key, is_foreground_process, process_executable_path,
         process_list::catalog_process_executable_path, same_executable_path, ProtectedProcesses,
     },
+    memory_units::capacity_label,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
     win_util::last_error,
@@ -692,7 +693,7 @@ fn trim_reason(mode: MemoryTrimMode, working_set_reduction_bytes: Option<u64>) -
         MemoryTrimMode::Manual => "Manually trimmed working set",
     };
     match working_set_reduction_bytes {
-        Some(bytes) => format!("{action}; working-set reduction {}.", size_label(bytes)),
+        Some(bytes) => format!("{action}; working-set reduction {}.", capacity_label(bytes)),
         None => format!("{action}; working-set reduction unavailable."),
     }
 }
@@ -743,16 +744,6 @@ fn system_memory_load_percent() -> Result<u8, String> {
         ))
     } else {
         Ok(status.dwMemoryLoad.min(100) as u8)
-    }
-}
-
-pub(crate) fn size_label(bytes: u64) -> String {
-    if bytes >= MB {
-        format!("{} MB", bytes / MB)
-    } else if bytes >= 1_000 {
-        format!("{} KB", bytes / 1_000)
-    } else {
-        format!("{bytes} B")
     }
 }
 

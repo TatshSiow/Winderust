@@ -7,6 +7,7 @@ use crate::{
     application::cpu_placement_presets::processor_kind_label,
     cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
     cpu_topology::{CacheDomain, CacheKind, CpuTopology, ProcessorId},
+    memory_units::{KIBIBYTE, MEBIBYTE},
     ui::widgets::CARD_RADIUS,
 };
 
@@ -274,14 +275,15 @@ fn visible_cache(cache: &CacheDomain) -> bool {
 }
 
 fn cache_capacity(size: u32) -> String {
-    if size >= 1024 * 1024 {
-        let megabytes = format!("{:.2}", f64::from(size) / (1024.0 * 1024.0));
+    let size = u64::from(size);
+    if size >= MEBIBYTE {
+        let mebibytes = format!("{:.2}", size as f64 / MEBIBYTE as f64);
         format!(
-            "{} MB",
-            megabytes.trim_end_matches('0').trim_end_matches('.')
+            "{} MiB",
+            mebibytes.trim_end_matches('0').trim_end_matches('.')
         )
-    } else if size >= 1024 {
-        format!("{} KB", size / 1024)
+    } else if size >= KIBIBYTE {
+        format!("{} KiB", size / KIBIBYTE)
     } else {
         format!("{size} B")
     }
@@ -451,13 +453,13 @@ mod tests {
             let first_cpu = current[0].label().expect("CPU0 accessibility label");
             let clock = t!("cpu_allocation.reported_clock", frequency = "4820 MHz");
             assert!(first_cpu.contains(clock.as_ref()));
-            assert!(first_cpu.contains("L2 1.25 MB") && first_cpu.contains("L3 24 MB"));
+            assert!(first_cpu.contains("L2 1.25 MiB") && first_cpu.contains("L3 24 MiB"));
             let clock_range = t!("cpu_allocation.reported_clock", frequency = "3350–4820 MHz");
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
                 node.value().is_some_and(|value| {
                     value.contains(clock_range.as_ref())
-                        && value.contains("L2 1.25 MB–2 MB")
-                        && value.contains("L3 24 MB")
+                        && value.contains("L2 1.25 MiB–2 MiB")
+                        && value.contains("L3 24 MiB")
                 })
             }));
 

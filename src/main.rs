@@ -15,6 +15,7 @@ mod cpu;
 mod cpu_topology;
 mod features;
 mod foreground;
+mod memory_units;
 mod platform;
 mod power;
 mod rules;

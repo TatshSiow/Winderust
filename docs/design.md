@@ -19,7 +19,9 @@ Use [Architecture](architecture.md) for ownership and navigation,
 The audience is Windows power users and gamers configuring application performance
 and efficiency on desktops and laptops, in standard or administrator sessions.
 Use calm, direct language that states scope, consequence, and actual applied state.
-Use decimal byte units consistently for memory, storage, thresholds, and byte rates:
+Use binary units for measured RAM, GPU memory, and CPU cache capacity:
+B, KiB, MiB, GiB, and TiB, with each step equal to 1,024 of the preceding unit.
+Use decimal units for storage, configured thresholds, and byte rates:
 B, KB, MB, GB, and TB, with each step equal to 1,000 of the preceding unit.
 Use byte rates such as KB/s and MB/s for both disk and network throughput;
 network threshold selectors also offer only byte units.
@@ -288,15 +290,15 @@ hover/press; background shading supplies feedback.
   statuses. Show all columns by default and hide Access denied and Unavailable
   processes. Display choices apply immediately and persist in portable settings.
   Open process rule details from the row's context menu.
-- Working Set shows resident RAM in decimal MB or as a percentage of physical RAM. Private Commit shows privately committed memory in decimal MB. Sort both columns by bytes and keep missing measurements distinct from zero.
+- Working Set shows resident RAM in MiB or as a percentage of physical RAM. Private Commit shows privately committed memory in MiB. Sort both columns by bytes and keep missing measurements distinct from zero.
 - CPU Time shows cumulative user and kernel time as hours, minutes, and seconds. Groups total current members only when every member has a sample. Sort by the full measurement and make unmeasured values visible.
 - GPU Usage samples only while enabled on the visible Process List. Show the busiest GPU engine
   for each process as a percentage and sort by the unrounded value. A dash
   indicates an unavailable reading or a grouped parent row.
 - Dedicated GPU Memory and Shared GPU Memory have separate column controls.
   Collect readings on the Process List refresh only while at
-  least one is visible. Show decimal MB and sort by bytes. Show a dash for an
-  unavailable reading and `0 MB` for a measured zero. Show readings on individual
+  least one is visible. Show MiB and sort by bytes. Show a dash for an
+  unavailable reading and `0 MiB` for a measured zero. Show readings on individual
   process rows. Leave grouped totals unavailable because Windows can attribute
   the same GPU allocation to multiple processes.
 - Open per-process policy choices from the Process List context menu.

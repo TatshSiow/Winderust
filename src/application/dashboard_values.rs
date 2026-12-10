@@ -1,4 +1,5 @@
 use crate::backend::dashboard_metrics::MemoryUsageSnapshot;
+use crate::memory_units::{capacity_label, capacity_parts};
 use rust_i18n::t;
 
 pub(crate) fn metric_value_parts(label: &str) -> (&str, &str) {
@@ -41,27 +42,18 @@ pub(crate) fn memory_usage_value_label(snapshot: MemoryUsageSnapshot) -> String 
 }
 
 pub(crate) fn memory_range_label(used: u64, total: u64) -> String {
-    let used_parts = memory_capacity_parts(used);
-    let total_parts = memory_capacity_parts(total);
-    if used_parts.unit == total_parts.unit && total_parts.unit != "B" {
-        format!(
-            "{} / {} {}",
-            format_capacity_number(used_parts.value),
-            format_capacity_number(total_parts.value),
-            total_parts.unit
-        )
+    let (used_value, used_unit) = capacity_parts(used);
+    let (total_value, total_unit) = capacity_parts(total);
+    if used_unit == total_unit && total_unit != "B" {
+        format!("{used_value:.1} / {total_value:.1} {total_unit}")
     } else {
-        format!(
-            "{} / {}",
-            format_memory_capacity(used),
-            format_memory_capacity(total)
-        )
+        format!("{} / {}", capacity_label(used), capacity_label(total))
     }
 }
 
 pub(crate) fn memory_available_value_label(snapshot: MemoryUsageSnapshot) -> String {
     match (snapshot.total_physical_bytes, snapshot.used_physical_bytes) {
-        (Some(total), Some(used)) => format_memory_capacity(total.saturating_sub(used)),
+        (Some(total), Some(used)) => capacity_label(total.saturating_sub(used)),
         _ => t!("dashboard.collecting").to_string(),
     }
 }
@@ -70,58 +62,6 @@ pub(crate) fn io_rate_label(bytes_per_second: Option<f64>) -> String {
     bytes_per_second
         .map(format_bytes_per_second)
         .unwrap_or_else(|| t!("dashboard.collecting").to_string())
-}
-
-pub(crate) fn format_memory_capacity(bytes: u64) -> String {
-    let capacity = memory_capacity_parts(bytes);
-    if capacity.unit == "B" {
-        format!("{} B", bytes)
-    } else {
-        format!(
-            "{} {}",
-            format_capacity_number(capacity.value),
-            capacity.unit
-        )
-    }
-}
-
-fn format_capacity_number(value: f64) -> String {
-    format!("{value:.1}")
-}
-
-pub(crate) fn memory_capacity_parts(bytes: u64) -> MemoryCapacityParts {
-    const KB: f64 = 1_000.0;
-    const MB: f64 = KB * 1_000.0;
-    const GB: f64 = MB * 1_000.0;
-    const TB: f64 = GB * 1_000.0;
-
-    let bytes = bytes as f64;
-    if bytes >= TB {
-        MemoryCapacityParts {
-            value: bytes / TB,
-            unit: "TB",
-        }
-    } else if bytes >= GB {
-        MemoryCapacityParts {
-            value: bytes / GB,
-            unit: "GB",
-        }
-    } else if bytes >= MB {
-        MemoryCapacityParts {
-            value: bytes / MB,
-            unit: "MB",
-        }
-    } else if bytes >= KB {
-        MemoryCapacityParts {
-            value: bytes / KB,
-            unit: "KB",
-        }
-    } else {
-        MemoryCapacityParts {
-            value: bytes,
-            unit: "B",
-        }
-    }
 }
 
 pub(crate) fn format_bytes_per_second(bytes_per_second: f64) -> String {
@@ -146,7 +86,25 @@ pub(crate) fn format_bytes_per_second(bytes_per_second: f64) -> String {
         format!("{bytes_per_second:.0} B/s")
     }
 }
-pub(crate) struct MemoryCapacityParts {
-    pub(crate) value: f64,
-    pub(crate) unit: &'static str,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_labels_use_binary_capacity_and_io_rates_use_decimal() {
+        const TOTAL_RAM: u64 = 16_797_003_776;
+        let memory = MemoryUsageSnapshot {
+            used_physical_bytes: Some(10 * (1 << 30)),
+            total_physical_bytes: Some(TOTAL_RAM),
+            ..MemoryUsageSnapshot::default()
+        };
+        assert_eq!(capacity_label(TOTAL_RAM), "15.6 GiB");
+        assert_eq!(memory_usage_value_label(memory), "10.0 / 15.6 GiB");
+        assert_eq!(memory_available_value_label(memory), "5.6 GiB");
+        assert_eq!(
+            memory_range_label(512 * (1 << 20), TOTAL_RAM),
+            "512.0 MiB / 15.6 GiB"
+        );
+        assert_eq!(io_rate_label(Some(1_000_000.0)), "1.0 MB/s");
+    }
 }
