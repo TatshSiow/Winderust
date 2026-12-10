@@ -3384,6 +3384,7 @@ mod tests {
                         (matches!(
                             node.role(),
                             Role::Button
+                                | Role::Link
                                 | Role::Tab
                                 | Role::RadioButton
                                 | Role::MenuItem
@@ -3405,6 +3406,40 @@ mod tests {
                 surface.invalidate();
                 context.frame(surface, content);
             };
+            content.0.navigate(Page::WinderustBehaviour);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
+            let reset_shortcuts = t!("settings.reset_shortcuts");
+            let windows_notifications = t!("settings.windows_notifications");
+            let feature_page = t!("nav.feature_page");
+            assert!(!contains_label(&context, &reset_shortcuts));
+            assert!(!contains_label(&context, &windows_notifications));
+
+            for page in [Page::KeyboardShortcuts, Page::Notifications] {
+                if contains_label(&context, &feature_page) {
+                    activate(&mut context, &mut surface, &mut content, &feature_page);
+                }
+                activate(&mut context, &mut surface, &mut content, &page.label());
+                assert_eq!(content.0.page, page);
+                if page == Page::KeyboardShortcuts {
+                    assert!(contains_label(&context, &reset_shortcuts));
+                    assert!(!contains_label(&context, &windows_notifications));
+                    let shortcut = content
+                        .0
+                        .settings
+                        .global()
+                        .general
+                        .search_hotkeys
+                        .primary
+                        .to_string();
+                    activate(&mut context, &mut surface, &mut content, &shortcut);
+                    assert!(content.0.settings_pages.recording_shortcut());
+                } else {
+                    assert!(contains_label(&context, &windows_notifications));
+                    assert!(!contains_label(&context, &reset_shortcuts));
+                    assert!(!content.0.settings_pages.recording_shortcut());
+                }
+            }
             let feature_view = |context: &mut cpui::Context,
                                 surface: &mut cpui::Offscreen,
                                 content: &mut Content,

@@ -166,7 +166,7 @@ common:
   "off": "關閉"
   enable: "啟用"
   notify: "通知"
-  notify_rule: "在「Winderust 行為」允許通知時，為此規則發送 Windows 通知"
+  notify_rule: "在「通知」中允許時，為此規則發送 Windows 通知"
   actions: "操作"
   enabled: "已啟用"
   disabled: "已停用"

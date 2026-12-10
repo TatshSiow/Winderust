@@ -264,6 +264,8 @@ impl Editor {
         ui.column().w_fill().gap(12).children(|ui| match page {
             Page::WinderustBehaviour => action = self.behaviour(ui, settings),
             Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
+            Page::KeyboardShortcuts => self.keyboard_shortcuts(ui, settings),
+            Page::Notifications => Self::notifications(ui, settings),
             Page::About => self.about(ui, settings),
             _ => unreachable!("Settings editor received a non-settings page"),
         });
@@ -297,30 +299,6 @@ impl Editor {
             );
             ui.separator();
             toggle(ui, &mut general.hide_to_tray, "settings.hide_to_tray", None);
-        });
-
-        let mut resource_thresholds_notifications = settings.global().resource_thresholds.notify;
-        let mut instance_limits_notifications = settings.global().instance_limits.notify;
-        settings_section(ui, &t!("settings.notifications"), |ui| {
-            settings_card(ui).children(|ui| {
-                toggle(
-                    ui,
-                    &mut general.windows_notifications,
-                    "settings.windows_notifications",
-                    Some("settings.windows_notifications_help"),
-                );
-                for (value, label) in [
-                    (&mut general.keep_running_notifications, "nav.keep_running"),
-                    (
-                        &mut resource_thresholds_notifications,
-                        "nav.resource_thresholds",
-                    ),
-                    (&mut instance_limits_notifications, "nav.instance_limits"),
-                ] {
-                    ui.separator();
-                    toggle(ui, value, label, None);
-                }
-            });
         });
 
         settings_heading(ui, &t!("settings.advanced"));
@@ -374,34 +352,9 @@ impl Editor {
             }
         });
 
-        settings_heading(ui, &t!("settings.keyboard_shortcuts"));
-        settings_card(ui).children(|ui| {
-            for slot in [ShortcutSlot::Search, ShortcutSlot::AlternateSearch] {
-                self.shortcut_row(ui, &mut general, slot);
-                ui.separator();
-            }
-            if ui
-                .button(t!("settings.reset_shortcuts"))
-                .outline()
-                .clicked()
-            {
-                general.search_hotkeys = SearchHotkeys::default();
-                self.cancel_shortcut_capture();
-            }
-        });
-        settings_card(ui).children(|ui| {
-            self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
-        });
         let tray_changed = general.hide_to_tray != settings.global().general.hide_to_tray;
-        if general != settings.global().general
-            || resource_thresholds_notifications != settings.global().resource_thresholds.notify
-            || instance_limits_notifications != settings.global().instance_limits.notify
-        {
-            settings.edit_global(|draft| {
-                draft.general = general;
-                draft.resource_thresholds.notify = resource_thresholds_notifications;
-                draft.instance_limits.notify = instance_limits_notifications;
-            });
+        if general != settings.global().general {
+            settings.edit_global(|draft| draft.general = general);
         }
         if tray_changed {
             ui.waker().wake();
@@ -459,6 +412,68 @@ impl Editor {
             action = Some(Action::ReplaceSettings);
         }
         action
+    }
+
+    fn notifications(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let current = settings.global();
+        let mut windows = current.general.windows_notifications;
+        let mut keep_running = current.general.keep_running_notifications;
+        let mut resource_thresholds = current.resource_thresholds.notify;
+        let mut instance_limits = current.instance_limits.notify;
+        toggle_card(
+            ui,
+            &mut windows,
+            &t!("settings.windows_notifications"),
+            Some(&t!("settings.windows_notifications_help")),
+        );
+        settings_card(ui).children(|ui| {
+            toggle(ui, &mut keep_running, "nav.keep_running", None);
+            ui.separator();
+            toggle(
+                ui,
+                &mut resource_thresholds,
+                "nav.resource_thresholds",
+                None,
+            );
+            ui.separator();
+            toggle(ui, &mut instance_limits, "nav.instance_limits", None);
+        });
+        if windows != current.general.windows_notifications
+            || keep_running != current.general.keep_running_notifications
+            || resource_thresholds != current.resource_thresholds.notify
+            || instance_limits != current.instance_limits.notify
+        {
+            settings.edit_global(|draft| {
+                draft.general.windows_notifications = windows;
+                draft.general.keep_running_notifications = keep_running;
+                draft.resource_thresholds.notify = resource_thresholds;
+                draft.instance_limits.notify = instance_limits;
+            });
+        }
+    }
+
+    fn keyboard_shortcuts(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let mut general = settings.global().general.clone();
+        settings_card(ui).children(|ui| {
+            for slot in [ShortcutSlot::Search, ShortcutSlot::AlternateSearch] {
+                self.shortcut_row(ui, &mut general, slot);
+                ui.separator();
+            }
+            if ui
+                .button(t!("settings.reset_shortcuts"))
+                .outline()
+                .clicked()
+            {
+                general.search_hotkeys = SearchHotkeys::default();
+                self.cancel_shortcut_capture();
+            }
+        });
+        settings_card(ui).children(|ui| {
+            self.shortcut_row(ui, &mut general, ShortcutSlot::ShowWinderust);
+        });
+        if general != settings.global().general {
+            settings.edit_global(|draft| draft.general = general);
+        }
     }
 
     fn shortcut_row(&mut self, ui: &mut Ui<'_>, general: &mut GeneralSettings, slot: ShortcutSlot) {
@@ -1645,7 +1660,7 @@ fn notification_settings_stage_feature_choices_while_master_is_off() {
 
     impl cpui::App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = self.0.view(ui, Page::WinderustBehaviour, &mut self.1);
+            let _ = self.0.view(ui, Page::Notifications, &mut self.1);
         }
     }
 

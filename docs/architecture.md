@@ -255,9 +255,11 @@ show views within the selected page.
 - CPU Control: Adaptive Engine, CPU Limiter, CPU Sets (Soft), Processor Affinity (Hard), Instance Balancing.
 - Advanced Controls includes Timer Resolution and Win32 Priority Separation.
 - Action Log.
-- Settings includes Winderust Behaviour, Language and Appearance, and
-  Experimental. Open the Interrupt Timing modal from Diagnostics on the
-  Experimental page.
+- Settings includes Winderust Behaviour, Language and Appearance, Keyboard
+  Shortcuts, Notifications, and Experimental. Keyboard Shortcuts holds the Search
+  and Show Winderust bindings. Notifications holds the Windows master switch and
+  feature notification switches. Open the Interrupt Timing modal from Diagnostics
+  on the Experimental page.
 - About.
 
 Keep navigation changes in `Page`, `PAGE_SECTIONS`, labels, locale files, and

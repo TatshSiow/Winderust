@@ -103,6 +103,8 @@ pub(super) fn page_icon(page: Page) -> IconName {
         Page::ByTime => IconName::Calendar,
         Page::ActionLog => IconName::FileText,
         Page::LanguageAndAppearance => IconName::Palette,
+        Page::KeyboardShortcuts => IconName::Keyboard,
+        Page::Notifications => IconName::Bell,
         Page::ExperimentalFeatures => IconName::Lightbulb,
         Page::TimerResolution => IconName::Hourglass,
         Page::About => IconName::Info,

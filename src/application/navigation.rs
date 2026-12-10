@@ -119,6 +119,8 @@ pub enum Page {
     ActionLog,
     WinderustBehaviour,
     LanguageAndAppearance,
+    KeyboardShortcuts,
+    Notifications,
     ExperimentalFeatures,
     TimerResolution,
     Win32PrioritySeparation,
@@ -165,9 +167,11 @@ const WATCHDOG_PAGES: [Page; 6] = [
     Page::AppSuspension,
 ];
 const ACTION_LOG_PAGES: [Page; 1] = [Page::ActionLog];
-const SETTINGS_PAGES: [Page; 3] = [
+const SETTINGS_PAGES: [Page; 5] = [
     Page::WinderustBehaviour,
     Page::LanguageAndAppearance,
+    Page::KeyboardShortcuts,
+    Page::Notifications,
     Page::ExperimentalFeatures,
 ];
 const ABOUT_PAGES: [Page; 1] = [Page::About];
@@ -273,6 +277,8 @@ impl Page {
             Self::ActionLog => t!("nav.action_log"),
             Self::WinderustBehaviour => t!("settings.winderust_behaviour"),
             Self::LanguageAndAppearance => t!("settings.language_and_appearance"),
+            Self::KeyboardShortcuts => t!("settings.keyboard_shortcuts"),
+            Self::Notifications => t!("settings.notifications"),
             Self::ExperimentalFeatures => t!("settings.experimental_features"),
             Self::TimerResolution => t!("nav.timer_resolution"),
             Self::Win32PrioritySeparation => t!("nav.win32_priority_separation"),
@@ -321,6 +327,8 @@ impl Page {
             Self::SettingsHome
             | Self::WinderustBehaviour
             | Self::LanguageAndAppearance
+            | Self::KeyboardShortcuts
+            | Self::Notifications
             | Self::ExperimentalFeatures => Self::SettingsHome,
             Self::About => Self::About,
             Self::AdvancedControls | Self::TimerResolution | Self::Win32PrioritySeparation => {
@@ -665,15 +673,25 @@ fn page_search_text(page: Page) -> String {
             t!("cpu_allocation.rule_scope"),
         ),
         Page::WinderustBehaviour => format!(
-            "{label} {section} {} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
+            "{label} {section} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
             t!("settings.intro_1"),
             t!("settings.intro_2"),
             t!("settings.failure_suppression_threshold_help"),
-            t!("settings.windows_notifications"),
         ),
         Page::LanguageAndAppearance => format!(
             "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui enabled feature counts status cards pills",
             t!("common.theme_help"),
+        ),
+        Page::KeyboardShortcuts => format!(
+            "{label} {section} {} {} {} {} keyboard shortcuts hotkeys keybindings show winderust system-wide shortcut",
+            t!("settings.search_shortcut"),
+            t!("settings.search_alternate_shortcut"),
+            t!("settings.show_winderust_shortcut"),
+            t!("settings.reset_shortcuts"),
+        ),
+        Page::Notifications => format!(
+            "{label} {section} {} windows notifications alerts",
+            t!("settings.windows_notifications"),
         ),
         Page::ExperimentalFeatures => format!(
             "{label} {section} {} {} {} {} experimental features process priority realtime advanced priority values interrupt timing dpc isr etw diagnostics latency trace",
@@ -758,6 +776,18 @@ mod tests {
             );
         }
         assert!(search_pages("ETW", false).contains(&Page::ExperimentalFeatures));
+    }
+
+    #[test]
+    fn settings_search_finds_dedicated_shortcuts_and_notification_pages() {
+        assert_eq!(
+            search_pages("hotkeys", false),
+            vec![Page::KeyboardShortcuts]
+        );
+
+        let pages = search_pages("windows notifications", false);
+        assert!(pages.contains(&Page::Notifications));
+        assert!(!pages.contains(&Page::WinderustBehaviour));
     }
 
     #[test]

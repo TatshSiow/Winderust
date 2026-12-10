@@ -166,7 +166,7 @@ common:
   "off": "Off"
   enable: "Enable"
   notify: "Notify"
-  notify_rule: "Send Windows notifications for this rule when allowed in Winderust Behaviour"
+  notify_rule: "Send Windows notifications for this rule when allowed in Notifications"
   actions: "Actions"
   enabled: "Enabled"
   disabled: "Disabled"

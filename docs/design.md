@@ -74,8 +74,8 @@ Prefer visible state, compact controls, and predictable rows. Use neutral chrome
 - When Show enabled feature counts is on in Language and Appearance, show a circled count beside Watchdog, Power Plan Control, Priority Control, and CPU Control when they contain enabled features. Use the same count in the compact workspace selector. Mark enabled features with an accent dot in the left page list. Use the system foreground for the dot in Windows contrast themes.
 - Tab moves through the workspace row and page list. Enter or Space opens the focused destination. Use a visible focus outline distinct from the selection tint.
 - Search uses one editable field in the title bar. Clicking the field, typing into it, or invoking a Search shortcut opens a panel aligned with the field above a dimmed workspace. Use the shared Select for the category filter and the shared button for Esc. Keep the panel shadow-free for partial repaints. An empty search in All shows just the filter row. Typing or choosing a category shows results with feature names and parent sections. Vertically center icons, labels, and chevrons in each result row and tint the Enter target.
-- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Winderust Behaviour provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
-- Keyboard Shortcuts in Winderust Behaviour includes the optional system-wide
+- Enter opens the selected result. Up/Down move the selection and scroll it into view. New queries and filters select the first result. Escape, the Esc button, or clicking the dimmed workspace dismisses Search. In CPUI, clicking the title bar outside the Search field also dismisses it. Search defaults to Ctrl+K or / within the app window, respecting keys captured by text inputs and menus. Settings > Keyboard Shortcuts provides primary and alternate shortcut recording, clearing, and default restoration through normal Save.
+- The Keyboard Shortcuts page includes the optional system-wide
   Show Winderust shortcut. Use the same keyboard recording and Clear controls as
   Search. Help explains the valid combinations and that enabling the shortcut
   keeps Winderust in the notification area. Show conflicts and registration
@@ -317,8 +317,9 @@ supplies feedback.
 
 ## Settings Pages
 
-- Settings and its Winderust Behaviour, Language and Appearance, and Experimental
-  pages keep help inline in the editor beside the Settings page list.
+- Settings and its Winderust Behaviour, Language and Appearance, Keyboard
+  Shortcuts, Notifications, and Experimental pages keep help inline in the
+  editor beside the Settings page list.
 - Experimental keeps Process Guard settings in an expandable card that starts
   collapsed. Its searchable table shows the guard switch, executable name, and
   a description of what each process does. Each column is sortable, and search
@@ -595,10 +596,10 @@ supplies feedback.
   Keep Running rule tables. Enable controls whether the rule runs. Notify
   controls Windows alert delivery for that rule. For Keep Running, Notify opts
   the rule into a single alert when retries run out and Resume is needed.
-- Put the Windows notifications master switch and the three feature switches in
-  Winderust Behaviour under Notifications. Keep the feature switches editable
-  while Windows notifications are off. The shared Save flow applies the switches
-  to both power sources.
+- Put the Windows notifications master switch and the switches for Keep Running,
+  Resource Thresholds, and Instance Limits on the Notifications page. Keep the
+  feature switches editable while Windows notifications are off. The shared Save
+  flow applies the switches to both power sources.
 - Put the Keep Running enable switch and Custom Rules on one page. Open the
   shared app target form from Add rule above the table. The Arguments column
   shows the configured arguments and opens an editor for that field. The full
