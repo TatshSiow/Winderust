@@ -314,8 +314,8 @@ pub struct GeneralSettings {
     pub pause_power_plan_switching_while_plugged_in: bool,
     #[serde(default)]
     pub restore_previous_power_plan: bool,
-    #[serde(default)]
-    pub search_hotkeys: super::SearchHotkeys,
+    #[serde(default, rename = "search_hotkeys")]
+    pub search_shortcut: super::SearchShortcut,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_winderust_shortcut: Option<super::ShowWinderustShortcut>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -2348,7 +2348,7 @@ impl Default for Settings {
                 animation_mode: AnimationMode::System,
                 pause_power_plan_switching_while_plugged_in: false,
                 restore_previous_power_plan: false,
-                search_hotkeys: super::SearchHotkeys::default(),
+                search_shortcut: super::SearchShortcut::default(),
                 show_winderust_shortcut: None,
                 feature_shortcuts: Default::default(),
                 check_interval_ms: 1000,

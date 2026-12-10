@@ -6,7 +6,6 @@ use super::GeneralSettings;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ShortcutAction {
     Search,
-    AlternateSearch,
     ShowWinderust,
     MasterAutomation,
     ResourceThresholds,
@@ -67,10 +66,7 @@ impl ShortcutAction {
     ];
 
     fn is_feature(self) -> bool {
-        !matches!(
-            self,
-            Self::Search | Self::AlternateSearch | Self::ShowWinderust
-        )
+        !matches!(self, Self::Search | Self::ShowWinderust)
     }
 }
 
@@ -84,8 +80,7 @@ pub(crate) enum ShortcutAssignmentError {
 impl GeneralSettings {
     pub(crate) fn shortcut(&self, action: ShortcutAction) -> Option<KeyboardShortcut> {
         let binding = match action {
-            ShortcutAction::Search => &self.search_hotkeys.primary,
-            ShortcutAction::AlternateSearch => &self.search_hotkeys.secondary,
+            ShortcutAction::Search => &self.search_shortcut.primary,
             ShortcutAction::ShowWinderust => {
                 return self.show_winderust_shortcut.map(KeyboardShortcut::from)
             }
@@ -124,11 +119,7 @@ impl GeneralSettings {
             return Err(Reserved);
         }
 
-        let predefined = [
-            ShortcutAction::Search,
-            ShortcutAction::AlternateSearch,
-            ShortcutAction::ShowWinderust,
-        ];
+        let predefined = [ShortcutAction::Search, ShortcutAction::ShowWinderust];
         for other in predefined.into_iter().chain(ShortcutAction::FEATURES) {
             if other != action
                 && self
@@ -151,12 +142,10 @@ impl GeneralSettings {
             binding.key.make_ascii_lowercase();
         }
         match action {
-            ShortcutAction::Search => {
-                set_search_shortcut(&mut self.search_hotkeys.primary, binding)
-            }
-            ShortcutAction::AlternateSearch => {
-                set_search_shortcut(&mut self.search_hotkeys.secondary, binding);
-            }
+            ShortcutAction::Search => match binding {
+                Some(binding) => self.search_shortcut.primary = binding,
+                None => self.search_shortcut.primary.enabled = false,
+            },
             ShortcutAction::ShowWinderust => {
                 self.show_winderust_shortcut = binding
                     .map(ShowWinderustShortcut::try_from)
@@ -175,7 +164,7 @@ impl GeneralSettings {
     }
 
     pub(crate) fn restore_shortcut_defaults(&mut self) {
-        self.search_hotkeys = SearchHotkeys::default();
+        self.search_shortcut = SearchShortcut::default();
         self.show_winderust_shortcut = None;
         self.feature_shortcuts.clear();
     }
@@ -188,14 +177,6 @@ impl GeneralSettings {
             self.check_shortcut(action, binding)?;
         }
         Ok(())
-    }
-}
-
-fn set_search_shortcut(current: &mut KeyboardShortcut, binding: Option<KeyboardShortcut>) {
-    if let Some(binding) = binding {
-        *current = binding;
-    } else {
-        current.enabled = false;
     }
 }
 
@@ -261,24 +242,16 @@ impl std::fmt::Display for KeyboardShortcut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SearchHotkeys {
+pub struct SearchShortcut {
     pub primary: KeyboardShortcut,
-    pub secondary: KeyboardShortcut,
 }
-impl Default for SearchHotkeys {
+impl Default for SearchShortcut {
     fn default() -> Self {
         Self {
             primary: KeyboardShortcut {
                 key: "k".into(),
                 enabled: true,
                 ctrl: true,
-                alt: false,
-                shift: false,
-            },
-            secondary: KeyboardShortcut {
-                key: "/".into(),
-                enabled: true,
-                ctrl: false,
                 alt: false,
                 shift: false,
             },
@@ -314,10 +287,8 @@ impl ShowWinderustShortcut {
         (self.ctrl, self.alt, self.shift)
     }
 
-    pub(crate) fn conflicts_with_search(self, search: &SearchHotkeys) -> bool {
-        [&search.primary, &search.secondary]
-            .into_iter()
-            .any(|binding| Self::try_from(binding.clone()) == Ok(self))
+    pub(crate) fn conflicts_with_search(self, search: &KeyboardShortcut) -> bool {
+        Self::try_from(search.clone()) == Ok(self)
     }
 }
 
@@ -436,9 +407,9 @@ mod tests {
             Some(chord)
         );
 
-        settings.general.search_hotkeys.primary = shortcut("f9");
+        settings.general.search_shortcut.primary = shortcut("f9");
         assert!(settings.validate().is_err());
-        settings.general.search_hotkeys.primary.enabled = false;
+        settings.general.search_shortcut.primary.enabled = false;
         assert!(settings.validate().is_ok());
     }
 
@@ -453,7 +424,7 @@ mod tests {
                 MemoryTrim,
                 &KeyboardShortcut {
                     key: "K".into(),
-                    ..general.search_hotkeys.primary.clone()
+                    ..general.search_shortcut.primary.clone()
                 }
             ),
             Err(Conflict(Search))
@@ -462,14 +433,22 @@ mod tests {
             general.check_shortcut(
                 MemoryTrim,
                 &KeyboardShortcut {
-                    key: "f2".into(),
-                    ..general.search_hotkeys.secondary.clone()
+                    ctrl: false,
+                    shift: false,
+                    ..shortcut("f2")
                 }
             ),
             Err(Reserved)
         );
         assert_eq!(
-            general.check_shortcut(MemoryTrim, &general.search_hotkeys.secondary),
+            general.check_shortcut(
+                MemoryTrim,
+                &KeyboardShortcut {
+                    ctrl: false,
+                    shift: false,
+                    ..shortcut("k")
+                }
+            ),
             Err(Invalid)
         );
         assert_eq!(
@@ -501,9 +480,7 @@ mod tests {
 
     #[test]
     fn shortcuts_round_trip_and_reset_as_shared_settings() {
-        use ShortcutAction::{
-            AlternateSearch, KeepRunning, MasterAutomation, Search, ShowWinderust,
-        };
+        use ShortcutAction::{KeepRunning, MasterAutomation, Search, ShowWinderust};
 
         let mut settings = Settings::default();
         let default_text = toml::to_string(&settings).unwrap();
@@ -518,7 +495,6 @@ mod tests {
             (KeepRunning, shortcut("f5")),
             (ShowWinderust, shortcut("f6")),
             (Search, shortcut("j")),
-            (AlternateSearch, shortcut("k")),
         ];
         for (action, binding) in &assigned {
             settings
@@ -543,6 +519,25 @@ mod tests {
         assert_eq!(settings.general, previous.general);
         assert_eq!(settings.battery_profile().general, previous.general);
         assert!(settings.keep_running.enabled);
+    }
+
+    #[test]
+    fn search_shortcut_retains_the_saved_primary_and_omits_secondary() {
+        let mut settings = Settings::default();
+        let primary = shortcut("j");
+        settings.general.search_shortcut.primary = primary.clone();
+        let mut previous = toml::to_string(&settings).unwrap();
+        assert!(previous.contains("[general.search_hotkeys.primary]"));
+        previous.push_str("\n[general.search_hotkeys.secondary]\nkey = \"/\"\n");
+
+        let saved: Settings = toml::from_str(&previous).unwrap();
+        assert_eq!(
+            saved.general.shortcut(ShortcutAction::Search),
+            Some(primary)
+        );
+        assert!(!toml::to_string(&saved)
+            .unwrap()
+            .contains("search_hotkeys.secondary"));
     }
 
     #[test]

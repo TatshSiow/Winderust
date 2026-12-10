@@ -1,7 +1,7 @@
 mod adaptive_engine_exclusion;
 pub use adaptive_engine_exclusion::AdaptiveEngineExclusionRule;
 mod keyboard_shortcuts;
-pub use keyboard_shortcuts::{KeyboardShortcut, SearchHotkeys, ShowWinderustShortcut};
+pub use keyboard_shortcuts::{KeyboardShortcut, SearchShortcut, ShowWinderustShortcut};
 pub(crate) use keyboard_shortcuts::{
     ShortcutAction, ShortcutAssignmentError, ShowWinderustShortcutKey,
 };

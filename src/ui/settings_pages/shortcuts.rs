@@ -17,59 +17,44 @@ pub(super) struct ShortcutDraft {
 impl Editor {
     pub(super) fn keyboard_shortcuts(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let general = &settings.global().general;
-        let restore_defaults = settings_card(ui).children(|ui| {
-            for (index, action) in [
-                ShortcutAction::Search,
-                ShortcutAction::AlternateSearch,
-                ShortcutAction::ShowWinderust,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if index > 0 {
-                    ui.separator();
-                }
-                self.shortcut_row(ui, general, action);
-            }
-            ui.separator();
-            dialog_footer(ui, |ui| {
-                ui.button(t!("settings.reset_shortcuts"))
-                    .outline()
-                    .clicked()
-            })
+        let restore_defaults = dialog_footer(ui, |ui| {
+            ui.button(t!("settings.reset_shortcuts"))
+                .outline()
+                .clicked()
         });
-        settings_heading(ui, &t!("settings.feature_shortcuts"));
-        settings_card(ui).children(|ui| {
-            self.shortcut_row(ui, general, ShortcutAction::MasterAutomation);
-            ui.text(t!("settings.feature_shortcuts_help"))
-                .w_fill()
-                .text_sm()
-                .muted();
-        });
-        for section in Page::sections() {
-            if section.landing_page == Page::AdvancedControls
-                && !settings.global().advanced.show_advanced_controls
-            {
-                continue;
-            }
-            let actions = ShortcutAction::FEATURES.iter().copied().filter(|action| {
-                action
-                    .page()
-                    .is_some_and(|page| page.section_landing_page() == section.landing_page)
+        settings_section(ui, &t!("settings.shortcuts_system_wide"), |ui| {
+            settings_card(ui).children(|ui| {
+                self.shortcut_row(ui, general, ShortcutAction::ShowWinderust);
             });
-            if actions.clone().next().is_some() {
-                settings_section(ui, &section.landing_page.label(), |ui| {
-                    settings_card(ui).children(|ui| {
-                        for (index, action) in actions.enumerate() {
-                            if index > 0 {
-                                ui.separator();
-                            }
+        });
+        settings_section(ui, &t!("settings.shortcuts_in_winderust"), |ui| {
+            settings_card(ui).children(|ui| {
+                self.shortcut_row(ui, general, ShortcutAction::Search);
+                ui.separator();
+                self.shortcut_row(ui, general, ShortcutAction::MasterAutomation);
+                for section in Page::sections() {
+                    if section.landing_page == Page::AdvancedControls
+                        && !settings.global().advanced.show_advanced_controls
+                    {
+                        continue;
+                    }
+                    let mut actions = ShortcutAction::FEATURES.iter().copied().filter(|action| {
+                        action
+                            .page()
+                            .is_some_and(|page| page.section_landing_page() == section.landing_page)
+                    });
+                    if let Some(first) = actions.next() {
+                        ui.separator();
+                        settings_heading(ui, &section.landing_page.label());
+                        self.shortcut_row(ui, general, first);
+                        for action in actions {
+                            ui.separator();
                             self.shortcut_row(ui, general, action);
                         }
-                    });
-                });
-            }
-        }
+                    }
+                }
+            });
+        });
         if restore_defaults {
             let mut defaults = general.clone();
             defaults.restore_shortcut_defaults();
@@ -86,14 +71,12 @@ impl Editor {
             || t!("common.none").into_owned(),
             |binding| binding.to_string(),
         );
-        let help = (action == ShortcutAction::ShowWinderust)
-            .then(|| t!("settings.show_winderust_shortcut_help"));
         let accessible_label = t!(
             "settings.shortcut_binding",
             action = label,
             shortcut = chord
         );
-        setting_row(ui, &label, help.as_deref(), |ui| {
+        setting_row(ui, &label, None, |ui| {
             if ui
                 .button(&chord)
                 .aria_label(accessible_label)
@@ -272,10 +255,23 @@ mod tests {
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("shortcut surface");
         let mut context = Context::new(theme);
         context.frame(&mut surface, &mut fixture);
+        control(
+            &context,
+            Role::Heading,
+            &t!("settings.shortcuts_system_wide"),
+        );
+        control(
+            &context,
+            Role::Heading,
+            &t!("settings.shortcuts_in_winderust"),
+        );
         let action = ShortcutAction::MasterAutomation;
         let row = t!(
             "settings.shortcut_binding",
-            action = action.label(),
+            action = t!(
+                "settings.toggle_feature_shortcut",
+                feature = t!("settings.master_switch")
+            ),
             shortcut = t!("common.none")
         );
         let assign = t!("settings.assign_shortcut_action");

@@ -86,10 +86,7 @@ impl ShortcutAction {
     pub(crate) fn page(self) -> Option<Page> {
         use ShortcutAction as Action;
         Some(match self {
-            Action::Search
-            | Action::AlternateSearch
-            | Action::ShowWinderust
-            | Action::MasterAutomation => {
+            Action::Search | Action::ShowWinderust | Action::MasterAutomation => {
                 return None;
             }
             Action::ResourceThresholds => Page::ResourceThresholds,
@@ -121,17 +118,26 @@ impl ShortcutAction {
     }
 
     pub(crate) fn label(self) -> String {
-        if let Some(page) = self.page() {
-            return page.label();
-        }
         match self {
             Self::Search => t!("settings.search_shortcut"),
-            Self::AlternateSearch => t!("settings.search_alternate_shortcut"),
             Self::ShowWinderust => t!("settings.show_winderust_shortcut"),
-            Self::MasterAutomation => t!("settings.master_switch"),
-            _ => unreachable!("Every feature action has a page"),
+            _ => t!(
+                "settings.toggle_feature_shortcut",
+                feature = self.feature_name()
+            ),
         }
         .into_owned()
+    }
+
+    pub(crate) fn feature_name(self) -> String {
+        if self == Self::MasterAutomation {
+            t!("settings.master_switch").into_owned()
+        } else {
+            let Some(page) = self.page() else {
+                unreachable!("Every feature shortcut other than the master switch has a page");
+            };
+            page.label()
+        }
     }
 }
 
@@ -752,10 +758,10 @@ fn page_search_text(page: Page) -> String {
             t!("common.theme_help"),
         ),
         Page::KeyboardShortcuts => format!(
-            "{label} {section} {} {} {} {} keyboard shortcuts hotkeys keybindings show winderust system-wide shortcut",
+            "{label} {section} {} {} {} {} keyboard shortcuts hotkeys keybindings show winderust background system-wide shortcut",
             t!("settings.search_shortcut"),
-            t!("settings.search_alternate_shortcut"),
             t!("settings.show_winderust_shortcut"),
+            t!("settings.shortcuts_system_wide"),
             t!("settings.reset_shortcuts"),
         ),
         Page::Notifications => format!(

@@ -47,7 +47,7 @@ impl Settings {
                 .general
                 .show_winderust_shortcut
                 .is_some_and(|shortcut| {
-                    shortcut.conflicts_with_search(&profile.general.search_hotkeys)
+                    shortcut.conflicts_with_search(&profile.general.search_shortcut.primary)
                 })
             {
                 return Err(

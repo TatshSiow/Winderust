@@ -1144,10 +1144,7 @@ impl Workspace {
                 .and_then(cpui_shortcut)
                 .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
         };
-        if [ShortcutAction::Search, ShortcutAction::AlternateSearch]
-            .into_iter()
-            .any(pressed)
-        {
+        if pressed(ShortcutAction::Search) {
             self.search.open();
         } else if !repeated {
             let action = ShortcutAction::FEATURES
@@ -1209,7 +1206,7 @@ impl Workspace {
                     ui,
                     &t!(
                         "settings.feature_shortcut_changed",
-                        feature = action.label(),
+                        feature = action.feature_name(),
                         state = state
                     ),
                 );
@@ -1757,7 +1754,7 @@ mod tests {
     use crate::ui::widgets::tab_bar;
 
     #[test]
-    fn feature_shortcuts_use_saved_bindings_and_preserve_other_drafts() {
+    fn shortcut_dispatch_uses_saved_bindings_and_preserves_other_drafts() {
         struct Fixture(Workspace, bool);
 
         impl App for Fixture {
@@ -1818,6 +1815,20 @@ mod tests {
         context.set_window_focused(true);
         press(&mut context, &mut surface, &mut app);
         assert!(!app.0.settings.persisted().keep_running.enabled);
+
+        context.input.shortcuts.push(Shortcut {
+            key: KeyCode::Char('/'),
+            mods: Mods::default(),
+        });
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert!(!app.0.search.is_open());
+
+        let search = &app.0.settings.persisted().general.search_shortcut.primary;
+        context.input.shortcuts.push(cpui_shortcut(search).unwrap());
+        surface.invalidate();
+        context.frame(&mut surface, &mut app);
+        assert!(app.0.search.is_open());
     }
 
     #[test]
@@ -3578,7 +3589,7 @@ mod tests {
                         .settings
                         .global()
                         .general
-                        .search_hotkeys
+                        .search_shortcut
                         .primary
                         .to_string();
                     let binding = t!(
