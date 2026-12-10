@@ -602,9 +602,16 @@ impl Workspace {
                     .then(|| section_enabled_feature_count(settings, page))
                     .flatten()
                     .filter(|count| *count > 0);
-                let label = match count {
-                    Some(count) => format!("{label} ({count})"),
-                    None => label,
+                // CPUI tabs and selects both use text labels, so the badge travels with the label.
+                let label = if let Some(count) = count {
+                    const COUNT_BADGES: [char; 10] =
+                        ['❶', '❷', '❸', '❹', '❺', '❻', '❼', '❽', '❾', '❿'];
+                    match COUNT_BADGES.get(count - 1) {
+                        Some(badge) => format!("{label}\u{2002}{badge}"),
+                        None => format!("{label} · {count}"),
+                    }
+                } else {
+                    label
                 };
                 (page, label)
             })
@@ -3341,15 +3348,41 @@ mod tests {
             content.0.dashboard.record(sample);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            if width >= WORKSPACE_TABS_MIN_WIDTH {
-                let count =
-                    section_enabled_feature_count(content.0.settings.global(), Page::Watchdog)
-                        .expect("Watchdog navigation shows its enabled count");
-                assert!(contains_label(
-                    &context,
-                    &format!("{} ({count})", Page::Watchdog.label())
-                ));
+            let watchdog = Page::Watchdog.label();
+            let counted_watchdog = format!("{watchdog}\u{2002}❶");
+            let compact = width < WORKSPACE_TABS_MIN_WIDTH;
+            let workspace_selector = t!("nav.workspace");
+            if compact {
+                activate(
+                    &mut context,
+                    &mut surface,
+                    &mut content,
+                    &workspace_selector,
+                );
             }
+            let navigation_role = if compact {
+                Role::ListBoxOption
+            } else {
+                Role::Tab
+            };
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == navigation_role && node.label() == Some(counted_watchdog.as_str())
+            }));
+            assert!(!contains_label(&context, &format!("{watchdog} (1)")));
+            let no_count = Page::PowerPlanControl.label();
+            assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                node.role() == navigation_role && node.label() == Some(no_count.as_str())
+            }));
+            activate(&mut context, &mut surface, &mut content, &counted_watchdog);
+            assert_eq!(content.0.page, Page::Watchdog);
+            if compact {
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.role() == Role::ComboBox && node.value() == Some(counted_watchdog.as_str())
+                }));
+            }
+            content.0.navigate(Page::Dashboard);
+            surface.invalidate();
+            context.frame(&mut surface, &mut content);
             let status = crate::application::dashboard_status::dashboard_status(
                 content.0.settings.persisted(),
                 &content.0.status,
