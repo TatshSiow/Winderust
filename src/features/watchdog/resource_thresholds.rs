@@ -92,6 +92,16 @@ impl ResourceState {
 type ProcessIdentity = (u32, u64);
 type StateKey = (usize, PathBuf);
 
+enum MemberObservationGap<'a> {
+    UnknownGeneration {
+        observed_path: Option<&'a Path>,
+    },
+    UnknownPath {
+        creation_time: u64,
+        fallback_path: Option<&'a Path>,
+    },
+}
+
 #[derive(Default)]
 struct AppState {
     members: BTreeMap<ProcessIdentity, Option<ProcessCpuSample>>,
@@ -271,7 +281,7 @@ impl ResourceThresholdsManager {
                 );
             }
         };
-        let mut path_gaps = BTreeMap::new();
+        let mut gaps = BTreeMap::new();
         let matched: Vec<_> = processes
             .iter()
             .filter(|process| {
@@ -283,12 +293,19 @@ impl ResourceThresholdsManager {
                     .iter()
                     .filter(|rule| rule.enabled)
                     .find_map(|rule| matching_path(&rule.selector, process));
-                if !self.states.is_empty()
-                    && process.image_path.is_none()
-                    && process.is_critical != Some(true)
-                {
-                    if let Some(time) = process.creation_time {
-                        path_gaps.insert((process.id, time), path);
+                if !self.states.is_empty() && process.is_critical != Some(true) {
+                    let gap = match (process.creation_time, process.image_path.as_deref()) {
+                        (None, observed_path) => {
+                            Some(MemberObservationGap::UnknownGeneration { observed_path })
+                        }
+                        (Some(creation_time), None) => Some(MemberObservationGap::UnknownPath {
+                            creation_time,
+                            fallback_path: path,
+                        }),
+                        (Some(_), Some(_)) => None,
+                    };
+                    if let Some(gap) = gap {
+                        gaps.insert(process.id, gap);
                     }
                 }
                 path.is_some()
@@ -298,13 +315,17 @@ impl ResourceThresholdsManager {
         let samples = sample_process_resources(matched.iter().copied(), sampling);
         // Treat fallback evidence as current only when this pass also sampled
         // the exact process generation.
-        for (&(pid, time), path) in &mut path_gaps {
-            if path.is_some()
-                && samples
-                    .get(&pid)
-                    .is_none_or(|sample| sample.creation_time != time)
+        for (&pid, gap) in &mut gaps {
+            if let MemberObservationGap::UnknownPath {
+                creation_time,
+                fallback_path,
+            } = gap
             {
-                *path = None;
+                *fallback_path = fallback_path.filter(|_| {
+                    samples
+                        .get(&pid)
+                        .is_some_and(|sample| sample.creation_time == *creation_time)
+                });
             }
         }
         let total_memory_required = !samples.is_empty()
@@ -320,7 +341,7 @@ impl ResourceThresholdsManager {
         self.evaluate_catalog(
             settings,
             matched.iter().copied(),
-            &path_gaps,
+            &gaps,
             &samples,
             total_memory,
             Instant::now(),
@@ -338,7 +359,7 @@ impl ResourceThresholdsManager {
         &mut self,
         settings: &'a ResourceThresholdsSettings,
         processes: impl IntoIterator<Item = &'a ProcessInfo> + Clone,
-        path_gaps: &BTreeMap<ProcessIdentity, Option<&Path>>,
+        gaps: &BTreeMap<u32, MemberObservationGap<'_>>,
         samples: &BTreeMap<u32, ProcessResourceSample>,
         total_memory: Option<u64>,
         now: Instant,
@@ -354,11 +375,20 @@ impl ResourceThresholdsManager {
         let mut events = Vec::new();
         let mut cpu_usage = process_cpu_usage_batch();
         let delay = Duration::from_secs(settings.sustained_seconds);
-        let unresolved_on_path = |identity: &ProcessIdentity, path: &Path| {
-            path_gaps.get(identity).is_some_and(|resolved| {
-                resolved.is_none_or(|resolved| same_executable_path(resolved, path))
-            })
-        };
+        let unresolved_on_path =
+            |&(pid, previous_generation): &ProcessIdentity, path: &Path| match gaps.get(&pid) {
+                Some(MemberObservationGap::UnknownGeneration { observed_path }) => {
+                    observed_path.is_none_or(|observed| same_executable_path(observed, path))
+                }
+                Some(MemberObservationGap::UnknownPath {
+                    creation_time,
+                    fallback_path,
+                }) => {
+                    *creation_time == previous_generation
+                        && fallback_path.is_none_or(|resolved| same_executable_path(resolved, path))
+                }
+                None => false,
+            };
         let groups = settings
             .rules
             .iter()
@@ -405,8 +435,8 @@ impl ResourceThresholdsManager {
                     self.states.remove(&previous)
                 })
                 .unwrap_or_default();
-            // An exact prior member whose path could not be read still affects coverage.
-            // Keep its identity without reusing an old path or CPU sample as evidence.
+            // An unreadable row can still be a prior member. Keep its incident state
+            // without using the old identity or CPU sample to qualify or target it.
             for &identity in state
                 .members
                 .keys()
@@ -544,8 +574,8 @@ impl ResourceThresholdsManager {
             }
             states.insert(key, state);
         }
-        // A path gap can hide the entire group. Preserve only exact identities still
-        // observed with unresolved paths, and stop qualification until coverage returns.
+        // The whole group may be unreadable. Retain possible prior members until
+        // the census distinguishes them from an exit or a reused PID.
         for (key, mut state) in std::mem::take(&mut self.states) {
             state
                 .members
@@ -1607,7 +1637,72 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_path_interrupts_an_exact_members_combined_interval() {
+    fn opaque_prior_pid_keeps_the_incident_until_its_generation_is_known() {
+        let mut settings = settings();
+        settings.rules[0].selector = ResourceThresholdsSelector::ExactName {
+            executable_name: "test.exe".into(),
+        };
+        settings.rules[0].memory.critical.action = ResourceThresholdsAction::Terminate;
+        let mut manager = ResourceThresholdsManager::default();
+        let mut process = process();
+        let start = Instant::now();
+        for second in 0..=2 {
+            let events = tick(&mut manager, &settings, &process, start, second, Some(950));
+            assert_eq!(events.len(), usize::from(second == 2));
+        }
+
+        let path_only = ProcessInfo {
+            creation_time: None,
+            ..process.clone()
+        };
+        let opaque = ProcessInfo {
+            image_path: None,
+            is_critical: None,
+            ..path_only.clone()
+        };
+        let guard = crate::config::ProcessGuardSettings::default();
+        for unresolved in [opaque.clone(), path_only] {
+            let (snapshot, events) = manager.update(
+                &settings,
+                &guard,
+                true,
+                &mut CycleObservations::with_processes(vec![unresolved]),
+            );
+            assert!(events.is_empty());
+            assert_eq!(snapshot.monitored_processes, 0);
+            assert_eq!(snapshot.skipped_processes, 1);
+        }
+
+        for second in 5..=7 {
+            assert!(tick(&mut manager, &settings, &process, start, second, Some(950)).is_empty());
+        }
+
+        process.creation_time = Some(20);
+        let reused = ProcessInfo {
+            creation_time: process.creation_time,
+            ..opaque
+        };
+        let (snapshot, events) = manager.update(
+            &settings,
+            &guard,
+            true,
+            &mut CycleObservations::with_processes(vec![reused]),
+        );
+        assert!(events.is_empty());
+        assert_eq!(snapshot.skipped_processes, 0);
+
+        for second in 8..=10 {
+            let events = tick(&mut manager, &settings, &process, start, second, Some(950));
+            assert_eq!(events.len(), usize::from(second == 10));
+            if let [event] = events.as_slice() {
+                assert_eq!(event.targets.len(), 1);
+                assert_eq!(event.targets[0].creation_time, 20);
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_path_interrupts_a_possible_prior_members_combined_interval() {
         let mut settings = settings();
         let rule = &mut settings.rules[0];
         rule.selector = ResourceThresholdsSelector::ExactName {
@@ -1616,37 +1711,40 @@ mod tests {
         let mut processes = [process(), process()];
         processes[1].id += 1;
         let start = Instant::now();
-        let mut manager = ResourceThresholdsManager::default();
 
-        for second in 0..7 {
-            let now = start + Duration::from_secs(second);
-            let samples = sample(&processes[0], now, Some(800));
-            let (snapshot, events) = if (1..=3).contains(&second) {
-                let unresolved_paths = BTreeMap::from([((processes[1].id, 10), None)]);
-                manager.evaluate_catalog(
-                    &settings,
-                    &processes[..1],
-                    &unresolved_paths,
-                    &samples,
-                    Some(1000),
-                    now,
-                )
-            } else {
-                let mut samples = samples;
-                samples.extend(sample(&processes[1], now, Some(0)));
-                manager.evaluate_catalog(
-                    &settings,
-                    &processes,
-                    &BTreeMap::new(),
-                    &samples,
-                    Some(1000),
-                    now,
-                )
-            };
-            if (1..=3).contains(&second) {
-                assert_eq!(snapshot.skipped_processes, 2);
+        for gap in [
+            MemberObservationGap::UnknownPath {
+                creation_time: 10,
+                fallback_path: None,
+            },
+            MemberObservationGap::UnknownGeneration {
+                observed_path: None,
+            },
+        ] {
+            let gaps = BTreeMap::from([(processes[1].id, gap)]);
+            let mut manager = ResourceThresholdsManager::default();
+            for second in 0..7 {
+                let now = start + Duration::from_secs(second);
+                let mut samples = sample(&processes[0], now, Some(800));
+                let (snapshot, events) = if (1..=3).contains(&second) {
+                    manager.evaluate_catalog(
+                        &settings,
+                        &processes[..1],
+                        &gaps,
+                        &samples,
+                        Some(1000),
+                        now,
+                    )
+                } else {
+                    samples.extend(sample(&processes[1], now, Some(0)));
+                    manager.evaluate(&settings, &processes, &samples, Some(1000), now)
+                };
+                if (1..=3).contains(&second) {
+                    assert_eq!(snapshot.monitored_processes, 0);
+                    assert_eq!(snapshot.skipped_processes, 2);
+                }
+                assert_eq!(events.len(), usize::from(second == 6));
             }
-            assert_eq!(events.len(), usize::from(second == 6));
         }
     }
 

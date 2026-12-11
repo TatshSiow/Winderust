@@ -362,9 +362,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   app-instance replacement, shared-setting or rule changes, and disable clear
   stale sustained timers. Membership changes keep the app incident while any
   exact instance survives. Within a matched group, unavailable protection or
-  resource data breaks the affected sustained intervals. An unresolved path on
-  an exact prior member makes its group incomplete. Already-fired responses stay latched
-  through observation gaps when the next sample confirms an exact member
+  resource data breaks the affected sustained intervals. A prior PID with an
+  unreadable path or creation time keeps its group incomplete while it may still
+  belong. Unverified members supply no samples or action targets. Already-fired
+  responses stay latched through gaps when the next sample confirms an exact member
   survives. New or unsampled members require a fresh CPU baseline. Power-source
   changes leave Resource Thresholds rules and incident state unchanged.
 - Before each automatic process action, the runtime checks the latest
