@@ -1224,8 +1224,7 @@ fn recover_entry(
             *thread_creation_time,
             *original_suspend_count,
             *expected_suspend_count,
-        )
-        .map_err(ReplayError::Retryable),
+        ),
         RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(key, entries, committed_len),
         RecoveryEntry::SuspendedJob { name, .. } => thaw_job(name).map_err(ReplayError::Retryable),
     }
@@ -1430,7 +1429,7 @@ fn recover_thread_suspension(
     thread_creation_time: u64,
     original_suspend_count: u16,
     expected_suspend_count: u16,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     let Some(process_handle) =
         open_matching_process_with_access(process, PROCESS_QUERY_INFORMATION)?
     else {
@@ -1461,12 +1460,32 @@ fn recover_thread_suspension(
     else {
         return Ok(());
     };
-    if should_resume_thread_suspension(
+    replay_thread_suspend_increment(
+        thread_id,
         original_suspend_count,
         expected_suspend_count,
         current_suspend_count,
-    ) {
-        recoverable_thread_suspension_result(thread_suspension::resume_once(&thread), thread_id)?;
+        || thread_suspension::resume_once(&thread),
+    )
+}
+
+fn replay_thread_suspend_increment(
+    thread_id: u32,
+    original: u16,
+    expected: u16,
+    current: u16,
+    resume: impl FnOnce() -> Result<u32, ThreadSuspensionError>,
+) -> Result<(), ReplayError> {
+    if !should_resume_thread_suspension(original, expected, current) {
+        return Ok(());
+    }
+    let Some(previous) = recoverable_thread_suspension_result(resume(), thread_id)? else {
+        return Ok(());
+    };
+    if previous != u32::from(expected) {
+        return Err(ReplayError::UnconfirmedOwnershipLost(format!(
+            "Thread suspension recovery for thread {thread_id} expected a previous suspend count of {expected}, but Windows reported {previous}."
+        )));
     }
     Ok(())
 }

@@ -1053,9 +1053,12 @@ IDs before adopting them.
 
 The external watchdog records each exact thread before suspension and calls `ResumeThread` once
 only when process identity, thread identity, and the current count all match the recorded owned
-increment. Ordinary awake phases retain that recovery entry; final release thaws before forgetting
-it. CPU Limiter target refresh and process appearance discovery stay at a one-second maximum while
-a valid limiter rule is active, including hidden and Adaptive Engine modes.
+increment. It checks the previous count returned by Windows to confirm it released that increment.
+A conflicting return leaves the release unconfirmed and closes replay for that thread key because
+the operation may already have changed the count. Ordinary awake phases retain the recovery entry;
+final release thaws before forgetting it. CPU Limiter target refresh and process appearance discovery
+stay at a one-second maximum while a valid limiter rule is active, including hidden and Adaptive
+Engine modes.
 
 `src/control/cpu_limiter.rs` owns one worker and every target schedule.
 `src/platform/windows/cpu_limiter.rs` owns the high-resolution waitable timer, command event, and

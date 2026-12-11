@@ -992,6 +992,30 @@ fn thread_suspension_resume_gate_requires_exactly_one_owned_count() {
 }
 
 #[test]
+fn thread_suspension_replay_latches_a_conflicting_resume_count() {
+    let entry = RecoveryEntry::ThreadSuspension {
+        process: identity(),
+        thread_id: 13,
+        thread_creation_time: 17,
+        original_suspend_count: 4,
+        expected_suspend_count: 5,
+    };
+    let mut replay = JournalReplay::default();
+    let mut calls = 0;
+    for previous in [6, 5] {
+        let error = recover_journal_keys(std::slice::from_ref(&entry), &mut replay, |_, _| {
+            replay_thread_suspend_increment(13, 4, 5, 5, || {
+                calls += 1;
+                Ok(previous)
+            })
+        })
+        .unwrap_err();
+        assert!(error.contains("expected a previous suspend count of 5, but Windows reported 6"));
+    }
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn thread_suspension_begin_is_pending_before_mutation_commit() {
     let entry = RecoveryEntry::ThreadSuspension {
         process: identity(),
