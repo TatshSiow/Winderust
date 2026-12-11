@@ -515,7 +515,7 @@ fn run_watchdog_loop(
         recover_with_retry_using(
             || {
                 recover_journal_keys(&entries, &mut replay, |entry, key| {
-                    recover_entry(entry, key, &entries, committed_len)
+                    recover_entry(entry, key, &entries, committed_len, &jobs)
                 })
             },
             cleanup,
@@ -1131,8 +1131,9 @@ fn compact_or_push(entries: &mut Vec<RecoveryEntry>, entry: RecoveryEntry) {
 
 #[cfg(test)]
 fn recover_journal(entries: &[RecoveryEntry]) -> Result<(), String> {
+    let jobs = HashMap::new();
     recover_journal_keys(entries, &mut JournalReplay::default(), |entry, key| {
-        recover_entry(entry, key, entries, entries.len())
+        recover_entry(entry, key, entries, entries.len(), &jobs)
     })
 }
 
@@ -1194,6 +1195,7 @@ fn recover_entry(
     key: &str,
     entries: &[RecoveryEntry],
     committed_len: usize,
+    jobs: &HashMap<String, WinHandle>,
 ) -> Result<(), ReplayError> {
     match entry {
         RecoveryEntry::Process {
@@ -1226,7 +1228,14 @@ fn recover_entry(
             *expected_suspend_count,
         ),
         RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(key, entries, committed_len),
-        RecoveryEntry::SuspendedJob { name, .. } => thaw_job(name).map_err(ReplayError::Retryable),
+        RecoveryEntry::SuspendedJob { name, .. } => {
+            let handle = jobs.get(name).ok_or_else(|| {
+                ReplayError::UnconfirmedOwnershipLost(format!(
+                    "The recovery helper has no retained handle for suspended job {name}."
+                ))
+            })?;
+            thaw_job(handle).map_err(ReplayError::Retryable)
+        }
     }
 }
 
@@ -1896,13 +1905,10 @@ fn query_cpu_sets(handle: HANDLE) -> Result<Vec<u32>, String> {
     Ok(ids)
 }
 
-fn thaw_job(name: &str) -> Result<(), String> {
-    let handle = open_job(name, JOB_OBJECT_SET_ATTRIBUTES)?;
-    // The recovery helper opened and retained this exact named Job Object before acknowledging
-    // Begin. Its root process may have exited while inherited children remain frozen, so root
-    // identity is not a prerequisite for thawing the helper-owned job.
+fn thaw_job(handle: &WinHandle) -> Result<(), String> {
     let mut info = JobObjectFreezeInformation::new(false);
-    // SAFETY: handle is live and info is writable for exactly the supplied structure size.
+    // SAFETY: the watchdog holds the exact job with SET_ATTRIBUTES access, and info is writable
+    // for the supplied size. Descendants may remain frozen after the job's root process exits.
     let ok = unsafe {
         SetInformationJobObject(
             handle.raw(),

@@ -2332,6 +2332,7 @@ fn suspended_job_recovery_thaws_descendants_after_the_recorded_root_exits() -> R
         ))
     })?;
     let cleanup = FrozenJobCleanup { job };
+    let retained = open_job(&name, JOB_OBJECT_SET_ATTRIBUTES)?;
     // SAFETY: thread is the suspended primary thread created above and has not been resumed.
     if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
         return Err(format!(
@@ -2387,10 +2388,23 @@ fn suspended_job_recovery_thaws_descendants_after_the_recorded_root_exits() -> R
         return Err("The disposable descendant exited before the job was frozen.".to_owned());
     }
 
-    recover_journal(&[RecoveryEntry::SuspendedJob {
-        name,
+    let missing = recover_journal(&[RecoveryEntry::SuspendedJob {
+        name: name.clone(),
+        process: identity.clone(),
+    }]);
+    assert!(missing.is_err_and(|error| error.contains("no retained handle")));
+
+    // Use an alias that cannot be opened by name to exercise only the held job handle.
+    let replay_name = format!("{name}.replay-fixture");
+    let entry = RecoveryEntry::SuspendedJob {
+        name: replay_name.clone(),
         process: identity,
-    }])?;
+    };
+    let jobs = HashMap::from([(replay_name, retained)]);
+    let entries = std::slice::from_ref(&entry);
+    recover_journal_keys(entries, &mut JournalReplay::default(), |entry, key| {
+        recover_entry(entry, key, entries, entries.len(), &jobs)
+    })?;
     // The frozen descendant can finish only after recovery thaws it. Observe that progress
     // while cleanup still owns the job, before its Drop implementation can thaw anything.
     let deadline = Instant::now() + Duration::from_secs(20);

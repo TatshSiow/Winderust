@@ -503,7 +503,8 @@ the main process is force-terminated. The handle requests only
 `JOB_OBJECT_SET_ATTRIBUTES`, which is sufficient for the thaw operation and
 object retention. The name includes Winderust's executable hash plus the
 captured PID and creation time; the retained handle prevents name rebinding
-before recovery.
+before recovery. Replay thaws through that same handle, including when the recorded root
+exits and its descendants remain frozen in the job.
 
 | API | Used for | Reference |
 | --- | --- | --- |
