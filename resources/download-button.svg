@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="124" height="40" viewBox="0 0 124 40" role="img" aria-labelledby="title">
+  <title id="title">Download</title>
+  <rect width="124" height="40" rx="6" fill="#0067b8"/>
+  <path d="M24 11v12m-5-5 5 5 5-5M16 24v4h16v-4" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="44" y="25" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">Download</text>
+</svg>
