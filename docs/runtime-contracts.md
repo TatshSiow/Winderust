@@ -376,6 +376,11 @@ Read the relevant section before changing feature policy, ownership, restoration
   responses stay latched through gaps when the next sample confirms an exact member
   survives. New or unsampled members require a fresh CPU baseline. Power-source
   changes leave Resource Thresholds rules and incident state unchanged.
+- Suspend, resume, session changes, and loss of the Windows event watcher clear
+  unfinished sustained intervals and CPU baselines. The first fresh sample
+  confirms membership before a latched response can carry forward. Resource
+  Thresholds alone uses the lightweight suspend/resume watcher. The sampling
+  gap limit still applies when Windows events are unavailable.
 - Before each automatic process action, the runtime checks the latest
   Resource Thresholds settings, automation enablement, and cross-session policy.
   A changed policy or pending shutdown, suspend/resume, or session change cancels

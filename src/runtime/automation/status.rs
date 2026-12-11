@@ -54,6 +54,26 @@ pub(super) fn set_windows_event_watcher_active(shared: &SharedAutomationState, a
     shared.changed.notify_one();
 }
 
+pub(super) fn notify_resource_thresholds_watcher_lost(shared: &SharedAutomationState) {
+    let mut state = shared.lock_state();
+    if state.stop_requested
+        || !feature_refresh_required(
+            &state.settings,
+            resource_thresholds_required(&state.settings),
+        )
+        || state
+            .pending_events
+            .resource_thresholds_suspend_watcher_lost
+    {
+        return;
+    }
+    state
+        .pending_events
+        .resource_thresholds_suspend_watcher_lost = true;
+    state.change_generation = state.change_generation.wrapping_add(1);
+    shared.changed.notify_one();
+}
+
 pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState) {
     let mut state = shared.lock_state();
     if state.stop_requested || !state.worker_accepting_work {

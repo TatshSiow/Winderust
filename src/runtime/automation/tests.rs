@@ -25,6 +25,8 @@ fn runtime_settings(snapshot: Settings) -> RuntimeSettingsSnapshot {
 fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
     assert!(!automation_worker_required(&settings));
     settings.resource_thresholds.enabled = true;
     settings
@@ -34,6 +36,14 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
             r"C:\Apps\test.exe".into(),
         ));
     assert!(automation_worker_required(&settings));
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::SuspendResumeOnly)
+    );
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::SuspendResume
+    ));
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -42,6 +52,7 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     settings.battery_profile_mut();
     settings.resource_thresholds.rules[0].enabled = false;
     assert!(!automation_worker_required(&settings));
+    assert_eq!(windows_event_watcher_mode(&settings), None);
     assert!(!windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -4048,7 +4059,120 @@ fn resource_thresholds_requalify_after_policy_edits_that_restore_the_original_se
 }
 
 #[test]
-fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session_transition() {
+fn resource_thresholds_use_fresh_samples_after_resume_and_preserve_fired_incidents() {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        config::{ResourceThresholdsMetric, ResourceThresholdsRule},
+        cpu::ProcessCpuSample,
+        foreground::{ProcessInfo, ProcessResourceSample},
+    };
+    use ResourceThresholdsMetric::{CpuPercent, MemoryPercent};
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.resource_thresholds.enabled = true;
+    settings.resource_thresholds.sustained_seconds = 2;
+    let processes = ["fired.exe", "qualifying.exe"].map(|name| {
+        let path = format!(r"C:\Apps\{name}");
+        let mut rule = ResourceThresholdsRule::new(path.clone());
+        rule.memory.enabled = true;
+        let id = u32::MAX - settings.resource_thresholds.rules.len() as u32;
+        settings.resource_thresholds.rules.push(rule);
+        ProcessInfo {
+            id,
+            creation_time: Some(10),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            name: name.into(),
+            image_path: Some(path.into()),
+        }
+    });
+    let interruptions: [fn(&SharedAutomationState); 2] = [
+        |shared| notify_windows_event(shared, WindowsAutomationEvent::SuspendResume),
+        notify_resource_thresholds_watcher_lost,
+    ];
+    for interrupt in interruptions {
+        let shared = shared_automation_state(settings.clone());
+        let mut runner = RuntimeCore::default();
+        let start = Instant::now();
+        for second in 0..=8 {
+            if second == 4 {
+                interrupt(&shared);
+                assert!(current_resource_thresholds_settings(
+                    &shared,
+                    &settings,
+                    None,
+                    "qualifying.exe"
+                )
+                .is_none());
+            }
+            let snapshot = automation_snapshot(&shared).expect("automation remains open");
+            assert_eq!(
+                snapshot
+                    .wake_events
+                    .resource_thresholds_observations_interrupted(),
+                second == 4
+            );
+            runner.note_settings(&snapshot.settings, snapshot.wake_events, Some(true));
+            let now = start + Duration::from_secs(second);
+            let samples =
+                BTreeMap::from_iter(processes.iter().enumerate().map(|(index, process)| {
+                    let active_seconds = if index == 0 {
+                        second
+                    } else {
+                        second.saturating_sub(2)
+                    };
+                    (
+                        process.id,
+                        ProcessResourceSample {
+                            cpu: ProcessCpuSample {
+                                cpu_time_100ns: active_seconds * 100_000_000_000,
+                                sampled_at: now,
+                            },
+                            creation_time: 10,
+                            working_set_bytes: Some(if index == 0 || second >= 3 {
+                                950
+                            } else {
+                                0
+                            }),
+                            private_commit_bytes: None,
+                            efficiency_mode: None,
+                        },
+                    )
+                }));
+            let (_, events) = runner.resource_thresholds_manager.evaluate(
+                &snapshot.settings.resource_thresholds,
+                &processes,
+                &samples,
+                Some(1000),
+                now,
+            );
+            let expected = match second {
+                2 => &[("fired.exe", MemoryPercent)][..],
+                3 => &[("fired.exe", CpuPercent)][..],
+                6 => &[("qualifying.exe", MemoryPercent)][..],
+                7 => &[("qualifying.exe", CpuPercent)][..],
+                _ => &[],
+            };
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| (event.name.as_str(), event.metric))
+                    .collect::<Vec<_>>(),
+                expected,
+                "t={second}s"
+            );
+        }
+    }
+}
+
+#[test]
+fn resource_thresholds_actions_require_current_policy_and_ongoing_observation_context() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.resource_thresholds.enabled = true;
@@ -4063,8 +4187,6 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
 
     {
         let mut state = lock_unpoisoned(&shared.state);
-        state.windows_event_watcher_active = false;
-        state.pending_events.windows_event_watcher_change = Some(WindowsEventWatcherChange::Lost);
         state.pending_events.settings_changed = true;
         state.pending_events.power_changed = true;
         let current = Arc::make_mut(&mut state.settings);
@@ -4132,13 +4254,17 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
         );
     }
 
-    let intents: [Change<AutomationWorkerState>; 3] = [
+    let intents: [Change<AutomationWorkerState>; 4] = [
         ("shutdown", |state| state.stop_requested = true),
         ("suspend or resume", |state| {
             state.pending_events.suspend_resume = true
         }),
         ("session change", |state| {
             state.pending_events.session_changed = true
+        }),
+        ("full watcher loss", |state| {
+            state.pending_events.windows_event_watcher_change =
+                Some(WindowsEventWatcherChange::Lost)
         }),
     ];
     for (name, queue) in intents {

@@ -566,6 +566,7 @@ enum WindowsEventWatcherChange {
 struct AutomationWakeEvents {
     settings_changed: bool,
     resource_thresholds_policy_changed: bool,
+    resource_thresholds_suspend_watcher_lost: bool,
     restore_previous_plan_disabled: bool,
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
@@ -582,6 +583,13 @@ struct AutomationWakeEvents {
 }
 
 impl AutomationWakeEvents {
+    fn resource_thresholds_observations_interrupted(self) -> bool {
+        self.suspend_resume
+            || self.session_changed
+            || self.resource_thresholds_suspend_watcher_lost
+            || self.windows_event_watcher_change == Some(WindowsEventWatcherChange::Lost)
+    }
+
     fn record_resource_thresholds_policy_change(&mut self, previous: &Settings, next: &Settings) {
         self.resource_thresholds_policy_changed |= previous.general.enabled != next.general.enabled
             || previous.general.allow_cross_session_process_control
@@ -1320,7 +1328,12 @@ impl RuntimeHandle {
             match WindowsEventWatcher::start(
                 mode,
                 Arc::new(move |event| notify_windows_event(&shared, event)),
-                Arc::new(move || set_windows_event_watcher_active(&stopped_shared, false)),
+                Arc::new(move || match mode {
+                    WindowsEventWatcherMode::SuspendResumeOnly => {
+                        notify_resource_thresholds_watcher_lost(&stopped_shared);
+                    }
+                    _ => set_windows_event_watcher_active(&stopped_shared, false),
+                }),
             ) {
                 Ok(started) => *watcher = Some(started),
                 Err(error) => {
@@ -2829,8 +2842,9 @@ fn current_resource_thresholds_settings(
     let current = &state.settings.resource_thresholds;
     let allowed = !state.stop_requested
         && !state.pending_events.resource_thresholds_policy_changed
-        && !state.pending_events.suspend_resume
-        && !state.pending_events.session_changed
+        && !state
+            .pending_events
+            .resource_thresholds_observations_interrupted()
         && state.settings.general.enabled
         && current.enabled
         && current.same_monitoring_policy(&expected.resource_thresholds)

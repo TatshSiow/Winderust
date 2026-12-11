@@ -228,6 +228,12 @@ impl ResourceThresholdsManager {
         self.states.clear();
     }
 
+    pub(crate) fn interrupt_observations(&mut self) {
+        for state in self.states.values_mut() {
+            state.interrupt_observation();
+        }
+    }
+
     pub(crate) fn withdraw_guarded(&mut self, names: &BTreeSet<&str>) {
         if !names.is_empty() {
             self.states.retain(|(_, path), _| {
@@ -273,9 +279,7 @@ impl ResourceThresholdsManager {
             Ok(processes) => processes,
             Err(error) => {
                 self.note_settings(settings);
-                for state in self.states.values_mut() {
-                    state.interrupt_observation();
-                }
+                self.interrupt_observations();
                 return (
                     ResourceThresholdsSnapshot {
                         last_error: Some(error),

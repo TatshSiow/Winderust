@@ -583,14 +583,16 @@ pub(super) fn windows_event_watcher_mode(settings: &Settings) -> Option<WindowsE
             WindowsEventWatcherMode::AppearanceOnly
         };
         Some(mode)
-    } else if std::iter::once(settings)
-        .chain(settings.on_battery.as_deref())
-        .any(|profile| {
-            feature_refresh_required(
-                profile,
-                adaptive_engine_process_required(profile) || adaptive_power_plan_required(profile),
-            )
-        })
+    } else if feature_refresh_required(settings, resource_thresholds_required(settings))
+        || std::iter::once(settings)
+            .chain(settings.on_battery.as_deref())
+            .any(|profile| {
+                feature_refresh_required(
+                    profile,
+                    adaptive_engine_process_required(profile)
+                        || adaptive_power_plan_required(profile),
+                )
+            })
     {
         Some(WindowsEventWatcherMode::SuspendResumeOnly)
     } else {
