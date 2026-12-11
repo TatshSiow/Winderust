@@ -47,6 +47,7 @@ struct FakePlatform {
     recovery_helper_exited: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
+    priority_after_apply: Option<u32>,
     fail_next_power_apply: bool,
     fail_next_priority_commit: bool,
     fail_next_power_commit: bool,
@@ -191,7 +192,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             .processes
             .get_mut(process)
             .ok_or(ProcessControlError::ProcessExited)?;
-        state.priority = priority;
+        state.priority = self.priority_after_apply.take().unwrap_or(priority);
         self.events.push(FakeEvent::Priority(*process, priority));
         Ok(())
     }
@@ -641,6 +642,63 @@ fn priority_release_after_failed_begin_requires_confirmed_helper_exit_and_fresh_
             assert!(result.is_err());
         }
         assert_eq!(controller.platform.processes[&7].priority, expected);
+    }
+}
+
+#[test]
+fn dead_helper_priority_release_retries_only_while_its_last_write_is_owned() {
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let choice = ProcessPrioritySetting::Idle;
+    for (readback, read_fails) in [
+        (BELOW_NORMAL_PRIORITY_CLASS, false),
+        (IDLE_PRIORITY_CLASS, false),
+        (IDLE_PRIORITY_CLASS, true),
+    ] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        controller
+            .apply_process_list_priority(&target, choice, true, &guard)
+            .unwrap();
+        controller.platform.recovery_helper_exited = true;
+        controller.platform.fail_next_priority_begin = true;
+        controller.platform.priority_after_apply = Some(readback);
+        controller.platform.priority_query_failures = [false, false, read_fails].into();
+        assert!(controller
+            .restore_process_list_priority(&target, choice, true, &guard)
+            .is_err());
+
+        let ownership_lost = readback == BELOW_NORMAL_PRIORITY_CLASS;
+        controller.platform.processes.get_mut(&7).unwrap().priority = IDLE_PRIORITY_CLASS;
+        controller.platform.fail_next_priority_begin = true;
+        let retries = controller.retry_pending_releases(controller.release_retry_at.unwrap());
+        if ownership_lost {
+            assert_eq!(retries.other.failures.len(), 1);
+            assert_eq!(
+                controller.platform.processes[&7].priority,
+                IDLE_PRIORITY_CLASS
+            );
+            assert!(controller.has_managed_state());
+
+            controller.platform.processes.get_mut(&7).unwrap().priority = NORMAL_PRIORITY_CLASS;
+            controller.platform.fail_priority_relinquish = true;
+            let retries = controller.retry_pending_releases(controller.release_retry_at.unwrap());
+            assert!(retries.other.failures.is_empty());
+            assert_eq!(retries.other.restored_processes, 0);
+        } else {
+            assert!(retries.other.failures.is_empty());
+            assert_eq!(retries.other.restored_processes, 1);
+        }
+        assert!(!controller.has_managed_state());
+        assert_eq!(
+            controller
+                .platform
+                .events
+                .iter()
+                .filter(|event| **event == FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS))
+                .count(),
+            if ownership_lost { 1 } else { 2 }
+        );
     }
 }
 

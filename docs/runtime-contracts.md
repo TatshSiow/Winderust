@@ -266,9 +266,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   GUID of an ordinary power-plan switch and process baselines are session data.
 - If the retained helper process has exited, Process Priority can release a
   verified override on the exact live process, after checking its expected
-  priority and reading back the restored baseline. New changes still require
-  the helper. An unavailable pipe or a timeout alone proves nothing about
-  whether the helper can still replay.
+  priority and reading back the restored baseline. An observed third priority
+  ends ownership, even if the former managed priority returns. New changes still
+  require the helper. A pipe failure or timeout cannot prove helper exit.
 - A recovery retry reopens only journal keys whose restore failed. Completed
   restores and keys relinquished to external changes remain resolved while
   other keys or Adaptive plan cleanup retry.

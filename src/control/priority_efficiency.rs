@@ -1892,6 +1892,14 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             return Ok(false);
         };
         let current = self.platform.query_priority(process)?;
+        if !managed.verified
+            && current != managed.baseline
+            && self.platform.recovery_helper_has_exited()
+        {
+            return Err(ProcessControlError::Failed(
+                "Process Priority restoration remains unconfirmed.".to_owned(),
+            ));
+        }
         if current != managed.expected || current == managed.baseline {
             if let Err(error) = self.platform.relinquish_priority(identity) {
                 if !self.platform.recovery_helper_has_exited() {
@@ -1922,6 +1930,13 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         &mut self.platform,
                         process,
                         managed.baseline,
+                        |actual| {
+                            if actual != managed.expected {
+                                if let Some(owned) = self.managed_priorities.get_mut(identity) {
+                                    owned.verified = false;
+                                }
+                            }
+                        },
                     )
                     .map(|()| true);
                 }
@@ -2431,7 +2446,7 @@ fn compensate_priority_with_intent<P: PriorityEfficiencyPlatform>(
     intent: P::RecoveryIntent,
     primary_error: ProcessControlError,
 ) -> TransitionFailure {
-    match restore_and_verify_priority(platform, process, original) {
+    match restore_and_verify_priority(platform, process, original, |_| {}) {
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
@@ -2476,12 +2491,14 @@ fn restore_and_verify_priority<P: PriorityEfficiencyPlatform>(
     platform: &mut P,
     process: &P::Process,
     original: u32,
+    on_mismatch: impl FnOnce(u32),
 ) -> Result<(), ProcessControlError> {
     platform.apply_priority(process, original)?;
     let actual = platform.query_priority(process)?;
     if actual == original {
         Ok(())
     } else {
+        on_mismatch(actual);
         Err(ProcessControlError::Failed(format!(
             "Process Priority compensation returned {actual}, expected {original}."
         )))
