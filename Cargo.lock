@@ -3267,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "winderust"
-version = "0.13.0"
+version = "0.13.0-alpha"
 dependencies = [
  "atomic-write-file",
  "cpui",
