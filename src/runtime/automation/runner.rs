@@ -816,6 +816,9 @@ impl RuntimeCore {
         if events.restore_previous_plan_disabled || !settings.general.restore_previous_power_plan {
             self.power_plan_controller.cancel_temporary_restoration();
         }
+        if events.resource_thresholds_policy_changed {
+            self.resource_thresholds_manager.reset_incidents();
+        }
         self.action_log.set_mode(settings.advanced.action_log_mode);
         set_execution_failure_suppression_threshold(
             settings.advanced.execution_failure_suppression_threshold(),

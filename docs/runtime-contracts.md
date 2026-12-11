@@ -366,8 +366,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   resource. Each response fires once per incident. Missing samples break only
   the affected resource's sustained interval. Collection gaps, complete
   app-instance replacement, shared-setting or rule changes, and disable clear
-  stale sustained timers. Membership changes keep the app incident while any
-  exact instance survives. Within a matched group, unavailable protection or
+  stale sustained timers. Published policy changes reset incident state even when
+  another edit restores the previous settings before the next worker pass.
+  Membership changes keep the app incident while any exact instance survives.
+  Within a matched group, unavailable protection or
   resource data breaks the affected sustained intervals. A prior PID with an
   unreadable path or creation time keeps its group incomplete while it may still
   belong. Unverified members supply no samples or action targets. Already-fired

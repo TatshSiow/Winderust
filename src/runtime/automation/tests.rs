@@ -3856,6 +3856,101 @@ fn battery_only_system_bottleneck_detects_source_changes_without_full_event_cove
 }
 
 #[test]
+fn resource_thresholds_requalify_after_policy_edits_that_restore_the_original_settings() {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        config::{ResourceThresholdsAction, ResourceThresholdsRule},
+        cpu::ProcessCpuSample,
+        foreground::{ProcessInfo, ProcessResourceSample},
+    };
+
+    let path = r"C:\Apps\test.exe";
+    let mut rule = ResourceThresholdsRule::new(path.into());
+    rule.cpu.enabled = false;
+    rule.memory.enabled = true;
+    rule.memory.critical.action = ResourceThresholdsAction::Terminate;
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.resource_thresholds.enabled = true;
+    settings.resource_thresholds.sustained_seconds = 2;
+    settings.resource_thresholds.rules.push(rule);
+
+    let process = ProcessInfo {
+        id: u32::MAX,
+        creation_time: Some(10),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: "test.exe".into(),
+        image_path: Some(path.into()),
+    };
+    let shared = shared_automation_state(settings.clone());
+    let save = |next: &Settings| {
+        let mut state = shared.lock_state();
+        let previous = Arc::clone(&state.settings);
+        state
+            .pending_events
+            .record_resource_thresholds_policy_change(&previous, next);
+        state.pending_events.settings_changed = true;
+        state.settings = Arc::new(next.clone());
+    };
+    let mut runner = RuntimeCore::default();
+    let start = Instant::now();
+    for second in 0..=6 {
+        match second {
+            1 => {
+                let mut disabled = settings.clone();
+                disabled.resource_thresholds.enabled = false;
+                save(&disabled);
+                save(&settings);
+            }
+            2 => {
+                settings.resource_thresholds.rules[0].notify = false;
+                settings.memory_trim.enabled = true;
+                save(&settings);
+            }
+            4 => {
+                let mut edited = settings.clone();
+                edited.resource_thresholds.rules[0].memory.critical.action =
+                    ResourceThresholdsAction::Alert;
+                save(&edited);
+                save(&settings);
+            }
+            _ => {}
+        }
+        let snapshot = automation_snapshot(&shared).expect("automation remains open");
+        runner.note_settings(&snapshot.settings, snapshot.wake_events, Some(true));
+        let now = start + Duration::from_secs(second);
+        let sample = ProcessResourceSample {
+            cpu: ProcessCpuSample {
+                cpu_time_100ns: 1,
+                sampled_at: now,
+            },
+            creation_time: 10,
+            working_set_bytes: Some(950),
+            private_commit_bytes: None,
+            efficiency_mode: None,
+        };
+        let (_, events) = runner.resource_thresholds_manager.evaluate(
+            &snapshot.settings.resource_thresholds,
+            std::slice::from_ref(&process),
+            &BTreeMap::from([(process.id, sample)]),
+            Some(1000),
+            now,
+        );
+        assert_eq!(
+            events.len(),
+            usize::from(matches!(second, 3 | 6)),
+            "t={second}s"
+        );
+    }
+}
+
+#[test]
 fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session_transition() {
     let mut settings = Settings::default();
     settings.general.enabled = true;

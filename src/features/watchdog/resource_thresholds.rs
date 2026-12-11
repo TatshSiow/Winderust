@@ -224,6 +224,10 @@ pub(crate) fn group_matches<'a>(
 }
 
 impl ResourceThresholdsManager {
+    pub(crate) fn reset_incidents(&mut self) {
+        self.states.clear();
+    }
+
     pub(crate) fn withdraw_guarded(&mut self, names: &BTreeSet<&str>) {
         if !names.is_empty() {
             self.states.retain(|(_, path), _| {
@@ -646,7 +650,7 @@ mod tests {
     };
 
     impl ResourceThresholdsManager {
-        fn evaluate(
+        pub(crate) fn evaluate(
             &mut self,
             settings: &ResourceThresholdsSettings,
             processes: &[ProcessInfo],
