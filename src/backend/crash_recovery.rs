@@ -300,6 +300,28 @@ impl RecoveryIntent {
         Ok(())
     }
 
+    pub(crate) fn relinquish_process(mut self) -> Result<(), String> {
+        let Some(entry) = self.entry.take() else {
+            return if self.runtime.is_none() {
+                Ok(())
+            } else {
+                Err("Recovery intent was already completed.".to_owned())
+            };
+        };
+        let RecoveryEntry::Process {
+            identity, expected, ..
+        } = entry
+        else {
+            return Err("Expected a process-property recovery intent.".to_owned());
+        };
+        let runtime = self
+            .runtime
+            .as_mut()
+            .and_then(|runtime| runtime.as_mut())
+            .ok_or_else(|| "Crash recovery stopped before relinquishment.".to_owned())?;
+        forget_process_change_in(runtime, identity.id, identity.creation_time, expected)
+    }
+
     pub(crate) fn commit_or_defer(mut self) -> Result<(), (String, DeferredRecoveryIntent)> {
         let result = self.commit_acknowledged();
         result.map_err(|error| (error, self.defer()))
@@ -1027,6 +1049,15 @@ fn forget_process_change(
         #[cfg(not(test))]
         return Err("The external recovery watchdog is unavailable.".to_owned());
     };
+    forget_process_change_in(runtime, process_id, creation_time, value)
+}
+
+fn forget_process_change_in(
+    runtime: &mut RecoveryRuntime,
+    process_id: u32,
+    creation_time: u64,
+    value: ProcessValue,
+) -> Result<(), String> {
     runtime.transport.send(&RecoveryCommand::ForgetProcess {
         process_id,
         creation_time,

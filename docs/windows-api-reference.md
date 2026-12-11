@@ -585,6 +585,11 @@ User-facing behavior:
 - It restores only while the live value still equals Winderust's expected
   value. An external change relinquishes ownership and the matching crash
   journal entry without overwriting the external state.
+- `src/control/priority_efficiency.rs` rereads the property after the helper
+  acknowledges Begin. When a write needs compensation, it checks that the
+  live value still matches the attempted value before restoring the prior one.
+  An observed external value clears the exact pending and committed journal
+  entries together. Failed acknowledgment keeps release pending.
 - It restores managed state when claims disappear, automation is disabled, or
   Winderust exits, in reverse successful-application order.
 

@@ -44,10 +44,12 @@ struct FakePlatform {
     events: Vec<FakeEvent>,
     fail_next_priority_begin: bool,
     priority_drift_on_begin_failure: Option<u32>,
+    priority_drift_on_begin: Option<u32>,
     recovery_helper_exited: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
     priority_after_apply: Option<u32>,
+    power_after_apply: Option<PowerThrottlingState>,
     fail_next_power_apply: bool,
     fail_next_priority_commit: bool,
     fail_next_power_commit: bool,
@@ -56,12 +58,15 @@ struct FakePlatform {
     power_unavailable: bool,
     priority_query_failures: VecDeque<bool>,
     retained_intents: Rc<Cell<usize>>,
+    relinquished_intents: Rc<Cell<usize>>,
     power_commit_failures: VecDeque<bool>,
 }
 
 struct FakeIntent {
     fail: bool,
     retained: Rc<Cell<usize>>,
+    fail_relinquish: bool,
+    relinquished: Rc<Cell<usize>>,
 }
 
 impl PriorityEfficiencyRecoveryIntent for FakeIntent {
@@ -76,6 +81,15 @@ impl PriorityEfficiencyRecoveryIntent for FakeIntent {
     fn retain_pending(self) -> Result<(), String> {
         self.retained.set(self.retained.get() + 1);
         Ok(())
+    }
+
+    fn relinquish(self) -> Result<(), String> {
+        self.relinquished.set(self.relinquished.get() + 1);
+        if self.fail_relinquish {
+            Err("injected intent relinquishment failure".to_owned())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -142,9 +156,14 @@ impl PriorityEfficiencyPlatform for FakePlatform {
                 "injected priority begin failure".to_owned(),
             ));
         }
+        if let Some(priority) = self.priority_drift_on_begin.take() {
+            self.processes.get_mut(process).unwrap().priority = priority;
+        }
         Ok(FakeIntent {
             fail: std::mem::take(&mut self.fail_next_priority_commit),
             retained: Rc::clone(&self.retained_intents),
+            fail_relinquish: self.fail_priority_relinquish,
+            relinquished: Rc::clone(&self.relinquished_intents),
         })
     }
 
@@ -169,6 +188,8 @@ impl PriorityEfficiencyPlatform for FakePlatform {
                 .pop_front()
                 .unwrap_or_else(|| std::mem::take(&mut self.fail_next_power_commit)),
             retained: Rc::clone(&self.retained_intents),
+            fail_relinquish: self.fail_power_relinquish,
+            relinquished: Rc::clone(&self.relinquished_intents),
         })
     }
 
@@ -217,7 +238,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             .processes
             .get_mut(process)
             .ok_or(ProcessControlError::ProcessExited)?;
-        state.power = power;
+        state.power = self.power_after_apply.take().unwrap_or(power);
         self.events.push(FakeEvent::Power(*process, power));
         Ok(())
     }
@@ -283,7 +304,7 @@ fn stale_policy_discovery_keeps_exact_active_and_pending_identities() {
         owner,
         process_list_efficiency: None,
         apply_sequence: 1,
-        verified: true,
+        ownership: PropertyOwnership::Verified,
     };
     let managed = BTreeMap::from([
         (managed_only.clone(), managed_value.clone()),
@@ -1006,7 +1027,7 @@ fn restraint_audit_distinguishes_uncertain_apply_from_pending_restore() {
     let mut controller =
         PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
     let process = identity(7, 1);
-    controller.platform.priority_query_failures = VecDeque::from([false, true, true]);
+    controller.platform.priority_query_failures = VecDeque::from([false, false, true, true]);
     assert!(controller
         .apply_priority_claim(restraint_claim(7, 1), true)
         .is_err());
@@ -1456,7 +1477,7 @@ fn uncertain_priority_compensation_keeps_both_compound_baselines() {
         .apply_effective_power(power_claim(7, 1, false), true)
         .unwrap();
     controller.platform.events.clear();
-    controller.platform.priority_query_failures = VecDeque::from([false, true, true]);
+    controller.platform.priority_query_failures = VecDeque::from([false, false, true, true]);
     let mut efficiency = efficiency_claim(7, 1);
     efficiency.ignore_timer_resolution = true;
     assert!(controller.apply_efficiency_claim(efficiency, true).is_err());
@@ -1465,7 +1486,7 @@ fn uncertain_priority_compensation_keeps_both_compound_baselines() {
     let desired_power = baseline_power().with_efficiency_enabled(true);
     assert_eq!(
         controller.platform.processes[&7].priority,
-        BELOW_NORMAL_PRIORITY_CLASS
+        IDLE_PRIORITY_CLASS
     );
     assert_eq!(controller.platform.processes[&7].power, desired_power);
     assert_eq!(
@@ -1486,10 +1507,137 @@ fn uncertain_priority_compensation_keeps_both_compound_baselines() {
         controller.platform.events,
         [
             FakeEvent::Power(7, desired_power),
-            FakeEvent::Priority(7, IDLE_PRIORITY_CLASS),
-            FakeEvent::Priority(7, BELOW_NORMAL_PRIORITY_CLASS)
+            FakeEvent::Priority(7, IDLE_PRIORITY_CLASS)
         ]
     );
+}
+
+#[test]
+fn priority_release_does_not_write_after_drift_during_journal_begin() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    let target = action_target(7, 1);
+    let choice = ProcessPrioritySetting::Idle;
+    controller
+        .apply_process_list_priority(&target, choice, true, &Default::default())
+        .unwrap();
+    controller.platform.events.clear();
+    controller.platform.priority_drift_on_begin = Some(ABOVE_NORMAL_PRIORITY_CLASS);
+
+    assert!(controller
+        .restore_process_list_priority(&target, choice, true, &Default::default())
+        .is_err());
+    assert!(controller.platform.events.is_empty());
+    assert_eq!(controller.platform.relinquished_intents.get(), 1);
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        ABOVE_NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn adaptive_priority_yields_after_observing_an_external_value_during_apply() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller.platform.priority_after_apply = Some(ABOVE_NORMAL_PRIORITY_CLASS);
+    let claim = || {
+        priority_claim(
+            7,
+            1,
+            ControlOwner::AdaptiveEngine,
+            PriorityClassValue::BelowNormal,
+        )
+    };
+    assert!(controller.apply_priority_claim(claim(), true).is_err());
+    controller.platform.events.clear();
+
+    assert_eq!(
+        controller.apply_priority_claim(claim(), true),
+        Ok(ProcessPropertyApplyOutcome::Preserved)
+    );
+    assert!(controller.platform.events.is_empty());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        ABOVE_NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn journaled_priority_break_preserves_the_third_value_and_blocks_a_rebound() {
+    for fail_forget in [false, true] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        let owner = ControlOwner::ProcessPriority;
+        controller
+            .apply_priority_claim(
+                priority_claim(7, 1, owner, PriorityClassValue::BelowNormal),
+                true,
+            )
+            .unwrap();
+        controller.platform.events.clear();
+        controller.platform.priority_after_apply = Some(ABOVE_NORMAL_PRIORITY_CLASS);
+        controller.platform.fail_priority_relinquish = fail_forget;
+        assert!(controller
+            .apply_priority_claim(priority_claim(7, 1, owner, PriorityClassValue::Idle), true)
+            .is_err());
+        assert_eq!(
+            controller.platform.processes[&7].priority,
+            ABOVE_NORMAL_PRIORITY_CLASS
+        );
+        assert_eq!(
+            controller.platform.events,
+            [FakeEvent::Priority(7, IDLE_PRIORITY_CLASS)]
+        );
+        assert_eq!(controller.platform.relinquished_intents.get(), 1);
+        assert_eq!(
+            controller.managed_priorities.contains_key(&identity(7, 1)),
+            fail_forget
+        );
+        controller.platform.processes.get_mut(&7).unwrap().priority = BELOW_NORMAL_PRIORITY_CLASS;
+        controller.platform.fail_priority_relinquish = false;
+        controller.platform.events.clear();
+        assert!(controller
+            .release_all_priority_policy(owner)
+            .failures
+            .is_empty());
+        assert!(controller
+            .platform
+            .events
+            .iter()
+            .all(|event| matches!(event, FakeEvent::RelinquishPriority(..))));
+        assert_eq!(
+            controller.platform.processes[&7].priority,
+            BELOW_NORMAL_PRIORITY_CLASS
+        );
+    }
+}
+
+#[test]
+fn journaled_power_break_preserves_the_third_value_without_compensating() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_effective_power(power_claim(7, 1, false), true)
+        .unwrap();
+    controller.platform.events.clear();
+    let foreign = PowerThrottlingState {
+        control_mask: 0,
+        ..baseline_power()
+    };
+    controller.platform.power_after_apply = Some(foreign);
+    assert!(controller
+        .apply_effective_power(power_claim(7, 1, true), true)
+        .is_err());
+    assert_eq!(controller.platform.processes[&7].power, foreign);
+    assert_eq!(
+        controller.platform.events,
+        [FakeEvent::Power(
+            7,
+            baseline_power().with_efficiency_enabled(true)
+        )]
+    );
+    assert_eq!(controller.platform.relinquished_intents.get(), 1);
+    assert!(controller.managed_power.is_empty());
 }
 
 #[test]
