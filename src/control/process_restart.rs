@@ -8,9 +8,15 @@ use crate::{
 
 use super::process::{open_process_for_restart, ProcessControlTarget};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartOutcome {
+    Relaunched,
+    Cancelled,
+}
+
 pub(crate) struct RestartResult {
     pub(crate) termination_handled: Vec<(u32, u64)>,
-    pub(crate) result: Result<(), String>,
+    pub(crate) result: Result<RestartOutcome, String>,
 }
 
 trait RestartPlatform {
@@ -29,6 +35,7 @@ trait RestartPlatform {
     ) -> Result<Self::Launch, String>;
     fn terminate(&mut self, process: &Self::Process) -> Result<(), String>;
     fn wait(&mut self, process: &Self::Process, milliseconds: u32) -> Result<(), String>;
+    fn discard(&mut self, launch: Self::Launch) -> Result<(), String>;
     fn launch(&mut self, launch: Self::Launch) -> Result<(), String>;
 }
 
@@ -64,6 +71,9 @@ impl RestartPlatform for WindowsRestartPlatform<'_> {
     fn wait(&mut self, process: &WinHandle, milliseconds: u32) -> Result<(), String> {
         process_restart::wait(process, milliseconds)
     }
+    fn discard(&mut self, launch: Self::Launch) -> Result<(), String> {
+        process_restart::discard(launch)
+    }
     fn launch(&mut self, launch: Self::Launch) -> Result<(), String> {
         process_restart::launch(launch)
     }
@@ -73,6 +83,7 @@ pub(crate) fn restart_app(
     targets: Vec<ProcessActionTarget>,
     allow_cross_session: bool,
     before_prepare: impl FnOnce(&ProcessActionTarget) -> Result<(), String>,
+    authorize_termination: impl FnOnce() -> bool,
     guard: &crate::config::ProcessGuardSettings,
 ) -> RestartResult {
     restart_with_platform(
@@ -80,6 +91,7 @@ pub(crate) fn restart_app(
         targets,
         allow_cross_session,
         before_prepare,
+        authorize_termination,
     )
 }
 
@@ -88,6 +100,7 @@ fn restart_with_platform<P: RestartPlatform>(
     mut targets: Vec<ProcessActionTarget>,
     allow_cross_session: bool,
     before_prepare: impl FnOnce(&ProcessActionTarget) -> Result<(), String>,
+    authorize_termination: impl FnOnce() -> bool,
 ) -> RestartResult {
     let mut termination_handled = Vec::new();
     let mut confirmed = 0;
@@ -109,6 +122,10 @@ fn restart_with_platform<P: RestartPlatform>(
             .collect::<Result<Vec<_>, _>>()?;
         before_prepare(first)?;
         let launch = platform.prepare(&processes, first)?;
+        if !authorize_termination() {
+            platform.discard(launch)?;
+            return Ok(RestartOutcome::Cancelled);
+        }
         let mut failure = None;
         let mut pending_exits = Vec::new();
         for (target, process) in targets.iter().zip(&processes) {
@@ -147,7 +164,7 @@ fn restart_with_platform<P: RestartPlatform>(
         if let Some(error) = failure {
             return Err(error);
         }
-        platform.launch(launch)
+        platform.launch(launch).map(|()| RestartOutcome::Relaunched)
     })()
     .map_err(|error| {
         format!(
@@ -216,6 +233,9 @@ mod tests {
                 Ok(())
             }
         }
+        fn discard(&mut self, _: ()) -> Result<(), String> {
+            self.call("discard")
+        }
         fn launch(&mut self, _: ()) -> Result<(), String> {
             self.call("launch")
         }
@@ -238,17 +258,42 @@ mod tests {
     fn validates_prepares_stops_waits_then_launches_once() {
         let mut platform = FakePlatform::default();
         let mut launch_parent = None;
-        let result = restart_with_platform(&mut platform, targets(), false, |parent| {
-            launch_parent = Some((parent.id, parent.creation_time));
-            Ok(())
-        });
+        let result = restart_with_platform(
+            &mut platform,
+            targets(),
+            false,
+            |parent| {
+                launch_parent = Some((parent.id, parent.creation_time));
+                Ok(())
+            },
+            || true,
+        );
         assert_eq!(launch_parent, Some((1, 1)));
-        assert_eq!(result.result, Ok(()));
+        assert_eq!(result.result, Ok(RestartOutcome::Relaunched));
         assert_eq!(result.termination_handled, [(1, 1), (2, 2)]);
         assert_eq!(
             platform.calls,
             ["open1", "open2", "prepare", "stop1", "stop2", "wait1", "wait2", "launch"]
         );
+    }
+
+    #[test]
+    fn revoked_authority_after_preparation_leaves_every_original_running() {
+        for fail in [None, Some("discard")] {
+            let mut platform = FakePlatform {
+                fail,
+                ..Default::default()
+            };
+            let result =
+                restart_with_platform(&mut platform, targets(), false, |_| Ok(()), || false);
+            if fail.is_some() {
+                assert!(result.result.unwrap_err().contains("discard failed"));
+            } else {
+                assert_eq!(result.result, Ok(RestartOutcome::Cancelled));
+            }
+            assert!(result.termination_handled.is_empty());
+            assert_eq!(platform.calls, ["open1", "open2", "prepare", "discard"]);
+        }
     }
 
     #[test]
@@ -259,10 +304,16 @@ mod tests {
                 ..Default::default()
             };
             let mut preflights = 0;
-            let result = restart_with_platform(&mut platform, targets(), false, |_| {
-                preflights += 1;
-                Ok(())
-            });
+            let result = restart_with_platform(
+                &mut platform,
+                targets(),
+                false,
+                |_| {
+                    preflights += 1;
+                    Ok(())
+                },
+                || panic!("Cannot commit before preparing the replacement"),
+            );
             assert_eq!(preflights, usize::from(fail == "prepare"));
             assert!(result.result.is_err());
             assert!(result.termination_handled.is_empty());
@@ -276,10 +327,16 @@ mod tests {
     #[test]
     fn failed_parent_preparation_stops_before_creating_a_replacement() {
         let mut platform = FakePlatform::default();
-        let result = restart_with_platform(&mut platform, targets(), false, |parent| {
-            assert_eq!((parent.id, parent.creation_time), (1, 1));
-            Err("Parent affinity could not be restored.".to_owned())
-        });
+        let result = restart_with_platform(
+            &mut platform,
+            targets(),
+            false,
+            |parent| {
+                assert_eq!((parent.id, parent.creation_time), (1, 1));
+                Err("Parent affinity could not be restored.".to_owned())
+            },
+            || panic!("Cannot commit after parent preparation failed"),
+        );
         assert!(result.termination_handled.is_empty());
         assert!(result
             .result
@@ -302,7 +359,8 @@ mod tests {
                 exited_on_poll,
                 ..Default::default()
             };
-            let result = restart_with_platform(&mut platform, targets(), false, |_| Ok(()));
+            let result =
+                restart_with_platform(&mut platform, targets(), false, |_| Ok(()), || true);
             let error = result.result.unwrap_err();
             assert!(error.contains(fail));
             assert!(error.starts_with(&format!("Confirmed exit for {confirmed} of 2")));
@@ -328,8 +386,9 @@ mod tests {
                 exited_on_poll: Some(exited),
                 ..Default::default()
             };
-            let result = restart_with_platform(&mut platform, targets(), false, |_| Ok(()));
-            assert_eq!(result.result, Ok(()));
+            let result =
+                restart_with_platform(&mut platform, targets(), false, |_| Ok(()), || true);
+            assert_eq!(result.result, Ok(RestartOutcome::Relaunched));
             assert_eq!(result.termination_handled, [(1, 1), (2, 2)]);
             assert_eq!(platform.calls.last().map(String::as_str), Some("launch"));
         }
@@ -342,7 +401,7 @@ mod tests {
         for targets in [Vec::new(), mixed] {
             let mut platform = FakePlatform::default();
             assert!(
-                restart_with_platform(&mut platform, targets, false, |_| Ok(()))
+                restart_with_platform(&mut platform, targets, false, |_| Ok(()), || true)
                     .result
                     .is_err()
             );

@@ -548,6 +548,7 @@ enum WindowsEventWatcherChange {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct AutomationWakeEvents {
     settings_changed: bool,
+    resource_thresholds_policy_changed: bool,
     restore_previous_plan_disabled: bool,
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
@@ -564,6 +565,15 @@ struct AutomationWakeEvents {
 }
 
 impl AutomationWakeEvents {
+    fn record_resource_thresholds_policy_change(&mut self, previous: &Settings, next: &Settings) {
+        self.resource_thresholds_policy_changed |= previous.general.enabled != next.general.enabled
+            || previous.general.allow_cross_session_process_control
+                != next.general.allow_cross_session_process_control
+            || !previous
+                .resource_thresholds
+                .same_monitoring_policy(&next.resource_thresholds);
+    }
+
     fn insert_windows_event(&mut self, event: WindowsAutomationEvent) {
         match event {
             WindowsAutomationEvent::ForegroundChanged => self.foreground_changed = true,
@@ -679,6 +689,9 @@ impl RuntimeHandle {
                 false
             } else {
                 let state = &mut *state;
+                state
+                    .pending_events
+                    .record_resource_thresholds_policy_change(&state.settings, &settings.value);
                 if state.settings.advanced.process_guard != settings.value.advanced.process_guard {
                     state.pending_guarded_thresholds.extend(
                         crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
@@ -2786,6 +2799,7 @@ fn current_resource_thresholds_settings(
     let state = shared.lock_state();
     let current = &state.settings.resource_thresholds;
     let allowed = !state.stop_requested
+        && !state.pending_events.resource_thresholds_policy_changed
         && !state.pending_events.suspend_resume
         && !state.pending_events.session_changed
         && state.settings.general.enabled

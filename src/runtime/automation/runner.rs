@@ -209,6 +209,7 @@ const RESOURCE_THRESHOLDS_TRIM_COOLDOWN: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResourceThresholdsRestartOutcome {
     Applied,
+    Cancelled,
     AlreadyRestarted,
     CoolingDown,
     BlockedByAppSuspension,
@@ -258,6 +259,8 @@ impl ResourceThresholdsActionCycle {
         blocked_by_app_suspension: impl FnOnce() -> Result<bool, String>,
         restart: impl FnOnce() -> crate::control::process_restart::RestartResult,
     ) -> Result<ResourceThresholdsRestartOutcome, String> {
+        use crate::control::process_restart::RestartOutcome;
+
         let mut key: Vec<_> = targets
             .iter()
             .map(|target| (target.id, target.creation_time))
@@ -287,14 +290,15 @@ impl ResourceThresholdsActionCycle {
             if blocked_by_app_suspension()? {
                 return Ok(ResourceThresholdsRestartOutcome::BlockedByAppSuspension);
             }
-            if let Some(path) = path {
+            let outcome = restart();
+            if let Some(path) = path.filter(|_| outcome.result != Ok(RestartOutcome::Cancelled)) {
                 cooldowns.push((path.clone(), now + RESOURCE_THRESHOLDS_RESTART_COOLDOWN));
             }
-            let outcome = restart();
             self.termination_handled.extend(outcome.termination_handled);
-            outcome
-                .result
-                .map(|()| ResourceThresholdsRestartOutcome::Applied)
+            outcome.result.map(|result| match result {
+                RestartOutcome::Relaunched => ResourceThresholdsRestartOutcome::Applied,
+                RestartOutcome::Cancelled => ResourceThresholdsRestartOutcome::Cancelled,
+            })
         })();
         entry.insert(outcome).clone()
     }
@@ -391,8 +395,6 @@ impl RuntimeCore {
                                     )
                             },
                             || {
-                                self.keep_running
-                                    .pause_targets(&event.targets, PauseReason::ResourceThresholds, &current.advanced.process_guard);
                                 crate::control::process_restart::restart_app(
                                     event.targets.clone(),
                                     settings.general.allow_cross_session_process_control,
@@ -413,6 +415,15 @@ impl RuntimeCore {
                                         }
                                         Ok(())
                                     },
+                                    || {
+                                        // Commit only after native preflight. Later settings apply to
+                                        // future incidents while this exact batch finishes.
+                                        let Some(latest) = current_resource_thresholds_settings(shared, settings, None, &event.name) else {
+                                            return false;
+                                        };
+                                        self.keep_running.pause_targets(&event.targets, PauseReason::ResourceThresholds, &latest.advanced.process_guard);
+                                        true
+                                    },
                                     &current.advanced.process_guard,
                                 )
                             },
@@ -421,6 +432,10 @@ impl RuntimeCore {
                             ResourceThresholdsRestartOutcome::Applied => (
                                 ActionLogResult::Applied,
                                 t!("resource_thresholds.restarted", count = event.targets.len()),
+                            ),
+                            ResourceThresholdsRestartOutcome::Cancelled => (
+                                ActionLogResult::Skipped,
+                                t!("resource_thresholds.restart_cancelled"),
                             ),
                             ResourceThresholdsRestartOutcome::AlreadyRestarted => (
                                 ActionLogResult::Skipped,
@@ -4197,7 +4212,10 @@ mod settings_tests {
 #[cfg(test)]
 mod resource_thresholds_action_tests {
     use super::*;
-    use crate::{control::process_restart::RestartResult, foreground::ProcessActionTarget};
+    use crate::{
+        control::process_restart::{RestartOutcome, RestartResult},
+        foreground::ProcessActionTarget,
+    };
 
     #[test]
     fn skipped_termination_reports_only_a_successful_restart_of_the_same_instances() {
@@ -4211,7 +4229,10 @@ mod resource_thresholds_action_tests {
         };
         let targets = [target(1), target(2)];
         let now = Instant::now();
-        for result in [Ok(()), Err("Replacement could not start.".to_owned())] {
+        for result in [
+            Ok(RestartOutcome::Relaunched),
+            Err("Replacement could not start.".to_owned()),
+        ] {
             let mut cycle = ResourceThresholdsActionCycle::default();
             assert_eq!(cycle.skipped_termination_reason(&targets), None);
             let expected = if result.is_ok() {
@@ -4246,7 +4267,7 @@ mod resource_thresholds_action_tests {
             || Ok(false),
             || RestartResult {
                 termination_handled: vec![(3, 3)],
-                result: Ok(()),
+                result: Ok(RestartOutcome::Relaunched),
             },
         );
         cycle.termination_handled.insert((1, 1));
@@ -4262,7 +4283,7 @@ mod resource_thresholds_action_tests {
     #[test]
     fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements() {
         for result in [
-            Ok(()),
+            Ok(RestartOutcome::Relaunched),
             Err("Stopped one process; another was denied.".to_owned()),
         ] {
             let mut cycle = ResourceThresholdsActionCycle::default();
@@ -4299,7 +4320,7 @@ mod resource_thresholds_action_tests {
                             }
                         },
                     ),
-                    result.clone().map(|()| success)
+                    result.clone().map(|_| success)
                 );
             }
             assert_eq!(launches, 1);
@@ -4334,7 +4355,7 @@ mod resource_thresholds_action_tests {
                     || Ok(false),
                     || RestartResult {
                         termination_handled: Vec::new(),
-                        result: Ok(()),
+                        result: Ok(RestartOutcome::Relaunched),
                     },
                 ),
                 Ok(ResourceThresholdsRestartOutcome::Applied)
@@ -4347,7 +4368,7 @@ mod resource_thresholds_action_tests {
                     || Ok(false),
                     || RestartResult {
                         termination_handled: vec![(3, 3)],
-                        result: Ok(())
+                        result: Ok(RestartOutcome::Relaunched)
                     },
                 ),
                 Ok(ResourceThresholdsRestartOutcome::Applied)
@@ -4356,7 +4377,7 @@ mod resource_thresholds_action_tests {
     }
 
     #[test]
-    fn frozen_or_unverified_targets_leave_restart_cooldown_and_termination_untouched() {
+    fn blocked_or_cancelled_restarts_leave_cooldown_and_termination_untouched() {
         let targets = [ProcessActionTarget {
             id: 1,
             name: "app.exe".into(),
@@ -4389,5 +4410,21 @@ mod resource_thresholds_action_tests {
             assert!(cooldowns.is_empty());
             assert_eq!(cycle.skipped_termination_reason(&targets), None);
         }
+        let mut cycle = ResourceThresholdsActionCycle::default();
+        assert_eq!(
+            cycle.restart_once(
+                &targets,
+                &mut cooldowns,
+                now,
+                || Ok(false),
+                || RestartResult {
+                    termination_handled: Vec::new(),
+                    result: Ok(RestartOutcome::Cancelled),
+                }
+            ),
+            Ok(ResourceThresholdsRestartOutcome::Cancelled)
+        );
+        assert!(cooldowns.is_empty());
+        assert_eq!(cycle.skipped_termination_reason(&targets), None);
     }
 }

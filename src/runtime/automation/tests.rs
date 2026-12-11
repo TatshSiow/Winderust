@@ -3918,10 +3918,24 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
     for (name, change) in settings_changes {
         let mut current = settings.clone();
         change(&mut current);
-        let shared = shared_automation_state(current);
+        let shared = shared_automation_state(current.clone());
         assert!(
             current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_none(),
             "{name}"
+        );
+        let restored = shared_automation_state(settings.clone());
+        {
+            let mut state = restored.lock_state();
+            state
+                .pending_events
+                .record_resource_thresholds_policy_change(&settings, &current);
+            state
+                .pending_events
+                .record_resource_thresholds_policy_change(&current, &settings);
+        }
+        assert!(
+            current_resource_thresholds_settings(&restored, &settings, None, "test.exe").is_none(),
+            "{name} followed by restoring the original policy"
         );
     }
 

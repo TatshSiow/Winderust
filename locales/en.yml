@@ -1349,6 +1349,7 @@ resource_thresholds:
   termination_already_handled: "Skipped termination. An earlier Resource Thresholds action already requested termination or confirmed exit for these process instances."
   restart_cooldown: "Restart skipped during the %{seconds}-second cooldown."
   restart_app_suspended: "Restart skipped because App Suspension has frozen the app."
+  restart_cancelled: "Restart canceled before stopping the app because settings or runtime state changed."
   restart_failed: "Restart failed: %{error}"
   trim_no_targets: "No eligible processes to trim."
   trim_excluded: "The app is excluded from Memory Trim."

@@ -371,6 +371,11 @@ Read the relevant section before changing feature policy, ownership, restoration
   Resource Thresholds settings, automation enablement, and cross-session policy.
   A changed policy or pending shutdown, suspend/resume, or session change cancels
   that incident's response before Keep Running is paused or a restart cooldown starts.
+  Restart repeats the check after preparing the suspended replacement, before
+  committing to stop any original processes. A cancellation leaves the originals
+  running and skips the Keep Running pause. A verified cancellation skips the
+  restart cooldown. Restoring the old policy during preparation still invalidates
+  the in-flight decision. The committed batch finishes under its captured authorization.
 - Trim memory works through the same working-set controller as Memory Trim.
   The action skips the focused executable, already-stopped instances, and
   the shared saved Memory Trim exclusions. The runtime spaces threshold trim attempts

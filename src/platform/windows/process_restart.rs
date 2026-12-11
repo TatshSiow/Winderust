@@ -25,12 +25,12 @@ use crate::win_util::{last_error, WinHandle};
 pub(crate) struct RestartLaunch {
     process: WinHandle,
     thread: WinHandle,
-    resumed: bool,
+    terminate_on_drop: bool,
 }
 
 impl Drop for RestartLaunch {
     fn drop(&mut self) {
-        if !self.resumed {
+        if self.terminate_on_drop {
             // A prepared replacement must never remain suspended after a failed restart.
             let _ = process_termination::terminate(&self.process);
         }
@@ -217,7 +217,7 @@ pub(crate) fn prepare(processes: &[WinHandle], path: &Path) -> Result<RestartLau
     let launch = RestartLaunch {
         process: WinHandle::new(process.hProcess),
         thread: WinHandle::new(process.hThread),
-        resumed: false,
+        terminate_on_drop: true,
     };
     let replacement_token = token(&launch.process, TOKEN_QUERY | WRITE_DAC | WRITE_OWNER)?;
     let replacement_statistics = token_statistics(&replacement_token)?;
@@ -251,9 +251,20 @@ pub(crate) fn wait(process: &WinHandle, milliseconds: u32) -> Result<(), String>
     // SAFETY: process is an exact retained handle opened with SYNCHRONIZE; the wait is bounded.
     match unsafe { WaitForSingleObject(process.raw(), milliseconds) } {
         WAIT_OBJECT_0 => Ok(()),
-        WAIT_TIMEOUT => Err("Timed out waiting for an original process to exit.".to_owned()),
+        WAIT_TIMEOUT => Err("Timed out waiting for the process to exit.".to_owned()),
         _ => Err(error("WaitForSingleObject")),
     }
+}
+
+pub(crate) fn discard(mut launch: RestartLaunch) -> Result<(), String> {
+    let result = match process_termination::terminate(&launch.process) {
+        Ok(()) => wait(&launch.process, 2_000),
+        Err(_) => wait(&launch.process, 0),
+    };
+    result
+        .map_err(|error| format!("Could not confirm the suspended replacement exited. {error}"))?;
+    launch.terminate_on_drop = false;
+    Ok(())
 }
 
 pub(crate) fn launch(mut launch: RestartLaunch) -> Result<(), String> {
@@ -273,7 +284,7 @@ pub(crate) fn launch(mut launch: RestartLaunch) -> Result<(), String> {
             ))
         }
     }
-    launch.resumed = true;
+    launch.terminate_on_drop = false;
     Ok(())
 }
 
@@ -371,6 +382,8 @@ mod tests {
             acl_bytes(&mut destination, true),
             "replacement token integrity label changed"
         );
+        discard(launch)?;
+        discard(original_launch)?;
         Ok(())
     }
 }
