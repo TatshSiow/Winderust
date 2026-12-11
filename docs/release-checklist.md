@@ -30,10 +30,11 @@
 
 6. The `Draft Release` workflow validates the tag against Cargo metadata,
    repeats verification, builds the executable, and creates a draft prerelease
-   with a ZIP and SHA-256 file. Release workflows are uncached and may take
-   significantly longer than regular CI. Confirm the workflow succeeded and
-   verify the checksum, ZIP contents, and embedded executable version, including
-   any signing step and its resulting checksum. When a trusted signing process is
+   with a ZIP and a separate SHA-256 file. The ZIP contains `winderust.exe`,
+   `LICENSE`, `README.md`, and `CHANGELOG.md`. Release workflows are uncached and
+   may take significantly longer than regular CI. Confirm the workflow succeeded
+   and verify the checksum, ZIP contents, embedded executable version, and any
+   signing step and its resulting checksum. When a trusted signing process is
    available, sign the draft executable, rebuild the ZIP and checksum, and verify
    the final assets before publishing. Publish the draft only when the user
    explicitly requests publication or has already approved the complete release flow.
