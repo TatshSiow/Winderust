@@ -485,6 +485,11 @@ return it as an exit code. If the retained recovery helper has exited,
 thread after checking the expected priority and confirming the restored baseline.
 An observed third priority prevents further writes for that claim.
 
+`src/control/process.rs::restore_process_property_without_journal` provides the
+same release check for I/O Priority, GPU Priority, Memory Priority, and Dynamic
+Priority Boost. Their existing Windows adapters recheck the last managed value
+and verify the restored baseline on the exact process after helper exit.
+
 After the helper has
 opened and retained the exact named Job Object at Begin, recovery thaws that
 job even when the recorded root process has exited. Job descendants join by

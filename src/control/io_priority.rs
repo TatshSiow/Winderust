@@ -6,7 +6,8 @@ use std::{
 
 use crate::{
     backend::crash_recovery::{
-        forget_io_priority_change, record_process_change, ProcessValue, RecoveryIntent,
+        forget_io_priority_change, record_process_change, recovery_helper_has_exited, ProcessValue,
+        RecoveryIntent,
     },
     config::ProcessIoPriority,
     foreground::ProcessActionTarget,
@@ -15,8 +16,10 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information,
+    restore_process_property_without_journal, transition_failure_error, ControlOwner,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
+    ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +83,7 @@ struct ManagedIoPriority {
     expected: u32,
     owner: ControlOwner,
     apply_sequence: u64,
+    ownership: ProcessPropertyOwnership,
 }
 
 pub(crate) trait IoPriorityRecoveryIntent {
@@ -114,6 +118,7 @@ pub(crate) trait IoPriorityPlatform {
         expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError>;
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError>;
+    fn recovery_helper_has_exited(&mut self) -> bool;
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError>;
 }
 
@@ -152,6 +157,10 @@ impl IoPriorityPlatform for WindowsIoPriorityPlatform {
 
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError> {
         windows_io_priority::set(process, priority).map_err(io_priority_error)
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        recovery_helper_has_exited()
     }
 
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
@@ -277,7 +286,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         }
         let result = match self.release_opened(&identity, &process) {
             Err(ProcessControlError::ProcessExited) => {
-                self.platform.relinquish(&identity).map(|()| false)
+                self.forget_released_process(&identity).map(|()| false)
             }
             result => result,
         };
@@ -313,7 +322,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
             .cloned()
             .collect::<Vec<_>>();
         for stale_identity in stale_identities {
-            self.platform.relinquish(&stale_identity)?;
+            self.forget_released_process(&stale_identity)?;
             self.managed.remove(&stale_identity);
             self.pending_releases.remove(&stale_identity.key());
         }
@@ -328,12 +337,13 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                 return Err(error);
             }
         };
-        if managed
-            .as_ref()
-            .is_some_and(|managed| managed.expected != current)
-        {
+        if managed.as_ref().is_some_and(|managed| {
+            managed.ownership == ProcessPropertyOwnership::RelinquishPending
+                || managed.expected != current
+        }) {
             if let Err(error) = self.platform.relinquish(&identity) {
-                if let Some(managed) = managed {
+                if let Some(mut managed) = managed {
+                    managed.ownership.note_failed_forget();
                     self.managed.insert(identity, managed);
                 }
                 return Err(error);
@@ -392,6 +402,11 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                         expected: desired,
                         owner: claim.owner,
                         apply_sequence: sequence,
+                        ownership: managed
+                            .as_ref()
+                            .map_or(ProcessPropertyOwnership::Verified, |managed| {
+                                managed.ownership
+                            }),
                     },
                 );
                 Ok(IoPriorityApplyOutcome::Applied)
@@ -413,6 +428,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                             expected: desired,
                             owner: claim.owner,
                             apply_sequence: sequence,
+                            ownership: ProcessPropertyOwnership::Unconfirmed,
                         },
                     );
                 } else if let Some(managed) = managed {
@@ -602,7 +618,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         for (_, identity) in identities {
             let released = match self.release_identity(&identity) {
                 Err(ProcessControlError::ProcessExited) => {
-                    self.platform.relinquish(&identity).map(|()| false)
+                    self.forget_released_process(&identity).map(|()| false)
                 }
                 released => released,
             };
@@ -658,8 +674,22 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
         let target = identity.target();
-        let (_, process) = self.platform.open(&target, true)?;
+        let (current, process) = self.platform.open(&target, true)?;
+        if current != *identity {
+            return Err(ProcessControlError::ProcessExited);
+        }
         self.release_opened(identity, &process)
+    }
+
+    fn forget_released_process(
+        &mut self,
+        identity: &ProcessIdentity,
+    ) -> Result<(), ProcessControlError> {
+        let result = self.platform.relinquish(identity);
+        if result.is_err() && self.platform.recovery_helper_has_exited() {
+            return Ok(());
+        }
+        result
     }
 
     fn release_opened(
@@ -667,16 +697,55 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
         identity: &ProcessIdentity,
         process: &P::Process,
     ) -> Result<bool, ProcessControlError> {
-        let Some(managed) = self.managed.get(identity) else {
+        let Some(managed) = self.managed.get_mut(identity) else {
             return Ok(false);
         };
-        let current = self.platform.query(process)?;
-        if current != managed.expected || current == managed.baseline {
-            self.platform.relinquish(identity)?;
+        if managed.ownership == ProcessPropertyOwnership::RelinquishPending {
+            self.forget_released_process(identity)?;
             return Ok(false);
         }
+        let current = self.platform.query(process)?;
         let baseline = managed.baseline;
-        match apply_transition(&mut self.platform, process, current, baseline) {
+        let restored = managed
+            .ownership
+            .observe_release(current, managed.expected, baseline);
+        if managed.ownership == ProcessPropertyOwnership::Unconfirmed
+            && current != baseline
+            && self.platform.recovery_helper_has_exited()
+        {
+            return Err(ProcessControlError::Failed(
+                "I/O Priority restoration remains unconfirmed.".to_owned(),
+            ));
+        }
+        if current != managed.expected || current == baseline {
+            managed.ownership = ProcessPropertyOwnership::RelinquishPending;
+            self.forget_released_process(identity)?;
+            return Ok(restored);
+        }
+        let transition = match self.platform.begin_change(process, current, baseline) {
+            Ok(intent) => {
+                apply_journaled_transition(&mut self.platform, process, current, baseline, intent)
+            }
+            Err(ProcessControlError::ProcessExited) => {
+                return Err(ProcessControlError::ProcessExited);
+            }
+            Err(_)
+                if managed.ownership == ProcessPropertyOwnership::Verified
+                    && self.platform.recovery_helper_has_exited() =>
+            {
+                return restore_process_property_without_journal(
+                    &mut self.platform,
+                    &mut managed.ownership,
+                    current,
+                    baseline,
+                    "I/O Priority",
+                    |platform| platform.query(process),
+                    |platform, value| platform.apply(process, value),
+                );
+            }
+            Err(error) => Err(TransitionFailure::begin(error)),
+        };
+        match transition {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -689,11 +758,12 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                 Err(ProcessControlError::ProcessExited)
             }
             Err(failure) if failure.expected_preserved => {
-                match self.platform.relinquish(identity) {
+                match self.forget_released_process(identity) {
                     Ok(()) => Ok(true),
                     Err(error) => {
                         if let Some(managed) = self.managed.get_mut(identity) {
                             managed.expected = baseline;
+                            managed.ownership = ProcessPropertyOwnership::RelinquishPending;
                         }
                         Err(ProcessControlError::Failed(format!(
                             "{} Recovery journal relinquish failed: {error}.",
@@ -702,7 +772,12 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                     }
                 }
             }
-            Err(failure) => Err(failure.error),
+            Err(failure) => {
+                if failure.uncertain {
+                    managed.ownership = ProcessPropertyOwnership::Unconfirmed;
+                }
+                Err(failure.error)
+            }
         }
     }
 
@@ -744,6 +819,16 @@ struct TransitionFailure {
     expected_preserved: bool,
 }
 
+impl TransitionFailure {
+    fn begin(error: ProcessControlError) -> Self {
+        Self {
+            error,
+            uncertain: false,
+            expected_preserved: false,
+        }
+    }
+}
+
 fn apply_transition<P: IoPriorityPlatform>(
     platform: &mut P,
     process: &P::Process,
@@ -752,11 +837,17 @@ fn apply_transition<P: IoPriorityPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
-        .map_err(|error| TransitionFailure {
-            error,
-            uncertain: false,
-            expected_preserved: false,
-        })?;
+        .map_err(TransitionFailure::begin)?;
+    apply_journaled_transition(platform, process, original, expected, intent)
+}
+
+fn apply_journaled_transition<P: IoPriorityPlatform>(
+    platform: &mut P,
+    process: &P::Process,
+    original: u32,
+    expected: u32,
+    intent: P::RecoveryIntent,
+) -> Result<(), TransitionFailure> {
     if let Err(error) = platform.apply(process, expected) {
         return Err(compensate_with_intent(
             platform, process, original, intent, error,
@@ -955,6 +1046,7 @@ mod tests {
         processes: BTreeMap<u32, FakeProcess>,
         failures: VecDeque<FakeFailure>,
         events: Arc<Mutex<Vec<String>>>,
+        helper_exited: bool,
     }
 
     impl FakePlatform {
@@ -978,6 +1070,7 @@ mod tests {
                     .collect(),
                 failures: VecDeque::new(),
                 events: Arc::new(Mutex::new(Vec::new())),
+                helper_exited: false,
             }
         }
 
@@ -1048,7 +1141,7 @@ mod tests {
             if self.take_failure(FakeFailure::BeginExited) {
                 return Err(ProcessControlError::ProcessExited);
             }
-            if self.take_failure(FakeFailure::Begin) {
+            if self.helper_exited || self.take_failure(FakeFailure::Begin) {
                 return Err(ProcessControlError::Failed("begin failed".to_owned()));
             }
             let fail = self.take_failure(FakeFailure::Commit);
@@ -1084,12 +1177,16 @@ mod tests {
             Ok(())
         }
 
+        fn recovery_helper_has_exited(&mut self) -> bool {
+            self.helper_exited
+        }
+
         fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
             self.events.lock().unwrap().push(format!(
                 "relinquish:{}:{}",
                 identity.id, identity.creation_time
             ));
-            if self.take_failure(FakeFailure::Relinquish) {
+            if self.helper_exited || self.take_failure(FakeFailure::Relinquish) {
                 Err(ProcessControlError::Failed("relinquish failed".to_owned()))
             } else {
                 Ok(())
@@ -1771,6 +1868,44 @@ mod tests {
         controller.platform.fail_next(FakeFailure::ApplyExited);
         assert!(controller.shutdown().is_ok());
         assert!(!controller.has_managed_state());
+    }
+
+    #[test]
+    fn helper_exit_releases_only_acknowledged_io_priority_claims() {
+        for committed in [true, false] {
+            let mut platform = FakePlatform::new(2);
+            if !committed {
+                platform.fail_next(FakeFailure::Commit);
+            }
+            let mut controller = IoPriorityController::with_platform(platform);
+            let policy = claim(
+                ControlOwner::IoPriority,
+                ProcessIoPriority::Low,
+                IoPriorityPreservation::Exact,
+            );
+            assert_eq!(
+                controller.apply_policy_claim(policy.clone(), true).is_ok(),
+                committed
+            );
+            controller.platform.fail_next(FakeFailure::Begin);
+            assert!(controller.shutdown().is_err());
+            assert_eq!(controller.platform.processes[&42].priority, 1);
+
+            controller.platform.helper_exited = true;
+            controller.platform.events.lock().unwrap().clear();
+            assert_eq!(controller.shutdown().is_ok(), committed);
+            assert_eq!(controller.has_managed_state(), !committed);
+            if committed {
+                assert_eq!(
+                    controller.platform.events.lock().unwrap().as_slice(),
+                    ["open", "query", "begin", "query", "apply:42:2", "query"]
+                );
+                assert!(controller.apply_policy_claim(policy, true).is_err());
+                assert_eq!(controller.platform.processes[&42].priority, 2);
+            } else {
+                assert_eq!(controller.platform.processes[&42].priority, 1);
+            }
+        }
     }
 
     #[test]

@@ -269,6 +269,9 @@ Read the relevant section before changing feature policy, ownership, restoration
   priority and reading back the restored baseline. An observed third priority
   ends ownership, even if the former managed priority returns. New changes still
   require the helper. A pipe failure or timeout cannot prove helper exit.
+- I/O Priority, GPU Priority, Memory Priority, and Dynamic Priority Boost use
+  the same release-only check after confirmed helper exit. A failed readback
+  after a successful setter leaves restoration pending until a later observation.
 - A recovery retry reopens only journal keys whose restore failed. Completed
   restores and keys relinquished to external changes remain resolved while
   other keys or Adaptive plan cleanup retry.

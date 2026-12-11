@@ -186,6 +186,7 @@ struct FakeProcess {
 
 #[derive(Default)]
 struct FakePlatform {
+    helper_exited: bool,
     exit_on_begin: bool,
     deny_query: bool,
     exit_on_apply: bool,
@@ -269,7 +270,7 @@ impl MemoryPriorityPlatform for FakePlatform {
             self.deny_query = true;
             return Err(ProcessControlError::ProcessExited);
         }
-        if std::mem::take(&mut self.fail_next_begin) {
+        if self.helper_exited || std::mem::take(&mut self.fail_next_begin) {
             return Err(ProcessControlError::Failed(
                 "injected begin failure".to_owned(),
             ));
@@ -300,8 +301,12 @@ impl MemoryPriorityPlatform for FakePlatform {
         Ok(())
     }
 
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.helper_exited
+    }
+
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
-        if self.fail_relinquish {
+        if self.helper_exited || self.fail_relinquish {
             return Err(ProcessControlError::Failed(
                 "injected relinquish failure".to_owned(),
             ));
@@ -816,6 +821,34 @@ fn shutdown_cleans_up_exit_during_restoration() {
     controller.platform.exit_on_apply = true;
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+}
+
+#[test]
+fn helper_exit_keeps_memory_priority_restoration_unconfirmed_after_conflict() {
+    let mut controller = MemoryPriorityController::with_platform(platform_with(7, 1, 5));
+    let policy = claim(
+        7,
+        1,
+        ControlOwner::MemoryPriority,
+        ProcessMemoryPriority::Low,
+    );
+    controller.apply_policy_claim(policy.clone(), true).unwrap();
+    controller.platform.helper_exited = true;
+    controller.platform.fail_query_after = Some(2);
+    assert!(controller.shutdown().is_err());
+    assert!(controller.has_managed_state());
+    assert_eq!(controller.platform.processes[&7].value, 5);
+
+    controller.platform.fail_query_after = None;
+    controller.platform.processes.get_mut(&7).unwrap().value = 3;
+    assert!(controller.shutdown().is_err());
+    assert!(controller.apply_policy_claim(policy, true).is_err());
+    controller.platform.processes.get_mut(&7).unwrap().value = 2;
+    controller.platform.applied.clear();
+    assert!(controller.shutdown().is_err());
+    assert!(controller.has_managed_state());
+    assert!(controller.platform.applied.is_empty());
+    assert_eq!(controller.platform.processes[&7].value, 2);
 }
 
 #[test]

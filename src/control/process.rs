@@ -241,6 +241,76 @@ pub(super) fn transition_failure_error(
     ProcessControlError::Failed(message)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessPropertyOwnership {
+    Verified,
+    Unconfirmed,
+    RelinquishPending,
+    // The setter succeeded after helper exit, but the immediate readback failed.
+    AwaitingReadback,
+}
+
+impl ProcessPropertyOwnership {
+    pub(crate) fn note_failed_forget(&mut self) {
+        *self = match *self {
+            Self::Verified | Self::RelinquishPending => Self::RelinquishPending,
+            Self::Unconfirmed | Self::AwaitingReadback => Self::Unconfirmed,
+        };
+    }
+
+    pub(crate) fn observe_release<V: Copy + Eq>(
+        &mut self,
+        current: V,
+        expected: V,
+        baseline: V,
+    ) -> bool {
+        if *self != Self::AwaitingReadback {
+            return false;
+        }
+        *self = if current == expected {
+            Self::Verified
+        } else {
+            Self::Unconfirmed
+        };
+        current == baseline
+    }
+}
+
+// Call only after a failed journal Begin and confirmed exit of its exact helper.
+pub(crate) fn restore_process_property_without_journal<P, V: Copy + Eq + std::fmt::Debug>(
+    platform: &mut P,
+    ownership: &mut ProcessPropertyOwnership,
+    expected: V,
+    baseline: V,
+    property: &str,
+    mut query: impl FnMut(&mut P) -> Result<V, ProcessControlError>,
+    apply: impl FnOnce(&mut P, V) -> Result<(), ProcessControlError>,
+) -> Result<bool, ProcessControlError> {
+    if query(platform)? != expected {
+        return Ok(false);
+    }
+    let application = apply(platform, baseline);
+    if application == Err(ProcessControlError::ProcessExited) {
+        return Err(ProcessControlError::ProcessExited);
+    }
+    if application.is_ok() {
+        *ownership = ProcessPropertyOwnership::AwaitingReadback;
+    }
+    let actual = query(platform)?;
+    if actual == baseline {
+        return Ok(true);
+    }
+    *ownership = if actual == expected {
+        ProcessPropertyOwnership::Verified
+    } else {
+        ProcessPropertyOwnership::Unconfirmed
+    };
+    application?;
+    Err(ProcessControlError::Failed(format!(
+        "{property} restoration returned {actual:?}, expected {baseline:?}."
+    )))
+}
+
 impl From<ProcessOperationError> for ProcessControlError {
     fn from(error: ProcessOperationError) -> Self {
         match error {
