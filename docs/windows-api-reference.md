@@ -321,6 +321,15 @@ The hidden tray host runs the stop-event message loop in `src/platform/windows/m
 
 Tray toggle items use native [AppendMenuW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-appendmenuw) `MF_CHECKED` flags and `MF_POPUP` submenus grouped by navigation section. Attached submenus are owned by the root menu; unattached menus are destroyed on failure. The callback queues typed actions for the UI tick instead of mutating runtime settings. The tray reads the power source when the menu opens and uses that observation for persisted checkmarks and the queued action. When Windows cannot report the source, the menu keeps the master switch and shared feature toggles available and omits profile-specific toggles. `SettingsEditor` persists only the chosen master/feature flag, preserving other drafts and the other power-source profile, and rolling back on save failure. Dashboard/process pause controls are not tray actions.
 
+The main-window subclass in `src/ui/lifecycle.rs` and the tray's hidden top-level
+window in `src/backend/tray.rs` acknowledge
+[`WM_QUERYENDSESSION`](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-queryendsession)
+immediately. A confirmed
+[`WM_ENDSESSION`](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-endsession)
+closes runtime intake and wakes the normal exit path. A canceled notification
+leaves the app running. Cleanup runs outside the window callbacks and can be
+interrupted by Windows ending the session.
+
 Tray Exit publishes one quit request. The lifecycle restores the window and
 `Workspace` owns confirmation and shutdown. Cancelling preserves Hide to tray
 behavior.

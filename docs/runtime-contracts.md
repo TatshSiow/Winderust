@@ -232,6 +232,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   a replacement. The Exit confirmation reports a delay after five seconds and
   reports unconfirmed cleanup if the worker returns an error. Recovery stays
   available while the runtime drains.
+- A confirmed Windows session end follows the same cleanup path without the Exit
+  confirmation. The native message closes automation admission and wakes the
+  owner and UI. A canceled session end leaves automation running. Windows may
+  end the session before cleanup finishes.
 - A panic in the automation owner, a poisoned intake state, or failed cleanup
   during worker retirement stops automation for the session. Intake rejects new
   commands and discards pending commands. A replacement worker cannot adopt

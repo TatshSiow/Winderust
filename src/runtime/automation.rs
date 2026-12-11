@@ -415,6 +415,7 @@ struct SharedAutomationState {
     status_generation: AtomicU64,
     pending_auto_exclusions_generation: AtomicU64,
     auto_exclusion_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    session_ending: AtomicBool,
 }
 
 impl SharedAutomationState {
@@ -424,6 +425,22 @@ impl SharedAutomationState {
             self.stop_after_state_failure(&mut state);
             state
         })
+    }
+
+    fn close_intake(&self) {
+        let mut state = self.lock_state();
+        if !state.stop_requested {
+            state.stop_requested = true;
+            for command in state.process_control_commands.drain(..) {
+                command.reject(RuntimeCommandError::RuntimeStopped);
+            }
+            self.changed.notify_one();
+        }
+    }
+
+    fn request_session_end(&self) {
+        self.close_intake();
+        self.session_ending.store(true, Ordering::Release);
     }
 
     fn stop_after_state_failure(&self, state: &mut AutomationWorkerState) {
@@ -630,6 +647,7 @@ impl RuntimeHandle {
             status_generation: AtomicU64::new(1),
             pending_auto_exclusions_generation: AtomicU64::new(0),
             auto_exclusion_wake: Mutex::new(None),
+            session_ending: AtomicBool::new(false),
         });
         let self_power_shared = Arc::clone(&shared);
         let self_power_error = Mutex::new(None);
@@ -742,6 +760,14 @@ impl RuntimeHandle {
         }
     }
 
+    pub(crate) fn request_session_end(&self) {
+        self.shared.request_session_end();
+    }
+
+    pub(crate) fn session_ending(&self) -> bool {
+        self.shared.session_ending.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) -> Result<(), String> {
         let mut result = lock_unpoisoned(&self.shutdown_result);
         if let Some(result) = result.as_ref() {
@@ -749,15 +775,7 @@ impl RuntimeHandle {
         }
         let (event_watcher, input_hook, tray_visibility_watcher, thread) = {
             let _lifecycle = lock_unpoisoned(&self.lifecycle);
-            let mut state = self.shared.lock_state();
-            if !state.stop_requested {
-                state.stop_requested = true;
-                for command in state.process_control_commands.drain(..) {
-                    command.reject(RuntimeCommandError::RuntimeStopped);
-                }
-                self.shared.changed.notify_one();
-            }
-            drop(state);
+            self.shared.close_intake();
             (
                 lock_unpoisoned(&self.event_watcher).take(),
                 lock_unpoisoned(&self.input_hook).take(),
@@ -3099,7 +3117,33 @@ mod keep_running_intake_tests {
             status_generation: AtomicU64::new(0),
             pending_auto_exclusions_generation: AtomicU64::new(0),
             auto_exclusion_wake: Mutex::new(None),
+            session_ending: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn session_end_rejects_queued_process_commands_before_signalling_ui() {
+        let shared = shared(&settings());
+        let (result, receiver) = sync_channel(1);
+        shared.lock_state().process_control_commands.push_back(
+            ProcessControlCommand::StopProcesses {
+                targets: vec![],
+                result,
+            },
+        );
+
+        assert!(!shared.session_ending.load(Ordering::Acquire));
+        shared.request_session_end();
+        assert!(shared.session_ending.load(Ordering::Acquire));
+        let state = shared.lock_state();
+        assert!(state.stop_requested);
+        assert!(state.process_control_commands.is_empty());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Err(RuntimeCommandError::RuntimeStopped))
+        ));
+        drop(state);
+        shared.request_session_end();
     }
 
     #[test]

@@ -3580,6 +3580,7 @@ fn shared_automation_state(settings: Settings) -> SharedAutomationState {
         status_generation: AtomicU64::new(0),
         pending_auto_exclusions_generation: AtomicU64::new(0),
         auto_exclusion_wake: Mutex::new(None),
+        session_ending: AtomicBool::new(false),
     }
 }
 

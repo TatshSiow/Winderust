@@ -33,8 +33,8 @@ use windows_sys::Win32::{
             TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
             MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
             PBT_APMPOWERSTATUSCHANGE, TPMPARAMS, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_VERTICAL,
-            WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-            WM_POWERBROADCAST, WM_SETICON, WNDCLASSW,
+            WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK,
+            WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WNDCLASSW,
         },
     },
 };
@@ -115,6 +115,7 @@ pub struct MenuState {
 }
 
 static UI_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+static SESSION_END: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
 thread_local! {
     static TRAY_MESSAGE_LOOP: OnceCell<Arc<MessageLoop>> = const { OnceCell::new() };
@@ -124,6 +125,37 @@ pub(crate) fn set_ui_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) {
     *UI_WAKE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = wake;
+}
+
+pub(crate) fn set_session_end_handler(handler: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *SESSION_END
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = handler;
+}
+
+pub(crate) fn handle_session_message(message: u32, wparam: WPARAM) -> Option<LRESULT> {
+    match message {
+        // Windows is asking whether logoff or shutdown may proceed. Wait for confirmation.
+        WM_QUERYENDSESSION => Some(1),
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                let handler = SESSION_END
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if handler
+                    .is_some_and(|handler| catch_unwind(AssertUnwindSafe(|| handler())).is_err())
+                {
+                    diagnostics::error(
+                        "session_end.handler_panicked",
+                        "Windows session-end callback panicked.",
+                    );
+                }
+            }
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 fn wake_ui() {
@@ -656,7 +688,7 @@ fn create_tray_window() -> Result<HWND, String> {
             ));
         }
     }
-    // A hidden top-level window receives TaskbarCreated broadcasts; message-only windows do not.
+    // A hidden top-level window receives taskbar and session messages while the workspace is hidden.
     // SAFETY: names are terminated, the registered callback is static, and optional inputs are null.
     let hwnd = unsafe {
         CreateWindowExW(
@@ -689,6 +721,9 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = handle_session_message(message, wparam) {
+        return result;
+    }
     if message == WM_CLOSE || (message == WM_STOP_TRAY && tray_is_stopping()) {
         if message == WM_CLOSE {
             let stop = TRAY_MESSAGE_LOOP
@@ -1172,6 +1207,33 @@ mod tests {
         assert!(!gui.is_null());
         assert!(gui_destroyed && host_exists && host_hidden && host_top_level);
         assert!(host_destroyed);
+    }
+
+    #[test]
+    fn hidden_tray_host_requests_cleanup_only_for_confirmed_session_end() {
+        use std::sync::atomic::AtomicUsize;
+        use windows_sys::Win32::UI::WindowsAndMessaging::ENDSESSION_LOGOFF;
+
+        let mut window = start_tray_window().expect("start independent tray host");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = Arc::clone(&calls);
+        set_session_end_handler(Some(Arc::new(move || {
+            callback_calls.fetch_add(1, Ordering::Relaxed);
+        })));
+        let send = |message, wparam| {
+            // SAFETY: this sends synthetic notifications to only the private test window.
+            unsafe { SendMessageW(window.hwnd, message, wparam, ENDSESSION_LOGOFF as LPARAM) }
+        };
+        let query = send(WM_QUERYENDSESSION, 0);
+        let cancelled = send(WM_ENDSESSION, 0);
+        let calls_before_confirmation = calls.load(Ordering::Relaxed);
+        let confirmed = send(WM_ENDSESSION, 1);
+        set_session_end_handler(None);
+        window.stop().expect("stop private tray owner");
+
+        assert_eq!((query, cancelled, confirmed), (1, 0, 0));
+        assert_eq!(calls_before_confirmation, 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]

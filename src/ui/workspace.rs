@@ -114,6 +114,7 @@ impl Workspace {
         warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
+        let session_runtime = Arc::downgrade(&runtime);
         Self {
             settings,
             runtime,
@@ -124,7 +125,11 @@ impl Workspace {
             shortcut_toast: None,
             recovery_client,
             shutdown: None,
-            lifecycle: lifecycle::Lifecycle::default(),
+            lifecycle: lifecycle::Lifecycle::new(move || {
+                if let Some(runtime) = session_runtime.upgrade() {
+                    runtime.request_session_end();
+                }
+            }),
             reader: ReaderState::Parked,
             metrics_reader: ReaderState::Parked,
             dashboard: dashboard::Dashboard::default(),
@@ -239,6 +244,10 @@ impl App for Workspace {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.runtime.session_ending() {
+            app.quit();
+            return;
+        }
         if self.shutdown.is_some() {
             return;
         }
