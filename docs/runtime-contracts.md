@@ -645,12 +645,12 @@ Read the relevant section before changing feature policy, ownership, restoration
   priority when automation is enabled and either saved power profile enables
   Adaptive Engine process policies.
   This lets automation respond to sustained CPU load after a power-source change.
-  Otherwise it requests Idle priority. Visibility and saved settings changes
-  apply synchronously. A process-lifetime
-  worker retries failures every five seconds even when automation is disabled,
-  and sleeps without polling while settled. Shutdown waits at most two seconds
-  for self-power restoration and reports unconfirmed completion without waiting
-  indefinitely on a stalled native call. Showing the window restores the
+  Otherwise it requests Idle priority. Visibility and saved settings publish the
+  latest policy without waiting for Windows. One process-lifetime worker applies
+  and restores the policy, retries failures every five seconds even when
+  automation is disabled, and sleeps without polling while settled. Shutdown
+  waits at most two seconds for self-power restoration and reports unconfirmed
+  completion if a native call stalls. Showing the window restores the
   execution-speed and priority baseline. An external timer-resolution change
   preserves that baseline, and a direct external change to execution speed or
   priority becomes the baseline for that setting. Raw current-process query/set calls live only in

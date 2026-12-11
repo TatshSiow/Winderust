@@ -17,65 +17,78 @@ const SELF_POWER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 type SelfPowerReporter = Arc<dyn Fn(Result<(), String>) + Send + Sync>;
 
-#[derive(Default)]
-struct RetryWakeState {
-    generation: u64,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct SelfPowerPolicy {
+    hidden: bool,
+    preserve_priority_in_tray: bool,
+}
+
+struct SelfPowerWakeState {
+    policy: SelfPowerPolicy,
     stopped: bool,
 }
 
-struct SelfPowerRetryShared<P: SelfPowerPlatform> {
-    controller: Mutex<SelfPowerController<P>>,
-    wake: Mutex<RetryWakeState>,
+struct SelfPowerMailbox {
+    wake: Mutex<SelfPowerWakeState>,
     changed: Condvar,
-    report: SelfPowerReporter,
 }
 
-pub(crate) struct SelfPowerRequest<P: SelfPowerPlatform = WindowsSelfPowerPlatform> {
-    shared: Arc<SelfPowerRetryShared<P>>,
+impl SelfPowerMailbox {
+    fn wait_for_policy(
+        &self,
+        current: SelfPowerPolicy,
+        retry_at: Option<Instant>,
+    ) -> Option<SelfPowerPolicy> {
+        let mut wake = lock_unpoisoned(&self.wake);
+        while !wake.stopped && wake.policy == current {
+            wake = if let Some(retry_at) = retry_at {
+                let remaining = retry_at.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                self.changed
+                    .wait_timeout(wake, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                self.changed
+                    .wait(wake)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+        }
+        (!wake.stopped).then_some(wake.policy)
+    }
 }
 
-impl<P: SelfPowerPlatform> SelfPowerRequest<P> {
+#[derive(Clone)]
+pub(crate) struct SelfPowerRequest {
+    mailbox: Arc<SelfPowerMailbox>,
+}
+
+impl SelfPowerRequest {
     pub(crate) fn set_hidden_mode(&self, hidden: bool) {
-        self.update(|controller| Some(controller.set_hidden_mode(hidden)));
+        self.publish(|policy| policy.hidden = hidden);
     }
 
     pub(crate) fn set_preserve_priority_in_tray(&self, preserve: bool) {
-        self.update(|controller| {
-            if controller.preserve_priority_in_tray == preserve {
-                return None;
-            }
-            controller.preserve_priority_in_tray = preserve;
-            Some(controller.reconcile())
-        });
+        self.publish(|policy| policy.preserve_priority_in_tray = preserve);
     }
 
-    fn update(
-        &self,
-        apply: impl FnOnce(&mut SelfPowerController<P>) -> Option<Result<(), String>>,
-    ) {
-        if lock_unpoisoned(&self.shared.wake).stopped {
+    fn publish(&self, update: impl FnOnce(&mut SelfPowerPolicy)) {
+        let mut wake = lock_unpoisoned(&self.mailbox.wake);
+        if wake.stopped {
             return;
         }
-        {
-            let mut controller = lock_unpoisoned(&self.shared.controller);
-            if lock_unpoisoned(&self.shared.wake).stopped {
-                return;
-            }
-            let Some(result) = apply(&mut controller) else {
-                return;
-            };
-            (self.shared.report)(result);
+        let previous = wake.policy;
+        update(&mut wake.policy);
+        if wake.policy != previous {
+            self.mailbox.changed.notify_one();
         }
-        let mut wake = lock_unpoisoned(&self.shared.wake);
-        wake.generation = wake.generation.wrapping_add(1);
-        self.shared.changed.notify_one();
     }
 }
 
-pub(crate) struct SelfPowerRetryWatcher<
-    P: SelfPowerPlatform + Send + 'static = WindowsSelfPowerPlatform,
-> {
-    request: SelfPowerRequest<P>,
+pub(crate) struct SelfPowerRetryWatcher {
+    request: SelfPowerRequest,
     thread: Option<JoinHandle<()>>,
     completion: Receiver<Result<(), String>>,
     shutdown_timeout: Duration,
@@ -89,40 +102,42 @@ impl SelfPowerRetryWatcher {
     ) -> Result<Self, String> {
         Self::with_controller(
             SelfPowerController {
-                preserve_priority_in_tray,
+                policy: SelfPowerPolicy {
+                    preserve_priority_in_tray,
+                    ..SelfPowerPolicy::default()
+                },
                 ..SelfPowerController::default()
             },
             report,
             SELF_POWER_SHUTDOWN_TIMEOUT,
         )
     }
-}
 
-impl<P: SelfPowerPlatform + Send + 'static> SelfPowerRetryWatcher<P> {
-    fn with_controller(
+    fn with_controller<P: SelfPowerPlatform + Send + 'static>(
         controller: SelfPowerController<P>,
         report: SelfPowerReporter,
         shutdown_timeout: Duration,
     ) -> Result<Self, String> {
-        let shared = Arc::new(SelfPowerRetryShared {
-            controller: Mutex::new(controller),
-            wake: Mutex::new(RetryWakeState::default()),
+        let mailbox = Arc::new(SelfPowerMailbox {
+            wake: Mutex::new(SelfPowerWakeState {
+                policy: controller.policy,
+                stopped: false,
+            }),
             changed: Condvar::new(),
-            report,
         });
-        let worker_shared = Arc::clone(&shared);
+        let worker_mailbox = Arc::clone(&mailbox);
         let (completed, completion) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("winderust-self-power".to_owned())
             .spawn(move || {
-                let result = run_self_power_retries(&worker_shared);
+                let result = run_self_power_retries(&worker_mailbox, controller, &report);
                 let _ = completed.send(result);
             })
             .map_err(|error| {
                 format!("Winderust self-power retry worker failed to start: {error}")
             })?;
         Ok(Self {
-            request: SelfPowerRequest { shared },
+            request: SelfPowerRequest { mailbox },
             thread: Some(thread),
             completion,
             shutdown_timeout,
@@ -130,10 +145,8 @@ impl<P: SelfPowerPlatform + Send + 'static> SelfPowerRetryWatcher<P> {
         })
     }
 
-    pub(crate) fn request(&self) -> SelfPowerRequest<P> {
-        SelfPowerRequest {
-            shared: Arc::clone(&self.request.shared),
-        }
+    pub(crate) fn request(&self) -> SelfPowerRequest {
+        self.request.clone()
     }
 
     pub(crate) fn shutdown(&mut self) -> Result<(), String> {
@@ -141,9 +154,9 @@ impl<P: SelfPowerPlatform + Send + 'static> SelfPowerRetryWatcher<P> {
             return result.clone();
         }
         {
-            let mut wake = lock_unpoisoned(&self.request.shared.wake);
+            let mut wake = lock_unpoisoned(&self.request.mailbox.wake);
             wake.stopped = true;
-            self.request.shared.changed.notify_one();
+            self.request.mailbox.changed.notify_one();
         }
         let deadline = Instant::now() + self.shutdown_timeout;
         let mut result = match self.completion.recv_timeout(self.shutdown_timeout) {
@@ -174,62 +187,23 @@ impl<P: SelfPowerPlatform + Send + 'static> SelfPowerRetryWatcher<P> {
     }
 }
 
-impl<P: SelfPowerPlatform + Send + 'static> Drop for SelfPowerRetryWatcher<P> {
+impl Drop for SelfPowerRetryWatcher {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
 }
 
 fn run_self_power_retries<P: SelfPowerPlatform>(
-    shared: &SelfPowerRetryShared<P>,
+    mailbox: &SelfPowerMailbox,
+    mut controller: SelfPowerController<P>,
+    report: &SelfPowerReporter,
 ) -> Result<(), String> {
-    loop {
-        let generation = {
-            let wake = lock_unpoisoned(&shared.wake);
-            if wake.stopped {
-                break;
-            }
-            wake.generation
-        };
-        let retry_delay = {
-            let mut controller = lock_unpoisoned(&shared.controller);
-            let now = Instant::now();
-            if controller.retry_at.is_some_and(|deadline| now >= deadline)
-                && !lock_unpoisoned(&shared.wake).stopped
-            {
-                let result = controller.reconcile();
-                (shared.report)(result);
-            }
-            controller
-                .retry_at
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-        };
-        let wake = lock_unpoisoned(&shared.wake);
-        if wake.stopped {
-            break;
-        }
-        if wake.generation != generation {
-            continue;
-        }
-        if let Some(delay) = retry_delay {
-            drop(
-                shared
-                    .changed
-                    .wait_timeout(wake, delay)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-        } else {
-            drop(
-                shared
-                    .changed
-                    .wait(wake)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-        }
+    while let Some(policy) = mailbox.wait_for_policy(controller.policy, controller.retry_at) {
+        controller.policy = policy;
+        report(controller.reconcile());
     }
-    let mut controller = lock_unpoisoned(&shared.controller);
     let result = controller.shutdown();
-    (shared.report)(result.clone());
+    report(result.clone());
     result
 }
 
@@ -272,8 +246,7 @@ impl SelfPowerPlatform for WindowsSelfPowerPlatform {
 pub(crate) struct SelfPowerController<P: SelfPowerPlatform = WindowsSelfPowerPlatform> {
     platform: P,
     state: Option<ManagedSelfPowerState>,
-    hidden_mode: bool,
-    preserve_priority_in_tray: bool,
+    policy: SelfPowerPolicy,
     retry_at: Option<Instant>,
     retry_interval: Duration,
     shutdown: bool,
@@ -290,19 +263,19 @@ impl<P: SelfPowerPlatform> SelfPowerController<P> {
         Self {
             platform,
             state: None,
-            hidden_mode: false,
-            preserve_priority_in_tray: false,
+            policy: SelfPowerPolicy::default(),
             retry_at: None,
             retry_interval: SELF_POWER_RETRY_INTERVAL,
             shutdown: false,
         }
     }
 
-    pub(crate) fn set_hidden_mode(&mut self, enabled: bool) -> Result<(), String> {
+    #[cfg(test)]
+    fn set_hidden_mode(&mut self, enabled: bool) -> Result<(), String> {
         if self.shutdown {
             return Ok(());
         }
-        self.hidden_mode = enabled;
+        self.policy.hidden = enabled;
         self.reconcile()
     }
 
@@ -310,7 +283,7 @@ impl<P: SelfPowerPlatform> SelfPowerController<P> {
         if self.shutdown {
             return Ok(());
         }
-        self.hidden_mode = false;
+        self.policy.hidden = false;
         let result = self.reconcile();
         if result.is_ok() {
             self.shutdown = true;
@@ -330,7 +303,7 @@ impl<P: SelfPowerPlatform> SelfPowerController<P> {
 
     fn reconcile_now(&mut self) -> Result<(), String> {
         // Foreground software rendering must not inherit an EcoQoS request.
-        let enabled = self.hidden_mode;
+        let enabled = self.policy.hidden;
         let current = if self.state.is_none() {
             if !enabled {
                 return Ok(());
@@ -372,7 +345,7 @@ impl<P: SelfPowerPlatform> SelfPowerController<P> {
             } else {
                 state.baseline.power_throttling
             },
-            priority_class: if enabled && !self.preserve_priority_in_tray {
+            priority_class: if enabled && !self.policy.preserve_priority_in_tray {
                 PRIORITY_IDLE
             } else {
                 state.baseline.priority_class

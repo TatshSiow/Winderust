@@ -732,7 +732,7 @@ impl RuntimeHandle {
 
         if settings_changed {
             if let Some(watcher) = lock_unpoisoned(&self.self_power).as_ref() {
-                // Release the settings lock before self-power can report a result.
+                // Hold the owner slot while reading and publishing the latest saved policy.
                 let preserve = preserve_self_priority_in_tray(&self.shared.lock_state().settings);
                 watcher.request().set_preserve_priority_in_tray(preserve);
             }
@@ -797,7 +797,8 @@ impl RuntimeHandle {
                 }
             }
         }
-        if let Some(watcher) = lock_unpoisoned(&self.self_power).as_mut() {
+        let self_power = lock_unpoisoned(&self.self_power).take();
+        if let Some(mut watcher) = self_power {
             if let Err(error) = watcher.shutdown() {
                 errors.push(format!("Winderust self-power restoration failed: {error}"));
             }
