@@ -28,9 +28,9 @@ use windows_sys::Win32::{
         Threading::{
             CreateEventW, CreateProcessW, GetCurrentProcess, GetProcessIdOfThread,
             OpenProcessToken, ResumeThread, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
-            CREATE_SUSPENDED, IDLE_PRIORITY_CLASS, PROCESS_INFORMATION,
+            CREATE_SUSPENDED, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_INFORMATION,
             PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_QUERY_INFORMATION, STARTUPINFOW,
-            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
         },
     },
 };
@@ -578,6 +578,118 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
         )
         .is_err());
     }
+}
+
+#[test]
+fn wrong_process_readback_retries_only_while_ownership_is_retained() {
+    use std::cell::{Cell, RefCell};
+
+    let baseline = ProcessValue::PriorityClass(NORMAL_PRIORITY_CLASS);
+    let managed = ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS);
+    let drift = ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS);
+    let entries = [
+        RecoveryEntry::Process {
+            identity: identity(),
+            original: baseline.clone(),
+            expected: managed.clone(),
+        },
+        RecoveryEntry::Process {
+            identity: ProcessIdentity {
+                id: identity().id + 1,
+                ..identity()
+            },
+            original: baseline.clone(),
+            expected: managed.clone(),
+        },
+    ];
+    let failed_key = entries[0].key();
+    for (first_readback, value_at_retry, expected, writes_for_failed_key) in [
+        (managed.clone(), managed.clone(), baseline.clone(), 2),
+        (managed.clone(), drift.clone(), drift.clone(), 1),
+        (drift, managed.clone(), managed.clone(), 1),
+    ] {
+        let ownership_lost = first_readback != managed;
+        let values = [RefCell::new(managed.clone()), RefCell::new(managed.clone())];
+        let writes = [Cell::new(0), Cell::new(0)];
+        let mut recover = |_: &RecoveryEntry, key: &str| {
+            let index = usize::from(key != failed_key);
+            replay_verified_property(
+                format_args!("process priority"),
+                || Ok(values[index].borrow().clone()),
+                |current| unwind_process_value(key, current, &entries, entries.len()),
+                |desired| {
+                    let previous_writes = writes[index].get();
+                    writes[index].set(previous_writes + 1);
+                    let next = if index == 0 && previous_writes == 0 {
+                        &first_readback
+                    } else {
+                        desired
+                    };
+                    values[index].replace(next.clone());
+                    Ok(())
+                },
+            )
+        };
+        let mut replay = JournalReplay::default();
+        let error = recover_journal_keys(&entries, &mut replay, &mut recover).unwrap_err();
+        assert!(error.contains("Windows reported"));
+        assert_eq!(replay.resolved.contains(&failed_key), ownership_lost);
+        assert_eq!(*values[1].borrow(), baseline);
+
+        // The foreign value can change back to the formerly managed value before retry.
+        values[0].replace(value_at_retry);
+        values[1].replace(managed.clone());
+        let result = recover_journal_keys(&entries, &mut replay, recover);
+        assert_eq!(result, if ownership_lost { Err(error) } else { Ok(()) });
+        assert_eq!(writes[0].get(), writes_for_failed_key);
+        assert_eq!(*values[0].borrow(), expected);
+        assert_eq!(writes[1].get(), 1);
+        assert_eq!(*values[1].borrow(), managed);
+    }
+}
+
+#[test]
+fn thread_priority_replay_preserves_prewrite_drift_and_reports_failed_readback() {
+    let entry = RecoveryEntry::ThreadPriority {
+        process: identity(),
+        thread_id: 2,
+        thread_creation_time: 3,
+        original: THREAD_PRIORITY_NORMAL,
+        expected: THREAD_PRIORITY_LOWEST,
+    };
+    let key = entry.key();
+    let entries = [entry];
+    let unwind = |current: &i32| unwind_thread_priority(&key, *current, &entries, entries.len());
+    let mut queries = [THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL].into_iter();
+    replay_verified_property(
+        format_args!("thread priority"),
+        || Ok(queries.next().unwrap()),
+        unwind,
+        |_| panic!("prewrite drift must be preserved"),
+    )
+    .unwrap();
+
+    let mut queries = [
+        Ok(THREAD_PRIORITY_LOWEST),
+        Ok(THREAD_PRIORITY_LOWEST),
+        Err("injected readback failure".to_owned()),
+    ]
+    .into_iter();
+    let result = replay_verified_property(
+        format_args!("thread priority"),
+        || queries.next().unwrap(),
+        unwind,
+        |desired| {
+            assert_eq!(*desired, THREAD_PRIORITY_NORMAL);
+            Ok(())
+        },
+    );
+    assert_eq!(
+        result,
+        Err(ReplayError::Retryable(
+            "injected readback failure".to_owned()
+        ))
+    );
 }
 
 #[test]

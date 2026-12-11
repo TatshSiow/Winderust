@@ -453,7 +453,16 @@ that recovery chain. A live controller that detects an external ownership break
 uses an acknowledged exact-instance/property forget command before abandoning
 its local baseline, preventing the watchdog from later replaying a relinquished
 entry. Thread recovery additionally validates the thread creation
-time and owning process. App Suspension is different: after the helper has
+time and owning process. Process-property and Thread Priority recovery recheck
+the observed value before writing and read back the restored value on the same
+handle. A failed read or the unchanged managed value leaves the property eligible
+for retry while the target may still be alive. A readback with a third value
+reports unconfirmed restoration and disables replay for that property. Thread Priority uses
+[`GetThreadPriority`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadpriority)
+and can confirm exit through
+[`GetExitCodeThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread)
+on the same query handle. `STILL_ACTIVE` is inconclusive because a thread can
+return it as an exit code. After the helper has
 opened and retained the exact named Job Object at Begin, recovery thaws that
 job even when the recorded root process has exited. Job descendants join by
 default and can remain frozen after their root exits, so root liveness is not a

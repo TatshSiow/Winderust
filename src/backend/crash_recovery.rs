@@ -28,7 +28,7 @@ use windows_sys::{
             JobObjects::{OpenJobObjectW, SetInformationJobObject},
             SystemServices::JOB_OBJECT_SET_ATTRIBUTES,
             Threading::{
-                GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask,
+                GetExitCodeProcess, GetExitCodeThread, GetPriorityClass, GetProcessAffinityMask,
                 GetProcessDefaultCpuSets, GetProcessId, GetProcessInformation,
                 GetProcessPriorityBoost, GetProcessTimes, GetThreadId, GetThreadPriority,
                 GetThreadTimes, OpenProcess, OpenThread, ProcessMemoryPriority,
@@ -46,7 +46,7 @@ use windows_sys::{
 use crate::{
     foreground::same_executable_path,
     platform::windows::{
-        process::image_path_from_handle,
+        process::{exit_confirmed, image_path_from_handle},
         suspension::{JobObjectFreezeInformation, JOB_OBJECT_FREEZE_INFORMATION_CLASS},
         thread_suspension::{self, CapturedThread, ThreadSuspensionError},
     },
@@ -511,9 +511,13 @@ fn run_watchdog_loop(
     }
     let committed_len = append_pending_intents(&mut entries, pending);
     if !entries.is_empty() {
-        let mut resolved = HashSet::new();
+        let mut replay = JournalReplay::default();
         recover_with_retry_using(
-            || recover_journal_with_pending(&entries, committed_len, &mut resolved),
+            || {
+                recover_journal_keys(&entries, &mut replay, |entry, key| {
+                    recover_entry(entry, key, &entries, committed_len)
+                })
+            },
             cleanup,
         )?;
     }
@@ -1127,29 +1131,57 @@ fn compact_or_push(entries: &mut Vec<RecoveryEntry>, entry: RecoveryEntry) {
 
 #[cfg(test)]
 fn recover_journal(entries: &[RecoveryEntry]) -> Result<(), String> {
-    recover_journal_with_pending(entries, entries.len(), &mut HashSet::new())
+    recover_journal_keys(entries, &mut JournalReplay::default(), |entry, key| {
+        recover_entry(entry, key, entries, entries.len())
+    })
 }
 
-fn recover_journal_with_pending(
+#[derive(Default)]
+struct JournalReplay {
+    resolved: HashSet<String>,
+    unconfirmed: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReplayError {
+    Retryable(String),
+    UnconfirmedOwnershipLost(String),
+}
+
+impl From<String> for ReplayError {
+    fn from(error: String) -> Self {
+        Self::Retryable(error)
+    }
+}
+
+fn recover_journal_keys(
     entries: &[RecoveryEntry],
-    committed_len: usize,
-    resolved: &mut HashSet<String>,
+    replay: &mut JournalReplay,
+    mut recover: impl FnMut(&RecoveryEntry, &str) -> Result<(), ReplayError>,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut retry_keys = Vec::new();
     for entry in entries.iter().rev() {
         let key = entry.key();
-        if resolved.insert(key.clone()) {
-            if let Err(error) = recover_entry(entry, &key, entries, committed_len) {
-                failures.push(error);
-                retry_keys.push(key);
+        if replay.resolved.insert(key.clone()) {
+            match recover(entry, &key) {
+                Ok(()) => {}
+                Err(ReplayError::Retryable(error)) => {
+                    failures.push(error);
+                    retry_keys.push(key);
+                }
+                Err(ReplayError::UnconfirmedOwnershipLost(error)) => {
+                    // Keep this key closed even if the former managed value returns.
+                    replay.unconfirmed.push(error);
+                }
             }
         }
     }
     // Reopen failed keys after the pass so each attempt still unwinds one chain per key.
     for key in retry_keys {
-        resolved.remove(&key);
+        replay.resolved.remove(&key);
     }
+    failures.extend(replay.unconfirmed.iter().cloned());
     if failures.is_empty() {
         Ok(())
     } else {
@@ -1162,7 +1194,7 @@ fn recover_entry(
     key: &str,
     entries: &[RecoveryEntry],
     committed_len: usize,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     match entry {
         RecoveryEntry::Process {
             identity, expected, ..
@@ -1192,9 +1224,12 @@ fn recover_entry(
             *thread_creation_time,
             *original_suspend_count,
             *expected_suspend_count,
-        ),
-        RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(key, entries, committed_len),
-        RecoveryEntry::SuspendedJob { name, .. } => thaw_job(name),
+        )
+        .map_err(ReplayError::Retryable),
+        RecoveryEntry::PowerPlan { .. } => {
+            recover_power_plan_key(key, entries, committed_len).map_err(ReplayError::Retryable)
+        }
+        RecoveryEntry::SuspendedJob { name, .. } => thaw_job(name).map_err(ReplayError::Retryable),
     }
 }
 
@@ -1204,16 +1239,49 @@ fn recover_process_key(
     value_kind: &ProcessValue,
     entries: &[RecoveryEntry],
     committed_len: usize,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     let Some(process) = open_matching_process(identity)? else {
         return Ok(());
     };
-    let current = query_process_value(process.raw(), value_kind)?;
-    let desired = unwind_process_value(key, &current, entries, committed_len);
-    if desired != current {
-        apply_process_value(process.raw(), &desired)?;
+    let result = replay_verified_property(
+        format_args!("process {}", identity.id),
+        || query_process_value(process.raw(), value_kind),
+        |current| unwind_process_value(key, current, entries, committed_len),
+        |desired| apply_process_value(process.raw(), desired),
+    );
+    if matches!(&result, Err(ReplayError::Retryable(_)))
+        && exit_confirmed(&process).is_ok_and(|exited| exited)
+    {
+        return Ok(());
     }
-    Ok(())
+    result
+}
+
+fn replay_verified_property<T: PartialEq + std::fmt::Debug>(
+    target: std::fmt::Arguments<'_>,
+    mut query: impl FnMut() -> Result<T, String>,
+    unwind: impl FnOnce(&T) -> T,
+    apply: impl FnOnce(&T) -> Result<(), String>,
+) -> Result<(), ReplayError> {
+    let current = query()?;
+    let desired = unwind(&current);
+    if desired == current || query()? != current {
+        return Ok(());
+    }
+    apply(&desired)?;
+    let actual = query()?;
+    if actual == desired {
+        return Ok(());
+    }
+    let error =
+        format!("Recovery for {target} expected {desired:?}, but Windows reported {actual:?}.");
+    if actual == current {
+        Err(ReplayError::Retryable(error))
+    } else {
+        Err(ReplayError::UnconfirmedOwnershipLost(format!(
+            "{error} Recovery stopped for this property."
+        )))
+    }
 }
 
 fn unwind_process_value(
@@ -1250,7 +1318,7 @@ fn recover_thread_key(
     expected_creation_time: u64,
     entries: &[RecoveryEntry],
     committed_len: usize,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     let Some(process_handle) =
         open_matching_process_with_access(process, PROCESS_QUERY_LIMITED_INFORMATION)?
     else {
@@ -1267,9 +1335,9 @@ fn recover_thread_key(
     if handle.is_null() {
         return match last_error() {
             ERROR_INVALID_PARAMETER => Ok(()),
-            error => Err(format!(
+            error => Err(ReplayError::Retryable(format!(
                 "OpenThread({thread_id}) failed with error {error}."
-            )),
+            ))),
         };
     }
     let thread = WinHandle::new(handle);
@@ -1280,34 +1348,51 @@ fn recover_thread_key(
     let owner =
         unsafe { windows_sys::Win32::System::Threading::GetProcessIdOfThread(thread.raw()) };
     if owner == 0 {
-        return Err(format!(
+        return Err(ReplayError::Retryable(format!(
             "GetProcessIdOfThread({thread_id}) failed with error {}.",
             last_error()
-        ));
+        )));
     }
     if owner != process.id || process_creation_time(process_handle.raw())? != process.creation_time
     {
         return Ok(());
     }
-    // SAFETY: thread is live and was revalidated against the recorded process instance.
-    let current = unsafe { GetThreadPriority(thread.raw()) };
-    if current == THREAD_PRIORITY_ERROR_RETURN {
-        return Err(format!(
-            "GetThreadPriority({thread_id}) failed with error {}.",
-            last_error()
-        ));
-    }
-    let desired = unwind_thread_priority(key, current, entries, committed_len);
-    if desired != current {
-        // SAFETY: desired was previously read from this validated thread instance.
-        if unsafe { SetThreadPriority(thread.raw(), desired) } == 0 {
-            return Err(format!(
-                "SetThreadPriority({thread_id}) failed with error {}.",
-                last_error()
-            ));
+    let result = replay_verified_property(
+        format_args!("thread {thread_id} priority"),
+        || {
+            // SAFETY: thread owns a query handle revalidated against the recorded instance.
+            let current = unsafe { GetThreadPriority(thread.raw()) };
+            (current != THREAD_PRIORITY_ERROR_RETURN)
+                .then_some(current)
+                .ok_or_else(|| {
+                    format!(
+                        "GetThreadPriority({thread_id}) failed with error {}.",
+                        last_error()
+                    )
+                })
+        },
+        |current| unwind_thread_priority(key, *current, entries, committed_len),
+        |desired| {
+            // SAFETY: desired was previously read from this validated thread instance.
+            let ok = unsafe { SetThreadPriority(thread.raw(), *desired) };
+            (ok != 0).then_some(()).ok_or_else(|| {
+                format!(
+                    "SetThreadPriority({thread_id}) failed with error {}.",
+                    last_error()
+                )
+            })
+        },
+    );
+    if matches!(&result, Err(ReplayError::Retryable(_))) {
+        let mut exit_code = 0;
+        // SAFETY: the retained thread handle has query access and exit_code is writable.
+        let queried = unsafe { GetExitCodeThread(thread.raw(), &mut exit_code) };
+        // A thread may itself return STILL_ACTIVE; treat it as inconclusive.
+        if queried != 0 && exit_code != STILL_ACTIVE as u32 {
+            return Ok(());
         }
     }
-    Ok(())
+    result
 }
 
 fn unwind_thread_priority(
@@ -1786,6 +1871,8 @@ fn query_cpu_sets(handle: HANDLE) -> Result<Vec<u32>, String> {
         ));
     }
     ids.truncate(required as usize);
+    ids.sort_unstable();
+    ids.dedup();
     Ok(ids)
 }
 
