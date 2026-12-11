@@ -471,7 +471,12 @@ reports unconfirmed restoration and disables replay for that property. Thread Pr
 and can confirm exit through
 [`GetExitCodeThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread)
 on the same query handle. `STILL_ACTIVE` is inconclusive because a thread can
-return it as an exit code. After the helper has
+return it as an exit code. If the retained recovery helper has exited,
+`src/control/thread_priority.rs` can release a verified priority claim on the same
+thread after checking the expected priority and confirming the restored baseline.
+An observed third priority prevents further writes for that claim.
+
+After the helper has
 opened and retained the exact named Job Object at Begin, recovery thaws that
 job even when the recorded root process has exited. Job descendants join by
 default and can remain frozen after their root exits, so root liveness is not a
