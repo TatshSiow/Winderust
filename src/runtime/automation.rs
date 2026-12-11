@@ -27,10 +27,10 @@ use crate::{
     application::settings::{AutoExclusionPatch, RuntimeSettingsSnapshot, SettingsRevision},
     bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
     config::{
-        AccentColorSource, AppThemeMode, ByActivitySettings, CpuAllocationSettings,
-        InputDetectionSettings, PowerPlanSettings, PowerSourceProfile, ProcessGpuPriority,
-        ProcessIoPriority, ProcessMemoryPriority, ProcessPrioritySetting,
-        ProcessThreadPrioritySetting, Settings, CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
+        AccentColorSource, AppThemeMode, CpuAllocationSettings, PowerPlanSettings,
+        PowerSourceProfile, ProcessGpuPriority, ProcessIoPriority, ProcessMemoryPriority,
+        ProcessPrioritySetting, ProcessThreadPrioritySetting, Settings, CHECK_INTERVAL_MAX_MS,
+        CHECK_INTERVAL_MIN_MS,
     },
     control::{
         cpu_allocation::CpuAllocationCoordinator,
@@ -396,14 +396,6 @@ impl PartialEq for PowerPlanRuleContext {
 
 impl Eq for PowerPlanRuleContext {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ByActivityObservation {
-    source: PowerSourceProfile,
-    input_detection: InputDetectionSettings,
-    idle_timeout_seconds: u64,
-    last_activity: Instant,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeStatusSnapshot {
     pub generation: u64,
@@ -411,31 +403,9 @@ pub struct RuntimeStatusSnapshot {
     pub feature_status: Arc<RuntimeFeatureStatus>,
     pub(crate) power_plan_status: Arc<PowerPlanStatus>,
     pub(crate) power_plan_rule_context: Option<PowerPlanRuleContext>,
-    pub(crate) by_activity: Option<ByActivityObservation>,
     pub action_log_entries: Arc<[ActionLogEntry]>,
     pub action_log_summaries: Arc<ActionLogSummaries>,
     pub appearance_change_generation: u64,
-}
-
-impl RuntimeStatusSnapshot {
-    pub(crate) fn by_activity_state(
-        &self,
-        source: PowerSourceProfile,
-        settings: &ByActivitySettings,
-        now: Instant,
-    ) -> ActivityState {
-        let idle_for = self
-            .by_activity
-            .as_ref()
-            .filter(|observation| {
-                settings.enabled
-                    && observation.source == source
-                    && observation.input_detection == settings.input_detection
-                    && observation.idle_timeout_seconds == settings.idle_timeout_seconds
-            })
-            .map(|observation| now.saturating_duration_since(observation.last_activity));
-        activity_snapshot(idle_for, Duration::from_secs(settings.idle_timeout_seconds)).state
-    }
 }
 
 struct SharedAutomationState {
@@ -1345,7 +1315,6 @@ impl Drop for AutomationWorkerExitGuard<'_> {
         let mut state = lock_unpoisoned(&self.shared.state);
         let exited_while_accepting_work = state.worker_accepting_work;
         state.worker_accepting_work = false;
-        let activity_cleared = state.status.by_activity.take().is_some();
         let balancing_cleared = instance_balancing::clear_rule_status(&mut state);
         let temporary_cleared = state
             .status
@@ -1359,7 +1328,7 @@ impl Drop for AutomationWorkerExitGuard<'_> {
             status.system_requested = false;
             status.display_requested = false;
         }
-        if activity_cleared || balancing_cleared || temporary_cleared {
+        if balancing_cleared || temporary_cleared {
             bump_status_generation(self.shared, &mut state);
         }
         if exited_while_accepting_work {
@@ -2477,10 +2446,8 @@ fn run_background_automation(
             );
         }
         runner.publish_action_log_if_changed(&shared);
-        let by_activity =
-            runner.by_activity_observation(settings, active_power_source(plugged_in), wait_now);
         let (power_plan_status, rule_context) = runner.power_plan_status();
-        update_power_plan_status(&shared, power_plan_status, rule_context, by_activity);
+        update_power_plan_status(&shared, power_plan_status, rule_context);
 
         wait_for = scheduler.minimum_wait(
             wait_for,
@@ -2634,7 +2601,7 @@ fn run_background_automation(
             }
             let shutdown_result = runner.shutdown();
             let (power_plan_status, rule_context) = runner.power_plan_status();
-            update_power_plan_status(&shared, power_plan_status, rule_context, None);
+            update_power_plan_status(&shared, power_plan_status, rule_context);
             if let Err(error) = &shutdown_result {
                 update_worker_error(
                     &shared,

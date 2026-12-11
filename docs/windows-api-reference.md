@@ -1533,10 +1533,12 @@ applies one settings change. Both messages continue through DefSubclassProc for
 normal CPUI keyboard input.
 
 While Dashboard is visible, `src/backend/dashboard_metrics.rs` uses
-`src/backend/power_source.rs` to read `ACLineStatus` for the Enabled Features
-profile. Enabled Features shows an unavailable state if Windows cannot
-determine the source.
-[GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus).
+`src/backend/power_source.rs` to read `ACLineStatus` and `BatteryFlag` together.
+An offline A/C source maps to On Battery. A known system battery with the
+`BATTERY_FLAG_CHARGING` bit maps to Charging. An online source maps to Plugged In
+when charge activity is unconfirmed, and a missing observation maps to
+Unavailable. [GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus),
+[SYSTEM_POWER_STATUS](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-system_power_status).
 
 
 ## Accent color picker

@@ -263,9 +263,8 @@ admin_rights:
   relaunch_failed: "Winderust could not restart as administrator. %{error}"
 
 dashboard:
-  master_switch_enabled: "Master switch enabled"
-  master_switch_disabled: "Master switch disabled"
-  no_enabled_features: "No features are enabled."
+  charging_status: "Charging Status"
+  charging: "Charging"
   power_source_unavailable: "Current power source unavailable."
   by_cpu_load: "CPU Usage"
   cpu_frequency: "Frequency"
@@ -281,20 +280,10 @@ dashboard:
   network_usage: "Network I/O"
   network_download: "Download"
   network_upload: "Upload"
-  enabled_features: "Enabled Features"
-  enabled_features_count: "Enabled Features (%{count})"
   search_placeholder: "Search functions..."
   search_filter: "Filter"
   no_matching_functions: "No matching functions"
   collecting: "Collecting"
-  activity_active: "Active"
-  activity_idle: "Idle"
-  activity_unknown: "Unknown"
-  limited_count: "%{count} limited"
-  adjusted_count: "%{count} adjusted"
-  throttled_count: "%{count} throttled"
-  suspended_count: "%{count} suspended"
-  trimmed_count: "%{count} trimmed"
 
 process_list:
   display_options: "Display options"

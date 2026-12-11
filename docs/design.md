@@ -866,11 +866,14 @@ supplies feedback.
 - Draw the primary series solid and the secondary dashed, with round and square markers in the plots and readouts. Windows contrast themes use the system foreground for both series and leave the plot background clear.
 - While a sample is overdue, show Collecting and continue aging the history
   while Dashboard is visible.
-- Put the current power source and plan, the Enabled Features count,
-  and the latest recorded action with a View Log button in a compact strip
-  between the charts and Process List. Open enabled feature details from the
-  count. Wrap the strip on compact windows. Use Process List Settings for
-  filters, grouping, columns, and units.
+- Place separate Charging Status, Current Power Plan, and Recent Activity cards between
+  the charts and Process List. Give them a 1:1:2 width ratio on wide windows.
+  On compact windows, put Recent Activity below the first two cards. Stack all
+  three when space is limited or text grows. Show Charging when Windows reports
+  active charging, and use Plugged In or On Battery for a known power source.
+  Current Power Plan shows the active Windows plan. Recent Activity shows the
+  latest action and a View Log button. Use Process List Settings for filters,
+  grouping, columns, and units.
 - Action Log uses compact INFO (Applied/Restored), WARN (Skipped), and ERROR
   (Failed) levels. Keep Level and Result separate. Level filters, capture
   thresholds, and the CSV level field share the same mapping and short labels
@@ -896,9 +899,6 @@ supplies feedback.
 - After a sampling gap exceeds 1.5 seconds, CPU Usage, Disk I/O, and Network I/O
   start a fresh rate baseline. The first reading shows Collecting until a
   fresh interval supplies a rate.
-- Enabled Features uses the sampled Windows power source to select the displayed
-  profile. Show the feature count when the power source is known. The feature
-  editors retain their selected profile.
 
 ## Verification
 

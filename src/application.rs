@@ -6,7 +6,6 @@ pub(crate) mod advanced_priority_values;
 pub(crate) mod appearance_values;
 pub(crate) mod cpu_limiter_status;
 pub(crate) mod cpu_placement_presets;
-pub(crate) mod dashboard_status;
 pub(crate) mod dashboard_values;
 pub(crate) mod efficiency_mode;
 pub(crate) mod feature_status;

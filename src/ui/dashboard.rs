@@ -1,22 +1,19 @@
 use super::colors::{contrast_ratio, relative_luminance};
 use super::widgets::settings_card;
+use crate::action_log::ActionLogEntry;
 use crate::application::action_log_values::{
     action_log_feature_label, action_log_result_label, action_log_time_label,
 };
-use crate::application::dashboard_status::dashboard_status;
 use crate::application::dashboard_values::{
     cpu_frequency_label, io_rate_label, memory_available_value_label, memory_range_label,
     memory_usage_value_label, metric_value_parts, usage_percentage_label,
 };
-use crate::application::navigation::Page;
-use crate::backend::dashboard_metrics::{Sample, SampleTimestamp, MAX_SAMPLE_GAP};
-use crate::config::Settings;
+use crate::backend::dashboard_metrics::{ChargingStatus, Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::memory_units::capacity_label;
 use crate::platform::windows::local_clock::local_time;
-use crate::runtime::automation::RuntimeStatusSnapshot;
 use cpui::{
-    accesskit::Role, Align, Color, IconName, Key, Painter, Path, Place, Rect, Sizing, StrokeStyle,
-    Style, Theme, Ui,
+    accesskit::Role, Color, Container, Key, Painter, Path, Place, Rect, Sizing, StrokeStyle, Style,
+    Theme, Ui,
 };
 use jiff::Timestamp;
 use rust_i18n::t;
@@ -33,6 +30,20 @@ const METRIC_READOUT_HEIGHT: u32 = 42;
 const COMPACT_PLOT_HEIGHT: u32 = 42;
 const WIDE_PLOT_HEIGHT: u32 = 80;
 const STATUS_STRIP_MIN_ROW_WIDTH: f32 = 900.0;
+const STATUS_STRIP_MIN_PAIR_WIDTH: f32 = 480.0;
+const STATUS_CARD_GAP: i32 = 8;
+const STATUS_CARD_PADDING_X: i32 = 12;
+
+fn status_card<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
+    let min_height = ui.theme().control_height_sm + 8.0;
+    settings_card(ui)
+        .flex_row()
+        .px(STATUS_CARD_PADDING_X)
+        .py(4)
+        .gap(8)
+        .min_h(min_height)
+        .items_center()
+}
 
 #[derive(Default)]
 pub(super) struct Dashboard {
@@ -42,94 +53,49 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub(super) fn status_strip(
+    pub(super) fn status_cards(
         &self,
         ui: &mut Ui<'_>,
-        saved: &Settings,
-        runtime: &RuntimeStatusSnapshot,
         current_plan: &str,
-    ) -> Option<Page> {
-        let status = dashboard_status(saved, runtime, self.latest, Instant::now());
-        let compact = ui.available_width() < STATUS_STRIP_MIN_ROW_WIDTH;
-        let strip = settings_card(ui).px(12).py(4).items_center();
-        let strip = if compact {
-            strip.gap(4)
+        latest_action: Option<&ActionLogEntry>,
+    ) -> bool {
+        let charging_status = t!(match self.latest.charging_status {
+            ChargingStatus::Collecting => "dashboard.collecting",
+            ChargingStatus::Unavailable => "common.unavailable",
+            ChargingStatus::Charging => "dashboard.charging",
+            ChargingStatus::PluggedIn => "power_source.plugged_in",
+            ChargingStatus::OnBattery => "power_source.on_battery",
+        });
+        let width = ui.available_width() / ui.theme().text_scale.max(1.0);
+        let cards = if width >= STATUS_STRIP_MIN_ROW_WIDTH {
+            ui.row()
+        } else if width >= STATUS_STRIP_MIN_PAIR_WIDTH {
+            ui.grid_cols(2)
         } else {
-            strip.flex_row().gap(20)
+            ui.column()
         };
-        strip.children(|ui| {
-            let feature_page = ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(t!("common.status")).text_sm().font_semibold();
-                let power = format!("{} · {current_plan}", t!(status.source_label));
-                ui.text(&power)
-                    .w_fill()
-                    .text_sm()
-                    .muted()
-                    .truncate()
-                    .tooltip(&power);
-
-                let count = status
-                    .enabled_features
-                    .as_ref()
-                    .map(|features| features.count());
-                let label = match count {
-                    Some(count) => t!("dashboard.enabled_features_count", count = count),
-                    None => t!("dashboard.enabled_features"),
-                };
-                let trigger = ui
-                    .button(label)
-                    .outline()
-                    .small()
-                    .icon_end(IconName::ChevronDown)
-                    .response();
-                ui.popover(&trigger)
-                    .align(Align::End)
-                    .w(320)
-                    .children(|ui| {
-                        let master_switch = t!(if saved.general.enabled {
-                            "dashboard.master_switch_enabled"
-                        } else {
-                            "dashboard.master_switch_disabled"
-                        });
-                        let mut destination = ui
-                            .menu_item(master_switch)
-                            .clicked()
-                            .then_some(Page::WinderustBehaviour);
-                        match &status.enabled_features {
-                            Some(features) if count != Some(0) => {
-                                ui.scroll().max_h(160).w_fill().children(|ui| {
-                                    for (page, detail) in features.rows() {
-                                        ui.key(page, |ui| {
-                                            if ui
-                                                .menu_item(page.label())
-                                                .description(&detail)
-                                                .clicked()
-                                            {
-                                                destination = Some(page);
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                            Some(_) => {
-                                ui.text(t!("dashboard.no_enabled_features"))
-                                    .text_sm()
-                                    .muted();
-                            }
-                            None => {
-                                ui.text(t!(status.source_label)).text_sm().muted();
-                            }
-                        }
-                        destination
-                    })
-                    .flatten()
-            });
-            let view_log = ui.row().w_fill().items_center().gap(8).children(|ui| {
+        let cards = cards.w_fill().gap(STATUS_CARD_GAP).items_stretch();
+        cards.children(|ui| {
+            for (label, value) in [
+                (t!("dashboard.charging_status"), charging_status.as_ref()),
+                (t!("common.current_power_plan"), current_plan),
+            ] {
+                status_card(ui).children(|ui| {
+                    ui.text(label).text_sm().font_semibold();
+                    ui.text(value)
+                        .w_fill()
+                        .text_sm()
+                        .muted()
+                        .truncate()
+                        .tooltip(value);
+                });
+            }
+            let activity_card = status_card(ui).w(Sizing::Grow(2.0)).col_span(2);
+            activity_card.children(|ui| {
                 ui.text(t!("dashboard.recent_activity"))
                     .text_sm()
                     .font_semibold();
-                let latest = runtime.action_log_entries.last();
-                let description = latest.map_or_else(
+                let description = latest_action.map_or_else(
                     || t!("action_log.empty").into_owned(),
                     |entry| {
                         format!(
@@ -145,15 +111,14 @@ impl Dashboard {
                     .text_sm()
                     .muted()
                     .truncate()
-                    .when_some(latest, |text, entry| {
+                    .when_some(latest_action, |text, entry| {
                         text.tooltip(format_args!(
                             "{} · {description}",
                             action_log_time_label(entry.timestamp_epoch_ms)
                         ))
                     });
                 ui.button(t!("dashboard.view_log")).link().small().clicked()
-            });
-            view_log.then_some(Page::ActionLog).or(feature_page)
+            })
         })
     }
 
@@ -862,6 +827,65 @@ fn sample_time(sample: &Sample) -> String {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn status_cards_keep_their_proportions_and_wrap() {
+        struct Strip(Dashboard);
+
+        impl cpui::App for Strip {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.status_cards(ui, "Balanced", None);
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            let mut app = Strip(Dashboard::default());
+            app.0.latest.charging_status = ChargingStatus::OnBattery;
+            for (width, scale) in [(900.0, 1.0), (1440.0, 1.5), (560.0, 1.0), (560.0, 2.25)] {
+                let mut surface = cpui::Offscreen::new(width, 240.0, 1.0).expect("status surface");
+                let mut context = cpui::Context::new(Theme::dark());
+                context.set_locale(crate::ui::locale(language));
+                context.set_text_scale(cpui::TextScale::Fixed(scale));
+                context.frame(&mut surface, &mut app);
+                context.frame(&mut surface, &mut app);
+                let tree = context.accessibility();
+                let bounds = |label: &str| {
+                    tree.nodes
+                        .iter()
+                        .find(|(_, node)| [node.label(), node.value()].contains(&Some(label)))
+                        .and_then(|(_, node)| node.bounds())
+                        .unwrap_or_else(|| panic!("missing {label} at {width}px and {scale}x text"))
+                };
+                let charging = bounds(&t!("dashboard.charging_status"));
+                let plan = bounds(&t!("common.current_power_plan"));
+                let activity = bounds(&t!("dashboard.recent_activity"));
+                let log = bounds(&t!("dashboard.view_log"));
+                bounds(&t!("power_source.on_battery"));
+                bounds("Balanced");
+                assert!(log.x1 <= f64::from(width));
+                if width >= 900.0 {
+                    let gap = f64::from(STATUS_CARD_GAP);
+                    let quarter = (f64::from(width) - 2.0 * gap) / 4.0;
+                    assert!((plan.x0 - charging.x0 - quarter - gap).abs() <= 1.0);
+                    assert!((activity.x0 - charging.x0 - 2.0 * (quarter + gap)).abs() <= 1.0);
+
+                    let snapshot = surface.snapshot();
+                    let y = ((log.y0 + log.y1) * 0.5) as usize;
+                    let pixel = |x| snapshot.pixels[y * snapshot.width as usize + x];
+                    let background = *snapshot.pixels.last().expect("surface pixels");
+                    let padding = f64::from(STATUS_CARD_PADDING_X);
+                    for x in [plan.x0, activity.x0] {
+                        let edge = x - padding;
+                        assert_eq!(pixel((edge - gap * 0.5) as usize), background);
+                        assert_ne!(pixel((edge + padding * 0.5) as usize), background);
+                    }
+                } else {
+                    assert!(plan.y1 <= activity.y0);
+                    assert_eq!(charging.y1 <= plan.y0, scale > 1.0);
+                }
+            }
+        });
+    }
 
     #[test]
     fn chart_colors_follow_the_accent_and_keep_both_series_readable() {

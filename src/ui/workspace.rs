@@ -831,15 +831,13 @@ impl Workspace {
                 let plan = self
                     .power_pages
                     .current_plan_label(ui, &self.status.power_plan_status);
-                if let Some(page) =
-                    self.dashboard
-                        .status_strip(ui, self.settings.persisted(), &self.status, &plan)
+                if self
+                    .dashboard
+                    .status_cards(ui, &plan, self.status.action_log_entries.last())
                 {
-                    self.navigate(page);
-                    if self.page == Page::ActionLog {
-                        self.action_log.open_from_status(None);
-                        ui.request_repaint();
-                    }
+                    self.navigate(Page::ActionLog);
+                    self.action_log.open_from_status(None);
+                    ui.request_repaint();
                 }
                 if let Some(path) = self.processes.view(
                     ui,
@@ -3349,7 +3347,7 @@ mod tests {
                     );
                     if page != Page::Dashboard {
                         let title = page.label();
-                        let status = t!("common.status");
+                        let charging_status = t!("dashboard.charging_status");
                         let view_log = t!("dashboard.view_log");
                         let tree = context.accessibility();
                         assert!(
@@ -3360,7 +3358,8 @@ mod tests {
                         );
                         assert!(
                             !tree.nodes.iter().any(|(_, node)| {
-                                (node.role() == Role::Label && node.value() == Some(&status))
+                                (node.role() == Role::Label
+                                    && node.value() == Some(&charging_status))
                                     || (node.role() == Role::Button
                                         && node.label() == Some(&view_log))
                             }),
@@ -3835,13 +3834,13 @@ mod tests {
                 &t!("common.setup"),
             );
             content.0.navigate(Page::Dashboard);
-            let sample = crate::backend::dashboard_metrics::Sample {
-                power_source: crate::backend::dashboard_metrics::PowerSourceReading::Available(
-                    PowerSourceProfile::PluggedIn,
-                ),
-                ..Default::default()
-            };
-            content.0.dashboard.record(sample);
+            content
+                .0
+                .dashboard
+                .record(crate::backend::dashboard_metrics::Sample {
+                    charging_status: crate::backend::dashboard_metrics::ChargingStatus::Charging,
+                    ..Default::default()
+                });
             surface.invalidate();
             context.frame(&mut surface, &mut content);
             let watchdog = Page::Watchdog.label();
@@ -3879,18 +3878,9 @@ mod tests {
             content.0.navigate(Page::Dashboard);
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            let status = crate::application::dashboard_status::dashboard_status(
-                content.0.settings.persisted(),
-                &content.0.status,
-                sample,
-                std::time::Instant::now(),
-            );
-            let features = t!(
-                "dashboard.enabled_features_count",
-                count = status.enabled_features.expect("known power source").count()
-            );
             for label in [
-                t!("common.status"),
+                t!("dashboard.charging_status"),
+                t!("common.current_power_plan"),
                 t!("dashboard.recent_activity"),
                 t!("dashboard.view_log"),
             ] {
@@ -3903,29 +3893,10 @@ mod tests {
                     .iter()
                     .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
             };
-            assert!(contains_text(&t!("power_source.plugged_in")));
-            assert!(contains_text(crate::power::ADAPTIVE_PLAN_NAME));
+            assert!(contains_label(&context, &t!("dashboard.charging")));
+            assert!(contains_label(&context, crate::power::ADAPTIVE_PLAN_NAME));
             assert!(contains_text("Applied fixture rule"));
             assert!(!contains_text("Older fixture rule"));
-            activate(&mut context, &mut surface, &mut content, &features);
-            assert!(contains_label(&context, &Page::KeepRunning.label()));
-            context.input.push_key(Key::Escape);
-            context.frame(&mut surface, &mut content);
-            surface.invalidate();
-            context.frame(&mut surface, &mut content);
-            assert!(!contains_label(&context, &Page::KeepRunning.label()));
-            activate(&mut context, &mut surface, &mut content, &features);
-            activate(
-                &mut context,
-                &mut surface,
-                &mut content,
-                &Page::KeepRunning.label(),
-            );
-            assert_eq!(content.0.page, Page::KeepRunning);
-            content.0.navigate(Page::Dashboard);
-            surface.invalidate();
-            context.frame(&mut surface, &mut content);
-            assert!(!contains_label(&context, &Page::KeepRunning.label()));
             activate(
                 &mut context,
                 &mut surface,

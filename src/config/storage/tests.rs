@@ -721,23 +721,24 @@ fn invalid_by_time_clock_values_fail_load_and_import_without_rewriting() {
     fs::remove_file(path).unwrap();
 }
 
-use crate::config::settings::{AdvancedSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX};
+use crate::config::settings::{
+    AdvancedSettings, ByActivitySettings, ADAPTIVE_AFFINITY_REMOVAL_MAX,
+};
 use crate::config::{
     AccentSettings, ActionLogMode, AdaptiveEngineExclusionRule, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,
     AdaptiveRestraintIoPriority, AdaptiveRestraintPriority, AdvancedPowerPlanTuningPreset,
     AppLanguage, AppSuspensionRule, AppSuspensionSettings, AppThemeMode,
-    BackgroundProcessorSelection, ByActivitySettings, ByCpuLoadRule, ByCpuLoadSettings,
-    ByFocusRule, ByFocusSettings, ByRunningAppRule, ByRunningAppSettings, ByTimeRule,
-    ByTimeSettings, CpuAllocationMethod, CpuAllocationPreset, CpuAllocationRule,
-    CpuAllocationSettings, CpuLimiterRule, CpuLimiterSettings, CpuUsageComparison,
-    DynamicPriorityBoostSettings, EfficiencyModeRule, EfficiencyModeSettings, GeneralSettings,
-    GpuPrioritySettings, InputDetectionSettings, IoPrioritySettings, MemoryPrioritySettings,
-    MemoryTrimSettings, NetworkThresholdUnit, PowerPlanSettings,
-    ProcessDynamicPriorityBoostSetting, ProcessExclusionRule, ProcessGpuPrioritySetting,
-    ProcessIoPrioritySetting, ProcessMemoryPrioritySetting, ProcessPrioritySetting,
-    ProcessPrioritySettings, ProcessRuleMode, ProcessThreadPrioritySetting, ThreadPrioritySettings,
-    TimerResolutionRule, TimerResolutionSettings, WeekdaySetting,
+    BackgroundProcessorSelection, ByCpuLoadRule, ByCpuLoadSettings, ByFocusRule, ByFocusSettings,
+    ByRunningAppRule, ByRunningAppSettings, ByTimeRule, ByTimeSettings, CpuAllocationMethod,
+    CpuAllocationPreset, CpuAllocationRule, CpuAllocationSettings, CpuLimiterRule,
+    CpuLimiterSettings, CpuUsageComparison, DynamicPriorityBoostSettings, EfficiencyModeRule,
+    EfficiencyModeSettings, GeneralSettings, GpuPrioritySettings, InputDetectionSettings,
+    IoPrioritySettings, MemoryPrioritySettings, MemoryTrimSettings, NetworkThresholdUnit,
+    PowerPlanSettings, ProcessDynamicPriorityBoostSetting, ProcessExclusionRule,
+    ProcessGpuPrioritySetting, ProcessIoPrioritySetting, ProcessMemoryPrioritySetting,
+    ProcessPrioritySetting, ProcessPrioritySettings, ProcessRuleMode, ProcessThreadPrioritySetting,
+    ThreadPrioritySettings, TimerResolutionRule, TimerResolutionSettings, WeekdaySetting,
 };
 
 fn set_cpu_allocation_selections(settings: &mut Settings, mask: u64) {

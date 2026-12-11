@@ -263,9 +263,8 @@ admin_rights:
   relaunch_failed: "Winderust 無法以系統管理員身分重新啟動。%{error}"
 
 dashboard:
-  master_switch_enabled: "主要開關已啟用"
-  master_switch_disabled: "主要開關已停用"
-  no_enabled_features: "尚未啟用任何功能。"
+  charging_status: "充電狀態"
+  charging: "充電中"
   power_source_unavailable: "目前無法取得電源來源。"
   by_cpu_load: "CPU 使用率"
   cpu_frequency: "頻率"
@@ -281,20 +280,10 @@ dashboard:
   network_usage: "網路 I/O"
   network_download: "下載"
   network_upload: "上傳"
-  enabled_features: "已啟用功能"
-  enabled_features_count: "已啟用功能（%{count}）"
   search_placeholder: "搜尋功能..."
   search_filter: "篩選"
   no_matching_functions: "沒有相符的功能"
   collecting: "收集中"
-  activity_active: "活動中"
-  activity_idle: "閒置"
-  activity_unknown: "未知"
-  limited_count: "%{count} 個已限制"
-  adjusted_count: "%{count} 個已調整"
-  throttled_count: "%{count} 個已節流"
-  suspended_count: "%{count} 個已暫停"
-  trimmed_count: "%{count} 個已修剪"
 
 process_list:
   display_options: "顯示選項"

@@ -1,12 +1,28 @@
 use windows_sys::Win32::System::{
     Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-    WindowsProgramming::{BATTERY_FLAG_NO_BATTERY, BATTERY_FLAG_UNKNOWN},
+    WindowsProgramming::{BATTERY_FLAG_CHARGING, BATTERY_FLAG_NO_BATTERY, BATTERY_FLAG_UNKNOWN},
 };
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PowerSourceStatus {
     pub(crate) plugged_in: Option<bool>,
     pub(crate) no_system_battery: bool,
+    pub(crate) charging: bool,
+}
+
+impl From<SYSTEM_POWER_STATUS> for PowerSourceStatus {
+    fn from(status: SYSTEM_POWER_STATUS) -> Self {
+        let flags = u32::from(status.BatteryFlag);
+        let battery_status_known = flags != BATTERY_FLAG_UNKNOWN;
+        let no_system_battery = battery_status_known && flags & BATTERY_FLAG_NO_BATTERY != 0;
+        Self {
+            plugged_in: plugged_in_from_ac_line_status(status.ACLineStatus),
+            no_system_battery,
+            charging: battery_status_known
+                && !no_system_battery
+                && flags & BATTERY_FLAG_CHARGING != 0,
+        }
+    }
 }
 
 pub fn is_plugged_in() -> Option<bool> {
@@ -20,15 +36,7 @@ pub(crate) fn read() -> PowerSourceStatus {
     if ok == 0 {
         return PowerSourceStatus::default();
     }
-    PowerSourceStatus {
-        plugged_in: plugged_in_from_ac_line_status(status.ACLineStatus),
-        no_system_battery: no_system_battery(status.BatteryFlag),
-    }
-}
-
-fn no_system_battery(flags: u8) -> bool {
-    let flags = u32::from(flags);
-    flags != BATTERY_FLAG_UNKNOWN && flags & BATTERY_FLAG_NO_BATTERY != 0
+    status.into()
 }
 
 fn plugged_in_from_ac_line_status(status: u8) -> Option<bool> {
@@ -51,11 +59,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_no_battery_flag_disables_the_battery_profile() {
-        assert!(no_system_battery(128));
-        assert!(no_system_battery(128 | 8));
-        for flags in [0, 8, 255] {
-            assert!(!no_system_battery(flags));
+    fn charging_requires_known_flags_and_a_battery() {
+        for (flags, no_battery, charging) in [
+            (0, false, false),
+            (8, false, true),
+            (1 | 8, false, true),
+            (128, true, false),
+            (128 | 8, true, false),
+            (255, false, false),
+        ] {
+            let status = PowerSourceStatus::from(SYSTEM_POWER_STATUS {
+                BatteryFlag: flags,
+                ..SYSTEM_POWER_STATUS::default()
+            });
+            assert_eq!(status.no_system_battery, no_battery, "flags {flags}");
+            assert_eq!(status.charging, charging, "flags {flags}");
         }
     }
 }

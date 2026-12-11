@@ -6,7 +6,6 @@ use std::{
 
 use crate::{
     backend::power_source,
-    config::PowerSourceProfile,
     cpu::{CpuUsageMonitor, CpuUsageSnapshot},
     foreground::list_process_ids,
     win_util::WinHandle,
@@ -58,11 +57,7 @@ impl DashboardMetrics {
                 instant: now,
                 wall: SystemTime::now(),
             }),
-            power_source: match power_source::is_plugged_in() {
-                Some(true) => PowerSourceReading::Available(PowerSourceProfile::PluggedIn),
-                Some(false) => PowerSourceReading::Available(PowerSourceProfile::OnBattery),
-                None => PowerSourceReading::Unavailable,
-            },
+            charging_status: power_source::read().into(),
             cpu: self.cpu.sample(),
             memory: sample_memory_usage(),
             io: self.disk.sample(),
@@ -71,18 +66,31 @@ impl DashboardMetrics {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) enum PowerSourceReading {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ChargingStatus {
     #[default]
     Collecting,
     Unavailable,
-    Available(PowerSourceProfile),
+    Charging,
+    PluggedIn,
+    OnBattery,
+}
+
+impl From<power_source::PowerSourceStatus> for ChargingStatus {
+    fn from(status: power_source::PowerSourceStatus) -> Self {
+        match (status.plugged_in, status.charging) {
+            (Some(false), _) => Self::OnBattery,
+            (_, true) => Self::Charging,
+            (Some(true), false) => Self::PluggedIn,
+            (None, false) => Self::Unavailable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Sample {
     pub(crate) captured_at: Option<SampleTimestamp>,
-    pub(crate) power_source: PowerSourceReading,
+    pub(crate) charging_status: ChargingStatus,
     pub(crate) cpu: CpuUsageSnapshot,
     pub(crate) memory: MemoryUsageSnapshot,
     pub(crate) io: IoUsageSnapshot,
@@ -494,6 +502,28 @@ impl Drop for InterfaceTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charging_status_prioritizes_known_battery_power() {
+        use ChargingStatus::*;
+
+        assert_eq!(Sample::default().charging_status, Collecting);
+        for (plugged_in, charging, expected) in [
+            (Some(false), false, OnBattery),
+            (Some(false), true, OnBattery),
+            (Some(true), false, PluggedIn),
+            (Some(true), true, Charging),
+            (None, false, Unavailable),
+            (None, true, Charging),
+        ] {
+            let status = power_source::PowerSourceStatus {
+                plugged_in,
+                charging,
+                ..Default::default()
+            };
+            assert_eq!(ChargingStatus::from(status), expected);
+        }
+    }
 
     #[test]
     fn memory_pages_keep_physical_and_commit_totals_distinct() {

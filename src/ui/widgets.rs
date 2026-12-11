@@ -653,6 +653,7 @@ mod tests {
                     PowerSourceStatus {
                         plugged_in: Some(true),
                         no_system_battery: true,
+                        ..PowerSourceStatus::default()
                     },
                     PluggedIn,
                 ),
