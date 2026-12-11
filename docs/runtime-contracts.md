@@ -863,6 +863,12 @@ Read the relevant section before changing feature policy, ownership, restoration
   mutual exclusion, actual-owner Action Log attribution, and clean/crash restoration are part of
   the boundary. Raw affinity, CPU Set, and packed topology-buffer calls live only in
   `src/platform/windows/cpu_allocation.rs`.
+- If the retained recovery helper has exited, the coordinator can restore a verified
+  CPU Sets or Processor Affinity baseline on the same process handle. A failed or
+  unverified restoration stays pending. A readback with a third value disables
+  further writes for that release, even if the former assignment returns. Seeing
+  the baseline or confirming target exit can settle ownership. New assignments
+  still require acknowledged recovery intent.
 - Adaptive Engine's master switch gates its policies. CPU Pressure Restraint, Limit Background
   Processors, and Dynamic Resource Zones each have their own switch and eligibility by default.
   Limit Background Processors exposes one explicit processor selection:

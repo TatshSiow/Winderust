@@ -180,6 +180,10 @@ impl CpuAllocationPlatform for Fake {
         Ok(Intent)
     }
 
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        false
+    }
+
     fn apply_affinity(
         &mut self,
         _process: &u32,

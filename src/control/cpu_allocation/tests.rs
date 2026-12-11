@@ -39,7 +39,12 @@ struct FakeState {
     fail_inventory: bool,
     cpu_set_entries: Option<Vec<CpuSetRecord>>,
     reject_group_zero_affinity: bool,
+    reject_begin: bool,
+    helper_exited: bool,
     fail_next_commit: bool,
+    ignore_next_apply: bool,
+    next_affinity_readback: Option<usize>,
+    next_cpu_sets_readback: Option<Vec<u32>>,
     fail_next_affinity_relinquish: bool,
     fail_next_cpu_sets_relinquish: bool,
     affinity_query_failures: VecDeque<bool>,
@@ -185,6 +190,11 @@ impl CpuAllocationPlatform for FakePlatform {
         state
             .events
             .push(format!("begin-affinity:{original:#x}->{expected:#x}"));
+        if state.reject_begin {
+            return Err(ProcessControlError::Failed(
+                "injected Begin failure".to_owned(),
+            ));
+        }
         let fail = std::mem::take(&mut state.fail_next_commit);
         Ok(FakeIntent {
             state: Rc::clone(&self.state),
@@ -202,11 +212,20 @@ impl CpuAllocationPlatform for FakePlatform {
         state
             .events
             .push(format!("begin-cpu-sets:{original:?}->{expected:?}"));
+        if state.reject_begin {
+            return Err(ProcessControlError::Failed(
+                "injected Begin failure".to_owned(),
+            ));
+        }
         let fail = std::mem::take(&mut state.fail_next_commit);
         Ok(FakeIntent {
             state: Rc::clone(&self.state),
             fail,
         })
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.state.borrow().helper_exited
     }
 
     fn apply_affinity(
@@ -222,6 +241,9 @@ impl CpuAllocationPlatform for FakePlatform {
         }
 
         state.events.push(format!("apply-affinity:{affinity:#x}"));
+        if std::mem::take(&mut state.ignore_next_apply) {
+            return Ok(());
+        }
         if let Some(error) = state.next_affinity_error.take() {
             return Err(error);
         }
@@ -231,6 +253,7 @@ impl CpuAllocationPlatform for FakePlatform {
                 "injected affinity apply failure".to_owned(),
             ));
         }
+        let affinity = state.next_affinity_readback.take().unwrap_or(affinity);
         state
             .processes
             .get_mut(process)
@@ -252,16 +275,23 @@ impl CpuAllocationPlatform for FakePlatform {
         }
 
         state.events.push(format!("apply-cpu-sets:{ids:?}"));
+        if std::mem::take(&mut state.ignore_next_apply) {
+            return Ok(());
+        }
         if std::mem::take(&mut state.fail_next_cpu_sets_apply) {
             return Err(ProcessControlError::Failed(
                 "injected CPU Sets apply failure".to_owned(),
             ));
         }
+        let ids = state
+            .next_cpu_sets_readback
+            .take()
+            .unwrap_or_else(|| ids.to_vec());
         state
             .processes
             .get_mut(process)
             .ok_or(ProcessControlError::ProcessExited)?
-            .cpu_sets = ids.to_vec();
+            .cpu_sets = ids;
         Ok(())
     }
 
@@ -273,7 +303,7 @@ impl CpuAllocationPlatform for FakePlatform {
         state
             .events
             .push(format!("forget-affinity:{}", identity.creation_time));
-        if std::mem::take(&mut state.fail_next_affinity_relinquish) {
+        if state.helper_exited || std::mem::take(&mut state.fail_next_affinity_relinquish) {
             return Err(ProcessControlError::Failed(
                 "injected affinity relinquish failure".to_owned(),
             ));
@@ -289,7 +319,7 @@ impl CpuAllocationPlatform for FakePlatform {
         state
             .events
             .push(format!("forget-cpu-sets:{}", identity.creation_time));
-        if std::mem::take(&mut state.fail_next_cpu_sets_relinquish) {
+        if state.helper_exited || std::mem::take(&mut state.fail_next_cpu_sets_relinquish) {
             return Err(ProcessControlError::Failed(
                 "injected CPU Sets relinquish failure".to_owned(),
             ));
@@ -2921,6 +2951,96 @@ fn shutdown_keeps_confirmed_exit_when_reopening_is_denied() {
     coordinator.platform.state.borrow_mut().exit_on_apply = true;
     assert!(coordinator.shutdown().is_ok());
     assert!(coordinator.managed_cpu_sets.is_empty());
+}
+
+#[test]
+fn helper_exit_allows_verified_release_retry_without_a_new_claim() {
+    for (hard, verify_rebound) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut coordinator = coordinator();
+        let mut inventory = CpuSetInventory::default();
+        let topology = test_topology();
+        let baseline = process_state(&coordinator);
+        let selection = test_selection(0b0010);
+        let claim = if hard {
+            claim(
+                ControlOwner::ProcessorAffinityHard,
+                CpuAllocationRequest::HardAffinity { selection },
+                7,
+            )
+        } else {
+            claim(
+                ControlOwner::CpuSetsSoft,
+                CpuAllocationRequest::SoftCpuSets { selection },
+                7,
+            )
+        };
+        assert_eq!(
+            coordinator
+                .apply_policy_claim(&mut inventory, Ok(&topology), claim.clone(), true)
+                .unwrap(),
+            CpuAllocationApplyOutcome::Applied,
+        );
+        let managed = process_state(&coordinator);
+        coordinator.platform.state.borrow_mut().reject_begin = true;
+        assert!(coordinator.shutdown().is_err());
+        assert!(coordinator.has_managed_state());
+        assert_eq!(process_state(&coordinator).affinity, managed.affinity);
+        assert_eq!(process_state(&coordinator).cpu_sets, managed.cpu_sets);
+
+        {
+            let mut state = coordinator.platform.state.borrow_mut();
+            state.helper_exited = true;
+            state.ignore_next_apply = true;
+        }
+        assert!(coordinator.shutdown().is_err());
+        assert!(coordinator.has_managed_state());
+        assert_eq!(process_state(&coordinator).affinity, managed.affinity);
+        assert_eq!(process_state(&coordinator).cpu_sets, managed.cpu_sets);
+
+        if verify_rebound {
+            {
+                let mut state = coordinator.platform.state.borrow_mut();
+                if hard {
+                    state.next_affinity_readback = Some(0b0100);
+                } else {
+                    state.next_cpu_sets_readback = Some(vec![102]);
+                }
+            }
+            assert!(coordinator.shutdown().is_err());
+            let drift = process_state(&coordinator);
+            assert!(coordinator
+                .apply_policy_claim(&mut inventory, Ok(&topology), claim.clone(), true)
+                .is_err());
+            assert_eq!(process_state(&coordinator).affinity, drift.affinity);
+            assert_eq!(process_state(&coordinator).cpu_sets, drift.cpu_sets);
+            coordinator
+                .platform
+                .state
+                .borrow_mut()
+                .processes
+                .insert(42, managed.clone());
+            assert!(coordinator
+                .shutdown()
+                .unwrap_err()
+                .contains("restoration remains unconfirmed"));
+            assert_eq!(process_state(&coordinator).affinity, managed.affinity);
+            assert_eq!(process_state(&coordinator).cpu_sets, managed.cpu_sets);
+            coordinator
+                .platform
+                .state
+                .borrow_mut()
+                .processes
+                .insert(42, baseline.clone());
+        }
+
+        coordinator.shutdown().unwrap();
+        assert!(!coordinator.has_managed_state());
+        assert!(coordinator
+            .apply_policy_claim(&mut inventory, Ok(&topology), claim, true)
+            .is_err());
+        assert_eq!(process_state(&coordinator).affinity, baseline.affinity);
+        assert_eq!(process_state(&coordinator).cpu_sets, baseline.cpu_sets);
+    }
 }
 
 #[test]

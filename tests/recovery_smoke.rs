@@ -16,17 +16,19 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
-        GetExitCodeProcess, GetPriorityClass, GetProcessDefaultCpuSets, GetProcessTimes,
-        OpenProcess, QueryFullProcessImageNameW, SetProcessDefaultCpuSets, TerminateProcess,
-        WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS,
-        NORMAL_PRIORITY_CLASS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE,
+        GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessDefaultCpuSets,
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetProcessDefaultCpuSets,
+        TerminateProcess, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+        IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     },
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CPU_SETS_PENDING_APPLIED: &str = "cpu-sets-pending-applied";
 const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
+const CPU_SETS_RUNTIME_EXIT: &str = "cpu-sets-runtime-exit";
+const AFFINITY_RUNTIME_EXIT: &str = "affinity-runtime-exit";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Identity {
@@ -50,6 +52,7 @@ enum FixtureState {
         rejected: usize,
     },
     AcquisitionBlocked,
+    Unsupported,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,6 +223,19 @@ fn cleared_cpu_set_restores_its_exact_baseline_after_parent_death() -> Result<()
 }
 
 #[test]
+fn owned_cpu_sets_restore_after_either_recovery_owner_terminates() -> Result<(), String> {
+    exercise(CPU_SETS_RUNTIME_EXIT, FixtureExit::KillParent)?;
+    exercise(CPU_SETS_RUNTIME_EXIT, FixtureExit::KillHelper)
+}
+
+#[test]
+fn owned_processor_affinity_restores_after_either_recovery_owner_terminates() -> Result<(), String>
+{
+    exercise(AFFINITY_RUNTIME_EXIT, FixtureExit::KillParent)?;
+    exercise(AFFINITY_RUNTIME_EXIT, FixtureExit::KillHelper)
+}
+
+#[test]
 fn smoke_mode_rejects_non_unicode_arguments_without_panicking() -> Result<(), String> {
     let invalid = OsString::from_wide(&[0xd800]);
     let mut child = OwnedChild(
@@ -259,6 +275,12 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     if priority(&target.0)? != NORMAL_PRIORITY_CLASS {
         return Err("Disposable target did not start at Normal priority.".to_owned());
     }
+    let original_affinity = (scenario == AFFINITY_RUNTIME_EXIT)
+        .then(|| affinity(&target.0))
+        .transpose()?;
+    let original_cpu_set = (scenario == CPU_SETS_RUNTIME_EXIT)
+        .then(|| default_cpu_set(&target.0))
+        .transpose()?;
     let identity_json = serde_json::to_string(&identity).map_err(|error| error.to_string())?;
     let mut parent = OwnedChild(
         Command::new(env!("CARGO_BIN_EXE_winderust"))
@@ -293,7 +315,15 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     } else {
         None
     };
-    let FixtureState::Spawned { helper } = next_state(&messages)? else {
+    let spawned = next_state(&messages)?;
+    if matches!(spawned, FixtureState::Unsupported)
+        && (original_affinity.is_some() || original_cpu_set.is_some())
+        && wait_child(&mut parent.0)?.success()
+    {
+        println!("This machine cannot exercise {scenario}.");
+        return Ok(());
+    }
+    let FixtureState::Spawned { helper } = spawned else {
         return Err("Expected helper identity before readiness.".to_owned());
     };
     let helper = HelperGuard::open(&helper)?;
@@ -307,7 +337,9 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     };
     let expected = match scenario {
         "pending-unapplied" => BELOW_NORMAL_PRIORITY_CLASS,
-        CPU_SETS_PENDING_APPLIED => NORMAL_PRIORITY_CLASS,
+        CPU_SETS_PENDING_APPLIED | CPU_SETS_RUNTIME_EXIT | AFFINITY_RUNTIME_EXIT => {
+            NORMAL_PRIORITY_CLASS
+        }
         _ => IDLE_PRIORITY_CLASS,
     };
     let expected_rejections = if cpu_set_baseline.is_some() { 9 } else { 6 };
@@ -323,6 +355,18 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     }
     if cpu_set_baseline.is_some() && default_cpu_set(&target.0)?.is_some() {
         return Err("The target CPU Set was not cleared before parent termination.".to_owned());
+    }
+    if let Some(original) = original_affinity {
+        if affinity(&target.0)? == original {
+            return Err(
+                "The target reached readiness without applying Processor Affinity.".to_owned(),
+            );
+        }
+    }
+    if let Some(original) = original_cpu_set {
+        if default_cpu_set(&target.0)? == original {
+            return Err("The target reached readiness without applying CPU Sets.".to_owned());
+        }
     }
     let kill_helper = matches!(exit, FixtureExit::KillHelper | FixtureExit::KillBoth);
     let kill_parent = matches!(exit, FixtureExit::KillParent | FixtureExit::KillBoth);
@@ -340,7 +384,7 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     if exit == FixtureExit::KillHelper
         && !matches!(next_state(&messages)?, FixtureState::AcquisitionBlocked)
     {
-        return Err("Fixture did not verify new priority acquisition was blocked.".to_owned());
+        return Err("Fixture did not verify new acquisition was blocked.".to_owned());
     }
     let status = wait_child(&mut parent.0)?;
     if kill_parent && status.success() {
@@ -385,6 +429,24 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
             ));
         }
         println!("Restored default CPU Set {expected} after fixture parent termination.");
+    }
+    if let Some(expected) = original_affinity {
+        let actual = affinity(&target.0)?;
+        if actual != expected {
+            return Err(format!(
+                "Processor Affinity is {actual:#x}, expected {expected:#x}."
+            ));
+        }
+        println!("Restored Processor Affinity baseline {expected:#x} in {scenario}.");
+    }
+    if let Some(expected) = original_cpu_set {
+        let actual = default_cpu_set(&target.0)?;
+        if actual != expected {
+            return Err(format!(
+                "Default CPU Set is {actual:?}, expected {expected:?}."
+            ));
+        }
+        println!("Restored default CPU Set baseline {expected:?} in {scenario}.");
     }
     Ok(())
 }
@@ -445,6 +507,26 @@ fn priority(child: &Child) -> Result<u32, String> {
     } else {
         Ok(value)
     }
+}
+
+fn affinity(child: &Child) -> Result<usize, String> {
+    let mut process_mask = 0;
+    let mut system_mask = 0;
+    // SAFETY: Child owns the exact fixture process with query access. Both output masks are writable.
+    let ok = unsafe {
+        GetProcessAffinityMask(
+            child.as_raw_handle().cast(),
+            &mut process_mask,
+            &mut system_mask,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Could not query fixture affinity: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(process_mask)
 }
 
 fn default_cpu_set(child: &Child) -> Result<Option<u32>, String> {

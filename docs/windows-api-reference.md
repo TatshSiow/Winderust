@@ -879,6 +879,11 @@ subset of the captured process affinity. Both guarded methods read the process's
 CPU Sets before writes. If a live mask or CPU Set assignment no longer matches a verified
 managed value, the coordinator relinquishes it without overwriting the external assignment.
 
+After the retained recovery helper has exited, `src/control/cpu_allocation.rs`
+can restore an owned baseline even if recovery cannot acknowledge Begin. Release
+rechecks the expected assignment and verifies the restored value on the same
+process handle. The Processor Affinity path verifies group 0 before writing.
+
 `src/control/cpu_allocation/child_affinity.rs` checks the inherited hard mask of
 direct child processes. It verifies Toolhelp parent identity against retained
 process handles and compares the child creation time with the verified narrowing
