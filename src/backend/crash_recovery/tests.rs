@@ -540,11 +540,11 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
         expected_guid: "managed".to_owned(),
     }];
     for readback in [
-        Ok("original".to_owned()),
-        Ok("managed".to_owned()),
+        Ok("ORIGINAL".to_owned()),
+        Ok("MANAGED".to_owned()),
         Err("readback failed".to_owned()),
     ] {
-        let success = matches!(&readback, Ok(guid) if guid == "original");
+        let success = matches!(&readback, Ok(guid) if guid == "ORIGINAL");
         let mut queries =
             [Ok("managed".to_owned()), Ok("managed".to_owned()), readback].into_iter();
         let mut applied = Vec::new();
@@ -558,7 +558,11 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
                 Ok(())
             },
         );
-        assert_eq!(result.is_ok(), success);
+        if success {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert!(matches!(result, Err(ReplayError::Retryable(_))));
+        }
         assert_eq!(applied, ["original"]);
     }
     for queries in [
@@ -578,6 +582,43 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
         )
         .is_err());
     }
+}
+
+#[test]
+fn power_plan_replay_preserves_a_former_managed_plan_after_third_value_readback() {
+    use std::cell::Cell;
+
+    let entries = [RecoveryEntry::PowerPlan {
+        original_guid: "original".to_owned(),
+        expected_guid: "managed".to_owned(),
+    }];
+    let active = Cell::new("managed");
+    let writes = Cell::new(0);
+    let mut recover = |_: &RecoveryEntry, key: &str| {
+        recover_power_plan_key_with(
+            key,
+            &entries,
+            entries.len(),
+            || Ok(active.get().to_owned()),
+            |guid| {
+                assert_eq!(guid, "original");
+                writes.set(writes.get() + 1);
+                active.set("external");
+                Ok(())
+            },
+        )
+    };
+    let mut replay = JournalReplay::default();
+    let error = recover_journal_keys(&entries, &mut replay, &mut recover).unwrap_err();
+    assert!(error.contains("Windows reported external"));
+
+    active.set("managed");
+    assert_eq!(
+        recover_journal_keys(&entries, &mut replay, recover),
+        Err(error)
+    );
+    assert_eq!(writes.get(), 1);
+    assert_eq!(active.get(), "managed");
 }
 
 #[test]

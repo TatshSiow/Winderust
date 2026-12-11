@@ -1226,9 +1226,7 @@ fn recover_entry(
             *expected_suspend_count,
         )
         .map_err(ReplayError::Retryable),
-        RecoveryEntry::PowerPlan { .. } => {
-            recover_power_plan_key(key, entries, committed_len).map_err(ReplayError::Retryable)
-        }
+        RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(key, entries, committed_len),
         RecoveryEntry::SuspendedJob { name, .. } => thaw_job(name).map_err(ReplayError::Retryable),
     }
 }
@@ -1495,7 +1493,7 @@ fn recover_power_plan_key(
     key: &str,
     entries: &[RecoveryEntry],
     committed_len: usize,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     recover_power_plan_key_with(
         key,
         entries,
@@ -1511,22 +1509,25 @@ fn recover_power_plan_key_with(
     committed_len: usize,
     mut active_guid: impl FnMut() -> Result<String, String>,
     mut activate: impl FnMut(&str) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), ReplayError> {
     let current = active_guid()?;
     let desired = unwind_power_plan_guid(key, &current, entries, committed_len);
-    if !desired.eq_ignore_ascii_case(&current) {
-        if !active_guid()?.eq_ignore_ascii_case(&current) {
-            return Ok(());
-        }
-        activate(&desired)?;
-        let actual = active_guid()?;
-        if !actual.eq_ignore_ascii_case(&desired) {
-            return Err(format!(
-                "Power-plan recovery expected {desired}, but Windows reported {actual}."
-            ));
-        }
+    if desired.eq_ignore_ascii_case(&current) || !active_guid()?.eq_ignore_ascii_case(&current) {
+        return Ok(());
     }
-    Ok(())
+    activate(&desired)?;
+    let actual = active_guid()?;
+    if actual.eq_ignore_ascii_case(&desired) {
+        return Ok(());
+    }
+    let error = format!("Power-plan recovery expected {desired}, but Windows reported {actual}.");
+    if actual.eq_ignore_ascii_case(&current) {
+        Err(ReplayError::Retryable(error))
+    } else {
+        Err(ReplayError::UnconfirmedOwnershipLost(format!(
+            "{error} Recovery stopped for the active power plan."
+        )))
+    }
 }
 
 fn unwind_power_plan_guid(
