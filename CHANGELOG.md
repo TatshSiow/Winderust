@@ -5,7 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.13.0 - 2026-12-11
+
+### Added
+
+- **Process Priority**, **I/O Priority**, and **Memory Priority** to make process sets the target priority at launch. (Write to registry)
+- Extend  **Keyboard Shortcuts** support for switching workspaces and toggling features.
+- Unified notification behaviour to **Settings → Notifications** (Keep Running, Resource Thresholds, and Instance Limits)
+- All app rules are now searchable.
+- CPU Controls now show logical processors as tiles with core type, clock, and cache information when available.
+- App Suspension now has 3-level detection like priority settings etc. , Focus/Visible Window/Background.
+
+### Changed
+
+- Winderust now uses [CPUI](https://github.com/DEEIX-AI/cpui).
+- Improved most of the UI design and accessibilities.
+- Dashboard now shows **Charging Status**, **Current Power Plan**, and **Recent Activity** below the charts.
+- All sidebars has been moved into the in-page tab to reduce to clutterness on the UI.
+- By CPU Load now has built-in switching stability.
+- Improve the accent color selector, color palette now supports both HEX and RGB.
+- Update notification is much silent now, no more full screen blocking view.
+
+### Fixed
+
+- Improve overall stability.
+- Remove Efficiency mode built-in list, so it now stays the same with the process guard list.
+- **Trim now** now works without having to enable Memory Trim.
+- CPU Limiter handles exited threads much more reliably.
+
+### Upgrade notes
+
+Back up `settings.toml` beside the executable and any exported presets before updating.
+
+- Older custom Adaptive Engine presets can stop settings from loading. Remove `processor_power_policy_enabled`, `base_processor_policy`, `background_pressure_profile`, and `focus_and_launch_profile` from each `[[adaptive_engine_presets]]` entry, including nested tables for those fields. Keep the preset name and `adaptive_engine_process` tuning.
+- Review any **Process Guard** switches you turned off. Those choices now apply to more automatic policies and Process List actions. Existing rules can act on eligible matches as soon as Winderust loads them.
+- Your primary Search shortcut carries over. If you used the old alternate shortcut, reassign Search in **Keyboard Shortcuts**.
 
 ## 0.12.1-alpha - 2026-12-04
 

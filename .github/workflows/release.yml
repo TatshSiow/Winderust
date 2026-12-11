@@ -82,7 +82,7 @@ jobs:
           New-Item -ItemType Directory -Path dist\Winderust\image, dist\Winderust\resources | Out-Null
           Copy-Item target\release\winderust.exe, LICENSE, README.md, CHANGELOG.md dist\Winderust
           Copy-Item image\icon-design.png dist\Winderust\image
-          Copy-Item resources\discord-button.svg, resources\Dashboard.png dist\Winderust\resources
+          Copy-Item resources\discord-button.svg, resources\download-button.svg, resources\Dashboard.png dist\Winderust\resources
           $notes | Set-Content -Encoding utf8 dist\release-notes.md
           Compress-Archive -Path dist\Winderust -DestinationPath $bundlePath
           Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256 |
