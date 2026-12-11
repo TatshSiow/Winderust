@@ -735,40 +735,109 @@ fn thread_priority_replay_preserves_prewrite_drift_and_reports_failed_readback()
 
 #[test]
 fn stale_adaptive_cleanup_waits_until_the_older_journal_baseline_is_recovered() {
-    let current = std::cell::RefCell::new("adaptive");
+    let entries = [RecoveryEntry::PowerPlan {
+        original_guid: "original".to_owned(),
+        expected_guid: "adaptive".to_owned(),
+    }];
+    let current = std::cell::Cell::new("adaptive");
     let recovery_calls = std::cell::Cell::new(0);
     let cleanup_calls = std::cell::Cell::new(0);
     recover_with_retry_using(
-        || {
-            let calls = recovery_calls.get() + 1;
-            recovery_calls.set(calls);
-            assert_eq!(*current.borrow(), "adaptive");
-            if calls == 1 {
-                return Err("injected journal query failure".to_owned());
-            }
-            *current.borrow_mut() = "original";
-            Ok(())
+        |replay| {
+            recover_journal_keys(&entries, replay, |_, _| {
+                let calls = recovery_calls.get() + 1;
+                recovery_calls.set(calls);
+                assert_eq!(current.get(), "adaptive");
+                if calls == 1 {
+                    return Err(ReplayError::Retryable(
+                        "injected journal query failure".to_owned(),
+                    ));
+                }
+                current.set("original");
+                Ok(())
+            })
         },
         || {
             cleanup_calls.set(cleanup_calls.get() + 1);
-            assert_eq!(*current.borrow(), "original");
+            assert_eq!(current.get(), "original");
             Ok(())
         },
     )
     .unwrap();
     assert_eq!(recovery_calls.get(), 2);
     assert_eq!(cleanup_calls.get(), 1);
-    assert_eq!(*current.borrow(), "original");
+    assert_eq!(current.get(), "original");
+}
+
+#[test]
+fn stale_adaptive_cleanup_is_deferred_while_power_plan_replay_is_unresolved() {
+    let entries = [RecoveryEntry::PowerPlan {
+        original_guid: "original".to_owned(),
+        expected_guid: "adaptive".to_owned(),
+    }];
+    for ownership_lost in [false, true] {
+        let replay_calls = std::cell::Cell::new(0);
+        let error = recover_with_retry_using(
+            |replay| {
+                recover_journal_keys(&entries, replay, |_, _| {
+                    replay_calls.set(replay_calls.get() + 1);
+                    let detail = "injected power-plan replay failure".to_owned();
+                    Err(if ownership_lost {
+                        ReplayError::UnconfirmedOwnershipLost(detail)
+                    } else {
+                        ReplayError::Retryable(detail)
+                    })
+                })
+            },
+            || panic!("an unresolved plan chain blocks deleting its temporary plans"),
+        )
+        .unwrap_err();
+        assert_eq!(error, "injected power-plan replay failure");
+        assert_eq!(replay_calls.get(), if ownership_lost { 1 } else { 3 });
+    }
+}
+
+#[test]
+fn stale_adaptive_cleanup_runs_despite_unrelated_replay_failure() {
+    let entries = [RecoveryEntry::Process {
+        identity: identity(),
+        original: ProcessValue::PriorityClass(NORMAL_PRIORITY_CLASS),
+        expected: ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS),
+    }];
     let cleanup_calls = std::cell::Cell::new(0);
-    assert!(recover_with_retry_using(
-        || Err("journal remains unavailable".to_owned()),
+    let error = recover_with_retry_using(
+        |replay| {
+            recover_journal_keys(&entries, replay, |_, _| {
+                Err(ReplayError::UnconfirmedOwnershipLost(
+                    "injected process replay failure".to_owned(),
+                ))
+            })
+        },
         || {
             cleanup_calls.set(cleanup_calls.get() + 1);
             Ok(())
         },
     )
-    .is_err());
-    assert_eq!(cleanup_calls.get(), 0);
+    .unwrap_err();
+    assert_eq!(error, "injected process replay failure");
+    assert_eq!(cleanup_calls.get(), 1);
+}
+
+#[test]
+fn watchdog_attempts_adaptive_cleanup_with_an_empty_journal() {
+    let mut cleanup_calls = 0;
+    run_watchdog_loop(
+        std::io::empty(),
+        std::io::sink(),
+        |_| panic!("the journal is empty"),
+        |had_replay_entries| {
+            assert!(!had_replay_entries);
+            cleanup_calls += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(cleanup_calls, 1);
 }
 
 #[test]

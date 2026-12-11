@@ -436,7 +436,7 @@ helper. A command gate limits Process Priority and CPU Sets entries to one
 exact disposable `System32\ping.exe` identity. Power-plan, job, thread, and
 other process-property entries are rejected before handling. The fixture injects
 no-op stale-plan cleanup and bypasses application startup. The production helper
-continues to use `restore_stale_adaptive_plans`; these tests do not establish
+uses `delete_stale_inactive_adaptive_plans`; these tests do not establish
 machine-wide plan recovery coverage.
 
 `PowerPlanController` is the sole producer of automatic power-plan journal
@@ -455,14 +455,14 @@ committing it could conceal an earlier baseline when Windows already restored
 the previous value but its readback failed.
 
 Power-plan journal replay in the same module rechecks the live GUID immediately
-before restoring and verifies the resulting baseline. Startup and helper stale
-Adaptive cleanup in `src/power/powercfg.rs` rechecks activation after matching the
-current name and description; it verifies restoration before deleting an active
-managed plan. An enumerated active flag cannot authorize a later switch over an
-observed external selection.
-Helper retries finish journal replay before stale Adaptive cleanup. Metadata
-contains the immediate source plan; restoring it after a failed replay could
-hide an older baseline owned by the journal.
+before restoring and verifies the resulting baseline. In `src/power/powercfg.rs`,
+startup stale Adaptive cleanup rechecks activation after matching the current
+name and description. It verifies restoration before deleting an active managed
+plan. If the source is unavailable, startup reports the failure and preserves the
+active plan. The crash helper checks the live GUID before deleting an inactive
+managed plan. It runs cleanup for an empty journal or after unrelated replays
+fail, provided the Power Plan journal key has finished. The helper uses journal
+replay alone to restore an active GUID.
 
 Recovery reopens a process only when its PID, creation time, and executable path
 still identify the recorded instance. It restores a property only while the

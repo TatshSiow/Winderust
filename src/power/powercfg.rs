@@ -130,21 +130,31 @@ pub fn delete_plan(guid: &str) -> Result<(), String> {
 }
 
 pub fn restore_stale_adaptive_plans() -> Result<(), String> {
+    cleanup_stale_adaptive_plans(Some(set_active))
+}
+
+pub(crate) fn delete_stale_inactive_adaptive_plans() -> Result<(), String> {
+    cleanup_stale_adaptive_plans(None::<fn(&str) -> Result<(), String>>)
+}
+
+fn cleanup_stale_adaptive_plans(
+    activate: Option<impl FnMut(&str) -> Result<(), String>>,
+) -> Result<(), String> {
     let plans = list_plans()?;
-    restore_stale_adaptive_plans_with(
+    cleanup_stale_adaptive_plans_with(
         &plans,
         windows_power::read_scheme_description,
         windows_power::active_scheme_guid,
-        set_active,
+        activate,
         delete_plan,
     )
 }
 
-fn restore_stale_adaptive_plans_with(
+fn cleanup_stale_adaptive_plans_with(
     plans: &[PowerPlan],
     mut description: impl FnMut(&str) -> Result<String, String>,
     mut active_guid: impl FnMut() -> Result<String, String>,
-    mut activate: impl FnMut(&str) -> Result<(), String>,
+    mut activate: Option<impl FnMut(&str) -> Result<(), String>>,
     mut delete: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     for plan in plans.iter().filter(|plan| plan.name == ADAPTIVE_PLAN_NAME) {
@@ -155,15 +165,20 @@ fn restore_stale_adaptive_plans_with(
         let Some(restore_guid) = managed_adaptive_restore_guid(&plan.name, &description) else {
             continue;
         };
-        let restore_exists = plans
-            .iter()
-            .any(|candidate| candidate.guid.eq_ignore_ascii_case(restore_guid));
-
         // Enumeration is only a snapshot; metadata reads and other actors can
         // change the active scheme before recovery reaches this plan.
         if active_guid()?.eq_ignore_ascii_case(&plan.guid) {
-            if !restore_exists {
+            let Some(activate) = activate.as_mut() else {
                 continue;
+            };
+            if restore_guid.eq_ignore_ascii_case(&plan.guid)
+                || !plans
+                    .iter()
+                    .any(|candidate| candidate.guid.eq_ignore_ascii_case(restore_guid))
+            {
+                return Err(format!(
+                    "The recorded source power plan {restore_guid} is unavailable. Winderust Adaptive remains active."
+                ));
             }
             activate(restore_guid)?;
             let actual = active_guid()?;
@@ -678,7 +693,7 @@ mod tests {
     #[test]
     fn stale_adaptive_cleanup_preserves_an_external_choice_after_enumeration() {
         let events = RefCell::new(Vec::new());
-        restore_stale_adaptive_plans_with(
+        cleanup_stale_adaptive_plans_with(
             &stale_plan_fixture(true),
             |_| {
                 Ok(format!(
@@ -689,7 +704,7 @@ mod tests {
                 events.borrow_mut().push("query".to_owned());
                 Ok(RECOVERY_EXTERNAL.to_owned())
             },
-            |_| panic!("an external selection must not be overwritten"),
+            Some(|_: &str| panic!("an external selection must not be overwritten")),
             |guid| {
                 events.borrow_mut().push(format!("delete:{guid}"));
                 Ok(())
@@ -706,7 +721,7 @@ mod tests {
     fn stale_adaptive_cleanup_uses_fresh_activation_and_verifies_before_deleting() {
         let events = RefCell::new(Vec::new());
         let mut queries = [RECOVERY_MANAGED, RECOVERY_ORIGINAL].into_iter();
-        restore_stale_adaptive_plans_with(
+        cleanup_stale_adaptive_plans_with(
             &stale_plan_fixture(false),
             |_| {
                 Ok(format!(
@@ -717,10 +732,10 @@ mod tests {
                 events.borrow_mut().push("query".to_owned());
                 Ok(queries.next().unwrap().to_owned())
             },
-            |guid| {
+            Some(|guid: &str| {
                 events.borrow_mut().push(format!("activate:{guid}"));
                 Ok(())
-            },
+            }),
             |guid| {
                 events.borrow_mut().push(format!("delete:{guid}"));
                 Ok(())
@@ -747,28 +762,28 @@ mod tests {
         ] {
             let mut queries = [Ok(RECOVERY_MANAGED.to_owned()), readback].into_iter();
             let mut activations = Vec::new();
-            assert!(restore_stale_adaptive_plans_with(
+            assert!(cleanup_stale_adaptive_plans_with(
                 &stale_plan_fixture(true),
                 |_| Ok(format!(
                     "{ADAPTIVE_PLAN_DESCRIPTION_PREFIX}{RECOVERY_ORIGINAL}"
                 )),
                 || queries.next().unwrap(),
-                |guid| {
+                Some(|guid: &str| {
                     activations.push(guid.to_owned());
                     Ok(())
-                },
+                }),
                 |_| panic!("unverified restoration must not delete the managed plan"),
             )
             .is_err());
             assert_eq!(activations, [RECOVERY_ORIGINAL]);
         }
-        assert!(restore_stale_adaptive_plans_with(
+        assert!(cleanup_stale_adaptive_plans_with(
             &stale_plan_fixture(true),
             |_| Ok(format!(
                 "{ADAPTIVE_PLAN_DESCRIPTION_PREFIX}{RECOVERY_ORIGINAL}"
             )),
             || Err("active query failed".to_owned()),
-            |_| panic!("a failed ownership query must block mutation"),
+            Some(|_: &str| panic!("a failed ownership query must block mutation")),
             |_| panic!("a failed ownership query must block deletion"),
         )
         .is_err());
@@ -789,14 +804,55 @@ mod tests {
         ] {
             let mut plans = stale_plan_fixture(true);
             plans[1].name = name.to_owned();
-            restore_stale_adaptive_plans_with(
+            cleanup_stale_adaptive_plans_with(
                 &plans,
                 |_| Ok(description.clone()),
                 || panic!("unrecognized plans must not be targeted"),
-                |_| panic!("unrecognized plans must not be activated"),
+                Some(|_: &str| panic!("unrecognized plans must not be activated")),
                 |_| panic!("unrecognized plans must not be deleted"),
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn watchdog_cleans_only_the_inactive_adaptive_plan() {
+        for (active, can_delete) in [(RECOVERY_MANAGED, false), (RECOVERY_EXTERNAL, true)] {
+            let mut deletions = Vec::new();
+            cleanup_stale_adaptive_plans_with(
+                &stale_plan_fixture(false),
+                |_| {
+                    Ok(format!(
+                        "{ADAPTIVE_PLAN_DESCRIPTION_PREFIX}{RECOVERY_ORIGINAL}"
+                    ))
+                },
+                || Ok(active.to_owned()),
+                None::<fn(&str) -> Result<(), String>>,
+                |guid| {
+                    deletions.push(guid.to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(deletions.len(), usize::from(can_delete));
+            assert!(deletions.iter().all(|guid| guid == RECOVERY_MANAGED));
+        }
+    }
+
+    #[test]
+    fn startup_preserves_the_active_adaptive_plan_when_its_source_is_unavailable() {
+        for source in [RECOVERY_ORIGINAL, RECOVERY_MANAGED] {
+            let plans = stale_plan_fixture(true);
+            let error = cleanup_stale_adaptive_plans_with(
+                &plans[1..],
+                |_| Ok(format!("{ADAPTIVE_PLAN_DESCRIPTION_PREFIX}{source}")),
+                || Ok(RECOVERY_MANAGED.to_owned()),
+                Some(|_: &str| panic!("the recorded source must be available before activation")),
+                |_| panic!("the active plan must be retained for manual resolution"),
+            )
+            .unwrap_err();
+            assert!(error.contains(source));
+            assert!(error.contains("Winderust Adaptive remains active"));
         }
     }
 

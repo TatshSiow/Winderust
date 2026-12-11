@@ -50,7 +50,7 @@ use crate::{
         suspension::{JobObjectFreezeInformation, JOB_OBJECT_FREEZE_INFORMATION_CLASS},
         thread_suspension::{self, CapturedThread, ThreadSuspensionError},
     },
-    power::powercfg::{active_plan, restore_stale_adaptive_plans, set_active},
+    power::powercfg::{active_plan, delete_stale_inactive_adaptive_plans, set_active},
     win_util::{last_error, NamedMutexGuard, WinHandle},
 };
 
@@ -475,7 +475,7 @@ pub(crate) fn run_watchdog_if_requested() -> bool {
             BufReader::new(std::io::stdin()),
             std::io::stdout(),
             |_| Ok(()),
-            restore_stale_adaptive_plans,
+            |_| delete_stale_inactive_adaptive_plans(),
         )
     }) {
         Ok(outcome) => outcome,
@@ -501,7 +501,7 @@ fn run_watchdog_loop(
     input: impl BufRead,
     mut output: impl Write,
     mut authorize: impl FnMut(&RecoveryCommand) -> Result<(), String>,
-    cleanup: impl FnMut() -> Result<(), String>,
+    mut cleanup: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut entries = Vec::new();
     let mut pending = Vec::new();
@@ -532,18 +532,14 @@ fn run_watchdog_loop(
         }
     }
     let committed_len = append_pending_intents(&mut entries, pending);
-    if !entries.is_empty() {
-        let mut replay = JournalReplay::default();
-        recover_with_retry_using(
-            || {
-                recover_journal_keys(&entries, &mut replay, |entry, key| {
-                    recover_entry(entry, key, &entries, committed_len, &jobs)
-                })
-            },
-            cleanup,
-        )?;
-    }
-    Ok(())
+    recover_with_retry_using(
+        |replay| {
+            recover_journal_keys(&entries, replay, |entry, key| {
+                recover_entry(entry, key, &entries, committed_len, &jobs)
+            })
+        },
+        || cleanup(!entries.is_empty()),
+    )
 }
 
 fn apply_watchdog_command(
@@ -655,16 +651,30 @@ fn append_pending_intents(
 }
 
 fn recover_with_retry_using(
-    mut recover: impl FnMut() -> Result<(), String>,
+    mut recover: impl FnMut(&mut JournalReplay) -> Result<(), String>,
     mut cleanup: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
+    let mut replay = JournalReplay::default();
+    let mut cleanup_pending = true;
     let mut last_error = None;
     for attempt in 0..3 {
-        // Metadata restores only the immediate source; the journal may own an
-        // older baseline. Cleanup must not hide that chain after failed replay.
-        match recover().and_then(|()| cleanup()) {
-            Ok(()) => return Ok(()),
-            Err(error) => last_error = Some(error),
+        let recovery_result = recover(&mut replay);
+        // An unresolved plan chain can still reference a temporary scheme.
+        let cleanup_result = if cleanup_pending && !replay.power_plan_unresolved {
+            let result = cleanup();
+            cleanup_pending = result.is_err();
+            result
+        } else {
+            Ok(())
+        };
+        match (recovery_result, cleanup_result) {
+            (Ok(()), Ok(())) => return Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => last_error = Some(error),
+            (Err(recovery), Err(cleanup)) => {
+                last_error = Some(format!(
+                    "{recovery} Adaptive plan cleanup failed: {cleanup}"
+                ));
+            }
         }
         if attempt < 2 {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1172,6 +1182,7 @@ fn recover_journal(entries: &[RecoveryEntry]) -> Result<(), String> {
 struct JournalReplay {
     resolved: HashSet<String>,
     unconfirmed: Vec<String>,
+    power_plan_unresolved: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1196,7 +1207,11 @@ fn recover_journal_keys(
     for entry in entries.iter().rev() {
         let key = entry.key();
         if replay.resolved.insert(key.clone()) {
-            match recover(entry, &key) {
+            let outcome = recover(entry, &key);
+            if matches!(entry, RecoveryEntry::PowerPlan { .. }) {
+                replay.power_plan_unresolved = outcome.is_err();
+            }
+            match outcome {
                 Ok(()) => {}
                 Err(ReplayError::Retryable(error)) => {
                     failures.push(error);

@@ -613,7 +613,11 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Managed adaptive-plan recovery recognizes only the current `Winderust Adaptive` name and description.
   Startup cleanup rechecks the live active GUID after matching metadata and
   verifies restoration before deleting an active managed plan. It preserves
-  externally selected plans that differ from the managed GUID.
+  externally selected plans that differ from the managed GUID. A recognized
+  active plan with an unavailable source is preserved and reported.
+  The crash helper cleans up only inactive plans, including when the journal is
+  empty or an unrelated key fails replay. An unresolved Power Plan entry defers
+  this cleanup.
 - `PowerPlanController` owns active-plan switching and the temporary Adaptive-plan lifecycle.
   `src/power/powercfg.rs` owns typed plan/domain semantics, while raw GUID, power-scheme,
   processor-setting, and effective-power-mode APIs live only in

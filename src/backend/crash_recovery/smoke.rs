@@ -259,8 +259,8 @@ fn run_helper(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
         |command| authorize(&target, cpu_set_baseline, placement.as_ref(), command),
-        || {
-            if scenario == CLEAN_RUNTIME_EXIT {
+        |had_replay_entries| {
+            if scenario == CLEAN_RUNTIME_EXIT && had_replay_entries {
                 return Err("The recovery helper had to replay the clean-exit journal.".to_owned());
             }
             Ok(())
