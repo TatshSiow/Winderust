@@ -25,7 +25,7 @@ serde_json = "1.0.157"
 semver = "1.0.27"
 thiserror = "2.0.18"
 toml = "0.8.23"
-windows = { version = "0.61.3", features = [
+windows = { version = "0.62.2", features = [
     "UI_ViewManagement",
     "Win32_System_WinRT",
     "Win32_Media_Audio",
