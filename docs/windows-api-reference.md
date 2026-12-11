@@ -178,11 +178,15 @@ User-facing behavior:
   Power-plan retries retain the exact intent ID, so an already processed Commit
   can be acknowledged idempotently before another transition begins.
 - If an external actor breaks Winderust's expected GUID chain, the controller
-  requires the helper to acknowledge forgetting committed and pending power-plan
+  requires the live helper to acknowledge forgetting committed and pending power-plan
   edges before relinquishing or rebasing local ownership. Failed acknowledgment
   keeps release pending and blocks further switches. Restoration rechecks the
   expected managed GUID immediately before switching and skips an observed
   external choice.
+- If the retained recovery helper has exited, a verified automatic or Adaptive
+  switch can release its captured plan through the same active-scheme APIs. The
+  controller checks the Windows GUID before and after the switch. A third GUID
+  ends ownership, and an unresolved journal change blocks this fallback.
 
 ### Power Scheme APIs
 
