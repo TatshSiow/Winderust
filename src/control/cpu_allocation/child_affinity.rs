@@ -94,11 +94,13 @@ impl CpuAllocationCoordinator {
     pub(crate) fn restore_adaptive_child_affinity(
         &mut self,
         processes: &[ProcessInfo],
+        process_guard: &crate::config::ProcessGuardSettings,
         is_child_eligible: impl FnMut(&ProcessInfo, &Path) -> bool,
         allow_cross_session: bool,
     ) -> CpuAllocationReleaseSummary {
         self.restore_adaptive_child_affinity_with(
             processes,
+            process_guard,
             is_child_eligible,
             allow_cross_session,
             |parent, child, _retained_child| {
@@ -155,6 +157,7 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
     pub(super) fn restore_adaptive_child_affinity_with(
         &mut self,
         processes: &[ProcessInfo],
+        process_guard: &crate::config::ProcessGuardSettings,
         mut is_child_eligible: impl FnMut(&ProcessInfo, &Path) -> bool,
         allow_cross_session: bool,
         mut is_direct_child: impl FnMut(u32, u32, &P::Process) -> Result<bool, ProcessControlError>,
@@ -196,7 +199,8 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                     break;
                 };
                 let target =
-                    ProcessControlTarget::automatic(child.id, child.name.clone(), path, created);
+                    ProcessControlTarget::automatic(child.id, child.name.clone(), path, created)
+                        .with_process_guard(process_guard);
                 match self.restore_inherited_affinity(
                     &target,
                     (&parent, parent_handle),

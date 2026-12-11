@@ -231,8 +231,9 @@ and multi-thread distributions before deciding whether to change preset defaults
 
 ## Benchmark Command
 
-Build the opt-in headless runtime host before running the real-runtime matrix,
-including when using `-SettingsOnly`:
+The headless host lives in `src/runtime/benchmark.rs` and runs independently of
+the UI. Build it before running the real-runtime matrix, including when using
+`-SettingsOnly`.
 
 ```powershell
 cargo build --locked --release --features runtime-benchmark
@@ -284,26 +285,25 @@ The runner requests settings through
 the built-in Balanced Adaptive Engine and Adaptive Processor Power presets on
 fresh defaults. The processor maximum is 100% on A/C and 95% on battery. The
 host exclusion and process overrides apply to both sources. A/C boost overrides
-apply only to the A/C profile. The default keeps CPU Pressure Restraint off, a
-60% background processor limit, the 1000 ms general polling interval, and
-Balanced's priority-control switches. Adaptive Processor Power retains its
-independent 500 ms demand-sampling cadence. The report records the complete
-generated TOML and structured settings in JSON so each result can be checked
-against the configuration that ran.
+apply only to the A/C profile. Balanced enables CPU Pressure Restraint and leaves
+continuous background processor limiting and Dynamic Resource Zones off. The
+stored 60% processor limit matters when background processor limiting is enabled.
+Adaptive Processor Power retains its independent 500 ms demand-sampling cadence.
+The report records the complete generated TOML and structured settings in JSON
+so each result can be checked against the configuration that ran.
 
 The headless host shuts down the runtime and recovery client and verifies that
 the original power plan was restored. The runner does not force-kill the host
 or manually delete its managed plan. Use an even pass count of at least four so
 Stock-first and Adaptive-first orders are equally represented. Stock and
 Adaptive cases receive the same 100-second background-load warmup and 30-second
-cooldown before measurement. The JSON validation gate requires observed
-Adaptive Engine process control, at least 3% aggregate median and P95
-improvement, at least 85% retained background throughput, and no package-power
-regression beyond 2%. A run that only creates the adaptive power plan without
-changing a generated worker's native CPU Set allocation is invalid for the
-default scheduler comparison. CPU Pressure Restraint variants can additionally
-record priority and EcoQoS changes; those changes are not required by the
-default Balanced configuration.
+cooldown before measurement. The default validation gate requires runtime
+readiness, at least 3% aggregate median and P95 improvement, at least 85% retained
+background throughput, and no package-power regression beyond 2%. When CPU
+Pressure Restraint is enabled, each Adaptive case also requires a generated
+worker to receive a CPU Set, priority, or EcoQoS change. When background
+processor limiting or Dynamic Resource Zones are enabled, the case requires a
+native CPU Set allocation on a generated worker.
 
 The JSON also records `worker_efficiency_enabled_counts` and
 `worker_efficiency_coverage_percent` from direct Windows Power Throttling

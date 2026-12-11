@@ -26,7 +26,8 @@ Process Lasso is a useful comparison point, not the target to clone. Prefer smal
 - Memory Trim.
 - Resource Thresholds with sustained CPU and working-set memory thresholds and
   optional Windows notifications. Measurements combine eligible instances by
-  executable path. Trim Memory, Terminate, and Restart require an exact path rule.
+  executable path. Rules can alert, restart, or terminate verified matches.
+  Working-set rules can also trim memory.
 - Timer Resolution rules tied to foreground apps.
 - Sleep Prevention rules for running apps, with separate display requests.
 - Keep Running rules for opt-in relaunch after the last eligible instance of a

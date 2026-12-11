@@ -145,3 +145,15 @@ For a real Adaptive Engine comparison against stock Windows Balanced:
 
 See [the benchmark guide](../docs/adaptive-engine-benchmark.md) for methodology,
 metrics, and additional scenarios.
+
+For a manual frame-time comparison, start a disposable game workload and pass
+its PID and the PresentMon executable path to the placement probe.
+
+```powershell
+.\benchmark\adaptive_cpu_placement_probe.ps1 -ProcessId 1234 -PresentMonPath 'C:\Tools\PresentMon.exe'
+```
+
+It alternates shared and split processor affinity for the target and generated
+background workers, restores the target's original affinity on exit, and saves
+frame-time results under `benchmark/results/`. This isolates static affinity
+placement and leaves Winderust settings alone.

@@ -1,12 +1,14 @@
 use std::{
-    mem::size_of,
     ptr::{null_mut, read_unaligned},
+    slice,
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_NOT_SUPPORTED},
     System::{
-        SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION},
+        SystemInformation::{
+            CpuSetInformation, GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
+        },
         Threading::{
             GetProcessAffinityMask, GetProcessDefaultCpuSets, GetProcessGroupAffinity,
             SetProcessAffinityMask, SetProcessDefaultCpuSets,
@@ -151,6 +153,8 @@ pub(crate) fn set_cpu_sets(process: &WinHandle, ids: &[u32]) -> Result<(), Proce
 }
 
 pub(crate) fn cpu_set_inventory() -> Result<Vec<CpuSetRecord>, ProcessOperationError> {
+    const _: () = assert!(align_of::<u64>() >= align_of::<SYSTEM_CPU_SET_INFORMATION>());
+
     let mut returned_length = 0;
     // SAFETY: a null buffer with zero length requests the required byte count.
     let probe_ok =
@@ -168,13 +172,14 @@ pub(crate) fn cpu_set_inventory() -> Result<Vec<CpuSetRecord>, ProcessOperationE
         return Ok(Vec::new());
     }
 
-    let mut buffer = vec![0_u8; returned_length as usize];
-    // SAFETY: buffer contains returned_length writable bytes and returned_length remains a valid
-    // output for the call. Process and group filters are intentionally null/zero.
+    let capacity = returned_length;
+    let mut buffer = vec![0_u64; (capacity as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: buffer is aligned and contains at least capacity writable bytes.
+    // returned_length receives the count, and null process and zero flags are documented inputs.
     let ok = unsafe {
         GetSystemCpuSetInformation(
             buffer.as_mut_ptr().cast::<SYSTEM_CPU_SET_INFORMATION>(),
-            buffer.len() as u32,
+            capacity,
             &mut returned_length,
             null_mut(),
             0,
@@ -186,19 +191,27 @@ pub(crate) fn cpu_set_inventory() -> Result<Vec<CpuSetRecord>, ProcessOperationE
             code: last_error(),
         });
     }
-    buffer.truncate(returned_length as usize);
-    cpu_set_inventory_from_bytes(&buffer)
+    if returned_length > capacity {
+        return Err(ProcessOperationError::Failed {
+            operation: "GetSystemCpuSetInformation",
+            code: ERROR_INVALID_DATA,
+        });
+    }
+    // SAFETY: the returned bytes lie within the initialized backing allocation.
+    let bytes =
+        unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), returned_length as usize) };
+    cpu_set_inventory_from_bytes(bytes)
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CpuSetInformationHeader {
     size: u32,
-    cpu_set_type: u32,
+    cpu_set_type: i32,
 }
 
 fn cpu_set_inventory_from_bytes(buffer: &[u8]) -> Result<Vec<CpuSetRecord>, ProcessOperationError> {
-    let mut ids = Vec::new();
+    let mut ids = Vec::with_capacity(buffer.len() / size_of::<SYSTEM_CPU_SET_INFORMATION>());
     let mut offset = 0_usize;
     let header_size = size_of::<CpuSetInformationHeader>();
     while offset.saturating_add(header_size) <= buffer.len() {
@@ -216,16 +229,16 @@ fn cpu_set_inventory_from_bytes(buffer: &[u8]) -> Result<Vec<CpuSetRecord>, Proc
         if record_size < header_size || offset.saturating_add(record_size) > buffer.len() {
             return Err(ProcessOperationError::Failed {
                 operation: "CPU Set inventory record",
-                code: windows_sys::Win32::Foundation::ERROR_INVALID_DATA,
+                code: ERROR_INVALID_DATA,
             });
         }
-        if header.cpu_set_type == 0 && record_size < size_of::<SYSTEM_CPU_SET_INFORMATION>() {
-            return Err(ProcessOperationError::Failed {
-                operation: "CPU Set inventory record",
-                code: windows_sys::Win32::Foundation::ERROR_INVALID_DATA,
-            });
-        }
-        if header.cpu_set_type == 0 && record_size >= size_of::<SYSTEM_CPU_SET_INFORMATION>() {
+        if header.cpu_set_type == CpuSetInformation {
+            if record_size < size_of::<SYSTEM_CPU_SET_INFORMATION>() {
+                return Err(ProcessOperationError::Failed {
+                    operation: "CPU Set inventory record",
+                    code: ERROR_INVALID_DATA,
+                });
+            }
             // SAFETY: the record-size check guarantees a complete structure and the same packed
             // API buffer requires an unaligned read.
             let info = unsafe {
@@ -236,12 +249,12 @@ fn cpu_set_inventory_from_bytes(buffer: &[u8]) -> Result<Vec<CpuSetRecord>, Proc
                         .cast::<SYSTEM_CPU_SET_INFORMATION>(),
                 )
             };
-            // SAFETY: cpu_set_type zero selects the CpuSet union member.
+            // SAFETY: CpuSetInformation selects the CpuSet union member.
             let cpu_set = unsafe { info.Anonymous.CpuSet };
             if cpu_set.LogicalProcessorIndex >= 64 {
                 return Err(ProcessOperationError::Failed {
                     operation: "CPU Set inventory processor index",
-                    code: windows_sys::Win32::Foundation::ERROR_INVALID_DATA,
+                    code: ERROR_INVALID_DATA,
                 });
             }
             let processor = ProcessorId {
@@ -251,7 +264,8 @@ fn cpu_set_inventory_from_bytes(buffer: &[u8]) -> Result<Vec<CpuSetRecord>, Proc
             let id = cpu_set.Id;
             // SAFETY: AllFlags is the documented byte representation of the CPU Set flags union.
             let flags = unsafe { cpu_set.Anonymous1.AllFlags };
-            ids.push(if flags & 0x02 != 0 {
+            // Allocated is the second bit in SYSTEM_CPU_SET_INFORMATION::AllFlags.
+            ids.push(if flags & 0b10 != 0 {
                 CpuSetRecord::Allocated { processor, id }
             } else {
                 CpuSetRecord::Unallocated { processor, id }
@@ -262,7 +276,7 @@ fn cpu_set_inventory_from_bytes(buffer: &[u8]) -> Result<Vec<CpuSetRecord>, Proc
     if offset != buffer.len() {
         return Err(ProcessOperationError::Failed {
             operation: "CPU Set inventory record",
-            code: windows_sys::Win32::Foundation::ERROR_INVALID_DATA,
+            code: ERROR_INVALID_DATA,
         });
     }
     Ok(ids)
@@ -282,7 +296,7 @@ mod tests {
         use super::super::process::{self, ProcessAccess};
         use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 
-        let process = process::open(process::current_process_id(), ProcessAccess::SetInformation)
+        let process = process::open(std::process::id(), ProcessAccess::SetInformation)
             .expect("current process should open for an invalid-argument probe");
         assert!(matches!(
             set_affinity(&process, 0),
@@ -398,5 +412,19 @@ mod tests {
     #[test]
     fn empty_cpu_set_buffer_yields_no_ids() {
         assert!(cpu_set_inventory_from_bytes(&[]).unwrap().is_empty());
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_cpu_set_inventory_records_real_processors() {
+        let inventory = cpu_set_inventory().expect("read CPU Sets through the native adapter");
+        let topology = topology::query().expect("read Windows processor topology");
+        assert!(!inventory.is_empty());
+        for record in inventory {
+            assert!(topology
+                .processors()
+                .iter()
+                .any(|processor| processor.id == record.processor()));
+        }
     }
 }

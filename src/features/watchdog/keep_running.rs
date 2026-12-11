@@ -108,7 +108,7 @@ impl fmt::Debug for KeepRunningRuleSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Launch arguments and working directory are not status diagnostics.
         f.debug_struct("KeepRunningRuleSnapshot")
-            .field("executable_path", &self.rule.executable_path)
+            .field("executable_path", &self.rule.launch_executable())
             .field("state", &self.state)
             .field("attempts", &self.attempts)
             .field("next_retry_seconds", &self.next_retry_seconds)

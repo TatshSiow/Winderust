@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, transition_failure_error, ControlOwner, ProcessControlError,
-    ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,10 +258,11 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessMemoryPriority,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<MemoryPriorityApplyOutcome, ProcessControlError> {
         self.apply_effective_claim(
             MemoryPriorityClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 priority,
                 preservation: MemoryPriorityPreservation::Exact,
@@ -269,6 +270,49 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
             allow_cross_session_process_control,
         )
         .map(Into::into)
+    }
+
+    pub(crate) fn restore_process_list_action(
+        &mut self,
+        target: &ProcessActionTarget,
+        priority: ProcessMemoryPriority,
+        allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let (identity, process) = match self
+            .platform
+            .open(&target, allow_cross_session_process_control)
+        {
+            Ok(opened) => opened,
+            Err(ProcessControlError::ProcessExited) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !self.managed.get(&identity).is_some_and(|managed| {
+            managed.owner == ControlOwner::ProcessList
+                && managed.expected == memory_priority_raw(priority)
+        }) {
+            return Ok(false);
+        }
+        let result = match self.release_opened(&identity, &process) {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish(&identity).map(|()| false)
+            }
+            result => result,
+        };
+        match result {
+            Ok(restored) => {
+                self.managed.remove(&identity);
+                self.pending_releases.remove(&identity);
+                Ok(restored)
+            }
+            Err(error) => {
+                queue_pending_release(&mut self.pending_releases, &identity, None);
+                self.next_release_retry
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                Err(error)
+            }
+        }
     }
 
     fn apply_effective_claim(
@@ -346,13 +390,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
 
         let sequence = self.next_apply_sequence;
         self.next_apply_sequence = self.next_apply_sequence.wrapping_add(1).max(1);
-        match apply_transition(
-            &mut self.platform,
-            &process,
-            current,
-            desired,
-            CommitFailureBehavior::RetainOwnership,
-        ) {
+        match apply_transition(&mut self.platform, &process, current, desired) {
             Ok(()) => {
                 self.pending_releases.remove(&identity);
                 self.managed.insert(
@@ -366,16 +404,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                 );
                 Ok(EffectiveMemoryPriorityOutcome::Applied)
             }
-            Err(mut failure) => {
-                if failure.relinquish_recovery {
-                    if let Err(error) = self.platform.relinquish(&identity) {
-                        failure.error = ProcessControlError::Failed(format!(
-                            "{} Recovery journal relinquish failed: {error}.",
-                            failure.error
-                        ));
-                        failure.uncertain = true;
-                    }
-                }
+            Err(failure) => {
                 if failure.uncertain {
                     self.managed.insert(
                         identity,
@@ -390,6 +419,22 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                     self.managed.insert(identity, managed);
                 }
                 Err(failure.error)
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name) {
+                // A saved guard invalidates every fallback claim on this exact process.
+                let key = identity.key();
+                self.static_claims.remove(&key);
+                self.adaptive_claims.remove(&key);
+                queue_pending_release(&mut self.pending_releases, identity, None);
+                self.next_release_retry = Some(Instant::now());
             }
         }
     }
@@ -522,7 +567,11 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
             queue_pending_release(&mut self.pending_releases, identity, report_owner);
         }
 
-        if let Some(claim) = self.effective_claim(key).cloned() {
+        if let Some(claim) = self
+            .effective_claim(key)
+            .filter(|_| releasing_owner != ControlOwner::ProcessList)
+            .cloned()
+        {
             match self.apply_effective_claim(claim.clone(), true) {
                 Ok(outcome) => {
                     summary.restored_processes += usize::from(
@@ -672,24 +721,26 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
+        let target = identity.target();
+        let (_, process) = self.platform.open(&target, true)?;
+        self.release_opened(identity, &process)
+    }
+
+    fn release_opened(
+        &mut self,
+        identity: &ProcessIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed.get(identity) else {
             return Ok(false);
         };
-        let target = identity.target();
-        let (_, process) = self.platform.open(&target, true)?;
-        let current = self.platform.query(&process)?;
+        let current = self.platform.query(process)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish(identity)?;
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(
-            &mut self.platform,
-            &process,
-            current,
-            baseline,
-            CommitFailureBehavior::RelinquishRestored,
-        ) {
+        match apply_transition(&mut self.platform, process, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -778,14 +829,7 @@ impl<P: MemoryPriorityPlatform> Drop for MemoryPriorityController<P> {
 struct TransitionFailure {
     error: ProcessControlError,
     uncertain: bool,
-    relinquish_recovery: bool,
     expected_preserved: bool,
-}
-
-#[derive(Clone, Copy)]
-enum CommitFailureBehavior {
-    RetainOwnership,
-    RelinquishRestored,
 }
 
 fn apply_transition<P: MemoryPriorityPlatform>(
@@ -793,14 +837,12 @@ fn apply_transition<P: MemoryPriorityPlatform>(
     process: &P::Process,
     original: u32,
     expected: u32,
-    commit_failure_behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
         .map_err(|error| TransitionFailure {
             error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         })?;
     if let Err(error) = platform.apply(process, expected) {
@@ -832,20 +874,11 @@ fn apply_transition<P: MemoryPriorityPlatform>(
         let message = format!("Crash recovery commit failed: {error}");
         // The helper may have compacted this transition into an earlier baseline.
         // Keep the verified target so both pending and committed journals can unwind it.
-        return match commit_failure_behavior {
-            CommitFailureBehavior::RetainOwnership => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: true,
-                relinquish_recovery: false,
-                expected_preserved: true,
-            }),
-            CommitFailureBehavior::RelinquishRestored => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: false,
-                relinquish_recovery: true,
-                expected_preserved: true,
-            }),
-        };
+        return Err(TransitionFailure {
+            error: ProcessControlError::Failed(message),
+            uncertain: true,
+            expected_preserved: true,
+        });
     }
     Ok(())
 }
@@ -861,7 +894,6 @@ fn compensate_with_intent<P: MemoryPriorityPlatform>(
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         },
         Err(compensation_error) => {
@@ -869,7 +901,6 @@ fn compensate_with_intent<P: MemoryPriorityPlatform>(
             TransitionFailure {
                 error: transition_failure_error(primary_error, compensation_error, recovery_error),
                 uncertain: true,
-                relinquish_recovery: false,
                 expected_preserved: false,
             }
         }
@@ -968,9 +999,8 @@ pub(crate) fn current_process_memory_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessMemoryPriority, ProcessControlError> {
-    let target = ProcessControlTarget::from_action_target(target);
     let mut platform = WindowsMemoryPriorityPlatform;
-    let (_, process) = platform.open(&target, allow_cross_session_process_control)?;
+    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
     let raw = platform.query(&process)?;
     memory_priority_from_raw(raw).ok_or_else(|| {
         ProcessControlError::Unavailable(format!(

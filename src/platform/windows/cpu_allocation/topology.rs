@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    mem::{offset_of, size_of, size_of_val},
+    mem::offset_of,
     ptr::{null_mut, read_unaligned},
     slice,
 };
@@ -37,6 +37,33 @@ struct Header {
     size: u32,
 }
 
+const _: () = {
+    assert!(align_of::<u64>() >= align_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>());
+    assert!(size_of::<Header>() == offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous));
+};
+
+/// A native topology record that can be copied from initialized bytes.
+///
+/// # Safety
+/// Every possible initialized byte sequence of the type's size must form a valid value.
+unsafe trait TopologyRecord: Copy {}
+
+// SAFETY: LOGICAL_PROCESSOR_RELATIONSHIP is an i32 alias. Size is u32.
+unsafe impl TopologyRecord for Header {}
+// SAFETY: Mask, Group, and Reserved contain only usize or u16 values.
+unsafe impl TopologyRecord for GROUP_AFFINITY {}
+// SAFETY: The scalar fields are integers and GroupMask contains GROUP_AFFINITY.
+unsafe impl TopologyRecord for PROCESSOR_RELATIONSHIP {}
+// SAFETY: The fields are integers, including the PROCESSOR_CACHE_TYPE alias. The
+// union's two views both contain the same one GROUP_AFFINITY value.
+unsafe impl TopologyRecord for CACHE_RELATIONSHIP {}
+// SAFETY: The prefix is integer-only and both union views contain one GROUP_AFFINITY value.
+unsafe impl TopologyRecord for NUMA_NODE_RELATIONSHIP {}
+// SAFETY: The processor counts, mask, and reserved bytes are all integers.
+unsafe impl TopologyRecord for PROCESSOR_GROUP_INFO {}
+// SAFETY: The prefix is integer-only and GroupInfo contains PROCESSOR_GROUP_INFO.
+unsafe impl TopologyRecord for GROUP_RELATIONSHIP {}
+
 pub(crate) fn query() -> Result<CpuTopology, ProcessOperationError> {
     query_with(|buffer, required| {
         let pointer = if buffer.is_empty() {
@@ -70,7 +97,7 @@ fn query_with(
                 if length == 0 || length > capacity {
                     return Err(invalid_data());
                 }
-                // SAFETY: the API initialized length bytes in the allocated, aligned output buffer.
+                // SAFETY: length is within initialized u64 storage. The byte slice borrows it.
                 let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), length) };
                 return from_bytes(bytes);
             }
@@ -244,14 +271,14 @@ fn affinity_members(
     Ok(members)
 }
 
-fn read<T: Copy>(buffer: &[u8], offset: usize) -> Result<T, ProcessOperationError> {
+fn read<T: TopologyRecord>(buffer: &[u8], offset: usize) -> Result<T, ProcessOperationError> {
     if offset
         .checked_add(size_of::<T>())
         .is_none_or(|end| end > buffer.len())
     {
         return Err(invalid_data());
     }
-    // SAFETY: the complete T lies within the initialized native record; packed records may be unaligned.
+    // SAFETY: the bounds check covers the full value and TopologyRecord admits all byte patterns.
     Ok(unsafe { read_unaligned(buffer.as_ptr().add(offset).cast::<T>()) })
 }
 

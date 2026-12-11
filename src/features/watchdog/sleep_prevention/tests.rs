@@ -190,12 +190,12 @@ fn settings() -> SleepPreventionSettings {
         rules: vec![
             SleepPreventionRule {
                 enabled: true,
-                executable_path: r"C:\Apps\worker.exe".into(),
+                selector: r"C:\Apps\worker.exe".into(),
                 keep_display_on: false,
             },
             SleepPreventionRule {
                 enabled: true,
-                executable_path: r"C:\Apps\video.exe".into(),
+                selector: r"C:\Apps\video.exe".into(),
                 keep_display_on: true,
             },
         ],
@@ -249,10 +249,35 @@ fn overlapping_rules_combine_requests_until_the_last_matching_app_exits() {
 }
 
 #[test]
+fn name_pattern_matches_verified_copies_and_ignores_protected_or_mismatched_names() {
+    let mut settings = settings();
+    settings.rules.truncate(1);
+    settings.rules[0].selector = ExecutableSelector::from_name("work*.exe").unwrap();
+    let mut stale_name = process(9, r"C:\Apps\unrelated.exe");
+    stale_name.name = "worker.exe".into();
+    let mut critical = process(10, r"C:\Apps\worker-extra.exe");
+    critical.is_critical = Some(true);
+    let processes = [
+        process(7, r"C:\Apps\worker.exe"),
+        process(8, r"C:\Other\WORKER.exe"),
+        stale_name,
+        critical,
+    ];
+    let mut manager = SleepPreventionManager::default();
+    observe(&mut manager, &settings, &processes);
+    assert!(manager.matches.known);
+    assert_eq!(manager.matches.rules, 1);
+    assert_eq!(
+        manager.matches.apps.keys().copied().collect::<Vec<_>>(),
+        [(7, 7), (8, 8)]
+    );
+}
+
+#[test]
 fn app_suspension_withdraws_only_exact_frozen_instances() {
     let settings = settings();
-    let worker = settings.rules[0].executable_path.as_str();
-    let video = settings.rules[1].executable_path.as_str();
+    let worker = settings.rules[0].selector.value();
+    let video = settings.rules[1].selector.value();
     let mut apps = [process(7, worker), process(8, video), process(9, video)];
     let mut manager = SleepPreventionManager::default();
     observe(&mut manager, &settings, &apps);
@@ -279,39 +304,45 @@ fn app_suspension_withdraws_only_exact_frozen_instances() {
 }
 
 #[test]
-fn guard_disabled_allows_an_exact_path_and_reenabling_withdraws_the_claim() {
+fn guard_disabled_allows_verified_selectors_and_reenabling_withdraws_the_claim() {
     let path = r"C:\Windows\SystemApps\Package\searchhost.exe";
     let mut settings = settings();
-    settings.rules[0].executable_path = path.into();
-    let mut process_guard = ProcessGuardSettings::default();
-    let worker = process(7, path);
-    let mut manager = SleepPreventionManager::default();
-    let mut observe = |guard: &ProcessGuardSettings, worker| {
-        manager.observe(&settings, guard, &[worker], u32::MAX, Some(1), false);
-        manager.desired_mode()
-    };
-    assert_eq!(
-        observe(&process_guard, worker.clone()),
-        SleepPreventionMode::Off
-    );
-    process_guard.set_enabled("searchhost.exe", false);
-    let denied = ProcessInfo {
-        can_set_information: false,
-        ..worker.clone()
-    };
-    assert_eq!(observe(&process_guard, denied), SleepPreventionMode::Off);
-    assert_eq!(observe(&process_guard, worker), SleepPreventionMode::System);
-    process_guard.set_enabled("searchhost.exe", true);
-    manager.matches.known = false;
-    manager.retain_enabled_claims(&settings, &process_guard, false);
-    assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
+    for selector in [
+        path.into(),
+        ExecutableSelector::from_name("searchhost.exe").unwrap(),
+        ExecutableSelector::from_name("search*.exe").unwrap(),
+    ] {
+        settings.rules[0].selector = selector;
+        let mut process_guard = ProcessGuardSettings::default();
+        let worker = process(7, path);
+        let mut manager = SleepPreventionManager::default();
+        let mut observe = |guard: &ProcessGuardSettings, worker| {
+            manager.observe(&settings, guard, &[worker], u32::MAX, Some(1), false);
+            manager.desired_mode()
+        };
+        assert_eq!(
+            observe(&process_guard, worker.clone()),
+            SleepPreventionMode::Off
+        );
+        process_guard.set_enabled("searchhost.exe", false);
+        let denied = ProcessInfo {
+            can_set_information: false,
+            ..worker.clone()
+        };
+        assert_eq!(observe(&process_guard, denied), SleepPreventionMode::Off);
+        assert_eq!(observe(&process_guard, worker), SleepPreventionMode::System);
+        process_guard.set_enabled("searchhost.exe", true);
+        manager.matches.known = false;
+        manager.retain_enabled_claims(&settings, &process_guard, false);
+        assert_eq!(manager.desired_mode(), SleepPreventionMode::Off);
+    }
 }
 
 #[test]
 fn matching_accepts_a_unicode_basename_candidate_with_the_exact_image_path() {
     let mut settings = settings();
     let path = r"C:\Apps\Éditeur.exe";
-    settings.rules[0].executable_path = path.into();
+    settings.rules[0].selector = path.into();
     let mut worker = process(7, path);
     worker.name = "éditeur.exe".into();
 
@@ -335,7 +366,7 @@ fn literal_filename_whitespace_keeps_sleep_requests_and_rearms_separate() {
         sleep_prevention: settings(),
         ..Settings::default()
     };
-    configured.sleep_prevention.rules[1].executable_path = format!(" {other}");
+    configured.sleep_prevention.rules[1].selector = format!(" {other}").into();
     let apps = [process(7, worker), process(8, other)];
     let mut manager = SleepPreventionManager::default();
     manager.note_configuration(&configured);
@@ -731,7 +762,7 @@ fn native_running_app_requests_and_releases_system_sleep_prevention() {
             enabled: true,
             rules: vec![SleepPreventionRule {
                 enabled: true,
-                executable_path: executable.to_string_lossy().into_owned(),
+                selector: executable.to_string_lossy().into_owned().into(),
                 keep_display_on: false,
             }],
         },

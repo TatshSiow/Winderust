@@ -1,9 +1,5 @@
-use std::{
-    ffi::c_void, mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, slice,
-    sync::Arc,
-};
+use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, slice};
 
-use iced::widget::image::Handle as Image;
 use windows_sys::Win32::{
     Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
@@ -16,12 +12,14 @@ use windows_sys::Win32::{
 };
 
 // A shared 64px source avoids enlarging the 20px UI icons at common display scales.
-const ICON_PIXELS: i32 = 64;
+const ICON_EDGE: u32 = 64;
 
-const BMP_FILE_HEADER_SIZE: u32 = 14;
-const BMP_INFO_HEADER_SIZE: u32 = 40;
+pub(crate) struct IconPixels {
+    pub(crate) edge: u32,
+    pub(crate) rgba: Vec<u8>,
+}
 
-pub fn load_process_icon(path: &Path) -> Option<Arc<Image>> {
+pub(crate) fn load_process_icon(path: &Path) -> Option<IconPixels> {
     let path = path
         .as_os_str()
         .encode_wide()
@@ -31,34 +29,25 @@ pub fn load_process_icon(path: &Path) -> Option<Arc<Image>> {
 
     // SAFETY: path is terminated UTF-16 and icon is a writable out-pointer. The low word
     // requests a 64px large icon; no small icon is requested.
-    let extracted = unsafe {
-        SHDefExtractIconW(
-            path.as_ptr(),
-            0,
-            0,
-            &mut icon,
-            null_mut(),
-            ICON_PIXELS as u32,
-        )
-    };
+    let extracted =
+        unsafe { SHDefExtractIconW(path.as_ptr(), 0, 0, &mut icon, null_mut(), ICON_EDGE) };
     if extracted != 0 || icon.is_null() {
         return None;
     }
 
-    let image = hicon_to_bmp(icon).map(|bytes| Arc::new(Image::from_bytes(bytes)));
+    let pixels = rasterize_icon(icon);
 
     // SAFETY: icon was returned by SHDefExtractIconW and is destroyed exactly once after rendering.
     unsafe {
         DestroyIcon(icon);
     }
 
-    image
+    pixels
 }
 
-fn hicon_to_bmp(icon: HICON) -> Option<Vec<u8>> {
-    let width = ICON_PIXELS;
-    let height = ICON_PIXELS;
-    let byte_len = width.checked_mul(height)?.checked_mul(4)? as usize;
+fn rasterize_icon(icon: HICON) -> Option<IconPixels> {
+    let edge = ICON_EDGE as i32;
+    let byte_len = (ICON_EDGE * ICON_EDGE * 4) as usize;
 
     // SAFETY: A null source DC requests a memory DC compatible with the current screen.
     let hdc = unsafe { CreateCompatibleDC(null_mut()) };
@@ -70,8 +59,8 @@ fn hicon_to_bmp(icon: HICON) -> Option<Vec<u8>> {
     // SAFETY: BITMAPINFO is a plain Win32 data structure for which all-zero is a valid baseline.
     let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = width;
-    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biWidth = edge;
+    bmi.bmiHeader.biHeight = -edge;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -106,7 +95,7 @@ fn hicon_to_bmp(icon: HICON) -> Option<Vec<u8>> {
         return None;
     }
     // SAFETY: hdc has the bitmap selected, icon is live for the call, and dimensions are positive.
-    let drawn = unsafe { DrawIconEx(hdc, 0, 0, icon, width, height, 0, null_mut(), DI_NORMAL) };
+    let drawn = unsafe { DrawIconEx(hdc, 0, 0, icon, edge, edge, 0, null_mut(), DI_NORMAL) };
     // SAFETY: Flush this thread's GDI writes before accessing the DIB section's pixels directly.
     let flushed = unsafe { GdiFlush() };
 
@@ -126,32 +115,20 @@ fn hicon_to_bmp(icon: HICON) -> Option<Vec<u8>> {
         DeleteDC(hdc);
     }
 
-    pixels.map(|pixels| bmp_from_bgra_pixels(width, height, pixels))
+    let mut rgba = pixels?;
+    bgrx_to_opaque_rgba(&mut rgba);
+    Some(IconPixels {
+        edge: ICON_EDGE,
+        rgba,
+    })
 }
 
-fn bmp_from_bgra_pixels(width: i32, height: i32, pixels: Vec<u8>) -> Vec<u8> {
-    let pixel_offset = BMP_FILE_HEADER_SIZE + BMP_INFO_HEADER_SIZE;
-    let file_size = pixel_offset + pixels.len() as u32;
-    let mut bytes = Vec::with_capacity(file_size as usize);
-
-    bytes.extend_from_slice(b"BM");
-    bytes.extend_from_slice(&file_size.to_le_bytes());
-    bytes.extend_from_slice(&[0; 4]);
-    bytes.extend_from_slice(&pixel_offset.to_le_bytes());
-    bytes.extend_from_slice(&BMP_INFO_HEADER_SIZE.to_le_bytes());
-    bytes.extend_from_slice(&width.to_le_bytes());
-    bytes.extend_from_slice(&(-height).to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&32u16.to_le_bytes());
-    bytes.extend_from_slice(&BI_RGB.to_le_bytes());
-    bytes.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&0i32.to_le_bytes());
-    bytes.extend_from_slice(&0i32.to_le_bytes());
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&pixels);
-
-    bytes
+fn bgrx_to_opaque_rgba(pixels: &mut [u8]) {
+    // The high byte in a 32-bit BI_RGB pixel is unused.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = u8::MAX;
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -165,26 +142,18 @@ mod tests {
         // Windows retains ownership, so this test must not destroy it.
         let icon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
         assert!(!icon.is_null());
-        let bytes = hicon_to_bmp(icon).expect("shared application icon should rasterize");
-        let decoded = image::load_from_memory(&bytes).expect("icon should produce a valid bitmap");
-        assert_eq!(decoded.width(), ICON_PIXELS as u32);
-        assert_eq!(decoded.height(), ICON_PIXELS as u32);
-        assert!(decoded
-            .to_rgba8()
-            .pixels()
-            .any(|pixel| pixel.0[..3] != [0, 0, 0]));
+        let pixels = rasterize_icon(icon).expect("shared application icon should rasterize");
+        assert_eq!(pixels.edge, 64);
+        assert_eq!(pixels.rgba.len(), 64 * 64 * 4);
+        let (rgba, _) = pixels.rgba.as_chunks::<4>();
+        assert!(rgba.iter().all(|pixel| pixel[3] == u8::MAX));
+        assert!(rgba.iter().any(|pixel| pixel[..3] != [0, 0, 0]));
     }
 
     #[test]
-    fn bmp_header_describes_the_supplied_pixels() {
-        let pixels = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        let bytes = bmp_from_bgra_pixels(2, 1, pixels.clone());
-
-        assert_eq!(&bytes[..2], b"BM");
-        assert_eq!(u32::from_le_bytes(bytes[2..6].try_into().unwrap()), 62);
-        assert_eq!(u32::from_le_bytes(bytes[10..14].try_into().unwrap()), 54);
-        assert_eq!(i32::from_le_bytes(bytes[18..22].try_into().unwrap()), 2);
-        assert_eq!(i32::from_le_bytes(bytes[22..26].try_into().unwrap()), -1);
-        assert_eq!(&bytes[54..], pixels);
+    fn bgrx_conversion_swaps_channels_and_ignores_reserved_bytes() {
+        let mut pixels = [1, 2, 3, 0, 4, 5, 6, 128];
+        bgrx_to_opaque_rgba(&mut pixels);
+        assert_eq!(pixels, [3, 2, 1, 255, 6, 5, 4, 255]);
     }
 }

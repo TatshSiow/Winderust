@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{MemoryPrioritySettings, ProcessMemoryPriority},
@@ -25,7 +23,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryPrioritySnapshot {
@@ -69,6 +67,7 @@ impl MemoryPriorityManager {
         &mut self,
         controller: &mut MemoryPriorityController,
         settings: &MemoryPrioritySettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -102,8 +101,7 @@ impl MemoryPriorityManager {
             return self.pause_rules_for_unknown_focus(controller, action_log);
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,
@@ -115,7 +113,7 @@ impl MemoryPriorityManager {
             );
         };
 
-        let processes = match observations.processes() {
+        let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(error) => {
                 return self.paused_snapshot(
@@ -162,13 +160,14 @@ impl MemoryPriorityManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_process_ids = observations.service_process_ids();
         let mut targets = Vec::new();
         for process in processes.iter() {
             if process.is_critical != Some(false)
                 || !process.can_set_information
+                || process_guard.excludes(&process.name)
                 || should_skip_process(
                     process.id,
-                    &process.name,
                     current_process_id,
                     current_session_id,
                     allow_cross_session_process_control,
@@ -198,9 +197,18 @@ impl MemoryPriorityManager {
             let Some(path) = executable_path.to_str() else {
                 continue;
             };
-            let policy = rule_priority_policy(settings, path, tier);
+            let allow_default = service_process_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = rule_priority_policy(settings, path, tier, allow_default);
             if focus_unknown
-                && policy != rule_priority_policy(settings, path, PriorityProcessTier::Foreground)
+                && policy
+                    != rule_priority_policy(
+                        settings,
+                        path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.pause_rules_for_unknown_focus(controller, action_log);
             }
@@ -225,6 +233,7 @@ impl MemoryPriorityManager {
             controller,
             ControlOwner::MemoryPriority,
             targets,
+            process_guard,
             true,
             allow_cross_session_process_control,
             ActionLogFeature::MemoryPriority,
@@ -243,6 +252,7 @@ impl MemoryPriorityManager {
         controller: &mut MemoryPriorityController,
         owner: ControlOwner,
         targets: Vec<MemoryPriorityTarget>,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         action_log_feature: ActionLogFeature,
@@ -306,7 +316,8 @@ impl MemoryPriorityManager {
                     target.process_name.clone(),
                     PathBuf::from(&target.executable_path),
                     target.creation_time,
-                ),
+                )
+                .with_process_guard(process_guard),
                 owner,
                 priority: target.priority,
                 preservation,
@@ -688,6 +699,7 @@ fn rule_priority_policy(
     settings: &MemoryPrioritySettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<(ProcessMemoryPriority, MemoryPriorityPreservation)> {
     let priority = settings
         .override_for(
@@ -696,11 +708,13 @@ fn rule_priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_priority,
+                    settings.visible_window_priority,
+                    settings.background_priority,
+                )
+            })
         })?
         .priority()?;
     let preservation = memory_priority_preservation(
@@ -734,7 +748,6 @@ fn memory_priority_preservation(
 
 fn should_skip_process(
     process_id: u32,
-    process_name: &str,
     current_process_id: u32,
     current_session_id: u32,
     allow_cross_session_process_control: bool,
@@ -743,7 +756,6 @@ fn should_skip_process(
         || process_id == current_process_id
         || (!allow_cross_session_process_control
             && process_session_id(process_id) != Some(current_session_id))
-        || is_builtin_process_excluded(process_name)
 }
 
 fn memory_priority_apply_summary_message(count: usize) -> String {

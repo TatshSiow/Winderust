@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{is_valid_executable_name, ExecutableNamePattern};
 
+pub use super::ExecutableSelector as ResourceThresholdsSelector;
+
 pub(crate) const RESOURCE_THRESHOLDS_DURATION_RANGE: std::ops::RangeInclusive<u64> = 1..=3600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +40,10 @@ impl ResourceThresholdsMetric {
             Self::CpuPercent | Self::MemoryPercent => 100,
             Self::MemoryMb => 1_000_000,
         }
+    }
+
+    pub(crate) fn thresholds_valid(self, warning: u64, critical: u64) -> bool {
+        0 < warning && warning < critical && critical <= self.maximum()
     }
 
     pub(crate) fn label_key(self) -> &'static str {
@@ -128,61 +134,21 @@ impl ResourceThresholdsMonitor {
             },
         }
     }
-
-    pub(crate) fn thresholds_valid(&self, metric: ResourceThresholdsMetric) -> bool {
-        let warning = self.warning.threshold;
-        let critical = self.critical.threshold;
-        0 < warning && warning < critical && critical <= metric.maximum()
-    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResourceThresholdsSelector {
-    ExactPath {
-        executable_path: String,
-    },
-    ExactName {
-        executable_name: String,
-    },
-    NamePattern {
-        executable_name_pattern: ExecutableNamePattern,
-    },
-}
-
-impl ResourceThresholdsSelector {
-    pub fn value(&self) -> &str {
-        match self {
-            Self::ExactPath { executable_path } => executable_path,
-            Self::ExactName { executable_name } => executable_name,
-            Self::NamePattern {
-                executable_name_pattern,
-            } => executable_name_pattern.as_str(),
+fn validate_selector(selector: &ResourceThresholdsSelector) -> Result<(), String> {
+    match selector {
+        ResourceThresholdsSelector::ExactPath { executable_path }
+            if !Path::new(executable_path).is_absolute() =>
+        {
+            Err("Resource Thresholds requires an absolute executable path.".into())
         }
-    }
-
-    pub fn exact_path(&self) -> Option<&str> {
-        match self {
-            Self::ExactPath { executable_path } => Some(executable_path),
-            Self::ExactName { .. } | Self::NamePattern { .. } => None,
+        ResourceThresholdsSelector::ExactName { executable_name }
+            if !is_valid_executable_name(executable_name) =>
+        {
+            Err("Resource Thresholds requires an exact executable filename.".into())
         }
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            Self::ExactPath { executable_path } if Path::new(executable_path).is_absolute() => {
-                Ok(())
-            }
-            Self::ExactPath { .. } => {
-                Err("Resource Thresholds requires an absolute executable path.".into())
-            }
-            Self::ExactName { executable_name } if is_valid_executable_name(executable_name) => {
-                Ok(())
-            }
-            Self::ExactName { .. } => {
-                Err("Resource Thresholds requires an exact executable filename.".into())
-            }
-            Self::NamePattern { .. } => Ok(()),
-        }
+        _ => Ok(()),
     }
 }
 
@@ -296,6 +262,7 @@ fn default_notify() -> bool {
 }
 
 impl ResourceThresholdsRule {
+    #[cfg(test)]
     pub fn new(executable_path: String) -> Self {
         Self::with_selector(ResourceThresholdsSelector::ExactPath { executable_path })
     }
@@ -361,9 +328,6 @@ impl ResourceThresholdsRule {
         {
             return Err("Resource Thresholds supports Trim memory for Memory only.");
         }
-        if action.mutates_process() && self.selector.exact_path().is_none() {
-            return Err("Resource Thresholds requires an exact executable path for Trim memory, Restart, or Terminate.");
-        }
         Ok(())
     }
 
@@ -384,7 +348,7 @@ impl ResourceThresholdsRule {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.selector.validate()?;
+        validate_selector(&self.selector)?;
         for resource in ResourceThresholdsResource::ALL {
             let monitor = self.monitor(resource);
             self.validate_action(resource, monitor.warning.action)?;
@@ -396,7 +360,9 @@ impl ResourceThresholdsRule {
         for resource in ResourceThresholdsResource::ALL {
             let monitor = self.monitor(resource);
             let metric = self.metric(resource);
-            if monitor.enabled && !monitor.thresholds_valid(metric) {
+            if monitor.enabled
+                && !metric.thresholds_valid(monitor.warning.threshold, monitor.critical.threshold)
+            {
                 return Err(format!(
                     "Resource Thresholds requires 0 < warning < critical <= {} for {} thresholds.",
                     metric.maximum(),
@@ -522,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn name_rule_round_trip_requires_one_flat_selector_and_no_process_actions() {
+    fn name_rule_supports_process_actions_and_requires_one_flat_selector() {
         let mut rule =
             ResourceThresholdsRule::with_selector(ResourceThresholdsSelector::ExactName {
                 executable_name: "Worker Tool.EXE".to_owned(),
@@ -550,7 +516,7 @@ mod tests {
             let imported: ResourceThresholdsRule =
                 toml::from_str(&toml::to_string(&rule).unwrap()).unwrap();
             assert!(!imported.memory.enabled);
-            assert!(imported.validate().is_err());
+            assert!(imported.validate().is_ok());
         }
     }
 
@@ -577,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn trim_memory_round_trips_and_requires_an_exact_path_memory_rule() {
+    fn trim_memory_round_trips_for_path_and_name_memory_rules() {
         use ResourceThresholdsAction::TrimMemory;
         use ResourceThresholdsResource::{Cpu, Memory};
 
@@ -610,8 +576,8 @@ mod tests {
             },
         ] {
             rule.selector = selector;
-            assert!(!rule.responds_to(Memory, TrimMemory));
-            assert!(rule.validate().is_err());
+            assert!(rule.responds_to(Memory, TrimMemory));
+            assert!(rule.validate().is_ok());
         }
     }
 
@@ -630,18 +596,16 @@ mod tests {
             "work\0er.exe",
         ] {
             assert!(
-                ResourceThresholdsSelector::ExactName {
+                validate_selector(&ResourceThresholdsSelector::ExactName {
                     executable_name: invalid.to_owned(),
-                }
-                .validate()
+                })
                 .is_err(),
                 "accepted {invalid:?}"
             );
         }
-        assert!(ResourceThresholdsSelector::ExactName {
+        assert!(validate_selector(&ResourceThresholdsSelector::ExactName {
             executable_name: "worker.scr".into(),
-        }
-        .validate()
+        })
         .is_ok());
     }
 }

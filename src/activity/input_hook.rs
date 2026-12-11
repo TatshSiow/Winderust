@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::Cell,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null,
     sync::{mpsc, Arc},
@@ -8,19 +8,22 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_0, VK_9, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU,
             VK_NUMPAD0, VK_NUMPAD9, VK_RIGHT, VK_RWIN, VK_T, VK_TAB,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
-            SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
-            KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+            CallNextHookEx, PeekMessageW, PostQuitMessage, SetWindowsHookExW, UnhookWindowsHookEx,
+            HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
         },
     },
+};
+
+use crate::{
+    backend::diagnostics, platform::windows::message_loop::MessageLoop, win_util::last_error,
 };
 
 const KEYBOARD_EVENT: u8 = 0b01;
@@ -32,10 +35,10 @@ const LLKHF_INJECTED_LOWER_IL: u32 = 0x0000_0002;
 const LLMHF_INJECTED: u32 = 0x0000_0001;
 const LLMHF_INJECTED_LOWER_IL: u32 = 0x0000_0002;
 
-type EventCallback = Arc<dyn Fn(InputHookEvents) + Send + Sync>;
+type EventCallback = Box<dyn Fn(InputHookEvents) + Send>;
 
 thread_local! {
-    static INPUT_EVENT_CALLBACK: RefCell<Option<EventCallback>> = RefCell::new(None);
+    static INPUT_EVENT_CALLBACK: Cell<Option<EventCallback>> = const { Cell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,23 +57,43 @@ pub struct InputHookConfig {
 
 pub struct InputHook {
     config: InputHookConfig,
-    thread_id: u32,
+    message_loop: Arc<MessageLoop>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl InputHook {
-    pub fn install(config: InputHookConfig, callback: EventCallback) -> Result<Self, String> {
+    pub fn install(
+        config: InputHookConfig,
+        callback: EventCallback,
+        on_stopped: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
         if !config.keyboard && !config.mouse {
             return Err("No input hooks are enabled.".to_owned());
         }
 
         let (sender, receiver) = mpsc::channel();
-        let thread = thread::spawn(move || hook_thread(config, callback, sender));
+        let message_loop = Arc::new(
+            MessageLoop::new()
+                .map_err(|error| format!("CreateEventW for the input hook failed: {error}"))?,
+        );
+        let worker_loop = Arc::clone(&message_loop);
+        let thread = thread::Builder::new()
+            .name("winderust-input-hooks".into())
+            .spawn(move || {
+                hook_thread(
+                    config,
+                    callback,
+                    sender,
+                    &worker_loop,
+                    InputHookExit(Some(on_stopped)),
+                );
+            })
+            .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
 
         match receiver.recv() {
-            Ok(Ok(thread_id)) => Ok(Self {
+            Ok(Ok(())) => Ok(Self {
                 config,
-                thread_id,
+                message_loop,
                 thread: Some(thread),
             }),
             Ok(Err(err)) => {
@@ -89,14 +112,25 @@ impl InputHook {
     }
 }
 
+struct InputHookExit<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for InputHookExit<F> {
+    fn drop(&mut self) {
+        if let Some(notify) = self.0.take() {
+            notify();
+        }
+    }
+}
+
 impl Drop for InputHook {
     fn drop(&mut self) {
-        // SAFETY: thread_id identifies the live hook thread, and WM_QUIT carries no pointers.
-        unsafe {
-            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
-        }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if let Err(error) = self.message_loop.stop_and_join(thread) {
+                diagnostics::error(
+                    "activity.input_hook.shutdown_failed",
+                    format_args!("Input hook shutdown failed: {error}"),
+                );
+            }
         }
     }
 }
@@ -104,24 +138,28 @@ impl Drop for InputHook {
 fn hook_thread(
     config: InputHookConfig,
     callback: EventCallback,
-    sender: mpsc::Sender<Result<u32, String>>,
+    sender: mpsc::Sender<Result<(), String>>,
+    message_loop: &MessageLoop,
+    on_exit: InputHookExit<impl FnOnce()>,
 ) {
-    // SAFETY: GetCurrentThreadId takes no arguments and has no caller requirements.
-    let thread_id = unsafe { GetCurrentThreadId() };
+    // SAFETY: A null module name asks Windows for the current process module.
+    let module = unsafe { GetModuleHandleW(null()) };
+    if module.is_null() {
+        let error = last_error();
+        let _ = sender.send(Err(format!(
+            "GetModuleHandleW for the input hook failed with error {error}."
+        )));
+        return;
+    }
+
+    INPUT_EVENT_CALLBACK.set(Some(callback));
+
     let mut msg = MSG::default();
-
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = Some(callback);
-    });
-
-    // SAFETY: msg is valid writable storage; PM_NOREMOVE creates this thread's message queue
-    // without consuming a message.
+    // SAFETY: msg is writable. PM_NOREMOVE creates the queue before a hook can receive input.
     unsafe {
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
     }
 
-    // SAFETY: A null module name asks Windows for the current process module.
-    let module = unsafe { GetModuleHandleW(null()) };
     let mut keyboard_hook = std::ptr::null_mut();
     if config.keyboard {
         // SAFETY: keyboard_proc has the required static callback ABI, module belongs to this
@@ -129,10 +167,11 @@ fn hook_thread(
         keyboard_hook =
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
         if keyboard_hook.is_null() {
-            INPUT_EVENT_CALLBACK.with(|slot| {
-                *slot.borrow_mut() = None;
-            });
-            let _ = sender.send(Err("Failed to install keyboard input hook.".to_owned()));
+            let error = last_error();
+            INPUT_EVENT_CALLBACK.set(None);
+            let _ = sender.send(Err(format!(
+                "Failed to install keyboard input hook (Windows error {error})."
+            )));
             return;
         }
     }
@@ -143,6 +182,7 @@ fn hook_thread(
         // process, and a zero thread id requests the documented global low-level hook.
         mouse_hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
         if mouse_hook.is_null() {
+            let error = last_error();
             // SAFETY: keyboard_hook, when non-null, is owned by this thread and has not yet
             // been unhooked.
             unsafe {
@@ -150,24 +190,33 @@ fn hook_thread(
                     UnhookWindowsHookEx(keyboard_hook);
                 }
             }
-            INPUT_EVENT_CALLBACK.with(|slot| {
-                *slot.borrow_mut() = None;
-            });
-            let _ = sender.send(Err("Failed to install mouse input hook.".to_owned()));
+            INPUT_EVENT_CALLBACK.set(None);
+            let _ = sender.send(Err(format!(
+                "Failed to install mouse input hook (Windows error {error})."
+            )));
             return;
         }
     }
 
-    let _ = sender.send(Ok(thread_id));
-
-    // SAFETY: msg remains valid for the loop; Windows owns callback dispatch, and both hook
-    // handles are unhooked exactly once by their owning thread after the loop.
-    unsafe {
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    if sender.send(Ok(())).is_ok() {
+        if let Err(error) = message_loop.run() {
+            diagnostics::error(
+                "activity.input_hook.loop_failed",
+                format_args!("Input hook message loop failed: {error}"),
+            );
         }
+    }
 
+    let callback_panicked = INPUT_EVENT_CALLBACK.take().is_none();
+    drop(on_exit);
+    if callback_panicked {
+        diagnostics::error(
+            "activity.input_hook.subscriber_panicked",
+            "Input hook callback panicked. The hook was stopped.",
+        );
+    }
+    // SAFETY: each non-null hook belongs to this thread and is unhooked at most once.
+    unsafe {
         if !keyboard_hook.is_null() {
             UnhookWindowsHookEx(keyboard_hook);
         }
@@ -175,10 +224,6 @@ fn hook_thread(
             UnhookWindowsHookEx(mouse_hook);
         }
     }
-
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = None;
-    });
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -254,14 +299,17 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 fn record_input_event(event: u8) {
+    let Some(callback) = INPUT_EVENT_CALLBACK.take() else {
+        return;
+    };
     let events = input_events_from_bits(event);
-    INPUT_EVENT_CALLBACK.with(|slot| {
-        if let Some(callback) = slot.borrow().as_ref() {
-            if catch_unwind(AssertUnwindSafe(|| callback(events))).is_err() {
-                eprintln!("Input hook callback panicked.");
-            }
-        }
-    });
+    if catch_unwind(AssertUnwindSafe(|| callback(events))).is_ok() {
+        INPUT_EVENT_CALLBACK.set(Some(callback));
+    } else {
+        // SAFETY: Windows dispatches low-level hooks on the thread that installed them.
+        // This requests exit from that thread's message loop after forwarding the event.
+        unsafe { PostQuitMessage(0) };
+    }
 }
 
 fn input_events_from_bits(events: u8) -> InputHookEvents {
@@ -278,10 +326,7 @@ fn is_app_switch_key_event(wparam: WPARAM, event: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
 
-    let alt_down = virtual_key_pressed(VK_MENU);
-    let win_down = virtual_key_pressed(VK_LWIN) || virtual_key_pressed(VK_RWIN);
-    let ctrl_down = virtual_key_pressed(VK_CONTROL);
-    is_app_switch_virtual_key(event.vkCode, alt_down, win_down, ctrl_down)
+    is_app_switch_virtual_key(event.vkCode, virtual_key_pressed)
 }
 
 fn is_mouse_button_down(wparam: WPARAM) -> bool {
@@ -293,24 +338,18 @@ fn is_mouse_button_down(wparam: WPARAM) -> bool {
     )
 }
 
-fn is_app_switch_virtual_key(
-    vk_code: u32,
-    alt_down: bool,
-    win_down: bool,
-    ctrl_down: bool,
-) -> bool {
-    (vk_code == u32::from(VK_TAB) && (alt_down || win_down))
-        || (vk_code == u32::from(VK_ESCAPE) && alt_down)
-        || (vk_code == u32::from(VK_T) && win_down)
-        || (win_down && is_taskbar_number_key(vk_code))
-        || (win_down
-            && ctrl_down
-            && (vk_code == u32::from(VK_LEFT) || vk_code == u32::from(VK_RIGHT)))
-}
-
-fn is_taskbar_number_key(vk_code: u32) -> bool {
-    (u32::from(VK_0)..=u32::from(VK_9)).contains(&vk_code)
-        || (u32::from(VK_NUMPAD0)..=u32::from(VK_NUMPAD9)).contains(&vk_code)
+fn is_app_switch_virtual_key(vk_code: u32, pressed: impl Fn(u16) -> bool) -> bool {
+    let Ok(key) = u16::try_from(vk_code) else {
+        return false;
+    };
+    let windows_pressed = || pressed(VK_LWIN) || pressed(VK_RWIN);
+    match key {
+        VK_TAB => pressed(VK_MENU) || windows_pressed(),
+        VK_ESCAPE => pressed(VK_MENU),
+        VK_T | VK_0..=VK_9 | VK_NUMPAD0..=VK_NUMPAD9 => windows_pressed(),
+        VK_LEFT | VK_RIGHT => windows_pressed() && pressed(VK_CONTROL),
+        _ => false,
+    }
 }
 
 fn virtual_key_pressed(key: u16) -> bool {
@@ -322,138 +361,92 @@ fn virtual_key_pressed(key: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_1, VK_NUMPAD1};
 
+    #[cfg(not(miri))]
     #[test]
-    fn callback_panic_does_not_escape_input_dispatch() {
-        INPUT_EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = Some(Arc::new(|_| panic!("callback failed")));
-        });
+    fn callback_panic_retires_the_subscriber_and_posts_quit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, WM_QUIT};
 
-        record_input_event(KEYBOARD_EVENT);
+        thread::spawn(|| {
+            let mut message = MSG::default();
+            // SAFETY: The output is writable and this creates the private fixture queue.
+            unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&calls);
+            INPUT_EVENT_CALLBACK.set(Some(Box::new(move |_| {
+                observed.fetch_add(1, Ordering::Relaxed);
+                panic!("simulated input hook callback failure");
+            })));
 
-        INPUT_EVENT_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = None;
-        });
+            record_input_event(KEYBOARD_EVENT);
+            record_input_event(MOUSE_EVENT);
+
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            // SAFETY: The output is writable and a null window selects this thread's queue.
+            let quit = unsafe {
+                PeekMessageW(
+                    &mut message,
+                    std::ptr::null_mut(),
+                    WM_QUIT,
+                    WM_QUIT,
+                    PM_REMOVE,
+                )
+            };
+            assert_ne!(quit, 0);
+            assert_eq!(message.message, WM_QUIT);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
-    fn app_switch_virtual_key_matches_alt_or_win_tab() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            true,
-            false,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            false,
-            true,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_TAB),
-            false,
-            false,
-            false
-        ));
-    }
+    fn app_switch_checks_only_modifiers_relevant_to_each_key() {
+        use std::cell::RefCell;
 
-    #[test]
-    fn app_switch_virtual_key_matches_alt_escape() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_ESCAPE),
-            true,
-            false,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_ESCAPE),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_taskbar_navigation() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_T),
-            false,
-            true,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_T),
-            false,
-            false,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_ctrl_virtual_desktop_switching() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_LEFT),
-            false,
-            true,
-            true
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_RIGHT),
-            false,
-            true,
-            true
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_LEFT),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_matches_win_number_shortcuts() {
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_1),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_0),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD1),
-            false,
-            true,
-            false
-        ));
-        assert!(is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD0),
-            false,
-            true,
-            false
-        ));
-    }
-
-    #[test]
-    fn app_switch_virtual_key_ignores_numbers_without_windows_key() {
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_1),
-            true,
-            false,
-            false
-        ));
-        assert!(!is_app_switch_virtual_key(
-            u32::from(VK_NUMPAD1),
-            false,
-            false,
-            false
-        ));
+        type Case = (u32, &'static [u16], &'static [u16], bool);
+        let cases: &[Case] = &[
+            (b'A'.into(), &[], &[], false),
+            (u32::MAX, &[], &[], false),
+            (VK_TAB.into(), &[VK_MENU], &[VK_MENU], true),
+            (
+                VK_TAB.into(),
+                &[VK_RWIN],
+                &[VK_MENU, VK_LWIN, VK_RWIN],
+                true,
+            ),
+            (VK_TAB.into(), &[], &[VK_MENU, VK_LWIN, VK_RWIN], false),
+            (VK_ESCAPE.into(), &[VK_MENU], &[VK_MENU], true),
+            (VK_ESCAPE.into(), &[VK_LWIN], &[VK_MENU], false),
+            (VK_T.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_T.into(), &[], &[VK_LWIN, VK_RWIN], false),
+            (VK_0.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_9.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD0.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD9.into(), &[VK_LWIN], &[VK_LWIN], true),
+            (VK_NUMPAD9.into(), &[VK_CONTROL], &[VK_LWIN, VK_RWIN], false),
+            (
+                VK_LEFT.into(),
+                &[VK_CONTROL, VK_RWIN],
+                &[VK_LWIN, VK_RWIN, VK_CONTROL],
+                true,
+            ),
+            (
+                VK_RIGHT.into(),
+                &[VK_CONTROL, VK_LWIN],
+                &[VK_LWIN, VK_CONTROL],
+                true,
+            ),
+            (VK_RIGHT.into(), &[VK_LWIN], &[VK_LWIN, VK_CONTROL], false),
+        ];
+        for &(key, down, expected_queries, expected_switch) in cases {
+            let queried = RefCell::new(Vec::new());
+            let app_switch = is_app_switch_virtual_key(key, |modifier| {
+                queried.borrow_mut().push(modifier);
+                down.contains(&modifier)
+            });
+            assert_eq!(app_switch, expected_switch, "key={key}, modifiers={down:?}");
+            assert_eq!(queried.into_inner(), expected_queries, "key={key}");
+        }
     }
 }

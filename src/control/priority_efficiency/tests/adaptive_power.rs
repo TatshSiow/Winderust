@@ -245,6 +245,7 @@ fn successful_manual_and_standalone_takeovers_clear_pending_cleanup() {
                 &action_target(PID, CREATION_TIME),
                 true,
                 true,
+                &Default::default(),
             )
         } else {
             controller.apply_efficiency_claim(efficiency_claim(PID, CREATION_TIME), true)

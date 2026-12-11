@@ -1,17 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     ptr,
 };
 
 use windows_sys::{
     w,
     Win32::System::Performance::{
-        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-        PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W,
-        PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW,
+        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
     },
 };
+
+use super::pdh_counter_array::FormattedCounterArray;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GpuMemorySample {
@@ -19,133 +19,129 @@ pub(crate) struct GpuMemorySample {
     pub(crate) shared_bytes: Option<u64>,
 }
 
-pub(crate) fn sample() -> Option<BTreeMap<u32, GpuMemorySample>> {
-    let mut handle = ptr::null_mut();
-    // SAFETY: PDH writes the newly opened local query handle to this valid output pointer.
-    if unsafe { PdhOpenQueryW(ptr::null(), 0, &mut handle) } != 0 {
-        return None;
-    }
-    let query = Query(handle);
-    let dedicated = query.add(w!(r"\GPU Process Memory(*)\Dedicated Usage"));
-    let shared = query.add(w!(r"\GPU Process Memory(*)\Shared Usage"));
-    let adapter = dedicated.and_then(|_| query.add(w!(r"\GPU Adapter Memory(*)\Dedicated Usage")));
-    // SAFETY: The owned query remains open and all added counters belong to it.
-    if unsafe { PdhCollectQueryData(query.0) } != 0 {
-        return None;
-    }
-    let adapter_usage = adapter
-        .and_then(|counter| counter_values(counter, AdapterInstance::parse))
-        .map_or_else(BTreeMap::new, adapter_totals);
-    let dedicated = dedicated
-        .and_then(|counter| counter_values(counter, ProcessInstance::parse))
-        .map(|samples| process_totals(samples, &adapter_usage));
-    let shared = shared
-        .and_then(|counter| counter_values(counter, ProcessInstance::parse))
-        .map(|samples| process_totals(samples, &BTreeMap::new()));
-    if dedicated.is_none() && shared.is_none() {
-        return None;
-    }
-
-    let mut samples = BTreeMap::<u32, GpuMemorySample>::new();
-    for (pid, bytes) in dedicated.into_iter().flatten() {
-        samples.entry(pid).or_default().dedicated_bytes = bytes;
-    }
-    for (pid, bytes) in shared.into_iter().flatten() {
-        samples.entry(pid).or_default().shared_bytes = bytes;
-    }
-    Some(samples)
+#[derive(Default)]
+pub(crate) struct GpuMemorySampler {
+    query: Option<Query>,
+    storage: Vec<u64>,
 }
 
-struct Query(PDH_HQUERY);
+impl GpuMemorySampler {
+    pub(crate) fn sample(&mut self) -> Option<BTreeMap<u32, GpuMemorySample>> {
+        let query = self.query.take().or_else(Query::open)?;
+        // SAFETY: The owned query remains open and all added counters belong to it.
+        if unsafe { PdhCollectQueryData(query.handle) } != 0 {
+            return None;
+        }
+        let adapter_usage = memory_array(query.adapter, &mut self.storage)
+            .map(|table| adapter_totals(memory_rows(&table, AdapterInstance::parse)));
+        let no_adapter_totals = BTreeMap::new();
+        let dedicated = memory_array(query.dedicated, &mut self.storage).map(|table| {
+            process_totals(
+                memory_rows(&table, ProcessInstance::parse),
+                adapter_usage.as_ref().unwrap_or(&no_adapter_totals),
+            )
+        });
+        let shared = memory_array(query.shared, &mut self.storage).map(|table| {
+            process_totals(
+                memory_rows(&table, ProcessInstance::parse),
+                &no_adapter_totals,
+            )
+        });
+        // A partial result is still useful. Reopening on the next pass retries any
+        // counter that could not be added or read during this observation.
+        if adapter_usage.is_some() && dedicated.is_some() && shared.is_some() {
+            self.query = Some(query);
+        }
+        if dedicated.is_none() && shared.is_none() {
+            return None;
+        }
+
+        let mut samples = BTreeMap::<u32, GpuMemorySample>::new();
+        for (pid, bytes) in dedicated.into_iter().flatten() {
+            samples.entry(pid).or_default().dedicated_bytes = bytes;
+        }
+        for (pid, bytes) in shared.into_iter().flatten() {
+            samples.entry(pid).or_default().shared_bytes = bytes;
+        }
+        Some(samples)
+    }
+}
+
+struct Query {
+    handle: PDH_HQUERY,
+    dedicated: Option<PDH_HCOUNTER>,
+    shared: Option<PDH_HCOUNTER>,
+    adapter: Option<PDH_HCOUNTER>,
+}
 
 impl Query {
+    fn open() -> Option<Self> {
+        let mut handle = ptr::null_mut();
+        // SAFETY: PDH writes the new local query handle to this valid output pointer.
+        if unsafe { PdhOpenQueryW(ptr::null(), 0, &mut handle) } != 0 || handle.is_null() {
+            return None;
+        }
+        let mut query = Self {
+            handle,
+            dedicated: None,
+            shared: None,
+            adapter: None,
+        };
+        query.dedicated = query.add(w!(r"\GPU Process Memory(*)\Dedicated Usage"));
+        query.shared = query.add(w!(r"\GPU Process Memory(*)\Shared Usage"));
+        if query.dedicated.is_some() {
+            query.adapter = query.add(w!(r"\GPU Adapter Memory(*)\Dedicated Usage"));
+        }
+        (query.dedicated.is_some() || query.shared.is_some()).then_some(query)
+    }
+
     fn add(&self, path: *const u16) -> Option<PDH_HCOUNTER> {
         let mut counter = ptr::null_mut();
-        // SAFETY: This query stays open, its caller provides a static NUL-terminated path,
-        // and the counter out-pointer is valid.
-        (unsafe { PdhAddEnglishCounterW(self.0, path, 0, &mut counter) } == 0).then_some(counter)
+        // SAFETY: self owns the live query, path is static and terminated, and counter is writable.
+        let status = unsafe { PdhAddEnglishCounterW(self.handle, path, 0, &mut counter) };
+        (status == 0 && !counter.is_null()).then_some(counter)
     }
 }
 
 impl Drop for Query {
     fn drop(&mut self) {
-        // SAFETY: This object uniquely owns the open query handle and all its counters.
-        unsafe { PdhCloseQuery(self.0) };
+        // SAFETY: self uniquely owns the live query and all its counters.
+        unsafe { PdhCloseQuery(self.handle) };
     }
 }
 
-fn counter_values<T>(
-    counter: PDH_HCOUNTER,
-    parse: fn(&str) -> Option<T>,
-) -> Option<Vec<(T, Option<u64>)>> {
+fn memory_array(
+    counter: Option<PDH_HCOUNTER>,
+    storage: &mut Vec<u64>,
+) -> Option<FormattedCounterArray<'_>> {
     // Defined in the Windows SDK's pdh.h and omitted by windows-sys.
     const PDH_FMT_NOSCALE: u32 = 0x1000;
     const PDH_FMT_NOCAP100: u32 = 0x8000;
     const FORMAT: u32 = PDH_FMT_LARGE | PDH_FMT_NOSCALE | PDH_FMT_NOCAP100;
-    let mut bytes = 0;
-    let mut count = 0;
-    // SAFETY: The query still owns this counter, and a null buffer requests its required size.
-    let status = unsafe {
-        PdhGetFormattedCounterArrayW(counter, FORMAT, &mut bytes, &mut count, ptr::null_mut())
-    };
-    if status != PDH_MORE_DATA || bytes == 0 {
-        return None;
-    }
+    // SAFETY: the live query owns this counter throughout sampling.
+    unsafe { FormattedCounterArray::read(counter?, FORMAT, storage) }
+        .ok()
+        .flatten()
+}
 
-    const _: () = assert!(align_of::<u64>() >= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-    let mut storage = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
-    // SAFETY: The owned query and counter remain live, and storage is aligned and has `bytes` bytes.
-    let status = unsafe {
-        PdhGetFormattedCounterArrayW(
-            counter,
-            FORMAT,
-            &mut bytes,
-            &mut count,
-            storage.as_mut_ptr().cast(),
-        )
-    };
-    let byte_count = bytes as usize;
-    let item_count = count as usize;
-    let array_bytes = item_count.checked_mul(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())?;
-    if status != 0 || array_bytes > byte_count || byte_count > size_of_val(storage.as_slice()) {
-        return None;
-    }
-
-    // SAFETY: PDH initialized this aligned item array, whose checked length is within storage.
-    let items = unsafe {
-        std::slice::from_raw_parts(
-            storage.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-            item_count,
-        )
-    };
-    let values = items.iter().filter_map(|item| {
-        let offset = item.szName.addr().checked_sub(storage.as_ptr().addr())?;
-        if offset < array_bytes || offset >= byte_count || !offset.is_multiple_of(size_of::<u16>())
-        {
-            return None;
-        }
-        // SAFETY: The aligned string range lies past the item array inside initialized storage.
-        let name = unsafe {
-            std::slice::from_raw_parts(
-                storage.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
-                (byte_count - offset) / size_of::<u16>(),
-            )
-        };
-        let name_end = name.iter().position(|unit| *unit == 0)?;
-        let name = String::from_utf16(&name[..name_end]).ok()?;
+fn memory_rows<'a, T: 'a>(
+    table: &'a FormattedCounterArray<'_>,
+    parse: fn(&str) -> Option<T>,
+) -> impl Iterator<Item = (T, Option<u64>)> + 'a {
+    table.rows().filter_map(move |(name, sample)| {
+        let name = String::from_utf16(name).ok()?;
         let instance = parse(&name)?;
         let value = if matches!(
-            item.FmtValue.CStatus,
+            sample.CStatus,
             PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
         ) {
-            // SAFETY: PDH_FMT_LARGE selects the `largeValue` union field.
-            u64::try_from(unsafe { item.FmtValue.Anonymous.largeValue }).ok()
+            // SAFETY: GPU Memory reads this table with PDH_FMT_LARGE.
+            u64::try_from(unsafe { sample.Anonymous.largeValue }).ok()
         } else {
             None
         };
         Some((instance, value))
-    });
-    Some(values.collect())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -316,7 +312,9 @@ mod tests {
     #[ignore = "reads live Windows GPU Process Memory performance counters"]
     fn live_gpu_memory_query_returns_dedicated_and_shared_samples() {
         let started = std::time::Instant::now();
-        let samples = sample().expect("GPU Process Memory counters are unavailable");
+        let samples = GpuMemorySampler::default()
+            .sample()
+            .expect("GPU Process Memory counters are unavailable");
         let dedicated = samples
             .values()
             .filter(|sample| sample.dedicated_bytes.is_some())
@@ -330,5 +328,46 @@ mod tests {
             started.elapsed()
         );
         assert!(dedicated > 0 && shared > 0);
+    }
+
+    #[test]
+    #[ignore = "reads live Windows GPU Process Memory performance counters"]
+    fn incomplete_gpu_memory_query_reopens_without_hiding_available_memory() {
+        let mut incomplete = Query::open().expect("GPU Process Memory counters are unavailable");
+        assert!(incomplete.dedicated.is_some());
+        assert!(incomplete.shared.is_some());
+        assert!(incomplete.adapter.is_some());
+        incomplete.dedicated = None;
+        incomplete.adapter = None;
+
+        let mut sampler = GpuMemorySampler {
+            query: Some(incomplete),
+            ..GpuMemorySampler::default()
+        };
+        let first = sampler.sample().expect("shared memory remains available");
+        assert!(first
+            .values()
+            .all(|sample| sample.dedicated_bytes.is_none()));
+        assert!(first.values().any(|sample| sample.shared_bytes.is_some()));
+        assert!(sampler.query.is_none(), "incomplete query must reopen");
+
+        let second = sampler.sample().expect("reopened GPU Memory query");
+        assert!(second
+            .values()
+            .any(|sample| sample.dedicated_bytes.is_some()));
+        let restored = sampler
+            .query
+            .as_ref()
+            .expect("complete query must be retained")
+            .handle;
+        sampler.sample().expect("next GPU Memory observation");
+        assert_eq!(
+            sampler
+                .query
+                .as_ref()
+                .expect("complete query remains")
+                .handle,
+            restored
+        );
     }
 }

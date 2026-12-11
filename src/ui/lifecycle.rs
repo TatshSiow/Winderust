@@ -1,0 +1,510 @@
+use std::{
+    cell::RefCell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use cpui::{
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    AppControl, Ui, Waker, Window,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::{
+        Input::KeyboardAndMouse::VK_APPS,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GetForegroundWindow, IsIconic, IsWindowVisible, WM_DWMCOLORIZATIONCOLORCHANGED,
+            WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
+            WM_THEMECHANGED,
+        },
+    },
+};
+
+use crate::{
+    application::{
+        navigation::{feature_page_enabled, Page},
+        SettingsEditor,
+    },
+    backend::tray,
+    config::{Settings, ShortcutAction, SystemWideShortcut},
+    platform::windows::window_dpi,
+};
+
+pub(super) struct Events {
+    pub(super) exit: bool,
+    pub(super) menu_actions: Vec<tray::MenuAction>,
+    pub(super) shortcut_actions: Vec<ShortcutAction>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Lifecycle {
+    hwnd: HWND,
+    icon: Option<tray::TrayIcon>,
+    menu_synced: bool,
+    registration_attempt: Option<Instant>,
+    waker: Option<Waker>,
+    hide_requested: bool,
+    check_restored_position: bool,
+}
+
+impl Lifecycle {
+    pub(super) fn update(&mut self, app: &mut AppControl<'_>, editor: &SettingsEditor) -> Events {
+        let starting = self.waker.is_none();
+        if starting {
+            let waker = app.waker();
+            let tray_waker = waker.clone();
+            tray::set_ui_wake(Some(Arc::new(move || tray_waker.wake())));
+            self.waker = Some(waker);
+        }
+
+        let mut events = Events {
+            error: self.sync_icon(editor),
+            menu_actions: tray::take_menu_actions(),
+            shortcut_actions: tray::take_shortcut_actions(),
+            exit: tray::take_exit_requested(),
+        };
+        let saved = editor.persisted();
+        if self.registered() && !self.menu_synced {
+            tray::set_menu_state(tray_menu_state(saved));
+            self.menu_synced = true;
+        }
+
+        let hide = std::mem::take(&mut self.hide_requested);
+        let registered = self.registered();
+        let hidden = tray::is_hidden_to_tray();
+        let restore = tray::take_restore_requested()
+            || (!hidden
+                && !events.menu_actions.is_empty()
+                && app.is_window_minimized(Window::MAIN));
+        events.exit |= hide && !registered;
+
+        if restore
+            || events.exit
+            || (hidden && !registered)
+            || (starting && saved.general.start_minimized && !registered)
+        {
+            tray::set_hidden_to_tray(false);
+            self.check_restored_position = true;
+            app.focus_window(Window::MAIN);
+        } else if (hide || (starting && saved.general.start_minimized)) && registered {
+            tray::set_hidden_to_tray(true);
+            app.hide_window(Window::MAIN);
+        }
+        events
+    }
+
+    pub(super) fn attach_window(&mut self, ui: &Ui<'_>) -> Option<String> {
+        let mut input_error = None;
+        if self.hwnd.is_null() {
+            let handle = ui.window_handle().ok()?;
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return None;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            self.hwnd = hwnd;
+            if !install_window_subclass(hwnd, ui.waker()) {
+                input_error = Some("Failed to attach native window events.".into());
+            }
+            if let Err(error) = window_dpi::install(hwnd) {
+                crate::backend::diagnostics::error("ui.window.dpi_install_failed", &error);
+            }
+            if let Err(error) = tray::set_window_icon(hwnd) {
+                crate::backend::diagnostics::error("ui.window.icon_failed", &error);
+            }
+        }
+
+        if std::mem::take(&mut self.check_restored_position) && window_dpi::is_restored(self.hwnd) {
+            if let Err(error) = window_dpi::ensure_visible(self.hwnd) {
+                return Some(error);
+            }
+        }
+        input_error
+    }
+
+    pub(super) fn request_hide(&mut self) -> bool {
+        if self.hwnd.is_null() || tray::close_needs_prompt(self.hwnd) {
+            return false;
+        }
+        self.hide_requested = true;
+        self.wake();
+        true
+    }
+
+    pub(super) fn tray_registration_pending(&self) -> bool {
+        self.registration_attempt.is_some() && !self.registered()
+    }
+
+    pub(super) fn settings_changed(&mut self) {
+        self.menu_synced = false;
+        self.registration_attempt = None;
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
+    pub(super) fn window_focused(&self) -> bool {
+        // SAFETY: only reads the current foreground window.
+        !self.hwnd.is_null() && unsafe { GetForegroundWindow() } == self.hwnd
+    }
+
+    pub(super) fn prepare_shortcuts(
+        &mut self,
+        saved: &tray::GlobalShortcuts,
+        requested: &Settings,
+    ) -> Result<Option<tray::PreparedShortcuts>, tray::ShortcutError> {
+        let requested: tray::GlobalShortcuts = system_wide_shortcuts(requested).collect();
+        if *saved == requested {
+            return Ok(None);
+        }
+        if !requested.is_empty() {
+            self.ensure_icon().map_err(|error| {
+                crate::backend::diagnostics::error("tray.shortcut.icon_failed", &error);
+                tray::ShortcutError::Unavailable
+            })?;
+        }
+        self.icon
+            .as_ref()
+            .filter(|icon| !requested.is_empty() || icon.has_live_owner())
+            .map(|icon| icon.prepare_shortcuts(requested))
+            .transpose()
+    }
+
+    pub(super) fn commit_shortcuts(&mut self, prepared: Option<tray::PreparedShortcuts>) {
+        if let Some(prepared) = prepared {
+            let Some(icon) = &mut self.icon else {
+                unreachable!("The tray still owns the prepared shortcuts");
+            };
+            icon.commit_shortcuts(prepared);
+        }
+    }
+
+    fn registered(&self) -> bool {
+        self.icon
+            .as_ref()
+            .is_some_and(tray::TrayIcon::is_registered)
+    }
+
+    fn ensure_icon(&mut self) -> Result<(), String> {
+        if !self.registered() {
+            self.menu_synced = false;
+        }
+        match &mut self.icon {
+            Some(icon) if icon.is_registered() => Ok(()),
+            Some(icon) if icon.has_live_owner() => icon.register(),
+            _ => tray::TrayIcon::install().map(|icon| self.icon = Some(icon)),
+        }
+    }
+
+    fn sync_icon(&mut self, editor: &SettingsEditor) -> Option<String> {
+        let saved = editor.persisted();
+        let notifications = saved.general.enabled
+            && saved.general.windows_notifications
+            && (saved.resource_thresholds.notifications_required()
+                || saved.instance_limits.notifications_required()
+                || saved.general.keep_running_notifications
+                    && saved.keep_running.notifications_required());
+        if !editor.global().general.hide_to_tray
+            && !saved.general.start_minimized
+            && system_wide_shortcuts(saved).next().is_none()
+            && !notifications
+            && !tray::is_hidden_to_tray()
+        {
+            self.icon = None;
+            self.menu_synced = false;
+            self.registration_attempt = None;
+            return None;
+        }
+        if tray::take_taskbar_created() {
+            if let Some(icon) = &mut self.icon {
+                icon.invalidate();
+            }
+            self.menu_synced = false;
+            self.registration_attempt = None;
+        }
+        if !self.registered() {
+            let now = Instant::now();
+            if self
+                .registration_attempt
+                .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5))
+            {
+                let first = self.registration_attempt.replace(now).is_none();
+                if let Err(error) = self.ensure_icon() {
+                    if first {
+                        return Some(error);
+                    }
+                }
+            }
+        }
+        self.icon
+            .as_mut()
+            .filter(|_| !self.menu_synced)
+            .and_then(|icon| icon.sync_shortcuts(system_wide_shortcuts(saved).collect()))
+            .map(tray::ShortcutError::localized)
+    }
+}
+
+pub(super) fn system_wide_shortcuts(
+    settings: &Settings,
+) -> impl Iterator<Item = (ShortcutAction, SystemWideShortcut)> + '_ {
+    settings
+        .general
+        .system_wide_shortcuts()
+        .filter_map(|(action, binding)| {
+            if !settings.advanced.show_advanced_controls
+                && action
+                    .page()
+                    .is_some_and(|page| page.section_landing_page() == Page::AdvancedControls)
+            {
+                return None;
+            }
+            binding.ok().map(|chord| (action, chord))
+        })
+}
+
+fn tray_menu_state(saved: &Settings) -> tray::MenuState {
+    tray::MenuState {
+        enabled: saved.general.enabled,
+        groups: Page::sections()
+            .iter()
+            .filter(|section| {
+                section.landing_page != Page::AdvancedControls
+                    || saved.advanced.show_advanced_controls
+            })
+            .filter_map(|section| {
+                let items: Vec<_> = section
+                    .pages
+                    .iter()
+                    .copied()
+                    .filter(|page| *page != Page::AdaptiveProcessorPower)
+                    .filter_map(|page| {
+                        let enabled = feature_page_enabled(saved, page)?;
+                        let state = if page.supports_power_source_profiles() {
+                            tray::FeatureState::PerProfile {
+                                plugged_in: enabled,
+                                on_battery: feature_page_enabled(saved.battery_profile(), page)?,
+                            }
+                        } else {
+                            tray::FeatureState::Shared(enabled)
+                        };
+                        Some(tray::FeatureToggle {
+                            id: page as usize,
+                            label: page.label(),
+                            state,
+                        })
+                    })
+                    .collect();
+                (!items.is_empty()).then(|| (section.landing_page.label(), items))
+            })
+            .collect(),
+    }
+}
+
+impl Drop for Lifecycle {
+    fn drop(&mut self) {
+        if self.waker.is_some() {
+            tray::set_ui_wake(None);
+            tray::set_hidden_to_tray(false);
+        }
+    }
+}
+
+pub(super) fn feature_page_for_id(id: usize) -> Option<Page> {
+    Page::sections()
+        .iter()
+        .flat_map(|section| section.pages.iter().copied())
+        .find(|page| *page as usize == id)
+}
+
+#[derive(Default)]
+pub(super) struct WindowEvents {
+    pub(super) context_menu_key: bool,
+    pub(super) appearance_changed: bool,
+    pub(super) repeated_key_press: bool,
+}
+
+#[derive(Default)]
+struct WindowSubclass {
+    waker: Option<Waker>,
+    events: WindowEvents,
+}
+
+thread_local! {
+    static WINDOW_SUBCLASS: RefCell<WindowSubclass> = const { RefCell::new(WindowSubclass {
+        waker: None,
+        events: WindowEvents {
+            context_menu_key: false,
+            appearance_changed: false,
+            repeated_key_press: false,
+        },
+    }) };
+}
+
+pub(super) fn take_window_events() -> WindowEvents {
+    WINDOW_SUBCLASS.with_borrow_mut(|window| std::mem::take(&mut window.events))
+}
+
+fn install_window_subclass(hwnd: HWND, waker: Waker) -> bool {
+    // SAFETY: hwnd came from this thread's CPUI window and the subclass keeps no borrowed data.
+    if unsafe { SetWindowSubclass(hwnd, Some(window_subclass), 0, 0) } == 0 {
+        return false;
+    }
+    WINDOW_SUBCLASS.with_borrow_mut(|window| window.waker = Some(waker));
+    true
+}
+
+unsafe extern "system" fn window_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        WINDOW_SUBCLASS.with_borrow_mut(|window| *window = WindowSubclass::default());
+        // SAFETY: remove this subclass from its live window before destruction.
+        unsafe { RemoveWindowSubclass(hwnd, Some(window_subclass), id) };
+    } else if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        // The previous key state in bit 30 distinguishes auto-repeat from a new press.
+        WINDOW_SUBCLASS.with_borrow_mut(|window| {
+            window.events.repeated_key_press = lparam & (1 << 30) != 0;
+        });
+    } else if message == WM_KEYUP && wparam == usize::from(VK_APPS) {
+        // SAFETY: this only reads the foreground window.
+        if unsafe { GetForegroundWindow() } == hwnd {
+            let waker = WINDOW_SUBCLASS.with_borrow_mut(|window| {
+                window.events.context_menu_key = true;
+                window.waker.clone()
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+    } else if matches!(
+        message,
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+    ) {
+        let waker = WINDOW_SUBCLASS.with_borrow_mut(|window| {
+            let pending = std::mem::replace(&mut window.events.appearance_changed, true);
+            (!pending).then(|| window.waker.clone()).flatten()
+        });
+        if let Some(waker) = waker.filter(|_| {
+            // SAFETY: hwnd is the live window receiving the message. Both calls read its state.
+            unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+        }) {
+            waker.wake();
+        }
+    }
+    // SAFETY: this forwards the original message and arguments to CPUI's window.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_window_events_track_repeat_and_refresh_visible_appearance() {
+        use std::{
+            ptr::{null, null_mut},
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SendMessageW, ShowWindow, SW_SHOWNOACTIVATE,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+
+        let class = crate::win_util::wide_null("STATIC");
+        // SAFETY: use a built-in class to create an owned, zero-size window on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        let installed = install_window_subclass(
+            hwnd,
+            Waker::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        // SAFETY: send a parameterless color notification only to the owned window.
+        unsafe { SendMessageW(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0) };
+        let hidden_change = take_window_events().appearance_changed;
+        let hidden_wakes = wakes.load(Ordering::Relaxed);
+        // SAFETY: display the owned window without activation and send two local notifications.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SendMessageW(hwnd, WM_SYSCOLORCHANGE, 0, 0);
+            SendMessageW(hwnd, WM_THEMECHANGED, 0, 0);
+        }
+        let visible_change = take_window_events().appearance_changed;
+        let consumed = !take_window_events().appearance_changed;
+        for message in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+            // SAFETY: send keyboard message data only to the owned test window.
+            unsafe { SendMessageW(hwnd, message, usize::from(b'A'), (1 << 30) | 1) };
+            assert!(take_window_events().repeated_key_press);
+            // SAFETY: this models a separate key press on the same test window.
+            unsafe { SendMessageW(hwnd, message, usize::from(b'A'), 1) };
+            assert!(!take_window_events().repeated_key_press);
+        }
+        // SAFETY: release the owned window on the creating thread.
+        unsafe { DestroyWindow(hwnd) };
+
+        assert!(installed);
+        assert!(hidden_change);
+        assert_eq!(hidden_wakes, 0);
+        assert!(visible_change && consumed);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn tray_menu_captures_saved_profile_and_shared_values() {
+        let mut saved = Settings::default();
+        saved.cpu_limiter.enabled = true;
+        saved.memory_trim.enabled = true;
+        let battery = saved.battery_profile_mut();
+        battery.cpu_limiter.enabled = false;
+        battery.memory_trim.enabled = false;
+
+        let menu = tray_menu_state(&saved);
+        let state_for = |page: Page| {
+            menu.groups
+                .iter()
+                .flat_map(|(_, items)| items)
+                .find(|item| item.id == page as usize)
+                .map(|item| item.state)
+        };
+        assert_eq!(
+            state_for(Page::CpuLimiter),
+            Some(tray::FeatureState::PerProfile {
+                plugged_in: true,
+                on_battery: false,
+            })
+        );
+        assert_eq!(
+            state_for(Page::MemoryTrim),
+            Some(tray::FeatureState::Shared(true))
+        );
+        assert_eq!(state_for(Page::AdaptiveProcessorPower), None);
+    }
+}

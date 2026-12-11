@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    io,
-    mem::{size_of, size_of_val, MaybeUninit},
-    ptr::null,
-};
+use std::{collections::BTreeSet, io, mem::MaybeUninit, ptr::null};
 
 use windows_sys::Win32::{
     Foundation::ERROR_MORE_DATA,

@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{IoPrioritySettings, ProcessIoPriority},
@@ -25,7 +23,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IoPrioritySnapshot {
@@ -55,6 +53,7 @@ impl IoPriorityManager {
         &mut self,
         controller: &mut IoPriorityController,
         settings: &IoPrioritySettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -91,8 +90,7 @@ impl IoPriorityManager {
             return self.paused_snapshot(controller, action_log, "foreground app is unknown");
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,
@@ -140,6 +138,7 @@ impl IoPriorityManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_process_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
             if process.id == 0
@@ -148,7 +147,7 @@ impl IoPriorityManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_process_excluded(&process.name)
+                || process_guard.excludes(&process.name)
             {
                 continue;
             }
@@ -175,10 +174,18 @@ impl IoPriorityManager {
             if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
                 continue;
             }
-            let policy = priority_policy(settings, &executable_path, tier);
+            let allow_default = service_process_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = priority_policy(settings, &executable_path, tier, allow_default);
             if focus_unknown
                 && policy
-                    != priority_policy(settings, &executable_path, PriorityProcessTier::Foreground)
+                    != priority_policy(
+                        settings,
+                        &executable_path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.paused_snapshot(controller, action_log, "foreground app is unknown");
             }
@@ -231,7 +238,8 @@ impl IoPriorityManager {
                         process_name,
                         PathBuf::from(executable_path.as_str()),
                         creation_time,
-                    ),
+                    )
+                    .with_process_guard(process_guard),
                     owner: ControlOwner::IoPriority,
                     priority,
                     preservation,
@@ -475,6 +483,7 @@ fn priority_policy(
     settings: &IoPrioritySettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<(ProcessIoPriority, IoPriorityPreservation)> {
     let priority = settings
         .override_for(
@@ -483,11 +492,13 @@ fn priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_priority,
-                settings.visible_window_priority,
-                settings.background_priority,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_priority,
+                    settings.visible_window_priority,
+                    settings.background_priority,
+                )
+            })
         })?
         .priority()?;
     Some((priority, tier_preservation(settings, tier)))
@@ -576,6 +587,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(process_id),

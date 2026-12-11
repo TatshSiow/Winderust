@@ -5,9 +5,8 @@ This is the working guide for code changes. Product boundaries live in [Project 
 ## Project Basics
 
 - Windows-only Rust desktop app.
-- UI stack: Iced 0.14 with tiny-skia only and rust-i18n locales.
+- Production UI uses CPUI with software rendering.
 - Keep the software renderer; do not restore GPUI, WGPU, or vendored renderer code.
-- Use the unmodified crates.io `iced_tiny_skia` renderer; do not add local renderer patches. Rendering regressions live in the application test suite (`src/ui/scrolling.rs`, `motion.rs`, `select.rs`, and page tests).
 - Debug builds optimize dependencies and disable runtime checks in upstream `tiny-skia` pixel loops; application debug checks remain enabled.
 - Settings format: TOML through `serde` and `toml`.
 - Localization: `rust-i18n` with files in `locales/`.
@@ -30,6 +29,18 @@ graphify update .
 When reviewing or committing an existing index, also run
 `git diff --cached --check`.
 
+Run Miri on pure Rust checks when changing unsafe-adjacent data handling or
+runtime scheduling. Install Miri on a separate nightly toolchain and keep the
+native Windows suite on stable.
+
+```powershell
+rustup toolchain install nightly --component miri --component rust-src
+cargo +nightly miri test --locked --bin winderust -- runtime::scheduler::tests config::rule_time::tests
+```
+
+Select the tests that exercise the changed logic. Use the native Windows
+fixtures for Win32 calls.
+
 Keep large unit-test modules in adjacent `<module>/tests.rs` files so production
 ownership and failure paths remain easy to read. Preserve module names when
 moving tests. Settings load, import, Save, and export share `Settings::validate`;
@@ -47,14 +58,39 @@ If `target\release\winderust.exe` is locked because the app is running:
 .\scripts\build_release.cmd -TargetDir target-next
 ```
 
+## Running the UI
+
+### Interactive workspace
+
+```powershell
+cargo run --locked
+```
+
+The default executable uses CPUI, including when launched at Windows startup.
+Use a separate copy of the executable with its own portable settings when
+testing changes to automation.
+
+### Read-only Dashboard
+
+```powershell
+cargo run --locked -- --cpui-preview
+```
+
+The read-only preview samples live telemetry and reads portable language and
+appearance settings. It opens without elevation or automation.
+
+Run the [release smoke checks](release-checklist.md) against the packaged
+executable. Keep native captures and measurements under `target/`.
+
 ## Recovery subprocess tests
 
 The optional recovery harness launches the actual executable as a fixture parent
 and helper. It verifies native Process Priority restoration after pipe EOF or
-forced parent termination. For the CPU Sets case, the test driver sets a default
-CPU Set on its owned child. The fixture parent clears it under a pending intent.
-After terminating the parent, the driver reads back the exact original CPU Set
-from Windows.
+forced parent termination. It also verifies that the runtime restores Process
+Priority before finishing recovery on clean exit, with no helper replay. For the
+CPU Sets case, the test driver sets a default CPU Set on its owned child. The
+fixture parent clears it under a pending intent. After terminating the parent,
+the driver reads back the exact original CPU Set from Windows.
 
 ```powershell
 cargo test --locked --features recovery-smoke --test recovery_smoke
@@ -146,7 +182,8 @@ matching on local files, not atomic process counts or universal filesystem suppo
 The ignored runtime check enables a limit of one for an exact fixture path and
 observes an excess with two workers alive. It then closes one worker and observes
 recovery with the surviving worker still running. It uses the production worker
-and Windows event watcher with notifications off.
+and Windows event watcher with the global notification switch off and both the
+feature and rule notification switches on.
 
 ```powershell
 cargo test --locked --bin winderust native_instance_limits_reports_excess_and_recovery_without_stopping_workers -- --ignored --nocapture --test-threads=1
@@ -168,6 +205,29 @@ skip otherwise. It changes only its owned workers' CPU Set preferences. Its loop
 deadline does not cancel blocking Windows calls. Test recovery transport does not
 establish watchdog acknowledgement or crash recovery; direct ticks do not prove
 outer scheduler timing, actual thread residency or performance benefits.
+
+## Process Guard and At launch priority checks
+
+The native Process Guard tests start disposable copies of `ping.exe` named
+`audiodg.exe`. They read back hard affinity, priority and Efficiency Mode
+before and after each guard change, and verify that guarded Memory Trim and
+Stop requests are rejected. Run them sequentially.
+
+```powershell
+cargo test --locked -- --ignored --nocapture --test-threads=1 native_guarded_ saved_guard_controls_trim_and_termination
+```
+
+The At launch registry fixture uses a disposable current-user key to check
+ownership, conflicts and updates. The process-creation fixture requires an
+administrator token and uses uniquely named disposable executables. It reads
+back the launch values for Process Priority, I/O Priority, and Memory Priority
+before the initial thread runs. A same-name control verifies exact-path
+matching. The test verifies baseline behavior after removing the registry rule.
+
+```powershell
+cargo test --locked registry_reconciles_owned_rules_and_preserves_foreign_policies -- --ignored --nocapture
+cargo test --locked windows_applies_saved_priorities_only_to_the_selected_paths -- --ignored --nocapture
+```
 
 ## CPU Allocation checks
 
@@ -233,101 +293,30 @@ Run the smallest reproducible check at the boundary where a user would encounter
 the change. Run the required repository checks as well.
 
 - For UI changes, drive the affected workflow in the current Windows build and
-  inspect the result. Use the render harness for layout and theme evidence, and
-  native input for keyboard, DPI, IME, tray, and accessibility claims. Check both
-  locales and relevant window sizes. Shared controls need coverage at their
-  affected entry points, including cancellation and disabled or unavailable states.
+  inspect layout and theme at relevant window sizes in both locales. Use native
+  input for keyboard, DPI, IME, tray, and accessibility checks. Shared controls
+  need coverage at their affected entry points, including cancellation and
+  disabled or unavailable states.
 - For Windows state changes, use an isolated fixture. Read back the actual effect
   and verify restoration at the Windows boundary. Check settings persistence from
   the isolated executable's settings file when the workflow saves changes.
 - Keep evidence under ignored `target/` paths. Report the build or commit checked,
-  observed results, and any unverified paths. Keep repeatable checks in the existing
-  harness when they catch a regression the current checks miss.
+  observed results, and any unverified paths. Keep repeatable checks in the
+  applicable test suite when they catch a regression the current checks miss.
 
 ## Rendering and performance
 
-- `src/ui/scrolling.rs` owns scroll construction, virtual-list buffering, table surfaces, and card repaint grouping. Route application scroll areas through it.
-- Floating surfaces use `repaint_popup` to include antialiased edges in their
-  repaint bounds, even when an overlay host supplies an exact surface viewport.
-  Use `popup_scrollable` inside them so only overflowing menus reserve a gutter;
-  page and tab scrolling retains its permanent gutter.
-- `src/ui/select.rs` retains native input while avoiding option measurement for explicitly sized fields.
-- `src/ui/motion.rs` and `animated_controls.rs` own small transitions. Do not add per-page animation timers or animate large lists.
-- Renderer dev-dependencies support pixel comparisons and damage-region tests; they do not replace the production renderer.
+- CPUI tables share `src/ui/table.rs`. Keep large lists virtualized
+  and avoid per-page animation timers or continuous idle redraws.
 - `[profile.dev.package."*"] opt-level = 2` optimizes dependencies for debug use. Release settings are separate; benchmark before changing them.
-- Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance; raster timings exclude layout and event handling.
+- Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish tab-switch or expansion performance. Raster timings exclude layout and event handling.
 - Documentation-only changes need link/path, whitespace, and legacy-name checks. Run the Rust checks above after code or dependency changes.
 
-The optional render harness uses an in-memory configuration with automation disabled
-and read-only queries:
-
-```powershell
-cargo run --locked --features render-smoke -- --render-smoke
-cargo run --locked --features render-smoke -- --render-smoke --process-guard-only
-```
-
-Append `--adaptive-restraint-only` to run the Adaptive Engine child-affinity
-and executable-name pattern scenarios in English and Traditional Chinese.
-Append `--feature-tabs-only` to check the tabbed editors, compact Watchdog pages,
-and power-plan layouts, including mixed temporary timer states.
-Append `--resource-thresholds-only` to check Resource Thresholds settings,
-action selectors, and Preview matches at wide and compact sizes.
-Append `--memory-trim-only` to check Memory Trim settings in both languages and
-at wide and compact sizes.
-Append `--percentage-popups-only` to check the accent color picker and custom
-Advanced Power Plan Tuning preset in both languages and at wide and compact sizes.
-Append `--priority-control-only` to check the Priority Control detection cards,
-preservation switches, and child-protection drafts in both languages.
-Append `--side-panel-only` to check the workspace-row toggle and dock in both languages
-and window sizes, including navigation through a page without panel content.
-Append `--navigation-only` to check workspace navigation, the page list, and
-resizing at the minimum window width.
-Append `--search-only` to check the centered title-bar Search field, results,
-and keyboard selection in both languages.
-Append `--dashboard-only` to check the metric strip, process table and
-Side panel in both languages at the minimum window size. Use
-`--dashboard-preview-only` for the wide README capture with sample data.
-Append `--watchdog-only` to capture the configured Watchdog pages and rule
-editors in both languages.
-
-Captures are written under `target/iced-smoke/`. Review relevant pages and states in
-both locales/themes and at minimum window size. Captures establish rendering coverage;
-they do not establish physical input, IME, DPI-transition, tray, accessibility, or
-pixel-identical visual behavior. Exercise those interactions on Windows when relevant.
-Keep production memory and performance claims tied to measured release builds.
-
-The opt-in lifecycle probe uses disabled automation and in-memory settings, preserves an
-unsaved draft across three close/reopen cycles, and checks native window destruction and Exit
-cancellation. It also recreates a window with an off-screen remembered position while maximized,
-then restores it to verify that its normal placement is reachable. Run the same release build
-with both window lifecycles to compare resident memory
-and private commit; CSV samples are written under `target/window-lifecycle-smoke/`.
-
-```powershell
-cargo build --locked --release --features render-smoke
-.\target\release\winderust.exe --window-lifecycle-smoke --retain-window
-.\target\release\winderust.exe --window-lifecycle-smoke
-.\target\release\winderust.exe --window-lifecycle-smoke --start-minimized
-.\target\release\winderust.exe --window-lifecycle-smoke --show-winderust-shortcut
-```
-
-The retained-window option models the previous hidden-window behavior inside the probe only.
-These controlled samples do not establish memory use with every production feature enabled.
-The shortcut option requires an unlocked interactive Windows desktop. It checks that
-the original native window is destroyed before sending Ctrl+Alt+Shift+F24 from a
-dedicated foreground window, then verifies that one visible Iced window reopens.
-Leave the keyboard untouched while it runs. See `shortcut-visible.csv` under the
-same output directory for the recorded transition.
-Append `--post-hotkey` to check the tray message and window recreation without
-physical input. That run records `posted-shortcut-visible.csv`.
-
-All scrolling uses `scrolling::scrollable`, including dialogs and dropdowns. It keeps
-native Iced input while clipping repaint sections; virtual lists use
-`scrolling::buffered` and tables use `scrolling::table_surface`. Keep native scrollable
-construction inside that module. Idle controls must not schedule continuous redraws.
-Keep overlay scrollbars: `Scrollable::spacing` and `Scrollbar::spacing` embed the
-scrollbar and change content width when overflow appears. Put spacing on content
-rows and columns instead.
+CPUI retains its native window while hidden. Use a release build to
+measure working set, private commit, and CPU time in each visibility state.
+Use the interactive build to verify tray restore, Start minimized, and the
+Show Winderust shortcut. The read-only Dashboard is available for telemetry
+and layout checks.
 
 ## Research before custom implementation
 
@@ -336,7 +325,7 @@ Follow the Graphify rules in [AGENTS.md](../AGENTS.md).
 
 - Before implementing a new capability, search existing repository code, the standard library, native Windows APIs, and installed dependencies.
 - If those do not cover it, always check crates.io and the candidate crates' official documentation (docs.rs or upstream) before writing a custom implementation. Use current web references; do not rely only on recalled crate names or APIs.
-- Prefer an existing solution that reasonably meets the requirement. Check maintenance, license compatibility, Windows/Iced version support, dependency weight, and performance before adding a crate.
+- Prefer an existing solution that reasonably meets the requirement. Check maintenance, license compatibility, Windows and frontend version support, dependency weight, and performance before adding a crate.
 - Implement custom code only when existing options do not reasonably fit; briefly record the concrete gap or tradeoff. Finding a crate does not automatically justify adding it.
 - Reuse findings while they remain applicable. Routine edits to an established implementation do not require repeating the same crate search.
 
@@ -346,41 +335,11 @@ does not expose those operations, so adopting it would still require custom
 Win32 integration. Keep the current tray owner until a replacement covers these
 behaviors and registration failure handling before hiding the window.
 
-`iced_aw` supplies picker popup placement/dismissal, HSV conversion, saved-color
-context menus, and wrapping palette layouts. `src/ui/pickers.rs` composes compact
-24-hour and opaque color editors from shared controls. The analog selector draws
-only the active hour or minute dial and retains numeric entry. The color square uses two
-gradient fills; the upstream color picker's per-pixel canvas grid is too expensive
-for interactive software rendering. Keep the time popup outside the scroll body
-and cap its responsive host to the rule dialog's dimensions so both stay centered.
-`src/ui/modal.rs` shields modal backgrounds and makes picker overlays consume
-workspace input even outside their popup bounds. Keep popup surfaces opaque for
-hit testing through Iced overlay groups. Guard the workspace below the window
-chrome so caption controls and resize edges remain available.
-The shared popover
-wrapper retains context-menu dismissal on focus loss, clipped hit testing, and
-item identity resets. Action Log retains its hover popover. Numeric steppers keep
-raw draft strings so empty and invalid edits remain visible to validation;
-`iced_aw::NumberInput` only publishes valid numbers. By Time and By CPU Load use
-the shared keyed rule-table surface. Process List retains its virtualized rows.
-
-Keep the shared animated button tabs. They preserve release-to-select behavior,
-distinct selected and hovered styles, wrapping, live indicators, and weekday
-multi-selection. `iced_aw::TabBar` selects on press and exposes hover styling
-without the tab's selected state; adapting it adds code without simplifying these
-controls. Keep the app picker and Select menu's keyboard navigation, unavailable
-choices, process icons, and per-option priority colors when evaluating list widgets.
-
-Process List also retains its nested context menu in `src/ui/process_list.rs`.
-In `iced_aw` 0.14.1, the public nested-menu host is a horizontal `MenuBar`, whose
-root requires a click before hover switching works. Wrapping it in `ContextMenu`
-closes the enclosing popup when a submenu heading receives a left-button release.
-Keep the current menu until an upstream replacement supports standalone nested
-context menus without extra event-routing adapters.
-
 ## Routine Chores
 
-- Dependabot version updates target `dev`; Iced and its renderer are grouped for review. GitHub reads Dependabot configuration from the default branch, so configuration changes must also reach `main` to take effect. Security updates retain GitHub's default-branch behavior.
+- Dependabot version updates target `dev`. GitHub reads Dependabot configuration
+  from the default branch, so configuration changes must also reach `main` to
+  take effect. Security updates retain GitHub's default-branch behavior.
 - CI and releases run the shared architecture and legacy-name scripts before Rust checks. CI supports manual runs and cancels superseded runs for the same PR or branch.
 
 For dependency PRs, review each update independently. Check the changed files,
@@ -389,6 +348,8 @@ pinned in `Cargo.toml`; do not merge a major-version bump merely because
 Dependabot opened it. Run the default checks above, confirm CI passes, then merge
 or close the PR. Keep unrelated dependency updates in separate commits so a bad
 bump is easy to identify and revert.
+Keep the `cpui` and `cpui-render` pins on the same release. The About page uses
+the renderer's PNG decoder for its brand icon masks.
 
 For other chores, keep the diff limited to the requested maintenance, reuse the
 existing scripts and workflows, and run the same default checks before pushing.
@@ -398,7 +359,9 @@ subject for other maintenance.
 Work directly on `dev`. Do not create feature branches or switch to another
 branch unless the user explicitly requests it. Keep `main` for releasable code;
 promote tested `dev` changes to `main` for an explicitly requested release.
-CI runs on pushes to `main` and `dev`, and on every pull request. Release automation remains tag-only.
+CI runs on pushes to `main`, `dev`, and `cpui-port`, and on every pull request.
+Its Windows job checks and tests the default build and the build with both
+`runtime-benchmark` and `recovery-smoke` enabled. Release automation remains tag-only.
 
 ## Rust Engineering Practices
 
@@ -474,9 +437,9 @@ to typed controllers and their narrow Windows adapters.
 
 - Runtime settings live in `Settings`.
 - Default only intentionally optional current settings; do not add pre-release migration aliases.
-- If a setting is edited through the UI, update the relevant page module and
-  editor reset and message handling in `src/ui/app.rs`.
-- TOML import/export uses native Windows file dialogs from `src/backend/file_dialog.rs`, invoked by the UI.
+- If a setting is edited through the UI, update the relevant page editor and
+  its reset and dispatch paths.
+- TOML import/export uses native Windows file dialogs invoked by the workspace.
 - Exports cannot replace the active `settings.toml`. Save and Import own settings replacement.
 - After a settings load failure, Winderust Behaviour shows `Replace settings…`
   under Settings Files while the fallback draft is clean. Confirmation saves
@@ -511,16 +474,12 @@ safety requirements, including for manual Process List commands.
 ## UI Rules
 
 - Keep controls compact and operational.
-- Use existing Iced widgets and local `widgets.rs` helpers before adding new UI primitives.
+- Use CPUI components and shared table and settings helpers before adding UI primitives.
 - Keep plan mapping inside the relevant power-plan pages, not in a global settings page.
 - Follow [Design](design.md) for current controls, panels, and motion.
-- Keep `src/ui/app.rs` for composition, messages, native integration, and teardown.
-  Put complete page editors and views in sibling modules and reuse `widgets.rs`
-  for shared behavior. Do not introduce another UI framework.
-- Multiple focused `impl WinderustApp` blocks are acceptable for the private UI
-  module. Keep glob imports contained there; use explicit imports when a module
-  gains independent ownership or its dependencies become unclear, not as
-  mechanical churn.
+- Keep composition and page dispatch in `src/ui/workspace.rs` and native
+  window integration in `src/ui/lifecycle.rs`. Put complete page
+  editors and views in sibling modules.
 
 ## Windows APIs
 

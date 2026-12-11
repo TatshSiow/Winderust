@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::Arc,
@@ -7,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    audio_activity::active_audio_process_ids,
     config::PriorityChildProtectionSettings,
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
     foreground::{
@@ -113,6 +115,7 @@ struct ObservationSources {
     top_level_window_process_ids: fn() -> BTreeSet<u32>,
     cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
     service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
 }
 
 impl Default for ObservationSources {
@@ -128,6 +131,7 @@ impl Default for ObservationSources {
             cpu_topology: crate::features::cpu_control::cpu_allocation::processor_topology,
             service_process_ids:
                 crate::platform::windows::service_hosts::active_service_process_ids,
+            active_audio_process_ids,
         }
     }
 }
@@ -141,6 +145,8 @@ pub(crate) struct CycleObservations {
     processes: Observation<Arc<[ProcessInfo]>>,
     // Remember the first metadata attempt per PID until the full catalog is filled.
     partial_process_metadata: Option<BTreeSet<u32>>,
+    // Keep scoped path results separate from the metadata-only catalog until full enrichment.
+    sparse_process_paths: BTreeMap<usize, ProcessInfo>,
     process_paths_enriched: bool,
     foreground_ancestry: Observation<Arc<[ProcessInfo]>>,
     adaptive_workload: Option<AdaptiveWorkload>,
@@ -149,9 +155,11 @@ pub(crate) struct CycleObservations {
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
+    active_audio_process_ids: OnceCell<Option<BTreeSet<u32>>>,
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
     priority_visible_children: Option<Arc<BTreeSet<u32>>>,
     cpu_topology: Observation<Arc<crate::cpu_topology::CpuTopology>>,
+    service_process_ids: Observation<Arc<BTreeSet<u32>>>,
 }
 
 fn enrich_observed_path(process: &mut ProcessInfo, enrich: fn(&mut ProcessInfo)) {
@@ -175,8 +183,24 @@ impl Default for CycleObservations {
 }
 
 impl CycleObservations {
-    pub(crate) fn service_process_ids(&self) -> Result<BTreeSet<u32>, String> {
-        (self.sources.service_process_ids)()
+    pub(crate) fn service_process_ids(&mut self) -> Result<Arc<BTreeSet<u32>>, String> {
+        if matches!(self.service_process_ids, Observation::NotRequested) {
+            self.service_process_ids = match (self.sources.service_process_ids)() {
+                Ok(ids) => Observation::Available(Arc::new(ids)),
+                Err(error) => Observation::Unavailable(error),
+            };
+        }
+        match &self.service_process_ids {
+            Observation::Available(ids) => Ok(Arc::clone(ids)),
+            Observation::Unavailable(error) => Err(error.clone()),
+            Observation::NotRequested => unreachable!("service processes were just observed"),
+        }
+    }
+
+    pub(crate) fn active_audio_process_ids(&self) -> Option<&BTreeSet<u32>> {
+        self.active_audio_process_ids
+            .get_or_init(|| (self.sources.active_audio_process_ids)().ok())
+            .as_ref()
     }
 
     fn with_sources(sources: ObservationSources) -> Self {
@@ -184,6 +208,7 @@ impl CycleObservations {
             sources,
             processes: Observation::NotRequested,
             partial_process_metadata: Some(BTreeSet::new()),
+            sparse_process_paths: BTreeMap::new(),
             process_paths_enriched: false,
             foreground_ancestry: Observation::NotRequested,
             adaptive_workload: None,
@@ -192,9 +217,11 @@ impl CycleObservations {
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
             top_level_window_process_ids: Observation::NotRequested,
+            active_audio_process_ids: OnceCell::new(),
             priority_focused_children: None,
             priority_visible_children: None,
             cpu_topology: Observation::NotRequested,
+            service_process_ids: Observation::NotRequested,
         }
     }
 
@@ -227,6 +254,11 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_processes(processes: Vec<ProcessInfo>) -> Self {
         Self {
+            sources: ObservationSources {
+                enrich_process_path: |_| {},
+                service_process_ids: || Ok(BTreeSet::new()),
+                ..ObservationSources::default()
+            },
             processes: Observation::Available(Arc::from(processes)),
             partial_process_metadata: None,
             ..Self::default()
@@ -234,8 +266,37 @@ impl CycleObservations {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_service_process_ids_source(
+        &mut self,
+        source: fn() -> Result<BTreeSet<u32>, String>,
+    ) {
+        self.sources.service_process_ids = source;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_service_process_ids(mut self, ids: BTreeSet<u32>) -> Self {
+        self.service_process_ids = Observation::Available(Arc::new(ids));
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_foreground_source(mut self, source: fn() -> Option<u32>) -> Self {
         self.sources.foreground_process_id = source;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_audio_source(
+        mut self,
+        source: fn() -> Result<BTreeSet<u32>, String>,
+    ) -> Self {
+        self.sources.active_audio_process_ids = source;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_process_path_source(mut self, source: fn(&mut ProcessInfo)) -> Self {
+        self.sources.enrich_process_path = source;
         self
     }
 
@@ -355,14 +416,18 @@ impl CycleObservations {
         let observed = self.partial_process_metadata.take();
         let read_paths = with_paths && !self.process_paths_enriched;
         if observed.is_some() || read_paths {
-            for process in Arc::make_mut(processes) {
+            for (index, process) in Arc::make_mut(processes).iter_mut().enumerate() {
                 if observed
                     .as_ref()
                     .is_some_and(|rows| !rows.contains(&process.id))
                 {
                     (self.sources.process_metadata)(process, read_paths);
                 } else if read_paths {
-                    enrich_observed_path(process, self.sources.enrich_process_path);
+                    if let Some(cached) = self.sparse_process_paths.remove(&index) {
+                        *process = cached;
+                    } else {
+                        enrich_observed_path(process, self.sources.enrich_process_path);
+                    }
                 }
             }
         }
@@ -383,27 +448,35 @@ impl CycleObservations {
             return Ok(Cow::Borrowed(processes));
         }
 
-        let mut candidates: Vec<_> = if let Some(observed) = &mut self.partial_process_metadata {
+        let mut candidate_with_path = |index, process: &ProcessInfo| {
+            self.sparse_process_paths
+                .entry(index)
+                .or_insert_with(|| {
+                    let mut candidate = process.clone();
+                    enrich_observed_path(&mut candidate, self.sources.enrich_process_path);
+                    candidate
+                })
+                .clone()
+        };
+        let candidates = if let Some(observed) = &mut self.partial_process_metadata {
             let mut candidates = Vec::new();
-            for process in Arc::make_mut(processes) {
+            for (index, process) in Arc::make_mut(processes).iter_mut().enumerate() {
                 if is_candidate(process) {
                     if observed.insert(process.id) {
                         (self.sources.process_metadata)(process, false);
                     }
-                    candidates.push(process.clone());
+                    candidates.push(candidate_with_path(index, process));
                 }
             }
             candidates
         } else {
             processes
                 .iter()
-                .filter(|process| is_candidate(process))
-                .cloned()
+                .enumerate()
+                .filter(|(_, process)| is_candidate(process))
+                .map(|(index, process)| candidate_with_path(index, process))
                 .collect()
         };
-        for candidate in &mut candidates {
-            enrich_observed_path(candidate, self.sources.enrich_process_path);
-        }
         Ok(Cow::Owned(candidates))
     }
 
@@ -719,6 +792,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -726,7 +800,7 @@ mod tests {
                     total_cpu_usage_percent: Some(0.0),
                     user_idle_for: None,
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut allocation,
@@ -796,6 +870,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -803,7 +878,7 @@ mod tests {
                     total_cpu_usage_percent: system_cpu,
                     user_idle_for: None,
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut allocation,
@@ -898,6 +973,7 @@ mod tests {
             };
             let status = manager.update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -905,7 +981,7 @@ mod tests {
                     total_cpu_usage_percent: system_cpu,
                     user_idle_for: None,
                     excluded_process_id: Some(42),
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut allocation,
@@ -972,6 +1048,7 @@ mod tests {
             observations.sources.enrich_process_path = |_| {};
             let status = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -979,7 +1056,7 @@ mod tests {
                     total_cpu_usage_percent: Some(90.0),
                     user_idle_for: None,
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut Default::default(),
@@ -1025,6 +1102,7 @@ mod tests {
             };
             let status = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1032,7 +1110,7 @@ mod tests {
                     total_cpu_usage_percent: Some(system_cpu),
                     user_idle_for: None,
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut Default::default(),
@@ -1046,6 +1124,19 @@ mod tests {
                     Some("Services database unavailable in test")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn service_inventory_reuses_the_first_result_until_the_next_pass() {
+        for source in [(|| Ok(BTreeSet::from([101]))) as fn() -> _, || {
+            Err("Service enumeration failed in test".to_owned())
+        }] {
+            let mut observations = CycleObservations::default();
+            observations.set_service_process_ids_source(source);
+            let first = observations.service_process_ids();
+            observations.set_service_process_ids_source(|| panic!("inventory already read"));
+            assert_eq!(observations.service_process_ids(), first);
         }
     }
 
@@ -1075,6 +1166,7 @@ mod tests {
             };
             let snapshot = AdaptiveEngineProcessManager::default().update(
                 AdaptiveEngineProcessUpdate {
+                    process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
                     allow_cross_session_process_control: true,
@@ -1084,7 +1176,7 @@ mod tests {
                         settings.restraint_idle_timeout_seconds,
                     )),
                     excluded_process_id: None,
-                    explicit_cpu_allocation_paths: &[],
+                    explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
                 &mut Default::default(),
@@ -1190,10 +1282,10 @@ mod tests {
         PROCESS_CALLS.store(0, Ordering::Relaxed);
         METADATA_CALLS.store(0, Ordering::Relaxed);
         PATH_ONLY_CALLS.store(0, Ordering::Relaxed);
-        let mut observations = CycleObservations::with_sources(ObservationSources {
+        let sources = ObservationSources {
             process_entries: || {
                 let row = processes()?.remove(0);
-                Ok((1..=3)
+                Ok((1..=4)
                     .map(|id| ProcessInfo {
                         id,
                         creation_time: None,
@@ -1213,29 +1305,37 @@ mod tests {
             enrich_process_path: |process| {
                 PATH_ONLY_CALLS.fetch_add(1, Ordering::Relaxed);
                 assert_ne!(process.id, 3);
-                process.creation_time = Some(u64::from(process.id));
-                process.image_path = Some(PathBuf::from(r"C:\Apps\test.exe"));
+                if process.id != 4 {
+                    process.creation_time = Some(u64::from(process.id));
+                    process.image_path = Some(PathBuf::from(r"C:\Apps\test.exe"));
+                }
             },
             ..ObservationSources::default()
-        });
+        };
 
+        let mut observations = CycleObservations::with_sources(sources);
         for _ in 0..2 {
             let selected = observations
-                .processes_for_path_matching(|process| process.id <= 2)
+                .processes_for_path_matching(|process| process.id != 3)
                 .unwrap();
-            assert_eq!(selected.len(), 2);
+            assert_eq!(selected.len(), 3);
             assert_eq!(selected[0].creation_time, Some(1));
             assert!(selected[0].image_path.is_some());
             assert!(selected[1].creation_time.is_none());
             assert!(selected[1].image_path.is_none());
-            assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 2);
+            assert_eq!(selected[2].creation_time, Some(4));
+            assert!(selected[2].image_path.is_none());
+            assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 3);
+            assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 3);
         }
 
         let full = observations.processes_with_paths().unwrap();
+        assert!(full[0].image_path.is_some());
         assert_eq!(full[2].creation_time, Some(3));
         assert!(full[2].image_path.is_some());
         assert!(full[1].creation_time.is_none());
         assert!(full[1].image_path.is_none());
+        assert!(full[3].image_path.is_none());
         assert!(Arc::ptr_eq(
             &full,
             &observations.foreground_process_ancestry(1).unwrap()
@@ -1245,9 +1345,20 @@ mod tests {
             &full,
             &observations.processes_with_paths().unwrap()
         ));
-        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 3);
-        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 6);
+        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 4);
+        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 3);
         assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 1);
+
+        let mut next = CycleObservations::with_sources(sources);
+        assert_eq!(
+            next.processes_for_path_matching(|process| process.id != 3)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 7);
+        assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 6);
+        assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1302,6 +1413,7 @@ mod tests {
         assert_eq!((selected.len(), selected[0].id), (1, 102));
         assert_eq!(selected[0].creation_time, Some(2));
         assert!(selected[0].image_path.is_none());
+        assert!(Arc::ptr_eq(&before, &observations.processes().unwrap()));
         let after = observations.processes_with_paths().unwrap();
         let reused = observations
             .processes_for_path_matching(|_| panic!("full enrichment already available"))
@@ -1328,6 +1440,7 @@ mod tests {
                 background_priority: crate::config::ProcessThreadPrioritySetting::Idle,
                 ..Default::default()
             },
+            &Default::default(),
             true,
             true,
             Some(42),
@@ -1743,7 +1856,8 @@ mod tests {
             background_delay_seconds: 60,
             suspendable_apps: vec![AppSuspensionRule {
                 enabled: true,
-                executable_path: path.to_owned(),
+                selector: path.to_owned().into(),
+                window_policy: None,
                 network_wake_enabled: false,
                 audio_wake_enabled: false,
                 network_download_threshold_bytes: 0,
@@ -1760,6 +1874,7 @@ mod tests {
         let snapshot = manager.update(
             &mut controller,
             &settings,
+            &Default::default(),
             true,
             true,
             Some(7),

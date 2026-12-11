@@ -30,7 +30,12 @@ fn disabled_cleanup_survives_failed_replacement_and_respects_accepted_owner() {
         ] {
             controller.platform.fail_next(failure);
             assert!(controller
-                .apply_process_list_action(&action_target(), ProcessGpuPriority::BelowNormal, true)
+                .apply_process_list_action(
+                    &action_target(),
+                    ProcessGpuPriority::BelowNormal,
+                    true,
+                    &Default::default()
+                )
                 .is_err());
             assert_eq!(controller.pending_releases.len(), 1);
         }
@@ -56,7 +61,12 @@ fn disabled_cleanup_survives_failed_replacement_and_respects_accepted_owner() {
             .is_empty());
         if replace {
             controller
-                .apply_process_list_action(&action_target(), ProcessGpuPriority::BelowNormal, true)
+                .apply_process_list_action(
+                    &action_target(),
+                    ProcessGpuPriority::BelowNormal,
+                    true,
+                    &Default::default(),
+                )
                 .unwrap();
         }
         assert_eq!(
@@ -94,11 +104,21 @@ fn accepted_replacement_cancels_only_its_exact_pending_cleanup() {
     assert_eq!(controller.release_all_policy().failures.len(), 2);
     controller.platform.fail_next(FakeFailure::Commit);
     assert!(controller
-        .apply_process_list_action(&action_target(), ProcessGpuPriority::BelowNormal, true)
+        .apply_process_list_action(
+            &action_target(),
+            ProcessGpuPriority::BelowNormal,
+            true,
+            &Default::default()
+        )
         .is_err());
     assert_eq!(controller.pending_releases.len(), 2);
     controller
-        .apply_process_list_action(&action_target(), ProcessGpuPriority::BelowNormal, true)
+        .apply_process_list_action(
+            &action_target(),
+            ProcessGpuPriority::BelowNormal,
+            true,
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(
         controller.pending_releases,
@@ -423,7 +443,12 @@ fn process_list_action_is_superseded_without_losing_the_first_baseline() {
     let platform = FakePlatform::new(2);
     let mut controller = GpuPriorityController::with_platform(platform);
     controller
-        .apply_process_list_action(&action_target(), ProcessGpuPriority::BelowNormal, true)
+        .apply_process_list_action(
+            &action_target(),
+            ProcessGpuPriority::BelowNormal,
+            true,
+            &Default::default(),
+        )
         .unwrap();
     controller
         .apply_policy_claim(
@@ -943,7 +968,8 @@ fn gpu_priority_live_apply_and_clean_release() -> Result<(), String> {
     let target =
         crate::foreground::capture_process_action_target(process_id, &executable_path, true)
             .map_err(|error| error.to_string())?;
-    let baseline = current_process_gpu_priority(&target, true)?;
+    let guard = Default::default();
+    let baseline = current_process_gpu_priority(&target, true, &guard)?;
     let expected = if baseline == ProcessGpuPriority::Idle {
         ProcessGpuPriority::BelowNormal
     } else {
@@ -952,10 +978,16 @@ fn gpu_priority_live_apply_and_clean_release() -> Result<(), String> {
     let mut controller = GpuPriorityController::default();
 
     controller
-        .apply_process_list_action(&target, expected, true)
+        .apply_process_list_action(&target, expected, true, &Default::default())
         .map_err(|error| error.to_string())?;
-    assert_eq!(current_process_gpu_priority(&target, true)?, expected);
+    assert_eq!(
+        current_process_gpu_priority(&target, true, &guard)?,
+        expected
+    );
     controller.shutdown()?;
-    assert_eq!(current_process_gpu_priority(&target, true)?, baseline);
+    assert_eq!(
+        current_process_gpu_priority(&target, true, &guard)?,
+        baseline
+    );
     Ok(())
 }

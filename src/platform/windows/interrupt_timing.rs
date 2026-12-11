@@ -83,9 +83,10 @@ impl InterruptTimingCapture {
                 let result = supervise_worker(identity, &cancelled, deadline);
                 drop(reservation);
                 if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
-                    crate::backend::diagnostics::error(&format!(
-                        "Interrupt Timing failed with {error}"
-                    ));
+                    crate::backend::diagnostics::error(
+                        "interrupt_timing.capture.result_unobserved",
+                        format_args!("Interrupt Timing failed with {error}"),
+                    );
                 }
             })
             .map_err(worker_error)?;
@@ -247,9 +248,9 @@ fn recover(
 }
 
 pub(crate) fn run_worker_if_requested() -> bool {
-    if !std::env::args_os()
+    if std::env::args_os()
         .nth(1)
-        .is_some_and(|argument| argument == WORKER_ARGUMENT)
+        .is_none_or(|argument| argument != WORKER_ARGUMENT)
     {
         return false;
     }

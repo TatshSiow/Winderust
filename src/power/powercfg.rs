@@ -440,16 +440,16 @@ fn read_tuning_source(
         Ok(value)
     };
     let read_optional = |setting| windows_power::read_optional_value(guid, setting, battery);
-    let processor = ProcessorPowerValues::new_with_boost_mode(
-        read_percent(PowerSetting::CoreParkingMinimum)?,
-        read_percent(PowerSetting::PerformanceMinimum)?,
-        read_percent(PowerSetting::PerformanceMaximum)?,
-        read_percent(PowerSetting::BoostPolicy)?,
-        PowerSettingReadback::from_optional_read(
+    let processor = ProcessorPowerValues {
+        core_parking_min: read_percent(PowerSetting::CoreParkingMinimum)?,
+        performance_min: read_percent(PowerSetting::PerformanceMinimum)?,
+        performance_max: read_percent(PowerSetting::PerformanceMaximum)?,
+        boost_policy: read_percent(PowerSetting::BoostPolicy)?,
+        boost_mode: PowerSettingReadback::from_optional_read(
             read_optional(PowerSetting::BoostMode),
             ProcessorBoostMode::from_power_value,
         ),
-    );
+    };
     let scheduling = |setting| {
         PowerSettingReadback::from_optional_read(read_optional(setting), |value| {
             ProcessorSchedulingPolicy::ALL.get(value as usize).copied()
@@ -803,14 +803,20 @@ mod tests {
     #[test]
     fn tuning_writes_preserve_order_and_skip_unselected_optional_values() {
         let adaptive: AdvancedPowerPlanTuningSourceValues = ProcessorPowerSourceValues::new(
-            ProcessorPowerValues::new_with_boost_mode(10, 20, 30, 40, ProcessorBoostMode::Enabled),
-            ProcessorPowerValues::new_with_boost_mode(
-                11,
-                21,
-                31,
-                41,
-                ProcessorBoostMode::EfficientEnabled,
-            ),
+            ProcessorPowerValues {
+                core_parking_min: 10,
+                performance_min: 20,
+                performance_max: 30,
+                boost_policy: 40,
+                boost_mode: ProcessorBoostMode::Enabled,
+            },
+            ProcessorPowerValues {
+                core_parking_min: 11,
+                performance_min: 21,
+                performance_max: 31,
+                boost_policy: 41,
+                boost_mode: ProcessorBoostMode::EfficientEnabled,
+            },
         )
         .into();
         let mut values = adaptive;
@@ -886,10 +892,15 @@ mod tests {
 
     #[test]
     fn reviewed_tuning_writes_only_changed_settings_and_reports_the_first_failure() {
-        let mut previous: AdvancedPowerPlanTuningSourceValues = ProcessorPowerSourceValues::same(
-            ProcessorPowerValues::new_with_boost_mode(10, 20, 30, 40, ProcessorBoostMode::Enabled),
-        )
-        .into();
+        let mut previous: AdvancedPowerPlanTuningSourceValues =
+            ProcessorPowerSourceValues::same(ProcessorPowerValues {
+                core_parking_min: 10,
+                performance_min: 20,
+                performance_max: 30,
+                boost_policy: 40,
+                boost_mode: ProcessorBoostMode::Enabled,
+            })
+            .into();
         previous.ac.scheduling_policy = Some(ProcessorSchedulingPolicy::Automatic);
         let mut requested = previous;
         requested.ac.processor.performance_max = 50;
@@ -1083,13 +1094,13 @@ mod tests {
 
     #[test]
     fn processor_power_values_normalize_to_valid_percentages() {
-        let values = ProcessorPowerValues::new_with_boost_mode(
-            140,
-            75,
-            20,
-            150,
-            ProcessorBoostMode::Enabled,
-        )
+        let values = ProcessorPowerValues {
+            core_parking_min: 140,
+            performance_min: 75,
+            performance_max: 20,
+            boost_policy: 150,
+            boost_mode: ProcessorBoostMode::Enabled,
+        }
         .normalized();
 
         assert_eq!(values.core_parking_min, 100);
@@ -1102,14 +1113,20 @@ mod tests {
     #[test]
     fn processor_power_values_normalize_each_power_source() {
         let values = ProcessorPowerSourceValues::new(
-            ProcessorPowerValues::new_with_boost_mode(
-                120,
-                90,
-                80,
-                120,
-                ProcessorBoostMode::Enabled,
-            ),
-            ProcessorPowerValues::new_with_boost_mode(10, 20, 15, 30, ProcessorBoostMode::Enabled),
+            ProcessorPowerValues {
+                core_parking_min: 120,
+                performance_min: 90,
+                performance_max: 80,
+                boost_policy: 120,
+                boost_mode: ProcessorBoostMode::Enabled,
+            },
+            ProcessorPowerValues {
+                core_parking_min: 10,
+                performance_min: 20,
+                performance_max: 15,
+                boost_policy: 30,
+                boost_mode: ProcessorBoostMode::Enabled,
+            },
         )
         .normalized();
 

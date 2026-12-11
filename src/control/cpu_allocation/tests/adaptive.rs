@@ -81,6 +81,7 @@ fn inherited_affinity_repair_journals_parent_baseline_and_ends_child_ownership()
 
     let restore = coordinator.restore_adaptive_child_affinity_with(
         std::slice::from_ref(&child),
+        &Default::default(),
         |_, _| true,
         true,
         |parent, child, retained| Ok((parent, child, *retained) == (42, 43, 43)),
@@ -104,7 +105,13 @@ fn inherited_affinity_repair_journals_parent_baseline_and_ends_child_ownership()
         state.processes.get_mut(&43).unwrap().affinity = 0b0011;
     }
     assert!(coordinator
-        .restore_adaptive_child_affinity_with(&[child], |_, _| true, true, |_, _, _| Ok(true))
+        .restore_adaptive_child_affinity_with(
+            &[child],
+            &Default::default(),
+            |_, _| true,
+            true,
+            |_, _, _| Ok(true)
+        )
         .restored_owners
         .is_empty());
     assert!(coordinator.shutdown().is_ok());
@@ -121,6 +128,7 @@ fn inherited_affinity_repair_preserves_old_children_and_rejects_changed_ancestry
     let before_apply = add_affinity_child(&coordinator, 8);
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[before_apply],
+        &Default::default(),
         |_, _| unreachable!("old child reached the eligibility check"),
         true,
         |_, _, _| unreachable!("old child reached native ancestry"),
@@ -134,6 +142,7 @@ fn inherited_affinity_repair_preserves_old_children_and_rejects_changed_ancestry
     );
     let restore = coordinator.restore_adaptive_child_affinity_with(
         std::slice::from_ref(&child),
+        &Default::default(),
         |_, _| true,
         true,
         |_, _, _| Ok(false),
@@ -146,6 +155,7 @@ fn inherited_affinity_repair_preserves_old_children_and_rejects_changed_ancestry
     );
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[child],
+        &Default::default(),
         |_, _| true,
         true,
         |_, _, _| unreachable!("a previous rejection is final for this narrowed parent"),
@@ -165,6 +175,7 @@ fn inherited_affinity_repair_checks_for_parent_drift_after_confirming_ancestry()
     let state = Rc::clone(&coordinator.platform.state);
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[child],
+        &Default::default(),
         |_, _| true,
         true,
         |_, _, _| {
@@ -203,6 +214,7 @@ fn inherited_affinity_repair_can_arm_during_unchanged_parent_restraint() {
     assert!(coordinator.has_adaptive_child_affinity_candidates());
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[old_child],
+        &Default::default(),
         |_, _| unreachable!("a child born before enabling was considered"),
         true,
         |_, _, _| Ok(true),
@@ -219,6 +231,7 @@ fn inherited_affinity_repair_can_arm_during_unchanged_parent_restraint() {
     );
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[new_child],
+        &Default::default(),
         |_, _| true,
         true,
         |_, _, _| Ok(true),
@@ -239,6 +252,7 @@ fn inherited_affinity_uncertain_adoption_retries_after_discovery_is_disabled() {
     coordinator.platform.state.borrow_mut().fail_next_commit = true;
     let restore = coordinator.restore_adaptive_child_affinity_with(
         &[child],
+        &Default::default(),
         |_, _| true,
         true,
         |_, _, _| Ok(true),

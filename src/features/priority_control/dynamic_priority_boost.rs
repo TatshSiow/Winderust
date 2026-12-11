@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::DynamicPriorityBoostSettings,
@@ -26,7 +24,7 @@ use crate::{
 
 use super::PriorityProcessTier;
 
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::ProcessGuardSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicPriorityBoostSnapshot {
@@ -56,6 +54,7 @@ impl DynamicPriorityBoostManager {
         &mut self,
         controller: &mut DynamicPriorityBoostController,
         settings: &DynamicPriorityBoostSettings,
+        process_guard: &ProcessGuardSettings,
         automation_enabled: bool,
         allow_cross_session_process_control: bool,
         foreground_process_id: Option<u32>,
@@ -96,8 +95,7 @@ impl DynamicPriorityBoostManager {
             return self.paused_snapshot(controller, action_log, "foreground app is unknown");
         }
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,
@@ -145,6 +143,7 @@ impl DynamicPriorityBoostManager {
             foreground_process_id,
             &visible_processes,
         );
+        let service_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
             if process.id == 0
@@ -153,7 +152,7 @@ impl DynamicPriorityBoostManager {
                 || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
-                || is_builtin_process_excluded(&process.name)
+                || process_guard.excludes(&process.name)
             {
                 continue;
             }
@@ -180,10 +179,18 @@ impl DynamicPriorityBoostManager {
             if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
                 continue;
             }
-            let policy = boost_policy(settings, &executable_path, tier);
+            let allow_default = service_ids
+                .as_deref()
+                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            let policy = boost_policy(settings, &executable_path, tier, allow_default);
             if focus_unknown
                 && policy
-                    != boost_policy(settings, &executable_path, PriorityProcessTier::Foreground)
+                    != boost_policy(
+                        settings,
+                        &executable_path,
+                        PriorityProcessTier::Foreground,
+                        allow_default,
+                    )
             {
                 return self.paused_snapshot(controller, action_log, "foreground app is unknown");
             }
@@ -230,7 +237,8 @@ impl DynamicPriorityBoostManager {
                         process_name,
                         PathBuf::from(executable_path.as_str()),
                         creation_time,
-                    ),
+                    )
+                    .with_process_guard(process_guard),
                     owner: ControlOwner::DynamicPriorityBoost,
                     state,
                 },
@@ -469,6 +477,7 @@ fn boost_policy(
     settings: &DynamicPriorityBoostSettings,
     path: &str,
     tier: PriorityProcessTier,
+    allow_default: bool,
 ) -> Option<DynamicPriorityBoostState> {
     settings
         .override_for(
@@ -477,11 +486,13 @@ fn boost_policy(
             tier == PriorityProcessTier::VisibleWindow,
         )
         .unwrap_or_else(|| {
-            Some(tier.select(
-                settings.foreground_boost,
-                settings.visible_window_boost,
-                settings.background_boost,
-            ))
+            allow_default.then(|| {
+                tier.select(
+                    settings.foreground_boost,
+                    settings.visible_window_boost,
+                    settings.background_boost,
+                )
+            })
         })?
         .disabled_flag()
         .map(DynamicPriorityBoostState::from_disabled)
@@ -552,6 +563,7 @@ mod tests {
             manager.update(
                 &mut controller,
                 settings,
+                &ProcessGuardSettings::default(),
                 true,
                 true,
                 Some(process_id),

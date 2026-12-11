@@ -485,7 +485,7 @@ impl ThreadFallbackOperations for WindowsThreadFallbackOperations {
         process: &ProcessIdentity,
         captured: CapturedThread,
     ) -> Result<Self::ThreadHandle, CpuLimiterTargetError> {
-        thread_suspension::open_exact_thread(process.id, captured).map_err(Into::into)
+        thread_suspension::open_exact_thread_for_limiter(process.id, captured).map_err(Into::into)
     }
 
     fn is_thread_active(

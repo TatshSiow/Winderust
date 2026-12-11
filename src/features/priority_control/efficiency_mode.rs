@@ -3,25 +3,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    audio_activity::active_audio_process_ids,
     config::{EfficiencyModeSettings, ProcessGuardSettings},
     control::{
         priority_efficiency::{
             EfficiencyModeClaim, PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     foreground::{
-        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
-        process_executable_path, process_failure_key,
+        is_foreground_process, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
     },
     rules::{
@@ -56,8 +49,6 @@ struct EfficiencyModeTarget {
     process_name: String,
     executable_path: String,
     creation_time: u64,
-    ignore_timer_resolution: bool,
-    guarded: bool,
 }
 
 impl EfficiencyModeManager {
@@ -115,8 +106,7 @@ impl EfficiencyModeManager {
             Default::default()
         };
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 controller,
@@ -125,7 +115,7 @@ impl EfficiencyModeManager {
                 None,
             );
         };
-        let processes = match observations.processes() {
+        let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(error) => {
                 return self.paused_snapshot(
@@ -161,7 +151,7 @@ impl EfficiencyModeManager {
             foreground_process_id,
             &visible_processes,
         );
-        let active_audio_process_ids = active_audio_process_ids().ok();
+        let service_process_ids = observations.service_process_ids();
         let targets = processes
             .iter()
             .filter_map(|process| {
@@ -169,23 +159,14 @@ impl EfficiencyModeManager {
                     || process.id == current_process_id
                     || process.is_critical != Some(false)
                     || !process.can_set_information
+                    || process_guard.excludes(&process.name)
                     || (!allow_cross_session_process_control
                         && process_session_id(process.id) != Some(current_session_id))
                 {
                     return None;
                 }
-                let guarded = is_builtin_process_excluded(&process.name);
-                if guarded && process_guard.is_enabled(&process.name) {
-                    return None;
-                }
                 let executable_path = process_executable_path(process)?;
                 let path = executable_path.to_str()?;
-                if guarded
-                    && (process_guard.is_enabled(path)
-                        || !is_process_guard_override_path(&executable_path))
-                {
-                    return None;
-                }
                 let creation_time = process.creation_time?;
                 let focus = is_foreground_process(
                     process.id,
@@ -196,10 +177,17 @@ impl EfficiencyModeManager {
                 let visible_window = !focus
                     && needs_visible_windows
                     && visible_processes.contains(process.id, &executable_path);
+                let exclude_from_defaults = !service_process_ids
+                    .as_deref()
+                    .is_ok_and(|ids| process.is_interactive_non_service(ids));
                 if (!focus && !visible_window && child_protection.contains(process.id))
-                    || !efficiency_mode_enabled_for(settings, path, focus, guarded, || {
-                        visible_window
-                    })
+                    || !efficiency_mode_enabled_for(
+                        settings,
+                        path,
+                        focus,
+                        exclude_from_defaults,
+                        || visible_window,
+                    )
                 {
                     return None;
                 }
@@ -208,11 +196,6 @@ impl EfficiencyModeManager {
                     process_name: process.name.clone(),
                     executable_path: path.to_owned(),
                     creation_time,
-                    ignore_timer_resolution: ignore_timer_resolution_allowed(
-                        process.id,
-                        active_audio_process_ids.as_ref(),
-                    ),
-                    guarded,
                 })
             })
             .collect::<Vec<_>>();
@@ -257,14 +240,12 @@ impl EfficiencyModeManager {
                 target.creation_time,
             );
             let claim = EfficiencyModeClaim {
-                target: if target.guarded {
-                    control_target
-                        .with_process_guard_exception(ProcessGuardOperation::EfficiencyMode)
-                } else {
-                    control_target
-                },
+                target: control_target.with_process_guard(process_guard),
                 owner: ControlOwner::EfficiencyMode,
-                ignore_timer_resolution: target.ignore_timer_resolution,
+                ignore_timer_resolution: ignore_timer_resolution_allowed(
+                    target.process_id,
+                    observations.active_audio_process_ids(),
+                ),
             };
             match controller.apply_efficiency_claim(claim, allow_cross_session_process_control) {
                 Ok(ProcessPropertyApplyOutcome::Applied) => {
@@ -582,13 +563,12 @@ fn efficiency_mode_enabled_for(
     settings: &EfficiencyModeSettings,
     executable_path: &str,
     focus: bool,
-    guarded: bool,
+    exclude_from_defaults: bool,
     visible_window: impl FnOnce() -> bool,
 ) -> bool {
     let focus = settings.foreground_detection_enabled && focus;
     let visible_window = !focus && settings.visible_window_detection_enabled && visible_window();
-    // A Process Guard exception can only apply an explicitly enabled exact-path rule.
-    let default_enabled = !guarded
+    let default_enabled = !exclude_from_defaults
         && if focus {
             settings.foreground_efficiency_mode
         } else if visible_window {
@@ -605,7 +585,63 @@ fn efficiency_mode_enabled_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProcessRuleMode;
+    use crate::{
+        config::ProcessRuleMode, foreground::is_builtin_process_excluded,
+        rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+    };
+
+    #[test]
+    fn efficiency_mode_skips_audio_when_disabled_idle_or_suppressed() {
+        let update =
+            |automation_enabled, enabled, processes, manager: &mut EfficiencyModeManager| {
+                let mut observations = CycleObservations::with_processes(processes)
+                    .with_audio_source(|| panic!("a pass without claims must not read audio"));
+                manager.update(
+                    &mut PriorityEfficiencyController::default(),
+                    &EfficiencyModeSettings {
+                        enabled,
+                        foreground_detection_enabled: false,
+                        ..Default::default()
+                    },
+                    &ProcessGuardSettings::default(),
+                    automation_enabled,
+                    true,
+                    None,
+                    &mut observations,
+                    &mut ActionLog::default(),
+                )
+            };
+        let mut manager = EfficiencyModeManager::default();
+        for (automation_enabled, enabled) in [(false, true), (true, false), (true, true)] {
+            let snapshot = update(automation_enabled, enabled, Vec::new(), &mut manager);
+            assert_eq!(snapshot.enabled, automation_enabled && enabled);
+            assert!(!snapshot.observation_paused);
+            assert_eq!(snapshot.scanned_processes, 0);
+        }
+
+        let path = r"C:\Apps\synthetic.exe";
+        for _ in 0..MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD {
+            manager.record_process_failure(path);
+        }
+        let snapshot = update(
+            true,
+            true,
+            vec![crate::foreground::ProcessInfo {
+                id: u32::MAX,
+                name: "synthetic.exe".to_owned(),
+                image_path: Some(path.into()),
+                creation_time: Some(1),
+                parent_id: None,
+                session_id: Some(1),
+                user_name: None,
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+            }],
+            &mut manager,
+        );
+        assert_eq!(snapshot.skipped_processes, 1);
+    }
 
     #[test]
     fn unverified_focused_executable_pauses_only_with_focus_detection() {
@@ -656,7 +692,7 @@ mod tests {
         let mut settings = EfficiencyModeSettings {
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: false,
-                executable_path: "mouse.exe".to_owned(),
+                selector: "mouse.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Disabled,
                 visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                 background_efficiency_mode: ProcessRuleMode::Disabled,
@@ -664,7 +700,6 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(settings.contains_custom_rule("MOUSE.EXE"));
         assert!(efficiency_mode_enabled_for(
             &settings,
             "mouse.exe",
@@ -689,7 +724,7 @@ mod tests {
             visible_window_detection_enabled: true,
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "app.exe".to_owned(),
+                selector: "app.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Enabled,
                 visible_window_efficiency_mode: ProcessRuleMode::Disabled,
                 background_efficiency_mode: ProcessRuleMode::Enabled,
@@ -730,7 +765,7 @@ mod tests {
             visible_window_efficiency_mode: true,
             custom_rules: vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "app.exe".to_owned(),
+                selector: "app.exe".to_owned().into(),
                 focus_efficiency_mode: ProcessRuleMode::Default,
                 visible_window_efficiency_mode: ProcessRuleMode::Default,
                 background_efficiency_mode: ProcessRuleMode::Default,
@@ -752,50 +787,39 @@ mod tests {
             false,
             || true
         ));
+        assert!(!efficiency_mode_enabled_for(
+            &settings,
+            "app.exe",
+            false,
+            true,
+            || true
+        ));
     }
 
     #[test]
-    fn guarded_efficiency_mode_requires_an_explicit_exact_path_rule_for_the_current_tier() {
+    fn efficiency_mode_uses_the_saved_tier_for_an_eligible_listed_image() {
         let path = r"C:\Windows\System32\audiodg.exe";
         let mut settings = EfficiencyModeSettings {
-            foreground_detection_enabled: true,
             background_efficiency_mode: true,
             ..Default::default()
         };
-        let background_efficiency = |settings: &EfficiencyModeSettings| {
-            efficiency_mode_enabled_for(settings, path, false, true, || false)
+        let policy = |settings: &EfficiencyModeSettings, exclude_from_defaults| {
+            efficiency_mode_enabled_for(settings, path, false, exclude_from_defaults, || false)
         };
-
-        assert!(!background_efficiency(&settings));
-        settings
-            .custom_rules
-            .push(crate::config::EfficiencyModeRule {
+        assert!(policy(&settings, false));
+        assert!(!policy(&settings, true));
+        for value in ["AUDIODG.EXE", "audio*.exe"] {
+            settings.custom_rules = vec![crate::config::EfficiencyModeRule {
                 enabled: true,
-                executable_path: "audiodg.exe".to_owned(),
-                focus_efficiency_mode: ProcessRuleMode::Enabled,
-                visible_window_efficiency_mode: ProcessRuleMode::Disabled,
-                background_efficiency_mode: ProcessRuleMode::Enabled,
-            });
-        assert!(!background_efficiency(&settings));
-        settings.custom_rules[0].executable_path = path.to_owned();
-        assert!(background_efficiency(&settings));
-        settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
-        assert!(!background_efficiency(&settings));
-        assert!(efficiency_mode_enabled_for(
-            &settings,
-            path,
-            true,
-            true,
-            || false
-        ));
-        settings.custom_rules[0].enabled = false;
-        assert!(!efficiency_mode_enabled_for(
-            &settings,
-            path,
-            true,
-            true,
-            || false
-        ));
+                selector: crate::config::ExecutableSelector::from_name(value).unwrap(),
+                background_efficiency_mode: ProcessRuleMode::Disabled,
+                focus_efficiency_mode: ProcessRuleMode::Default,
+                visible_window_efficiency_mode: ProcessRuleMode::Default,
+            }];
+            assert!(!policy(&settings, false));
+            settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Enabled;
+            assert!(policy(&settings, true));
+        }
     }
 
     #[test]
@@ -855,11 +879,33 @@ mod tests {
 
     #[test]
     fn timer_ignore_guard_fails_closed_for_audio_detection() {
-        let mut audio_processes = BTreeSet::new();
-        audio_processes.insert(42);
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-        assert!(!ignore_timer_resolution_allowed(42, Some(&audio_processes)));
-        assert!(ignore_timer_resolution_allowed(7, Some(&audio_processes)));
-        assert!(!ignore_timer_resolution_allowed(7, None));
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let known = CycleObservations::default().with_audio_source(|| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Ok(BTreeSet::from([42]))
+        });
+        let unavailable = CycleObservations::default().with_audio_source(|| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Err("audio unavailable".to_owned())
+        });
+
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        assert!(!ignore_timer_resolution_allowed(
+            42,
+            known.active_audio_process_ids()
+        ));
+        assert!(ignore_timer_resolution_allowed(
+            7,
+            known.active_audio_process_ids()
+        ));
+        for _ in 0..2 {
+            assert!(!ignore_timer_resolution_allowed(
+                7,
+                unavailable.active_audio_process_ids()
+            ));
+        }
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     }
 }

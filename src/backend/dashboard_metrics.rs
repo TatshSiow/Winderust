@@ -1,9 +1,20 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    ptr::NonNull,
+    time::{Duration, Instant, SystemTime},
+};
 
-use crate::{foreground::list_process_ids, win_util::WinHandle};
+use crate::{
+    backend::power_source,
+    cpu::{CpuUsageMonitor, CpuUsageSnapshot},
+    foreground::list_process_ids,
+    win_util::WinHandle,
+};
 use windows_sys::Win32::{
     NetworkManagement::{
-        IpHelper::{FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_TABLE2},
+        IpHelper::{
+            FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, MIB_IF_TABLE2,
+        },
         Ndis::{IfOperStatusUp, MediaConnectStateConnected},
     },
     System::{
@@ -18,6 +29,79 @@ use windows_sys::Win32::{
         },
     },
 };
+
+// Allow dispatch and worker jitter around the Dashboard's one-second sampling interval.
+pub(crate) const MAX_SAMPLE_GAP: Duration = Duration::from_millis(1_500);
+
+#[derive(Default)]
+pub(crate) struct DashboardMetrics {
+    cpu: CpuUsageMonitor,
+    disk: DiskUsageMonitor,
+    network: NetworkUsageMonitor,
+    last_sample: Option<Instant>,
+}
+
+impl DashboardMetrics {
+    pub(crate) fn sample(&mut self) -> Sample {
+        let now = Instant::now();
+        if self
+            .last_sample
+            .is_some_and(|previous| now.duration_since(previous) > MAX_SAMPLE_GAP)
+        {
+            // Rates need a fresh baseline after a pause in observations.
+            *self = Self::default();
+        }
+        self.last_sample = Some(now);
+        Sample {
+            captured_at: Some(SampleTimestamp {
+                instant: now,
+                wall: SystemTime::now(),
+            }),
+            charging_status: power_source::read().into(),
+            cpu: self.cpu.sample(),
+            memory: sample_memory_usage(),
+            io: self.disk.sample(),
+            network: self.network.sample(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ChargingStatus {
+    #[default]
+    Collecting,
+    Unavailable,
+    Charging,
+    PluggedIn,
+    OnBattery,
+}
+
+impl From<power_source::PowerSourceStatus> for ChargingStatus {
+    fn from(status: power_source::PowerSourceStatus) -> Self {
+        match (status.plugged_in, status.charging) {
+            (Some(false), _) => Self::OnBattery,
+            (_, true) => Self::Charging,
+            (Some(true), false) => Self::PluggedIn,
+            (None, false) => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sample {
+    pub(crate) captured_at: Option<SampleTimestamp>,
+    pub(crate) charging_status: ChargingStatus,
+    pub(crate) cpu: CpuUsageSnapshot,
+    pub(crate) memory: MemoryUsageSnapshot,
+    pub(crate) io: IoUsageSnapshot,
+    pub(crate) network: NetworkUsageSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SampleTimestamp {
+    pub(crate) instant: Instant,
+    pub(crate) wall: SystemTime,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryUsageSnapshot {
@@ -47,9 +131,11 @@ pub struct NetworkUsageSnapshot {
     pub upload_bytes_per_second: Option<f64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct IoUsageMonitor {
     previous: Option<IoCounterSample>,
+    handles: BTreeMap<u32, IoProcess>,
+    process_ids: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +147,12 @@ pub struct NetworkUsageMonitor {
 struct IoCounterSample {
     processes: BTreeMap<(u32, u64), (u64, u64)>,
     sampled_at: Instant,
+}
+
+struct IoProcess {
+    handle: WinHandle,
+    creation_time: u64,
+    sampled: bool,
 }
 
 #[derive(Debug)]
@@ -108,7 +200,18 @@ fn memory_usage_from_performance(status: PERFORMANCE_INFORMATION) -> MemoryUsage
 
 impl IoUsageMonitor {
     pub fn sample(&mut self) -> IoUsageSnapshot {
-        self.update(read_system_io_counters())
+        let current = match list_process_ids(&mut self.process_ids) {
+            Ok(()) => read_system_io_counters(&mut self.handles, &self.process_ids),
+            Err(_) => {
+                self.release_handles();
+                None
+            }
+        };
+        self.update(current)
+    }
+
+    pub(crate) fn release_handles(&mut self) {
+        self.handles.clear();
     }
 
     fn update(&mut self, current: Option<IoCounterSample>) -> IoUsageSnapshot {
@@ -281,68 +384,80 @@ fn counter_rates<K: Ord>(
     totals.map(|(first, second)| (first as f64 / elapsed, second as f64 / elapsed))
 }
 
-fn read_system_io_counters() -> Option<IoCounterSample> {
+fn read_system_io_counters(
+    handles: &mut BTreeMap<u32, IoProcess>,
+    process_ids: &[u32],
+) -> Option<IoCounterSample> {
     let mut processes = BTreeMap::new();
-    for process_id in list_process_ids().ok()? {
-        if let Some((creation_time, counters)) = process_io_counters(process_id) {
-            processes.insert(
-                (process_id, creation_time),
-                (counters.ReadTransferCount, counters.WriteTransferCount),
-            );
+    for &process_id in process_ids {
+        let process = match handles.entry(process_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(process) = IoProcess::open(process_id) else {
+                    continue;
+                };
+                entry.insert(process)
+            }
+        };
+        if process.sampled {
+            continue;
         }
+        let Some(counters) = process.counters() else {
+            continue;
+        };
+        process.sampled = true;
+        processes.insert(
+            (process_id, process.creation_time),
+            (counters.ReadTransferCount, counters.WriteTransferCount),
+        );
     }
+    // Retaining successful handles in place pins each PID to its sampled generation.
+    handles.retain(|_, process| std::mem::take(&mut process.sampled));
     (!processes.is_empty()).then_some(IoCounterSample {
         processes,
         sampled_at: Instant::now(),
     })
 }
 
-fn process_io_counters(process_id: u32) -> Option<(u64, IO_COUNTERS)> {
-    if process_id == 0 {
-        return None;
+impl IoProcess {
+    fn open(process_id: u32) -> Option<Self> {
+        if process_id == 0 {
+            return None;
+        }
+        // SAFETY: process_id came from the system snapshot and the handle is not inheritable.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return None;
+        }
+        let handle = WinHandle::new(handle);
+        let creation_time = handle.process_creation_time()?;
+        Some(Self {
+            handle,
+            creation_time,
+            sampled: false,
+        })
     }
 
-    // SAFETY: process_id came from the system snapshot and no inherited handle is requested.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    if process.is_null() {
-        return None;
+    fn counters(&self) -> Option<IO_COUNTERS> {
+        let mut counters = IO_COUNTERS::default();
+        // SAFETY: the owned handle is still open and counters is writable for the call.
+        let ok = unsafe { GetProcessIoCounters(self.handle.raw(), &mut counters) };
+        (ok != 0).then_some(counters)
     }
-
-    let process = WinHandle::new(process);
-    let creation_time = process.process_creation_time()?;
-    let mut counters = IO_COUNTERS::default();
-    // SAFETY: process remains open through its owned handle and counters is writable for the call.
-    let ok = unsafe { GetProcessIoCounters(process.raw(), &mut counters) };
-    (ok != 0).then_some((creation_time, counters))
 }
 
 fn read_system_network_counters() -> Option<NetworkCounterSample> {
     let mut table = std::ptr::null_mut::<MIB_IF_TABLE2>();
     // SAFETY: table is a writable out-pointer that is either left null or populated with a
-    // Windows-owned allocation released below with FreeMibTable.
+    // Windows allocation released with FreeMibTable.
     let result = unsafe { GetIfTable2(&mut table) };
-    if result != 0 || table.is_null() {
+    if result != 0 {
         return None;
     }
-
-    let counters = network_counters_from_table(table);
-    // SAFETY: table was allocated successfully by GetIfTable2 and is released exactly once.
-    unsafe {
-        FreeMibTable(table.cast());
-    }
-    counters
-}
-
-fn network_counters_from_table(table: *const MIB_IF_TABLE2) -> Option<NetworkCounterSample> {
-    // SAFETY: The only caller passes a non-null GetIfTable2 allocation that remains live until
-    // this function returns.
-    let table = unsafe { &*table };
-    // SAFETY: GetIfTable2 allocated NumEntries contiguous table rows.
-    let rows =
-        unsafe { std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize) };
+    let table = InterfaceTable(NonNull::new(table)?);
     let mut interfaces = BTreeMap::new();
 
-    for row in rows {
+    for row in table.rows() {
         if row.Type == IF_TYPE_SOFTWARE_LOOPBACK
             || row.OperStatus != IfOperStatusUp
             || row.MediaConnectState != MediaConnectStateConnected
@@ -361,9 +476,54 @@ fn network_counters_from_table(table: *const MIB_IF_TABLE2) -> Option<NetworkCou
     })
 }
 
+struct InterfaceTable(NonNull<MIB_IF_TABLE2>);
+
+impl InterfaceTable {
+    fn rows(&self) -> &[MIB_IF_ROW2] {
+        let table = self.0.as_ptr();
+        // SAFETY: GetIfTable2 returned this live allocation with an initialized header.
+        let count = unsafe { (*table).NumEntries } as usize;
+        if count == 0 || count > isize::MAX as usize / std::mem::size_of::<MIB_IF_ROW2>() {
+            return &[];
+        }
+        // SAFETY: Windows initialized count aligned rows. Project the flexible array
+        // directly from the allocation, without borrowing its fixed-size binding.
+        unsafe { std::slice::from_raw_parts((&raw const (*table).Table).cast(), count) }
+    }
+}
+
+impl Drop for InterfaceTable {
+    fn drop(&mut self) {
+        // SAFETY: this allocation came from GetIfTable2 and the owner frees it once.
+        unsafe { FreeMibTable(self.0.as_ptr().cast()) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charging_status_prioritizes_known_battery_power() {
+        use ChargingStatus::*;
+
+        assert_eq!(Sample::default().charging_status, Collecting);
+        for (plugged_in, charging, expected) in [
+            (Some(false), false, OnBattery),
+            (Some(false), true, OnBattery),
+            (Some(true), false, PluggedIn),
+            (Some(true), true, Charging),
+            (None, false, Unavailable),
+            (None, true, Charging),
+        ] {
+            let status = power_source::PowerSourceStatus {
+                plugged_in,
+                charging,
+                ..Default::default()
+            };
+            assert_eq!(ChargingStatus::from(status), expected);
+        }
+    }
 
     #[test]
     fn memory_pages_keep_physical_and_commit_totals_distinct() {
@@ -420,6 +580,25 @@ mod tests {
         assert!(read.is_finite() && read >= 0.0);
         assert!(write.is_finite() && write >= 0.0);
         assert_eq!(sample.bytes_per_second, Some(read + write));
+    }
+
+    #[test]
+    fn io_sampler_keeps_only_handles_for_current_processes() {
+        let pid = std::process::id();
+        let mut monitor = IoUsageMonitor::default();
+        let first = read_system_io_counters(&mut monitor.handles, &[pid]).unwrap();
+        let tracked = &monitor.handles[&pid];
+        let creation_time = tracked.creation_time;
+        let handle = tracked.handle.raw();
+        assert!(first.processes.contains_key(&(pid, creation_time)));
+
+        let second = read_system_io_counters(&mut monitor.handles, &[pid, pid]).unwrap();
+        assert_eq!(second.processes.len(), 1);
+        assert!(second.processes.contains_key(&(pid, creation_time)));
+        assert_eq!(monitor.handles[&pid].handle.raw(), handle);
+
+        assert!(read_system_io_counters(&mut monitor.handles, &[0]).is_none());
+        assert!(monitor.handles.is_empty());
     }
 
     #[test]

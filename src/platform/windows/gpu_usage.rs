@@ -1,13 +1,14 @@
-use std::{collections::HashMap, mem::size_of, ptr};
+use std::{collections::HashMap, ptr};
 
 use windows_sys::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW, PDH_CSTATUS_INVALID_DATA, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA,
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW,
+    PDH_CSTATUS_INVALID_DATA, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_DOUBLE,
+    PDH_HCOUNTER, PDH_HQUERY,
 };
 
-const GPU_ENGINE_COUNTER: *const u16 = windows_sys::w!(r"\GPU Engine(*)\Utilization Percentage");
+use super::pdh_counter_array::FormattedCounterArray;
 
+const GPU_ENGINE_COUNTER: *const u16 = windows_sys::w!(r"\GPU Engine(*)\Utilization Percentage");
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("PDH GPU Engine query failed with status 0x{0:08X}.")]
 pub(crate) struct GpuUsageError(u32);
@@ -15,6 +16,7 @@ pub(crate) struct GpuUsageError(u32);
 pub(crate) struct GpuUsageQuery {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
+    buffer: Vec<u64>,
 }
 
 impl GpuUsageQuery {
@@ -35,20 +37,31 @@ impl GpuUsageQuery {
             return Err(GpuUsageError(status));
         }
 
-        Ok(Self { query, counter })
+        Ok(Self {
+            query,
+            counter,
+            buffer: Vec::new(),
+        })
     }
 
-    pub(crate) fn sample(&self) -> Result<Option<f32>, GpuUsageError> {
-        self.formatted_samples()
-            .map(|samples| samples.as_deref().and_then(busiest_engine))
+    pub(crate) fn sample(&mut self) -> Result<Option<f32>, GpuUsageError> {
+        let Some(table) = self.formatted_table()? else {
+            return Ok(None);
+        };
+        let mut samples = Vec::with_capacity(table.len());
+        samples.extend(
+            usage_rows(&table).map(|(name, value)| (String::from_utf16_lossy(name), value)),
+        );
+        Ok(busiest_engine(&samples))
     }
 
-    pub(crate) fn sample_processes(&self) -> Result<Option<HashMap<u32, f32>>, GpuUsageError> {
-        self.formatted_samples()
-            .map(|samples| samples.as_deref().map(busiest_engines_by_process))
+    pub(crate) fn sample_processes(&mut self) -> Result<Option<HashMap<u32, f32>>, GpuUsageError> {
+        Ok(self
+            .formatted_table()?
+            .map(|table| busiest_engines_by_process(usage_rows(&table))))
     }
 
-    fn formatted_samples(&self) -> Result<Option<Vec<(String, f64)>>, GpuUsageError> {
+    fn formatted_table(&mut self) -> Result<Option<FormattedCounterArray<'_>>, GpuUsageError> {
         // SAFETY: `self.query` stays open for the lifetime of this object.
         let status = unsafe { PdhCollectQueryData(self.query) };
         if status == PDH_CSTATUS_INVALID_DATA {
@@ -58,86 +71,24 @@ impl GpuUsageQuery {
             return Err(GpuUsageError(status));
         }
 
-        let mut byte_count = 0;
-        let mut item_count = 0;
-        // SAFETY: A null buffer asks PDH for the required byte count.
-        let status = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.counter,
-                PDH_FMT_DOUBLE,
-                &mut byte_count,
-                &mut item_count,
-                ptr::null_mut(),
-            )
-        };
-        if status == PDH_CSTATUS_INVALID_DATA {
-            return Ok(None);
-        }
-        if status != PDH_MORE_DATA {
-            return if status == 0 {
-                Ok(None)
-            } else {
-                Err(GpuUsageError(status))
-            };
-        }
-
-        const _: () = assert!(align_of::<u64>() >= align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-        let words = (byte_count as usize).div_ceil(size_of::<u64>());
-        let mut buffer = vec![0u64; words];
-        // SAFETY: The aligned buffer has the byte capacity requested by PDH.
-        let status = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.counter,
-                PDH_FMT_DOUBLE,
-                &mut byte_count,
-                &mut item_count,
-                buffer.as_mut_ptr().cast(),
-            )
-        };
-        if status == PDH_CSTATUS_INVALID_DATA {
-            return Ok(None);
-        }
-        if status != 0 {
-            return Err(GpuUsageError(status));
-        }
-
-        let byte_count = byte_count as usize;
-        let item_count = item_count as usize;
-        let Some(array_bytes) = item_count.checked_mul(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())
-        else {
-            return Ok(None);
-        };
-        if array_bytes > byte_count || byte_count > size_of_val(buffer.as_slice()) {
-            return Ok(None);
-        }
-        // SAFETY: PDH initialized this aligned item array, whose checked length is within storage.
-        let items = unsafe {
-            std::slice::from_raw_parts(
-                buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-                item_count,
-            )
-        };
-        let mut samples = Vec::with_capacity(items.len());
-        for item in items {
-            if !matches!(
-                item.FmtValue.CStatus,
-                PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
-            ) {
-                continue;
-            }
-            // SAFETY: PDH_FMT_DOUBLE selects the `doubleValue` union field.
-            let value = unsafe { item.FmtValue.Anonymous.doubleValue };
-            if !value.is_finite() || value < 0.0 {
-                continue;
-            }
-            let Some(name) = bounded_wide_string(item.szName, &buffer, array_bytes, byte_count)
-            else {
-                continue;
-            };
-            samples.push((name, value));
-        }
-        Ok(Some(samples))
+        // SAFETY: self owns the live query that supplied the counter.
+        unsafe { FormattedCounterArray::read(self.counter, PDH_FMT_DOUBLE, &mut self.buffer) }
+            .map_err(GpuUsageError)
     }
+}
+
+fn usage_rows<'a>(table: &'a FormattedCounterArray<'_>) -> impl Iterator<Item = (&'a [u16], f64)> {
+    table.rows().filter_map(|(name, sample)| {
+        if !matches!(
+            sample.CStatus,
+            PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+        ) {
+            return None;
+        }
+        // SAFETY: GPU Usage reads this table with PDH_FMT_DOUBLE.
+        let value = unsafe { sample.Anonymous.doubleValue };
+        (value.is_finite() && value >= 0.0).then_some((name, value))
+    })
 }
 
 fn busiest_engine(samples: &[(String, f64)]) -> Option<f32> {
@@ -156,14 +107,12 @@ fn busiest_engine(samples: &[(String, f64)]) -> Option<f32> {
         .reduce(f32::max)
 }
 
-fn busiest_engines_by_process(samples: &[(String, f64)]) -> HashMap<u32, f32> {
+fn busiest_engines_by_process<'a>(
+    samples: impl Iterator<Item = (&'a [u16], f64)>,
+) -> HashMap<u32, f32> {
     let mut processes = HashMap::<u32, f32>::new();
     for (name, value) in samples {
-        let Some(pid) = name
-            .strip_prefix("pid_")
-            .and_then(|rest| rest.split_once('_'))
-            .and_then(|(pid, _)| pid.parse().ok())
-        else {
+        let Some(pid) = process_id(name) else {
             continue;
         };
         let engine = value.clamp(0.0, 100.0) as f32;
@@ -173,25 +122,20 @@ fn busiest_engines_by_process(samples: &[(String, f64)]) -> HashMap<u32, f32> {
     processes
 }
 
-fn bounded_wide_string(
-    pointer: *const u16,
-    buffer: &[u64],
-    array_bytes: usize,
-    byte_count: usize,
-) -> Option<String> {
-    let offset = pointer.addr().checked_sub(buffer.as_ptr().addr())?;
-    if offset < array_bytes || offset >= byte_count || !offset.is_multiple_of(align_of::<u16>()) {
+fn process_id(name: &[u16]) -> Option<u32> {
+    const PREFIX: &[u16] = &[b'p' as u16, b'i' as u16, b'd' as u16, b'_' as u16];
+    let rest = name.strip_prefix(PREFIX)?;
+    let pid = &rest[..rest.iter().position(|&unit| unit == u16::from(b'_'))?];
+    let digits = pid.strip_prefix(&[u16::from(b'+')]).unwrap_or(pid);
+    if digits.is_empty() {
         return None;
     }
-    // SAFETY: The aligned string range lies past the item array inside initialized storage.
-    let wide = unsafe {
-        std::slice::from_raw_parts(
-            buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
-            (byte_count - offset) / size_of::<u16>(),
-        )
-    };
-    let len = wide.iter().position(|unit| *unit == 0)?;
-    Some(String::from_utf16_lossy(&wide[..len]))
+    digits.iter().try_fold(0_u32, |parsed, &unit| {
+        let digit = unit
+            .checked_sub(u16::from(b'0'))
+            .filter(|&value| value <= 9)?;
+        parsed.checked_mul(10)?.checked_add(u32::from(digit))
+    })
 }
 
 impl Drop for GpuUsageQuery {
@@ -218,23 +162,51 @@ mod tests {
     #[test]
     fn per_process_usage_uses_the_busiest_engine_across_adapters() {
         let samples = [
-            ("pid_1_luid_0_phys_0_eng_0_engtype_3D".into(), 40.0),
-            ("pid_1_luid_1_phys_0_eng_1_engtype_Copy".into(), 55.0),
-            ("pid_2_luid_0_phys_0_eng_0_engtype_3D".into(), 101.0),
-            ("pid_3_luid_0_phys_0_eng_0_engtype_3D".into(), 0.0),
-            ("pid_1x_luid_0_phys_0_eng_0_engtype_3D".into(), 99.0),
-            ("_Total".into(), 99.0),
-        ];
+            ("pid_1_luid_0_phys_0_eng_0_engtype_3D", 40.0),
+            ("pid_1_luid_1_phys_0_eng_1_engtype_Copy", 55.0),
+            ("pid_2_luid_0_phys_0_eng_0_engtype_3D", 101.0),
+            ("pid_3_luid_0_phys_0_eng_0_engtype_3D", 0.0),
+            ("pid_1x_luid_0_phys_0_eng_0_engtype_3D", 99.0),
+            ("_Total", 99.0),
+        ]
+        .map(|(name, value)| (name.encode_utf16().collect::<Vec<_>>(), value));
         assert_eq!(
-            busiest_engines_by_process(&samples),
+            busiest_engines_by_process(
+                samples
+                    .iter()
+                    .map(|(name, value)| (name.as_slice(), *value))
+            ),
             HashMap::from([(1, 55.0), (2, 100.0), (3, 0.0)])
         );
     }
 
     #[test]
+    fn process_ids_accept_only_the_original_decimal_field() {
+        for (name, expected) in [
+            ("pid_0_", Some(0)),
+            ("pid_+001_engine", Some(1)),
+            ("pid_4294967295_engine", Some(u32::MAX)),
+            ("pid_4294967296_engine", None),
+            ("pid_-1_engine", None),
+            ("pid_+_engine", None),
+            ("pid_1", None),
+            ("pid__engine", None),
+            ("pid_１２_engine", None),
+        ] {
+            let units = name.encode_utf16().collect::<Vec<_>>();
+            assert_eq!(process_id(&units), expected, "{name}");
+        }
+        let mut valid_prefix = "pid_1_".encode_utf16().collect::<Vec<_>>();
+        valid_prefix.push(0xd800);
+        assert_eq!(process_id(&valid_prefix), Some(1));
+        valid_prefix.swap(5, 6);
+        assert_eq!(process_id(&valid_prefix), None);
+    }
+
+    #[test]
     #[ignore = "reads live Windows GPU Engine performance counters"]
     fn live_gpu_engine_query_returns_a_sample() {
-        let query = GpuUsageQuery::open().unwrap_or_else(|error| panic!("{error}"));
+        let mut query = GpuUsageQuery::open().unwrap_or_else(|error| panic!("{error}"));
         let _ = query.sample().unwrap_or_else(|error| panic!("{error}"));
         std::thread::sleep(std::time::Duration::from_secs(1));
         let sample = query.sample().unwrap_or_else(|error| panic!("{error}"));
@@ -244,7 +216,7 @@ mod tests {
     #[test]
     #[ignore = "reads live Windows GPU Engine performance counters"]
     fn live_gpu_engine_query_returns_process_samples() {
-        let query = GpuUsageQuery::open().unwrap();
+        let mut query = GpuUsageQuery::open().unwrap();
         query.sample_processes().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
         let processes = query.sample_processes().unwrap().unwrap();

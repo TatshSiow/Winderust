@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
@@ -9,22 +9,25 @@ use std::{
     time::Instant,
 };
 #[cfg(test)]
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
 
 use crate::{
     cpu::ProcessCpuSample,
-    platform::windows::sid_bytes,
-    win_util::{filetime_to_u64, WinHandle},
+    platform::windows::{
+        process::{image_path, ProcessImagePathError},
+        token_user_sid, TokenUserStorage,
+    },
+    win_util::WinHandle,
 };
 
 use windows_sys::Win32::{
     Foundation::{
-        GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME, HANDLE,
-        INVALID_HANDLE_VALUE, NTSTATUS,
+        GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+        NTSTATUS,
     },
     Security::{
-        GetTokenInformation, IsWellKnownSid, LookupAccountSidW, TokenUser, WinLocalServiceSid,
-        WinLocalSystemSid, WinNetworkServiceSid, PSID, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+        IsWellKnownSid, LookupAccountSidW, WinLocalServiceSid, WinLocalSystemSid,
+        WinNetworkServiceSid, PSID, SID_NAME_USE, TOKEN_QUERY,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -35,17 +38,18 @@ use windows_sys::Win32::{
         RemoteDesktop::ProcessIdToSessionId,
         SystemInformation::GetSystemWindowsDirectoryW,
         Threading::{
-            GetPriorityClass, GetProcessInformation, GetProcessTimes, IsProcessCritical,
-            OpenProcess, OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
-            QueryFullProcessImageNameW, IDLE_PRIORITY_CLASS, PROCESS_NAME_WIN32,
-            PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            PROCESS_POWER_THROTTLING_STATE, PROCESS_PROTECTION_LEVEL_INFORMATION,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
-            PROCESS_TERMINATE, PROTECTION_LEVEL_NONE,
+            GetPriorityClass, GetProcessInformation, IsProcessCritical, OpenProcess,
+            OpenProcessToken, ProcessPowerThrottling, ProcessProtectionLevelInfo,
+            IDLE_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, PROTECTION_LEVEL_NONE,
         },
         WindowsProgramming::PUBLIC_OBJECT_BASIC_INFORMATION,
     },
 };
+
+mod basic_snapshot;
 
 unsafe extern "system" {
     fn NtQueryObject(
@@ -58,8 +62,6 @@ unsafe extern "system" {
 }
 
 const OBJECT_BASIC_INFORMATION_CLASS: i32 = 0;
-const PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN: usize = 512;
-const PROCESS_IMAGE_PATH_MAX_BUFFER_LEN: usize = 32_768;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
 
 pub const BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
@@ -135,12 +137,35 @@ pub struct ProcessInfo {
     pub creation_time: Option<u64>,
     pub parent_id: Option<u32>,
     pub session_id: Option<u32>,
-    pub user_name: Option<String>,
+    pub user_name: Option<Arc<str>>,
     pub is_service_account: Option<bool>,
     pub is_critical: Option<bool>,
     pub can_set_information: bool,
     pub name: String,
     pub image_path: Option<PathBuf>,
+}
+
+impl ProcessInfo {
+    pub(crate) fn is_interactive_non_service(&self, service_ids: &BTreeSet<u32>) -> bool {
+        self.session_id.is_some_and(|id| id != 0)
+            && self.is_service_account == Some(false)
+            && !service_ids.contains(&self.id)
+    }
+
+    fn from_entry(id: u32, parent_id: u32, name: String) -> Self {
+        Self {
+            id,
+            creation_time: None,
+            parent_id: (parent_id != 0).then_some(parent_id),
+            session_id: None,
+            user_name: None,
+            is_service_account: None,
+            is_critical: None,
+            can_set_information: false,
+            name,
+            image_path: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -176,45 +201,27 @@ impl ProcessResourceSampling {
     }
 }
 
-pub fn sample_process_resources(
-    processes: &[ProcessInfo],
+pub fn sample_process_resources<'a>(
+    processes: impl IntoIterator<Item = &'a ProcessInfo>,
     sampling: ProcessResourceSampling,
 ) -> BTreeMap<u32, ProcessResourceSample> {
     processes
-        .iter()
+        .into_iter()
         .filter_map(|process| {
-            let creation_time = process.creation_time?;
-            let sample = sample_process_resource(process.id, sampling)?;
-            (sample.creation_time == creation_time).then_some((process.id, sample))
+            let (handle, creation_time, cpu_time_100ns) = query_observed_process_times(process)?;
+            let sample = sample_process_resource(&handle, creation_time, cpu_time_100ns, sampling);
+            Some((process.id, sample))
         })
         .collect()
 }
 
 fn sample_process_resource(
-    process_id: u32,
+    handle: &WinHandle,
+    creation_time: u64,
+    cpu_time_100ns: u64,
     sampling: ProcessResourceSampling,
-) -> Option<ProcessResourceSample> {
-    // SAFETY: process_id came from the current process snapshot and the handle is not inherited.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    let handle = (!handle.is_null()).then(|| WinHandle::new(handle))?;
-    let mut creation = FILETIME::default();
-    let mut exit = FILETIME::default();
-    let mut kernel = FILETIME::default();
-    let mut user = FILETIME::default();
-    // SAFETY: handle is live and all FILETIME outputs are writable for the call.
-    if unsafe {
-        GetProcessTimes(
-            handle.raw(),
-            &mut creation,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
-    } == 0
-    {
-        return None;
-    }
-
+) -> ProcessResourceSample {
+    let sampled_at = Instant::now();
     let memory_size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     let mut memory = PROCESS_MEMORY_COUNTERS_EX {
         cb: memory_size,
@@ -260,16 +267,16 @@ fn sample_process_resource(
         },
     );
 
-    Some(ProcessResourceSample {
+    ProcessResourceSample {
         cpu: ProcessCpuSample {
-            cpu_time_100ns: filetime_to_u64(kernel).saturating_add(filetime_to_u64(user)),
-            sampled_at: Instant::now(),
+            cpu_time_100ns,
+            sampled_at,
         },
-        creation_time: filetime_to_u64(creation),
+        creation_time,
         working_set_bytes: memory_available.then_some(memory.WorkingSetSize as u64),
         private_commit_bytes: memory_available.then_some(memory.PrivateUsage as u64),
         efficiency_mode,
-    })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,7 +293,6 @@ pub struct ProcessActionTarget {
 pub(crate) enum ProcessActionAccess {
     SafetyOnly,
     SetInformation,
-    ProcessGuardCpuRule,
     TrimWorkingSet,
     Terminate,
     AssignToJob,
@@ -296,7 +302,7 @@ impl ProcessActionAccess {
     fn desired_access(self) -> u32 {
         match self {
             Self::SafetyOnly => 0,
-            Self::SetInformation | Self::ProcessGuardCpuRule => PROCESS_SET_INFORMATION,
+            Self::SetInformation => PROCESS_SET_INFORMATION,
             Self::TrimWorkingSet => PROCESS_SET_QUOTA,
             Self::Terminate => PROCESS_TERMINATE,
             Self::AssignToJob => PROCESS_SET_QUOTA | PROCESS_TERMINATE,
@@ -345,8 +351,7 @@ fn capture_process_action_target_inner(
     allow_cross_session: bool,
     enforce_acquisition_safety: bool,
 ) -> Result<ProcessActionTarget, ProcessActionTargetError> {
-    // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-    let current_process_id = unsafe { GetCurrentProcessId() };
+    let current_process_id = std::process::id();
     if process_id == 0 || process_id == current_process_id {
         return Err(ProcessActionTargetError::ProtectedProcess);
     }
@@ -540,12 +545,12 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
     target: &ProcessActionTarget,
     access: ProcessActionAccess,
     process: &WinHandle,
+    guard_disabled: bool,
 ) -> Result<(), String> {
-    let process_guard_cpu_rule = access == ProcessActionAccess::ProcessGuardCpuRule;
-    if process_guard_cpu_rule && !is_process_guard_override_path(&target.executable_path) {
+    if guard_disabled && !is_process_guard_override_path(&target.executable_path) {
         return Err("Process Guard requires an exact path to a listed executable.".to_owned());
     }
-    ensure_process_action_target_safety_on_handle(target, process, process_guard_cpu_rule)?;
+    ensure_process_action_target_safety_on_handle(target, process, guard_disabled)?;
     let desired_access = access.desired_access();
     if desired_access != 0 && process_handle_has_access(process, desired_access) != Some(true) {
         return Err("Windows denied process control access.".to_owned());
@@ -556,10 +561,10 @@ pub(crate) fn ensure_process_action_target_access_on_handle(
 fn ensure_process_action_target_safety_on_handle(
     target: &ProcessActionTarget,
     process: &WinHandle,
-    process_guard_cpu_rule: bool,
+    guard_disabled: bool,
 ) -> Result<(), String> {
-    if is_builtin_process_excluded(&target.name) && !process_guard_cpu_rule {
-        return Err("Built-in Windows processes cannot be modified.".to_owned());
+    if is_builtin_process_excluded(&target.name) && !guard_disabled {
+        return Err("Process Guard protects this process.".to_owned());
     }
     if process_critical_from_handle(process) != Some(false) {
         return Err("Critical or unverifiable processes cannot be modified.".to_owned());
@@ -629,7 +634,7 @@ fn windows_explorer_path() -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not locate Windows Explorer (Win32 error {error})."))
 }
 
-fn system_windows_directory() -> Result<PathBuf, u32> {
+pub(crate) fn system_windows_directory() -> Result<PathBuf, u32> {
     let mut buffer = vec![0u16; WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN];
     loop {
         // SAFETY: buffer is writable for its declared length and GetSystemWindowsDirectoryW
@@ -649,26 +654,51 @@ fn system_windows_directory() -> Result<PathBuf, u32> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessCandidateInstance {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessCandidateInfo {
     pub name: String,
     pub image_path: PathBuf,
     pub has_control_access: bool,
     pub has_suspendable_instance: bool,
+    /// A Process Guard exception verified by its live or installed executable path.
+    pub guard_override: bool,
+    /// Verified live instances. Installed-only candidates can have none.
+    pub running: Vec<ProcessCandidateInstance>,
 }
 
 pub fn list_process_candidates(
     allow_guard_path: impl Fn(&str) -> bool,
 ) -> Result<Vec<ProcessCandidateInfo>, String> {
-    let processes = list_processes_with(|process, handle| {
-        let has_control_access = has_candidate_access(process);
-        if has_control_access || allow_guard_path(&process.name) {
-            process.image_path = process_image_path_from_handle(handle);
-            if has_control_access {
-                process.is_service_account = process_runs_as_service_account_from_handle(handle);
-            }
+    let current_pid = std::process::id();
+    let mut candidates = BTreeMap::new();
+    for mut process in list_process_entries()? {
+        let Some(observation) = observe_process_metadata(&mut process) else {
+            continue;
+        };
+        let has_control_access = has_candidate_access(&process);
+        let can_observe_instance =
+            can_observe_candidate_instance(&process, current_pid, observation.is_unprotected);
+        let guard_path_allowed = !has_control_access && allow_guard_path(&process.name);
+        if !has_control_access && !can_observe_instance && !guard_path_allowed {
+            continue;
         }
-    })?;
-    let mut candidates = process_candidates_from_processes(&processes, &allow_guard_path);
+        process.image_path = process_image_path_from_handle(&observation.handle);
+        if has_control_access {
+            process.is_service_account =
+                process_runs_as_service_account_from_handle(&observation.handle);
+        }
+        insert_process_candidate(
+            &mut candidates,
+            process,
+            can_observe_instance,
+            guard_path_allowed,
+        );
+    }
     let guard_names = BUILT_IN_PROCESS_EXCLUSIONS
         .iter()
         .copied()
@@ -685,12 +715,15 @@ pub fn list_process_candidates(
                     let image_path = directory.join(name);
                     if image_path.is_file() {
                         candidates
-                            .entry(executable_grouping_key(&image_path))
+                            .entry(executable_grouping_key(&image_path).into_owned())
+                            .and_modify(|candidate| candidate.guard_override = true)
                             .or_insert_with(|| ProcessCandidateInfo {
                                 name: (*name).to_owned(),
                                 image_path,
                                 has_control_access: false,
                                 has_suspendable_instance: false,
+                                guard_override: true,
+                                running: Vec::new(),
                             });
                     }
                 }
@@ -704,89 +737,139 @@ fn has_candidate_access(process: &ProcessInfo) -> bool {
     process.is_critical == Some(false) && process.can_set_information
 }
 
-fn process_candidates_from_processes(
-    processes: &[ProcessInfo],
-    allow_guard_path: impl Fn(&str) -> bool,
-) -> BTreeMap<OsString, ProcessCandidateInfo> {
-    let mut candidates: BTreeMap<OsString, ProcessCandidateInfo> = BTreeMap::new();
-    for process in processes {
-        let Some(image_path) = process.image_path.as_ref() else {
-            continue;
-        };
-        let has_control_access = has_candidate_access(process);
-        if !has_control_access
-            && !(process.creation_time.is_some()
-                && allow_guard_path(&process.name)
-                && is_process_guard_override_path(image_path)
-                && image_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| same_process_name(name, &process.name)))
-        {
-            continue;
-        }
-        let has_suspendable_instance = has_control_access
-            && process.session_id.is_some_and(|session_id| session_id != 0)
-            && process.is_service_account == Some(false);
-        candidates
-            .entry(executable_grouping_key(image_path))
-            .and_modify(|candidate| {
-                candidate.has_control_access |= has_control_access;
-                candidate.has_suspendable_instance |= has_suspendable_instance;
-            })
-            .or_insert_with(|| ProcessCandidateInfo {
-                name: process.name.clone(),
-                image_path: image_path.clone(),
-                has_control_access,
-                has_suspendable_instance,
-            });
+fn can_observe_candidate_instance(
+    process: &ProcessInfo,
+    current_pid: u32,
+    is_unprotected: bool,
+) -> bool {
+    process.id != current_pid
+        && process.creation_time.is_some()
+        && process.is_critical == Some(false)
+        && is_unprotected
+}
+
+fn insert_process_candidate(
+    candidates: &mut BTreeMap<OsString, ProcessCandidateInfo>,
+    process: ProcessInfo,
+    can_observe_instance: bool,
+    guard_path_allowed: bool,
+) {
+    let Some(image_path) = process.image_path.as_ref() else {
+        return;
+    };
+    let has_control_access = has_candidate_access(&process);
+    let guard_override = guard_path_allowed
+        && process.creation_time.is_some()
+        && is_process_guard_override_path(image_path)
+        && image_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| same_process_name(name, &process.name));
+    let is_running = can_observe_instance && path_has_executable_name(image_path, &process.name);
+    if !has_control_access && !guard_override && !is_running {
+        return;
     }
-    candidates
+
+    let has_suspendable_instance = has_control_access
+        && process.session_id.is_some_and(|session_id| session_id != 0)
+        && process.is_service_account == Some(false);
+    let candidate = candidates
+        .entry(executable_grouping_key(image_path).into_owned())
+        .or_insert_with(|| ProcessCandidateInfo {
+            name: process.name.clone(),
+            image_path: image_path.clone(),
+            has_control_access: false,
+            has_suspendable_instance: false,
+            guard_override: false,
+            running: Vec::new(),
+        });
+    candidate.has_control_access |= has_control_access;
+    candidate.has_suspendable_instance |= has_suspendable_instance;
+    candidate.guard_override |= guard_override;
+    if !is_running {
+        return;
+    }
+    if let Err(index) = candidate
+        .running
+        .binary_search_by_key(&process.id, |entry| entry.pid)
+    {
+        candidate.running.insert(
+            index,
+            ProcessCandidateInstance {
+                pid: process.id,
+                name: process.name,
+            },
+        );
+    }
 }
 
 fn list_processes_with(
-    mut enrich: impl FnMut(&mut ProcessInfo, &WinHandle),
+    mut enrich: impl FnMut(&mut ProcessInfo, &WinHandle, Option<(u64, u64)>),
 ) -> Result<Vec<ProcessInfo>, String> {
     let mut processes = list_process_entries()?;
     for process in &mut processes {
-        if let Some(handle) = observe_process_metadata(process) {
-            enrich(process, &handle);
+        if let Some(observation) = observe_process_metadata(process) {
+            enrich(process, &observation.handle, observation.times);
         }
     }
     Ok(processes)
 }
 
-fn observe_process_metadata(process: &mut ProcessInfo) -> Option<WinHandle> {
+struct ProcessObservation {
+    handle: WinHandle,
+    times: Option<(u64, u64)>,
+    is_unprotected: bool,
+}
+
+fn observe_process_metadata(process: &mut ProcessInfo) -> Option<ProcessObservation> {
     let handle = open_process_for_query(process.id);
     process.session_id = process_session_id(process.id);
     let handle = handle?;
-    process.creation_time = handle.process_creation_time();
     process.is_critical = process_critical_from_handle(&handle);
-    process.can_set_information = process_protection_from_handle(&handle) == Some(false)
-        && process_has_access(process.id, PROCESS_SET_INFORMATION);
-    Some(handle)
+    let is_unprotected = process_protection_from_handle(&handle) == Some(false);
+    process.can_set_information =
+        is_unprotected && process_has_access(process.id, PROCESS_SET_INFORMATION);
+    let times = handle.process_times().ok();
+    process.creation_time = times.map(|(creation, _)| creation);
+    Some(ProcessObservation {
+        handle,
+        times,
+        is_unprotected,
+    })
 }
 
 pub(crate) fn observe_policy_process_metadata(process: &mut ProcessInfo, with_path: bool) {
-    let handle = observe_process_metadata(process);
-    if let Some(handle) = handle.filter(|_| with_path) {
-        read_policy_process_path(process, &handle);
+    let observation = observe_process_metadata(process);
+    if let Some(observation) = observation.filter(|_| with_path) {
+        read_policy_process_path(process, &observation.handle);
     }
 }
 
 pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, String> {
-    let mut processes = list_process_entries()?;
-    let mut children = BTreeMap::<u32, Vec<u32>>::new();
-    for process in &processes {
-        if let Some(parent) = process.parent_id {
-            children.entry(parent).or_default().push(process.id);
-        }
-    }
+    let processes = match basic_snapshot::list_process_entries() {
+        Some(processes) => processes,
+        None => list_process_entries()?,
+    };
+    Ok(process_ancestry(processes, root))
+}
+
+fn process_ancestry(mut processes: Vec<ProcessInfo>, root: u32) -> Vec<ProcessInfo> {
+    let mut links: Vec<_> = processes
+        .iter()
+        .filter_map(|process| process.parent_id.map(|parent| (parent, process.id)))
+        .collect();
+    links.sort_unstable();
     let mut pending = vec![root];
     let mut candidates = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if candidates.insert(id) {
-            pending.extend(children.remove(&id).into_iter().flatten());
+            let first = links.partition_point(|&(parent, _)| parent < id);
+            pending.extend(
+                links[first..]
+                    .iter()
+                    .take_while(|&&(parent, _)| parent == id)
+                    .map(|&(_, child)| child),
+            );
         }
     }
     processes.retain(|process| candidates.contains(&process.id));
@@ -794,7 +877,7 @@ pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, Strin
         process.creation_time =
             open_process_for_query(process.id).and_then(|handle| handle.process_creation_time());
     }
-    Ok(processes)
+    processes
 }
 
 pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
@@ -809,18 +892,11 @@ pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
     let mut has_entry = unsafe { Process32FirstW(snapshot.raw(), &mut entry) != 0 };
     while has_entry {
         if let Some(name) = process_name_from_entry(&entry) {
-            processes.push(ProcessInfo {
-                id: entry.th32ProcessID,
-                creation_time: None,
-                parent_id: (entry.th32ParentProcessID != 0).then_some(entry.th32ParentProcessID),
-                session_id: None,
-                user_name: None,
-                is_service_account: None,
-                is_critical: None,
-                can_set_information: false,
+            processes.push(ProcessInfo::from_entry(
+                entry.th32ProcessID,
+                entry.th32ParentProcessID,
                 name,
-                image_path: None,
-            });
+            ));
         }
 
         // SAFETY: snapshot remains live and entry remains writable for the next record.
@@ -832,8 +908,31 @@ pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
 }
 
 pub fn list_processes_with_paths() -> Result<Vec<ProcessInfo>, String> {
+    list_display_processes(None)
+}
+
+pub(crate) fn list_processes_with_resources(
+) -> Result<(Vec<ProcessInfo>, BTreeMap<u32, ProcessResourceSample>), String> {
+    let mut samples = BTreeMap::new();
+    let processes = list_display_processes(Some(&mut samples))?;
+    Ok((processes, samples))
+}
+
+fn list_display_processes(
+    mut samples: Option<&mut BTreeMap<u32, ProcessResourceSample>>,
+) -> Result<Vec<ProcessInfo>, String> {
     let mut account_names = BTreeMap::new();
-    list_processes_with(|process, handle| {
+    list_processes_with(|process, handle, times| {
+        if let Some((samples, (creation_time, cpu_time_100ns))) = samples.as_deref_mut().zip(times)
+        {
+            let sample = sample_process_resource(
+                handle,
+                creation_time,
+                cpu_time_100ns,
+                ProcessResourceSampling::WithEfficiencyMode,
+            );
+            samples.insert(process.id, sample);
+        }
         process.image_path = process_image_path_from_handle(handle);
         (process.user_name, process.is_service_account) =
             process_identity_from_handle(handle, &mut account_names);
@@ -856,8 +955,8 @@ pub(crate) fn enrich_policy_process_path(process: &mut ProcessInfo) {
     read_policy_process_path(process, &handle);
 }
 
-pub fn list_process_ids() -> Result<Vec<u32>, String> {
-    read_process_ids(|ids, bytes| {
+pub fn list_process_ids(ids: &mut Vec<u32>) -> Result<(), String> {
+    read_process_ids(ids, |ids, bytes| {
         let mut returned = 0;
         // SAFETY: ids is writable for bytes and returned receives the initialized byte count.
         if unsafe { K32EnumProcesses(ids.as_mut_ptr(), bytes, &mut returned) } == 0 {
@@ -868,23 +967,26 @@ pub fn list_process_ids() -> Result<Vec<u32>, String> {
 }
 
 fn read_process_ids(
+    ids: &mut Vec<u32>,
     mut read: impl FnMut(&mut [u32], u32) -> Result<u32, String>,
-) -> Result<Vec<u32>, String> {
+) -> Result<(), String> {
     const PID_BYTES: u32 = std::mem::size_of::<u32>() as u32;
-    let mut bytes = 512 * PID_BYTES;
-    let mut ids = Vec::new();
+    let mut bytes = u32::try_from(ids.capacity().max(512))
+        .ok()
+        .and_then(|slots| slots.checked_mul(PID_BYTES))
+        .ok_or("The process ID list is too large.")?;
     loop {
         let slots = (bytes / PID_BYTES) as usize;
         ids.try_reserve_exact(slots - ids.len())
             .map_err(|error| error.to_string())?;
         ids.resize(slots, 0);
-        let returned = read(&mut ids, bytes)?;
+        let returned = read(ids, bytes)?;
         if returned > bytes || !returned.is_multiple_of(PID_BYTES) {
             return Err("Windows returned an invalid process ID count.".to_owned());
         }
         if returned < bytes {
             ids.truncate((returned / PID_BYTES) as usize);
-            return Ok(ids);
+            return Ok(());
         }
         // Windows reports a full buffer even when it did not fit the complete list.
         bytes = bytes
@@ -989,10 +1091,10 @@ pub fn executable_path_key(path: &Path) -> String {
     normalize_path_slashes(path.trim()).into_owned()
 }
 
-pub(crate) fn executable_grouping_key(path: &Path) -> OsString {
-    match path.to_str() {
-        Some(path) => normalize_path_slashes(path).into_owned().into(),
-        None => path.as_os_str().to_owned(),
+pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
+    match path.to_str().map(normalize_path_slashes) {
+        Some(Cow::Owned(path)) => Cow::Owned(path.into()),
+        _ => Cow::Borrowed(path.as_os_str()),
     }
 }
 
@@ -1124,11 +1226,16 @@ fn process_name_from_entry(entry: &PROCESSENTRY32W) -> Option<String> {
         .iter()
         .position(|code| *code == 0)
         .unwrap_or(entry.szExeFile.len());
-    if len == 0 {
+    process_name_from_utf16(&entry.szExeFile[..len])
+}
+
+fn process_name_from_utf16(name: &[u16]) -> Option<String> {
+    if name.is_empty() {
         return None;
     }
 
-    let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+    let mut name = String::from_utf16_lossy(name);
+    name.make_ascii_lowercase();
     (!is_system_process_name(&name)).then_some(name)
 }
 
@@ -1256,15 +1363,10 @@ fn process_critical_from_handle(process: &WinHandle) -> Option<bool> {
 
 fn process_identity_from_handle(
     process: &WinHandle,
-    account_names: &mut BTreeMap<Vec<u8>, String>,
-) -> (Option<String>, Option<bool>) {
-    let Some(token_buffer) = process_token_user_buffer(process) else {
-        return (None, None);
-    };
-    // SAFETY: successful TokenUser output starts with a valid aligned TOKEN_USER whose SID remains
-    // valid while token_buffer is alive.
-    let token_user = unsafe { &*token_buffer.as_ptr().cast::<TOKEN_USER>() };
-    let Ok(sid) = sid_bytes(token_user.User.Sid, &token_buffer) else {
+    account_names: &mut BTreeMap<Vec<u8>, Arc<str>>,
+) -> (Option<Arc<str>>, Option<bool>) {
+    let mut storage = TokenUserStorage::default();
+    let Some(sid) = process_token_user_sid(process, &mut storage) else {
         return (None, None);
     };
     let native_sid = sid.as_ptr().cast_mut().cast();
@@ -1275,15 +1377,15 @@ fn process_identity_from_handle(
 }
 
 fn cached_account_name(
-    account_names: &mut BTreeMap<Vec<u8>, String>,
+    account_names: &mut BTreeMap<Vec<u8>, Arc<str>>,
     sid: &[u8],
     lookup: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+) -> Option<Arc<str>> {
     if let Some(name) = account_names.get(sid) {
-        return Some(name.clone());
+        return Some(Arc::clone(name));
     }
-    let name = lookup()?;
-    account_names.insert(sid.to_vec(), name.clone());
+    let name: Arc<str> = lookup()?.into();
+    account_names.insert(sid.to_vec(), Arc::clone(&name));
     Some(name)
 }
 
@@ -1335,11 +1437,9 @@ fn process_user_name_from_sid(sid: PSID) -> Option<String> {
 }
 
 pub(crate) fn process_runs_as_service_account_from_handle(process: &WinHandle) -> Option<bool> {
-    let token_buffer = process_token_user_buffer(process)?;
-    // SAFETY: successful TokenUser output starts with a valid aligned TOKEN_USER whose SID remains
-    // valid while token_buffer is alive.
-    let token_user = unsafe { &*token_buffer.as_ptr().cast::<TOKEN_USER>() };
-    Some(sid_is_service_account(token_user.User.Sid))
+    let mut storage = TokenUserStorage::default();
+    let sid = process_token_user_sid(process, &mut storage)?;
+    Some(sid_is_service_account(sid.as_ptr().cast_mut().cast()))
 }
 
 fn sid_is_service_account(sid: PSID) -> bool {
@@ -1352,48 +1452,17 @@ fn sid_is_service_account(sid: PSID) -> bool {
         })
 }
 
-fn process_token_user_buffer(process: &WinHandle) -> Option<Vec<usize>> {
+fn process_token_user_sid<'a>(
+    process: &WinHandle,
+    storage: &'a mut TokenUserStorage,
+) -> Option<&'a [u8]> {
     let mut token = std::ptr::null_mut();
     // SAFETY: process is live, token is writable, and the requested token access is query-only.
     if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
     let token = WinHandle::new(token);
-
-    let mut required_bytes = 0;
-    // SAFETY: token is live; a null output with zero length requests the required buffer size.
-    let first_result = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            std::ptr::null_mut(),
-            0,
-            &mut required_bytes,
-        )
-    };
-    // SAFETY: GetLastError reads thread-local state immediately after GetTokenInformation.
-    let first_error = unsafe { GetLastError() };
-    if first_result != 0 || required_bytes == 0 || first_error != ERROR_INSUFFICIENT_BUFFER {
-        return None;
-    }
-
-    let word_size = std::mem::size_of::<usize>();
-    let mut token_buffer = vec![0usize; (required_bytes as usize).div_ceil(word_size)];
-    // SAFETY: token is live; token_buffer is aligned and writable for required_bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            token_buffer.as_mut_ptr().cast(),
-            required_bytes,
-            &mut required_bytes,
-        )
-    } == 0
-    {
-        return None;
-    }
-
-    Some(token_buffer)
+    token_user_sid(&token, storage).ok()
 }
 
 fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
@@ -1401,36 +1470,9 @@ fn process_image_path_from_handle(process: &WinHandle) -> Option<PathBuf> {
 }
 
 pub(crate) fn query_process_image_path(process: &WinHandle) -> Result<PathBuf, u32> {
-    let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_INITIAL_BUFFER_LEN];
-    loop {
-        let mut len = buffer.len() as u32;
-        // SAFETY: process is live, buffer supplies its full writable capacity, and len is both the
-        // input capacity and writable output length.
-        let ok = unsafe {
-            QueryFullProcessImageNameW(
-                process.raw(),
-                PROCESS_NAME_WIN32,
-                buffer.as_mut_ptr(),
-                &mut len,
-            )
-        };
-
-        if ok != 0 {
-            return if len != 0 {
-                Ok(PathBuf::from(OsString::from_wide(&buffer[..len as usize])))
-            } else {
-                Err(windows_sys::Win32::Foundation::ERROR_INVALID_DATA)
-            };
-        }
-
-        // SAFETY: GetLastError reads thread-local state immediately after the failed query.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_INSUFFICIENT_BUFFER || buffer.len() >= PROCESS_IMAGE_PATH_MAX_BUFFER_LEN {
-            return Err(error);
-        }
-
-        buffer.resize((buffer.len() * 2).min(PROCESS_IMAGE_PATH_MAX_BUFFER_LEN), 0);
-    }
+    image_path(process)
+        .map(PathBuf::from)
+        .map_err(ProcessImagePathError::code)
 }
 
 #[cfg(test)]
@@ -1483,13 +1525,23 @@ mod tests {
     #[test]
     fn resource_sampling_keeps_identity_and_cpu_and_reads_selected_counters() {
         let process_id = std::process::id();
-        let cpu = sample_process_resource(process_id, ProcessResourceSampling::CpuOnly)
-            .expect("current-process CPU time should be readable");
-        let usage = sample_process_resource(process_id, ProcessResourceSampling::CpuAndMemory)
-            .expect("current-process usage should be readable");
-        let full = sample_process_resource(process_id, ProcessResourceSampling::WithEfficiencyMode)
-            .expect("current-process resources should be readable");
+        let mut process = ProcessInfo::from_entry(process_id, 0, String::from("current.exe"));
+        observe_process_metadata(&mut process)
+            .expect("current-process metadata should be readable");
+        let sample = |sampling| {
+            sample_process_resources(std::slice::from_ref(&process), sampling)[&process_id]
+        };
+        let cpu = sample(ProcessResourceSampling::CpuOnly);
+        let usage = sample(ProcessResourceSampling::CpuAndMemory);
+        let (processes, full) =
+            list_processes_with_resources().expect("process snapshot is available");
+        let full = full[&process_id];
+        let catalog = processes
+            .iter()
+            .find(|entry| entry.id == process_id)
+            .unwrap();
 
+        assert_eq!(catalog.creation_time, Some(full.creation_time));
         assert_eq!(cpu.creation_time, usage.creation_time);
         assert_eq!(usage.creation_time, full.creation_time);
         assert_eq!(cpu.working_set_bytes, None);
@@ -1552,12 +1604,15 @@ mod tests {
 
     #[test]
     fn process_name_from_entry_keeps_normal_processes_lowercase() {
-        let entry = process_entry("Explorer.EXE");
-
-        assert_eq!(
-            process_name_from_entry(&entry).as_deref(),
-            Some("explorer.exe")
-        );
+        for (name, expected) in [
+            ("Explorer.EXE", "explorer.exe"),
+            ("ÉDITEUR.EXE", "Éditeur.exe"),
+        ] {
+            assert_eq!(
+                process_name_from_entry(&process_entry(name)).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
@@ -1756,28 +1811,96 @@ mod tests {
     }
 
     #[test]
+    fn stack_token_user_query_matches_the_size_probed_current_process_sid() {
+        let process = open_process_for_query(std::process::id()).expect("query current process");
+        let mut storage = TokenUserStorage::default();
+        let observed =
+            process_token_user_sid(&process, &mut storage).expect("read stack token SID");
+
+        let mut token = std::ptr::null_mut();
+        // SAFETY: process is live, the output is writable, and token access is query-only.
+        let opened = unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) };
+        assert_ne!(opened, 0);
+        let token = WinHandle::new(token);
+        let mut bytes = 0;
+        // SAFETY: a null output and zero capacity request the required TokenUser size.
+        let result = unsafe {
+            GetTokenInformation(token.raw(), TokenUser, std::ptr::null_mut(), 0, &mut bytes)
+        };
+        // SAFETY: GetLastError reads the size probe's thread-local error.
+        let error = unsafe { GetLastError() };
+        assert_eq!(result, 0);
+        assert_eq!(error, ERROR_INSUFFICIENT_BUFFER);
+        assert!(bytes as usize >= size_of::<TOKEN_USER>());
+        let mut reference = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
+        // SAFETY: reference is aligned and has the requested writable capacity.
+        let result = unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenUser,
+                reference.as_mut_ptr().cast(),
+                bytes,
+                &mut bytes,
+            )
+        };
+        assert_ne!(result, 0);
+        assert!(bytes as usize <= size_of_val(reference.as_slice()));
+        // SAFETY: the successful size-probed response contains the aligned TOKEN_USER header.
+        let reference_sid = unsafe { (*reference.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        // SAFETY: reference retains the initialized storage and bytes is within its capacity.
+        let reference =
+            unsafe { std::slice::from_raw_parts(reference.as_ptr().cast::<u8>(), bytes as usize) };
+        assert_eq!(
+            observed,
+            crate::platform::windows::sid_bytes(reference_sid, reference).unwrap()
+        );
+        assert_eq!(
+            process_runs_as_service_account_from_handle(&process),
+            Some(sid_is_service_account(reference_sid))
+        );
+    }
+
+    #[test]
     fn account_name_cache_reuses_successes_by_sid_and_retries_failures() {
         let mut names = BTreeMap::new();
         assert_eq!(cached_account_name(&mut names, &[1], || None), None);
-        assert_eq!(
-            cached_account_name(&mut names, &[1], || Some("Alice".to_owned())).as_deref(),
-            Some("Alice")
-        );
-        assert_eq!(
-            cached_account_name(&mut names, &[1], || panic!("SID is already cached")).as_deref(),
-            Some("Alice")
-        );
-        assert_eq!(
-            cached_account_name(&mut names, &[2], || Some("Bob".to_owned())).as_deref(),
-            Some("Bob")
-        );
+        let first = cached_account_name(&mut names, &[1], || Some("Alice".to_owned()))
+            .expect("name after retry");
+        let same_sid = cached_account_name(&mut names, &[1], || panic!("SID is already cached"))
+            .expect("name already cached");
+        let other_sid = cached_account_name(&mut names, &[2], || Some("Bob".to_owned()))
+            .expect("name for the second SID");
+        assert!(Arc::ptr_eq(&first, &same_sid));
+        assert_eq!(&*first, "Alice");
+        assert_eq!(&*other_sid, "Bob");
         assert_eq!(names.len(), 2);
     }
 
     #[test]
-    fn process_id_capture_retries_a_full_buffer_before_returning_any_ids() {
+    fn account_names_are_independent_for_new_process_generations() {
+        let mut names = BTreeMap::new();
+        let mut previous = ProcessInfo::from_entry(42, 0, "example.exe".into());
+        previous.creation_time = Some(100);
+        previous.user_name = cached_account_name(&mut names, &[1], || Some("Alice".to_owned()));
+
+        let mut names = BTreeMap::new();
+        let mut replacement = ProcessInfo::from_entry(42, 0, "example.exe".into());
+        replacement.creation_time = Some(101);
+        replacement.user_name = cached_account_name(&mut names, &[2], || Some("Bob".to_owned()));
+        let after_rename = cached_account_name(&mut names, &[1], || Some("Alice2".to_owned()));
+
+        assert_eq!(previous.id, replacement.id);
+        assert_ne!(previous.creation_time, replacement.creation_time);
+        assert_eq!(previous.user_name.as_deref(), Some("Alice"));
+        assert_eq!(replacement.user_name.as_deref(), Some("Bob"));
+        assert_eq!(after_rename.as_deref(), Some("Alice2"));
+    }
+
+    #[test]
+    fn process_id_capture_retries_then_reuses_the_grown_buffer() {
+        let mut ids = Vec::new();
         let mut attempts = 0;
-        let ids = read_process_ids(|ids, bytes| {
+        read_process_ids(&mut ids, |ids, bytes| {
             attempts += 1;
             if attempts == 1 {
                 assert_eq!(ids.len(), 512);
@@ -1791,12 +1914,25 @@ mod tests {
         .expect("the second scan fits");
         assert_eq!(attempts, 2);
         assert_eq!(ids, [0, 20, 40]);
+
+        let buffer = ids.as_ptr();
+        read_process_ids(&mut ids, |ids, _| {
+            attempts += 1;
+            assert_eq!(ids.len(), 1024);
+            assert_eq!(ids.as_ptr(), buffer);
+            ids[0] = 50;
+            Ok(4)
+        })
+        .expect("the reused buffer fits");
+        assert_eq!(attempts, 3);
+        assert_eq!(ids, [50]);
     }
 
     #[test]
     fn process_id_capture_rejects_failed_or_malformed_results() {
+        let mut ids = Vec::new();
         let mut attempts = 0;
-        let result = read_process_ids(|_, bytes| {
+        let result = read_process_ids(&mut ids, |_, bytes| {
             attempts += 1;
             if attempts == 1 {
                 Ok(bytes)
@@ -1806,15 +1942,36 @@ mod tests {
         });
         assert_eq!(result, Err("read failed".to_owned()));
         for offset in [-1, 4] {
-            assert!(read_process_ids(|_, bytes| Ok(bytes.saturating_add_signed(offset))).is_err());
+            assert!(
+                read_process_ids(&mut ids, |_, bytes| Ok(bytes.saturating_add_signed(offset)))
+                    .is_err()
+            );
         }
     }
 
     #[test]
+    fn process_id_capture_reads_the_current_process_from_windows() {
+        let mut ids = Vec::new();
+        list_process_ids(&mut ids).expect("the Windows process ID scan succeeds");
+        assert!(ids.contains(&std::process::id()));
+    }
+
+    #[test]
+    fn basic_snapshot_matches_toolhelp_for_current_process() {
+        let id = std::process::id();
+        let Some(entries) = basic_snapshot::list_process_entries() else {
+            return;
+        };
+        let basic = process_ancestry(entries, id);
+        let toolhelp = process_ancestry(list_process_entries().unwrap(), id);
+        let root = |rows: Vec<ProcessInfo>| rows.into_iter().find(|row| row.id == id).unwrap();
+        assert_eq!(root(basic), root(toolhelp));
+    }
+
+    #[test]
     fn process_snapshot_captures_the_current_process_creation_time() {
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let process_id = unsafe { GetCurrentProcessId() };
-        let processes = list_processes_with(|_, _| {}).expect("process snapshot is available");
+        let process_id = std::process::id();
+        let processes = list_processes_with(|_, _, _| {}).expect("process snapshot is available");
         let current = processes
             .iter()
             .find(|process| process.id == process_id)
@@ -1832,6 +1989,10 @@ mod tests {
             .expect("current process times should be readable");
         let path =
             query_process_image_path(&handle).expect("current image path should be readable");
+        assert_eq!(
+            std::fs::canonicalize(&path).unwrap(),
+            std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+        );
         let path_text = path.to_str().expect("current image path should be Unicode");
         let mut observed = ProcessInfo {
             id,
@@ -1968,8 +2129,7 @@ mod tests {
             ensure_process_action_target_access(&target, ProcessActionAccess::SafetyOnly).is_err()
         );
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let target = ProcessActionTarget {
             id: current_process_id,
             name: "editor.exe".to_owned(),
@@ -1981,14 +2141,33 @@ mod tests {
         );
     }
 
+    fn process_candidates_from_processes(
+        processes: impl IntoIterator<Item = ProcessInfo>,
+        allow_guard_path: impl Fn(&str) -> bool,
+    ) -> BTreeMap<OsString, ProcessCandidateInfo> {
+        let mut candidates = BTreeMap::new();
+        for process in processes {
+            let can_observe_instance = can_observe_candidate_instance(&process, 99, true);
+            let guard_path_allowed =
+                !has_candidate_access(&process) && allow_guard_path(&process.name);
+            insert_process_candidate(
+                &mut candidates,
+                process,
+                can_observe_instance,
+                guard_path_allowed,
+            );
+        }
+        candidates
+    }
+
     #[test]
-    fn process_candidates_exclude_critical_and_unverifiable_processes() {
+    fn process_candidates_keep_control_access_separate_from_live_matches() {
         let process = ProcessInfo {
             id: 42,
             creation_time: Some(1),
             parent_id: None,
             session_id: Some(1),
-            user_name: Some("User".to_owned()),
+            user_name: Some("User".into()),
             is_service_account: Some(false),
             is_critical: Some(false),
             can_set_information: true,
@@ -2007,8 +2186,8 @@ mod tests {
         unverifiable.is_critical = None;
         let mut inaccessible = process.clone();
         inaccessible.id = 45;
-        inaccessible.name = "protected-service.exe".to_owned();
-        inaccessible.image_path = Some(PathBuf::from(r"C:\Apps\protected-service.exe"));
+        inaccessible.name = "reader.exe".to_owned();
+        inaccessible.image_path = Some(PathBuf::from(r"C:\Apps\reader.exe"));
         inaccessible.can_set_information = false;
         let mut session_zero = process.clone();
         session_zero.id = 46;
@@ -2016,26 +2195,66 @@ mod tests {
         let mut service_account = process.clone();
         service_account.id = 47;
         service_account.is_service_account = Some(true);
+        let mut read_only_editor = process.clone();
+        read_only_editor.id = 48;
+        read_only_editor.can_set_information = false;
+        let mut unverified = read_only_editor.clone();
+        unverified.id = 49;
+        unverified.creation_time = None;
+        let mut wrong_name = read_only_editor.clone();
+        wrong_name.id = 50;
+        wrong_name.name = "other.exe".to_owned();
+        let mut own_process = read_only_editor.clone();
+        own_process.id = 99;
 
-        let candidates = process_candidates_from_processes(
-            &[
+        let mut candidates = process_candidates_from_processes(
+            [
                 session_zero.clone(),
                 process,
                 critical,
                 unverifiable,
                 inaccessible,
+                read_only_editor.clone(),
+                read_only_editor.clone(),
+                unverified,
+                wrong_name,
+                own_process,
             ],
             |_| false,
         );
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates.values().next().unwrap().name, "editor.exe");
-        assert!(candidates.values().next().unwrap().has_suspendable_instance);
+        let mut protected_editor = read_only_editor;
+        protected_editor.id = 51;
+        let can_observe_instance = can_observe_candidate_instance(&protected_editor, 99, false);
+        insert_process_candidate(
+            &mut candidates,
+            protected_editor,
+            can_observe_instance,
+            false,
+        );
+        assert_eq!(candidates.len(), 2);
+        let editor = &candidates[OsStr::new(r"C:\Apps\editor.exe")];
+        assert!(editor.has_control_access);
+        assert!(editor.has_suspendable_instance);
+        assert!(!editor.guard_override);
+        assert_eq!(
+            editor
+                .running
+                .iter()
+                .map(|entry| entry.pid)
+                .collect::<Vec<_>>(),
+            [42, 46, 48]
+        );
+        let reader = &candidates[OsStr::new(r"C:\Apps\reader.exe")];
+        assert!(!reader.has_control_access);
+        assert!(!reader.has_suspendable_instance);
+        assert!(!reader.guard_override);
+        assert_eq!(reader.running[0].pid, 45);
 
-        let candidates = process_candidates_from_processes(&[session_zero], |_| false);
+        let candidates = process_candidates_from_processes([session_zero], |_| false);
         assert_eq!(candidates.len(), 1);
         assert!(!candidates.values().next().unwrap().has_suspendable_instance);
 
-        let candidates = process_candidates_from_processes(&[service_account], |_| false);
+        let candidates = process_candidates_from_processes([service_account], |_| false);
         assert_eq!(candidates.len(), 1);
         assert!(!candidates.values().next().unwrap().has_suspendable_instance);
     }
@@ -2064,9 +2283,9 @@ mod tests {
             ..protected.clone()
         };
         let processes = [protected, wrong_path, unidentified];
-        assert!(process_candidates_from_processes(&processes, |_| false).is_empty());
+        assert!(process_candidates_from_processes(processes.clone(), |_| false).is_empty());
 
-        let candidates = process_candidates_from_processes(&processes, |name| {
+        let candidates = process_candidates_from_processes(processes, |name| {
             name.eq_ignore_ascii_case("searchhost.exe")
         });
         assert_eq!(candidates.len(), 1);
@@ -2077,6 +2296,8 @@ mod tests {
         );
         assert!(!candidate.has_control_access);
         assert!(!candidate.has_suspendable_instance);
+        assert!(candidate.guard_override);
+        assert!(candidate.running.is_empty());
     }
 
     #[test]
@@ -2092,6 +2313,8 @@ mod tests {
             same_executable_path(&candidate.image_path, &path)
                 && !candidate.has_control_access
                 && !candidate.has_suspendable_instance
+                && candidate.guard_override
+                && candidate.running.is_empty()
         }));
     }
 
@@ -2121,7 +2344,7 @@ mod tests {
             ..valid.clone()
         };
 
-        let candidates = process_candidates_from_processes(&[raw, valid], |_| false);
+        let candidates = process_candidates_from_processes([raw, valid], |_| false);
         assert_eq!(candidates.len(), 2);
         assert!(candidates.values().any(|candidate| {
             candidate.image_path == Path::new(path) && !candidate.has_suspendable_instance

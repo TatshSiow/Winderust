@@ -2,30 +2,60 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::foreground::process_list::same_executable_name;
+use crate::foreground::process_list::{
+    executable_basename_may_match, path_has_executable_name, same_executable_name,
+    same_executable_path,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged, try_from = "ExecutableSelectorFields")]
 pub enum ExecutableSelector {
-    ExactPath { executable_path: String },
-    ExactName { executable_name: String },
+    ExactPath {
+        executable_path: String,
+    },
+    ExactName {
+        executable_name: String,
+    },
+    NamePattern {
+        executable_name_pattern: ExecutableNamePattern,
+    },
 }
 
 #[derive(Deserialize)]
-struct ExecutableSelectorFields {
-    executable_path: Option<String>,
-    executable_name: Option<String>,
+pub(super) struct ExecutableSelectorFields {
+    pub(super) executable_path: Option<String>,
+    pub(super) executable_name: Option<String>,
+    pub(super) executable_name_pattern: Option<ExecutableNamePattern>,
 }
 
 impl TryFrom<ExecutableSelectorFields> for ExecutableSelector {
     type Error = &'static str;
 
     fn try_from(fields: ExecutableSelectorFields) -> Result<Self, Self::Error> {
-        match (fields.executable_path, fields.executable_name) {
-            (Some(executable_path), None) => Ok(Self::ExactPath { executable_path }),
-            (None, Some(executable_name)) => Ok(Self::ExactName { executable_name }),
-            _ => Err("Specify exactly one executable path or executable name."),
+        match (
+            fields.executable_path,
+            fields.executable_name,
+            fields.executable_name_pattern,
+        ) {
+            (Some(executable_path), None, None) => Ok(Self::ExactPath { executable_path }),
+            (None, Some(executable_name), None) => Ok(Self::ExactName { executable_name }),
+            (None, None, Some(executable_name_pattern)) => Ok(Self::NamePattern {
+                executable_name_pattern,
+            }),
+            _ => Err("Specify exactly one executable path, name, or name pattern."),
         }
+    }
+}
+
+impl From<String> for ExecutableSelector {
+    fn from(executable_path: String) -> Self {
+        Self::ExactPath { executable_path }
+    }
+}
+
+impl From<&str> for ExecutableSelector {
+    fn from(executable_path: &str) -> Self {
+        executable_path.to_owned().into()
     }
 }
 
@@ -34,26 +64,122 @@ impl ExecutableSelector {
         match self {
             Self::ExactPath { executable_path } => executable_path,
             Self::ExactName { executable_name } => executable_name,
+            Self::NamePattern {
+                executable_name_pattern,
+            } => executable_name_pattern.as_str(),
         }
     }
 
     pub fn exact_path(&self) -> Option<&str> {
         match self {
             Self::ExactPath { executable_path } => Some(executable_path),
-            Self::ExactName { .. } => None,
+            Self::ExactName { .. } | Self::NamePattern { .. } => None,
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        if name.contains(['*', '?']) {
+            ExecutableNamePattern::try_from(name.to_owned())
+                .ok()
+                .map(|executable_name_pattern| Self::NamePattern {
+                    executable_name_pattern,
+                })
+        } else {
+            is_valid_executable_name(name).then(|| Self::ExactName {
+                executable_name: name.to_owned(),
+            })
+        }
+    }
+
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        match self {
+            Self::ExactPath { .. } => false,
+            Self::ExactName { executable_name } => same_executable_name(name, executable_name),
+            Self::NamePattern {
+                executable_name_pattern,
+            } => executable_name_pattern.matches(name),
+        }
+    }
+
+    pub(crate) fn basename_may_match(&self, name: &str) -> bool {
+        match self.exact_path() {
+            Some(path) => Path::new(path.trim_start())
+                .file_name()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| executable_basename_may_match(name, value)),
+            None => self.matches_name(name),
+        }
+    }
+
+    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+        match self.exact_path() {
+            Some(target) => {
+                let target = target.trim_start();
+                !target.is_empty()
+                    && !path.as_os_str().is_empty()
+                    && same_executable_path(Path::new(target), path)
+            }
+            None => {
+                path.is_absolute()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| self.matches_name(name))
+            }
+        }
+    }
+
+    pub(crate) fn matches_observed_path(&self, path: &Path, name: &str) -> bool {
+        self.basename_may_match(name)
+            && (self.exact_path().is_some() || path_has_executable_name(path, name))
+            && self.matches_path(path)
+    }
+
+    pub(crate) fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::ExactPath { .. }, Self::ExactPath { executable_path }) => {
+                self.matches_path(Path::new(executable_path.trim_start()))
+            }
+            (Self::ExactName { .. }, Self::ExactName { .. })
+            | (Self::NamePattern { .. }, Self::NamePattern { .. }) => {
+                same_executable_name(self.value(), other.value())
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_configured(&self) -> bool {
+        match self {
+            Self::ExactPath { executable_path } => {
+                Path::new(executable_path.trim_start()).is_absolute()
+                    && !executable_path.contains('\0')
+            }
+            Self::ExactName { executable_name } => is_valid_executable_name(executable_name),
+            Self::NamePattern { .. } => true,
+        }
+    }
+
+    pub(crate) fn specificity(&self) -> u8 {
+        match self {
+            Self::ExactPath { .. } => 0,
+            Self::ExactName { .. } => 1,
+            Self::NamePattern { .. } => 2,
         }
     }
 }
 
 pub(crate) fn is_valid_executable_name(name: &str) -> bool {
     name.trim() == name
-        && !name
-            .chars()
-            .any(|character| character.is_ascii_control() || r#"<>:"/\|?*"#.contains(character))
+        && !name.contains(['?', '*'])
+        && name.chars().all(executable_pattern_character)
         && Path::new(name).file_name().is_some()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) fn executable_pattern_character(character: char) -> bool {
+    !character.is_ascii_control() && !r#"<>:"/\|"#.contains(character)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ExecutableNamePattern(String);
 
@@ -64,9 +190,7 @@ impl TryFrom<String> for ExecutableNamePattern {
         if value.trim() == value
             && value.contains(['*', '?'])
             && value.chars().take(256).count() <= 255
-            && !value
-                .chars()
-                .any(|character| character.is_ascii_control() || r#"<>:"/\|"#.contains(character))
+            && value.chars().all(executable_pattern_character)
         {
             Ok(Self(value))
         } else {
@@ -95,14 +219,15 @@ impl ExecutableNamePattern {
                     retry = Some((pattern, remaining));
                     continue;
                 }
-                Some(expected) if expected.is_ascii() && actual.is_ascii() => {
-                    if expected == b'?' || expected.eq_ignore_ascii_case(&actual) {
-                        pattern = &pattern[1..];
-                        remaining = &remaining[1..];
-                        continue;
-                    }
+                Some(expected)
+                    if actual.is_ascii()
+                        && (expected == b'?' || expected.eq_ignore_ascii_case(&actual)) =>
+                {
+                    pattern = &pattern[1..];
+                    remaining = &remaining[1..];
+                    continue;
                 }
-                Some(_) => {
+                Some(expected) if !expected.is_ascii() || !actual.is_ascii() => {
                     let (Some(expected), Some(actual)) =
                         (pattern.chars().next(), remaining.chars().next())
                     else {
@@ -118,7 +243,7 @@ impl ExecutableNamePattern {
                         continue;
                     }
                 }
-                None => {}
+                _ => {}
             }
             let Some((suffix, rest)) = retry else {
                 return false;
@@ -136,7 +261,19 @@ impl ExecutableNamePattern {
 
 #[cfg(test)]
 mod tests {
-    use super::ExecutableNamePattern;
+    use super::{ExecutableNamePattern, ExecutableSelector, Path};
+
+    #[test]
+    fn shared_selector_verifies_path_and_basename_before_matching() {
+        let target = ExecutableSelector::from_name("Worker-?.exe").unwrap();
+        for path in [r"C:\Apps\Worker-A.exe", r"D:\Tools\Worker-A.exe"] {
+            assert!(target.matches_observed_path(Path::new(path), "worker-a.exe"));
+        }
+        assert!(!target.matches_observed_path(Path::new(r"C:\Apps\Worker-B.exe"), "worker-a.exe"));
+        assert!(!target.matches_path(Path::new("Worker-A.exe")));
+        let exact: ExecutableSelector = r"C:\Apps\Worker-A.exe".into();
+        assert!(!exact.matches_path(Path::new(r"D:\Tools\Worker-A.exe")));
+    }
 
     #[test]
     fn executable_name_patterns_match_the_entire_name_and_retry_stars() {

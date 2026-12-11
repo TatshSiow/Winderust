@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::{
+    config::ProcessGuardSettings,
     foreground::{
         ensure_process_action_target_access_on_handle, executable_path_key, process_session_id,
         query_process_image_path, same_executable_path, same_process_name, ProcessActionAccess,
@@ -40,20 +41,13 @@ impl ControlOwner {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProcessGuardOperation {
-    EfficiencyMode,
-    ProcessPriority,
-    ProcessorAffinityHard,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessControlTarget {
     pub(crate) id: u32,
     pub(crate) name: String,
     pub(crate) executable_path: PathBuf,
     pub(crate) creation_time: u64,
-    process_guard_operation: Option<ProcessGuardOperation>,
+    guard_disabled: bool,
 }
 
 impl ProcessControlTarget {
@@ -68,7 +62,7 @@ impl ProcessControlTarget {
             name,
             executable_path,
             creation_time,
-            process_guard_operation: None,
+            guard_disabled: false,
         }
     }
 
@@ -78,17 +72,17 @@ impl ProcessControlTarget {
             name: target.name.clone(),
             executable_path: target.executable_path.clone(),
             creation_time: target.creation_time,
-            process_guard_operation: None,
+            guard_disabled: false,
         }
     }
 
-    pub(crate) fn with_process_guard_exception(mut self, operation: ProcessGuardOperation) -> Self {
-        self.process_guard_operation = Some(operation);
+    pub(crate) fn with_process_guard(mut self, guard: &ProcessGuardSettings) -> Self {
+        self.guard_disabled = guard.allows_listed_path(&self.executable_path);
         self
     }
 
-    pub(super) fn process_guard_operation(&self) -> Option<ProcessGuardOperation> {
-        self.process_guard_operation
+    pub(crate) fn guard_disabled(&self) -> bool {
+        self.guard_disabled
     }
 
     pub(crate) fn key(&self) -> ProcessTargetKey {
@@ -121,7 +115,7 @@ pub(crate) struct ProcessIdentity {
     pub(crate) creation_time: u64,
     pub(crate) session_id: Option<u32>,
     executable_path_key: String,
-    process_guard_operation: Option<ProcessGuardOperation>,
+    guard_disabled: bool,
 }
 
 impl PartialEq for ProcessIdentity {
@@ -171,7 +165,7 @@ impl ProcessIdentity {
             creation_time,
             session_id,
             executable_path_key,
-            process_guard_operation: None,
+            guard_disabled: false,
         }
     }
 
@@ -181,7 +175,7 @@ impl ProcessIdentity {
             name: self.name.clone(),
             executable_path: self.executable_path.clone(),
             creation_time: self.creation_time,
-            process_guard_operation: self.process_guard_operation,
+            guard_disabled: self.guard_disabled,
         }
     }
 
@@ -250,8 +244,8 @@ pub(super) fn transition_failure_error(
 impl From<ProcessOperationError> for ProcessControlError {
     fn from(error: ProcessOperationError) -> Self {
         match error {
-            ProcessOperationError::AccessDenied { .. } => {
-                Self::AccessDenied("Access denied.".to_owned())
+            ProcessOperationError::AccessDenied { operation } => {
+                Self::AccessDenied(format!("Windows denied access during {operation}."))
             }
             ProcessOperationError::Failed { operation, code } => {
                 Self::Failed(format!("{operation} failed with error {code}."))
@@ -270,25 +264,6 @@ pub(crate) fn open_process_for_set_information(
         ProcessAccess::SetInformation,
         ProcessActionAccess::SetInformation,
     )
-}
-
-pub(crate) fn open_process_for_cpu_rule(
-    target: &ProcessControlTarget,
-    allow_cross_session_process_control: bool,
-    operation: ProcessGuardOperation,
-) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    if target.process_guard_operation != Some(operation) {
-        return open_process_for_set_information(target, allow_cross_session_process_control);
-    }
-    let (mut identity, handle) = open_process_with_access(
-        target,
-        allow_cross_session_process_control,
-        ProcessAccess::SetInformation,
-        ProcessActionAccess::ProcessGuardCpuRule,
-    )?;
-    // Retain the permission on this exact identity so revoking the rule can restore its baseline.
-    identity.process_guard_operation = Some(operation);
-    Ok((identity, handle))
 }
 
 pub(crate) fn open_process_for_thread_control(
@@ -361,12 +336,9 @@ pub(crate) fn open_process_for_restart(
         ProcessAccess::Restart,
         ProcessActionAccess::Terminate,
     )?;
-    let current_session =
-        process_session_id(windows_process::current_process_id()).ok_or_else(|| {
-            ProcessControlError::Unavailable(
-                "Winderust's Windows session is unavailable.".to_owned(),
-            )
-        })?;
+    let current_session = process_session_id(std::process::id()).ok_or_else(|| {
+        ProcessControlError::Unavailable("Winderust's Windows session is unavailable.".to_owned())
+    })?;
     if identity.session_id != Some(current_session)
         || crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false)
     {
@@ -395,7 +367,46 @@ fn open_process_with_access(
     desired_access: ProcessAccess,
     action_access: ProcessActionAccess,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    let current_process_id = windows_process::current_process_id();
+    let (mut identity, handle) =
+        open_identified_process(target, allow_cross_session_process_control, desired_access)?;
+    let action_target = ProcessActionTarget {
+        id: identity.id,
+        name: identity.name.clone(),
+        executable_path: identity.executable_path.clone(),
+        creation_time: identity.creation_time,
+        session_id: identity.session_id,
+        is_service_account: None,
+    };
+    ensure_process_action_target_access_on_handle(
+        &action_target,
+        action_access,
+        &handle,
+        target.guard_disabled,
+    )
+    .map_err(ProcessControlError::AccessDenied)?;
+    // A released claim must still be able to restore this exact process after the guard is saved on.
+    identity.guard_disabled = target.guard_disabled;
+    Ok((identity, handle))
+}
+
+pub(crate) fn open_process_for_property_query(
+    target: &ProcessActionTarget,
+    allow_cross_session_process_control: bool,
+) -> Result<WinHandle, ProcessControlError> {
+    open_identified_process(
+        &ProcessControlTarget::from_action_target(target),
+        allow_cross_session_process_control,
+        ProcessAccess::SafetyOnly,
+    )
+    .map(|(_, handle)| handle)
+}
+
+fn open_identified_process(
+    target: &ProcessControlTarget,
+    allow_cross_session_process_control: bool,
+    desired_access: ProcessAccess,
+) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
+    let current_process_id = std::process::id();
     if target.id == 0
         || target.id == current_process_id
         || crate::backend::is_helper_process(target.id)
@@ -448,16 +459,6 @@ fn open_process_with_access(
         creation_time,
         session_id,
     );
-    let action_target = ProcessActionTarget {
-        id: identity.id,
-        name: identity.name.clone(),
-        executable_path: identity.executable_path.clone(),
-        creation_time: identity.creation_time,
-        session_id: identity.session_id,
-        is_service_account: None,
-    };
-    ensure_process_action_target_access_on_handle(&action_target, action_access, &handle)
-        .map_err(ProcessControlError::AccessDenied)?;
     Ok((identity, handle))
 }
 
@@ -496,9 +497,9 @@ fn classify_identity_failure(
 
 fn open_process_error(process_id: u32, error: ProcessOpenError) -> ProcessControlError {
     match error {
-        ProcessOpenError::AccessDenied => {
-            ProcessControlError::AccessDenied("Access denied.".to_owned())
-        }
+        ProcessOpenError::AccessDenied => ProcessControlError::AccessDenied(format!(
+            "Windows denied access during OpenProcess({process_id})."
+        )),
         ProcessOpenError::ProcessExited => ProcessControlError::ProcessExited,
         ProcessOpenError::Failed { code } => ProcessControlError::Failed(format!(
             "OpenProcess({process_id}) failed with error {code}."

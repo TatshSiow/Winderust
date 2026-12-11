@@ -1,5 +1,4 @@
 #![windows_subsystem = "windows"]
-#![warn(clippy::undocumented_unsafe_blocks)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
 #[cfg(not(windows))]
@@ -16,6 +15,7 @@ mod cpu;
 mod cpu_topology;
 mod features;
 mod foreground;
+mod memory_units;
 mod platform;
 mod power;
 mod rules;
@@ -24,8 +24,8 @@ mod ui;
 
 use application::SettingsEditor;
 use backend::{
-    audio_activity, automation, crash_recovery, dashboard_metrics, file_dialog, power_source,
-    privilege, process_icon, self_power, tray, update_checker, win_util, windows_events,
+    audio_activity, crash_recovery, dashboard_metrics, power_source, privilege, process_icon,
+    self_power, tray, win_util, windows_events,
 };
 use features::{
     advanced_controls::timer_resolution,
@@ -36,7 +36,6 @@ use features::{
     },
     watchdog::{app_suspension, memory_trim, sleep_prevention},
 };
-use ui::app;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -48,21 +47,17 @@ fn main() {
     if crash_recovery::smoke::run_if_requested() {
         return;
     }
-    #[cfg(feature = "render-smoke")]
-    if std::env::args().any(|argument| argument == "--window-lifecycle-smoke") {
-        ui::app::window_lifecycle_smoke::run_check();
-        return;
-    }
-    #[cfg(feature = "render-smoke")]
-    if std::env::args().any(|argument| argument == "--render-smoke") {
-        ui::app::smoke::render_all_pages();
-        return;
-    }
     if crash_recovery::run_watchdog_if_requested() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if ui::runtime_benchmark::run_if_requested() {
+    if runtime::benchmark::run_if_requested() {
+        return;
+    }
+    if std::env::args_os().any(|argument| argument == "--cpui-preview") {
+        if let Err(error) = ui::run_preview() {
+            show_workspace_start_error(&error);
+        }
         return;
     }
 
@@ -72,20 +67,66 @@ fn main() {
     } else {
         0
     };
-    let Ok(Some(_single_instance_guard)) = acquire_single_instance(wait_ms) else {
-        if !wait_for_previous_instance {
-            SingleInstanceRestoreEvent::signal_existing();
+    let single_instance_guard = match acquire_single_instance(wait_ms) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            if !wait_for_previous_instance {
+                SingleInstanceRestoreEvent::signal_existing();
+            }
+            return;
         }
-        return;
+        Err(error) => {
+            show_startup_error(&rust_i18n::t!(
+                "status.single_instance_failed",
+                locale = SettingsEditor::saved_language().locale(),
+                error = error
+            ));
+            return;
+        }
     };
     if !privilege::is_running_as_admin() {
-        privilege::relaunch_as_admin();
+        if let Err(error) = privilege::relaunch_as_admin() {
+            drop(single_instance_guard);
+            show_startup_error(&rust_i18n::t!(
+                "admin_rights.relaunch_failed",
+                locale = SettingsEditor::saved_language().locale(),
+                error = error
+            ));
+        }
         return;
     }
     let restore_event = SingleInstanceRestoreEvent::create();
     backend::diagnostics::initialize("winderust-diagnostics");
-    let previous_recovery = match crash_recovery::acquire_watchdog_handoff() {
-        Ok(guard) => guard,
+    let startup = crash_recovery::with_watchdog_handoff(|| {
+        if let Err(error) = backend::interrupt_timing::recover_at_startup() {
+            backend::diagnostics::error(
+                "interrupt_timing.startup.cleanup_failed",
+                format_args!("Interrupt Timing startup cleanup failed: {error}"),
+            );
+        }
+
+        let (settings, outcome) = SettingsEditor::load();
+        let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
+            outcome
+                .startup_registration_error()
+                .map(|error| format!("Startup registration reconciliation failed: {error}"))
+        });
+        let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
+            .err()
+            .map(|error| format!("Adaptive power plan recovery failed: {error}"));
+        let launch_priority_warning =
+            outcome.launch_priority_warning(settings.persisted().general.language.locale());
+        (
+            settings,
+            [
+                settings_warning,
+                launch_priority_warning,
+                adaptive_plan_recovery_error,
+            ],
+        )
+    });
+    let (mut settings, recovered_warnings) = match startup {
+        Ok(recovered) => recovered,
         Err(error) => {
             let locale = SettingsEditor::saved_language().locale();
             let message = if error.kind() == std::io::ErrorKind::TimedOut {
@@ -97,7 +138,7 @@ fn main() {
                     error = error
                 )
             };
-            backend::diagnostics::error(&message);
+            backend::diagnostics::error("recovery.handoff.wait_failed", &message);
             backend::diagnostics::finish();
             let _ = rfd::MessageDialog::new()
                 .set_title("Winderust")
@@ -107,56 +148,55 @@ fn main() {
             return;
         }
     };
-    if let Err(error) = backend::interrupt_timing::recover_at_startup() {
-        backend::diagnostics::error(&format!("Interrupt Timing startup cleanup failed: {error}"));
-    }
-
-    let (mut settings, outcome) = SettingsEditor::load();
-    let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
-        outcome
-            .startup_registration_error()
-            .map(|error| format!("Startup registration reconciliation failed: {error}"))
-    });
-    let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
-        .err()
-        .map(|error| format!("Adaptive power plan recovery failed: {error}"));
-    drop(previous_recovery);
     let recovery_client = std::sync::Arc::new(std::sync::Mutex::new(
         crash_recovery::RecoveryClient::start(),
     ));
     let mut startup_warnings = Vec::new();
-    for warning in [settings_warning, adaptive_plan_recovery_error]
-        .into_iter()
-        .flatten()
-    {
-        backend::diagnostics::error(&warning);
+    for warning in recovered_warnings.into_iter().flatten() {
+        backend::diagnostics::error("application.startup.warning", &warning);
         startup_warnings.push(warning);
     }
     startup_warnings.extend(crash_recovery::startup_error());
     let runtime_settings = settings.runtime_settings_snapshot();
-    let runtime_handle = automation::RuntimeHandle::start(&runtime_settings);
+    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(&runtime_settings));
 
-    if let Err(error) = app::run(
+    let workspace_error = ui::run_workspace(
         settings,
         startup_warnings,
-        runtime_handle,
+        runtime.clone(),
         restore_event,
         recovery_client.clone(),
-    ) {
-        backend::diagnostics::error(&error.to_string());
-        eprintln!("{error}");
+    )
+    .err();
+    if let Some(error) = &workspace_error {
+        backend::diagnostics::error("ui.workspace.failed", error);
     }
-
-    if let Err(error) = recovery_client
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .finish()
+    if let Err(error) =
+        crash_recovery::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
     {
-        backend::diagnostics::error(&error.to_string());
-        eprintln!("{error}");
+        backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
     }
-    backend::diagnostics::event("Application exit completed.");
+    backend::diagnostics::event("application.exit.completed", "Application exit completed.");
     backend::diagnostics::finish();
+    if let Some(error) = workspace_error {
+        show_workspace_start_error(&error);
+    }
+}
+
+fn show_workspace_start_error(error: &cpui::Error) {
+    show_startup_error(&rust_i18n::t!(
+        "status.workspace_start_failed",
+        locale = SettingsEditor::saved_language().locale(),
+        error = error
+    ));
+}
+
+fn show_startup_error(message: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_title("Winderust")
+        .set_description(message)
+        .set_level(rfd::MessageLevel::Error)
+        .show();
 }
 
 struct SingleInstanceRestoreEvent {
@@ -167,18 +207,21 @@ struct SingleInstanceRestoreEvent {
 unsafe impl Send for SingleInstanceRestoreEvent {}
 
 impl SingleInstanceRestoreEvent {
-    fn create() -> Option<Self> {
+    fn create() -> std::io::Result<Self> {
         Self::create_named(&single_instance_object_name("RestoreWindow"))
     }
 
-    fn create_named(name: &str) -> Option<Self> {
+    fn create_named(name: &str) -> std::io::Result<Self> {
         use windows_sys::Win32::System::Threading::CreateEventW;
 
         let name = win_util::wide_null(name);
         // SAFETY: name is terminated UTF-16 and the returned auto-reset event handle is owned by
         // this process.
         let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
-        (!handle.is_null()).then(|| Self {
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
             handle: win_util::WinHandle::new(handle),
         })
     }
@@ -201,26 +244,40 @@ impl SingleInstanceRestoreEvent {
         unsafe { SetEvent(handle.raw()) != 0 }
     }
 
-    fn wait(&self, wait_milliseconds: u32) -> bool {
+    fn wait(&self, wait_milliseconds: u32) -> std::io::Result<bool> {
         use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
         };
 
         // SAFETY: handle owns a live event and the wait does not retain pointers.
-        unsafe { WaitForSingleObject(self.handle.raw(), wait_milliseconds) == WAIT_OBJECT_0 }
+        match unsafe { WaitForSingleObject(self.handle.raw(), wait_milliseconds) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            WAIT_FAILED => Err(std::io::Error::last_os_error()),
+            status => Err(std::io::Error::other(format!(
+                "Unexpected restore event wait status {status}."
+            ))),
+        }
     }
 
-    fn listen(self) {
-        if let Err(error) = std::thread::Builder::new()
+    fn listen(self) -> std::io::Result<()> {
+        std::thread::Builder::new()
             .name("single-instance-restore".to_owned())
-            .spawn(move || {
-                while self.wait(windows_sys::Win32::System::Threading::INFINITE) {
-                    tray::request_restore();
+            .spawn(move || loop {
+                match self.wait(windows_sys::Win32::System::Threading::INFINITE) {
+                    Ok(true) => tray::request_restore(),
+                    Ok(false) => break,
+                    Err(error) => {
+                        backend::diagnostics::error(
+                            "ui.restore_listener.wait_failed",
+                            format_args!("Single-instance restore listener stopped. {error}"),
+                        );
+                        break;
+                    }
                 }
             })
-        {
-            eprintln!("Failed to start the single-instance restore listener: {error}");
-        }
+            .map(drop)
     }
 }
 
@@ -381,12 +438,18 @@ mod tests {
         let event = SingleInstanceRestoreEvent::create_named(&name).expect("create restore event");
 
         assert!(SingleInstanceRestoreEvent::signal_named(&name));
-        assert!(event.wait(0));
-        assert!(!event.wait(0));
+        assert!(event.wait(0).expect("wait for restore event"));
+        assert!(!event.wait(0).expect("wait for auto-reset event"));
+
+        let Err(error) = SingleInstanceRestoreEvent::create_named(r"Local\Winderust\InvalidEvent")
+        else {
+            panic!("Windows should reject a nested event name");
+        };
+        assert!(error.raw_os_error().is_some());
     }
 
     #[test]
-    fn application_lifecycle_orders_settings_recovery_runtime_and_helper_finish() {
+    fn application_startup_orders_helper_instance_and_runtime() {
         let source = include_str!("main.rs");
         let main_body = source
             .split_once("fn main()")
@@ -414,60 +477,23 @@ mod tests {
             .find("SingleInstanceRestoreEvent::create")
             .expect("duplicate launch restore event");
         let handoff = main_body
-            .find("acquire_watchdog_handoff")
-            .expect("previous recovery handoff");
-        let release_handoff = main_body
-            .find("drop(previous_recovery)")
-            .expect("release previous recovery handoff");
-        let settings = main_body
-            .find("SettingsEditor::load")
-            .expect("settings load");
+            .find("with_watchdog_handoff")
+            .expect("startup recovery handoff");
         let recovery = main_body
             .find("RecoveryClient::start")
             .expect("RecoveryClient startup");
-        let stale_plan_recovery = main_body
-            .find("restore_stale_adaptive_plans")
-            .expect("stale adaptive-plan recovery");
-        let application = main_body.find("app::run(").expect("Iced startup");
+        let application = main_body.find("ui::run_workspace(").expect("CPUI startup");
         let runtime = main_body
             .find("RuntimeHandle::start")
             .expect("runtime startup");
-        let finish = main_body.find(".finish()").expect("RecoveryClient finish");
-
         assert!(helper_mode < elevated_relaunch);
         assert!(elevated_relaunch < single_instance);
         assert!(single_instance < admin_check);
         assert!(admin_check < admin_relaunch);
         assert!(admin_relaunch < restore_event);
         assert!(restore_event < handoff);
-        assert!(handoff < settings);
-        assert!(settings < stale_plan_recovery);
-        assert!(stale_plan_recovery < release_handoff);
-        assert!(release_handoff < recovery);
+        assert!(handoff < recovery);
         assert!(recovery < runtime);
         assert!(runtime < application);
-        assert!(application < finish);
-
-        let ui_source = include_str!("ui/app.rs");
-        let shutdown = ui_source
-            .split_once("fn shutdown(&mut self)")
-            .expect("UI shutdown")
-            .1
-            .split_once("fn finish_exit")
-            .expect("UI exit completion")
-            .0;
-        let exiting = shutdown.find("self.exiting = true").expect("exiting modal");
-        let restoration = shutdown
-            .find("runtime.shutdown()")
-            .expect("managed restoration");
-        let helper = shutdown
-            .find(".finish()")
-            .expect("recovery helper completion");
-        let completion = shutdown
-            .find(".map(Message::ShutdownFinished)")
-            .expect("UI completion");
-        assert!(exiting < restoration);
-        assert!(restoration < helper);
-        assert!(helper < completion);
     }
 }

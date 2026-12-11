@@ -1,3 +1,4 @@
+use rust_i18n::t;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::backend::win_registry::{
@@ -25,6 +26,20 @@ pub(crate) enum Win32PrioritySeparationError {
     WriteBackup(RegistryError),
     #[error("Failed to write Win32 Priority Separation: {0}")]
     WriteCurrent(RegistryError),
+    #[error("The registry write completed. The machine value could not be verified. {0}")]
+    VerifyCurrent(#[source] RegistryReadbackError),
+    #[error("The backup write completed. Its value could not be verified. {0}")]
+    VerifyBackup(#[source] RegistryReadbackError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum RegistryReadbackError {
+    #[error(transparent)]
+    Read(#[from] RegistryError),
+    #[error("The value was missing on readback.")]
+    Missing,
+    #[error("Expected 0x{expected:X}. Read 0x{actual:X} from the registry.")]
+    Mismatch { expected: u32, actual: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +140,8 @@ impl Win32PrioritySeparationService {
         self.store
             .write_backup(current)
             .map_err(Win32PrioritySeparationError::WriteBackup)?;
-        Ok(current)
+        confirm_readback(current, self.store.read_backup())
+            .map_err(Win32PrioritySeparationError::VerifyBackup)
     }
 
     pub(crate) fn apply(
@@ -133,10 +149,7 @@ impl Win32PrioritySeparationService {
         value: u32,
     ) -> Result<Win32PrioritySeparationApplyOutcome, Win32PrioritySeparationError> {
         let backup = self.ensure_backup()?;
-        let value = value.min(PRIORITY_SEPARATION_MAX);
-        self.store
-            .write_current(value)
-            .map_err(Win32PrioritySeparationError::WriteCurrent)?;
+        let value = self.set_current(value.min(PRIORITY_SEPARATION_MAX))?;
         Ok(Win32PrioritySeparationApplyOutcome { value, backup })
     }
 
@@ -146,10 +159,15 @@ impl Win32PrioritySeparationService {
             .read_backup()
             .map_err(Win32PrioritySeparationError::ReadBackup)?
             .ok_or(Win32PrioritySeparationError::BackupUnavailable)?;
+        self.set_current(backup)
+    }
+
+    fn set_current(&self, value: u32) -> Result<u32, Win32PrioritySeparationError> {
         self.store
-            .write_current(backup)
+            .write_current(value)
             .map_err(Win32PrioritySeparationError::WriteCurrent)?;
-        Ok(backup)
+        confirm_readback(value, self.store.read_current())
+            .map_err(Win32PrioritySeparationError::VerifyCurrent)
     }
 
     fn ensure_backup(&self) -> Result<u32, Win32PrioritySeparationError> {
@@ -161,18 +179,101 @@ impl Win32PrioritySeparationService {
             return Ok(backup);
         }
 
-        let current = self
-            .store
-            .read_current()
-            .map_err(Win32PrioritySeparationError::ReadCurrent)?
-            .ok_or(Win32PrioritySeparationError::CurrentUnavailable)?;
-        self.store
-            .write_backup(current)
-            .map_err(Win32PrioritySeparationError::WriteBackup)?;
-        Ok(current)
+        self.save_backup()
     }
 }
 
+fn confirm_readback(
+    expected: u32,
+    readback: Result<Option<u32>, RegistryError>,
+) -> Result<u32, RegistryReadbackError> {
+    let actual = readback?.ok_or(RegistryReadbackError::Missing)?;
+    if actual == expected {
+        Ok(actual)
+    } else {
+        Err(RegistryReadbackError::Mismatch { expected, actual })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Win32PriorityField {
+    Duration,
+    Behaviour,
+    Boost,
+}
+impl Win32PriorityField {
+    pub(crate) const ALL: [Self; 3] = [Self::Duration, Self::Behaviour, Self::Boost];
+
+    pub(crate) fn descriptor(self) -> (&'static str, u32, &'static [Choice]) {
+        macro_rules! key {
+            ($suffix:literal) => {
+                concat!("settings.win32_priority_separation_", $suffix)
+            };
+        }
+        match self {
+            Self::Duration => (
+                key!("quantum_duration"),
+                0x30,
+                &[
+                    Choice(0x20, key!("quantum_duration_short")),
+                    Choice(0x10, key!("quantum_duration_long")),
+                ],
+            ),
+            Self::Behaviour => (
+                key!("quantum_behaviour"),
+                0x0c,
+                &[
+                    Choice(0x04, key!("quantum_behaviour_variable")),
+                    Choice(0x08, key!("quantum_behaviour_fixed")),
+                ],
+            ),
+            Self::Boost => (
+                key!("foreground_boost"),
+                0x03,
+                &[
+                    Choice(0, key!("foreground_boost_none")),
+                    Choice(1, key!("foreground_boost_medium")),
+                    Choice(2, key!("foreground_boost_high")),
+                ],
+            ),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice(pub(crate) u32, pub(crate) &'static str);
+pub(crate) fn normalize(v: u32) -> u32 {
+    (match v & 0x30 {
+        0x10 | 0x20 => v & 0x30,
+        _ => 0x20,
+    }) | (match v & 0x0c {
+        0x04 | 0x08 => v & 0x0c,
+        _ => 0x04,
+    }) | (match v & 3 {
+        0..=2 => v & 3,
+        _ => 2,
+    })
+}
+pub(crate) fn format_value(v: u32) -> String {
+    let key = match v {
+        0x14 => "long_variable_none",
+        0x15 => "long_variable_medium",
+        0x16 => "long_variable_high",
+        0x18 => "long_fixed_none",
+        0x19 => "long_fixed_medium",
+        0x1a => "long_fixed_high",
+        0x24 => "short_variable_none",
+        0x25 => "short_variable_medium",
+        0x26 => "short_variable_high",
+        0x28 => "short_fixed_none",
+        0x29 => "short_fixed_medium",
+        0x2a => "short_fixed_high",
+        _ => "custom",
+    };
+    format!("0x{v:02X} ({v}) - {}", {
+        let locale_key = format!("settings.win32_priority_separation_desc_{key}");
+        t!(&locale_key).to_string()
+    })
+}
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -188,6 +289,8 @@ mod tests {
     struct FakeStoreState {
         current: Result<Option<u32>, RegistryError>,
         backup: Result<Option<u32>, RegistryError>,
+        current_after_write: Option<Result<Option<u32>, RegistryError>>,
+        backup_after_write: Option<Result<Option<u32>, RegistryError>>,
         write_current_error: Option<RegistryError>,
         write_backup_error: Option<RegistryError>,
         current_writes: Vec<u32>,
@@ -200,6 +303,8 @@ mod tests {
                 state: Arc::new(Mutex::new(FakeStoreState {
                     current: Ok(current),
                     backup: Ok(backup),
+                    current_after_write: None,
+                    backup_after_write: None,
                     write_current_error: None,
                     write_backup_error: None,
                     current_writes: Vec::new(),
@@ -236,7 +341,7 @@ mod tests {
                 return Err(error);
             }
             state.current_writes.push(value);
-            state.current = Ok(Some(value));
+            state.current = state.current_after_write.take().unwrap_or(Ok(Some(value)));
             Ok(())
         }
 
@@ -246,7 +351,7 @@ mod tests {
                 return Err(error);
             }
             state.backup_writes.push(value);
-            state.backup = Ok(Some(value));
+            state.backup = state.backup_after_write.take().unwrap_or(Ok(Some(value)));
             Ok(())
         }
     }
@@ -302,6 +407,88 @@ mod tests {
         assert_eq!(state.backup, Ok(Some(0x26)));
         assert_eq!(state.backup_writes, vec![0x26]);
         assert!(state.current_writes.is_empty());
+    }
+
+    #[test]
+    fn unverified_backup_blocks_the_first_machine_write() {
+        let store = FakeStore::new(Some(0x26), None);
+        store
+            .state
+            .lock()
+            .expect("fake registry lock")
+            .backup_after_write = Some(Ok(None));
+        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+
+        assert_eq!(
+            service.apply(0x2a),
+            Err(Win32PrioritySeparationError::VerifyBackup(
+                RegistryReadbackError::Missing
+            ))
+        );
+        let state = store.snapshot();
+        assert_eq!(state.backup_writes, vec![0x26]);
+        assert!(state.current_writes.is_empty());
+    }
+
+    #[test]
+    fn applied_value_must_be_confirmed_and_the_backup_remains_available() {
+        let read_error = RegistryError::ReadValue("denied".to_owned());
+        for (readback, problem) in [
+            (Ok(None), RegistryReadbackError::Missing),
+            (
+                Err(read_error.clone()),
+                RegistryReadbackError::Read(read_error),
+            ),
+            (
+                Ok(Some(0x18)),
+                RegistryReadbackError::Mismatch {
+                    expected: 0x2a,
+                    actual: 0x18,
+                },
+            ),
+        ] {
+            let store = FakeStore::new(Some(0x26), None);
+            store
+                .state
+                .lock()
+                .expect("fake registry lock")
+                .current_after_write = Some(readback);
+            let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+
+            assert_eq!(
+                service.apply(0x2a),
+                Err(Win32PrioritySeparationError::VerifyCurrent(problem))
+            );
+            let state = store.snapshot();
+            assert_eq!(state.backup, Ok(Some(0x26)));
+            assert_eq!(state.current_writes, vec![0x2a]);
+        }
+    }
+
+    #[test]
+    fn restore_verifies_the_exact_unmodified_backup_value() {
+        const RAW_BACKUP: u32 = 0x1000_0026;
+        let store = FakeStore::new(Some(0x2a), Some(RAW_BACKUP));
+        store
+            .state
+            .lock()
+            .expect("fake registry lock")
+            .current_after_write = Some(Ok(Some(0x26)));
+        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+
+        assert_eq!(
+            service.restore_backup(),
+            Err(Win32PrioritySeparationError::VerifyCurrent(
+                RegistryReadbackError::Mismatch {
+                    expected: RAW_BACKUP,
+                    actual: 0x26,
+                }
+            ))
+        );
+        assert_eq!(service.restore_backup(), Ok(RAW_BACKUP));
+        let state = store.snapshot();
+        assert_eq!(state.current_writes, vec![RAW_BACKUP, RAW_BACKUP]);
+        assert!(state.backup_writes.is_empty());
     }
 
     #[test]

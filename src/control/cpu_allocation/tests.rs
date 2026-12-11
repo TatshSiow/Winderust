@@ -591,59 +591,77 @@ fn allocation_target(id: u32, mask: u64, hard: bool) -> crate::cpu_allocation::C
 }
 
 #[test]
-fn guarded_hard_affinity_retries_a_new_instance_after_access_denial() {
+fn guarded_soft_and_hard_affinity_retry_a_new_instance_after_access_denial() {
     use crate::{config::ProcessGuardSettings, cpu_allocation::CpuAllocationManager};
 
-    let mut coordinator = coordinator();
-    let name = "searchhost.exe";
-    let path = Path::new(r"C:\Windows\SystemApps\SearchPackage").join(name);
-    let set_instance =
-        |coordinator: &mut CpuAllocationCoordinator<FakePlatform>, creation, deny| {
-            let mut state = coordinator.platform.state.borrow_mut();
-            state.deny_open = deny;
-            state.processes.get_mut(&42).unwrap().identity =
-                ProcessIdentity::new(42, name.into(), path.clone(), creation, Some(1));
+    for (hard, owner, feature) in [
+        (
+            true,
+            ControlOwner::ProcessorAffinityHard,
+            ActionLogFeature::ProcessorAffinityHard,
+        ),
+        (
+            false,
+            ControlOwner::CpuSetsSoft,
+            ActionLogFeature::CpuSetsSoft,
+        ),
+    ] {
+        let mut coordinator = coordinator();
+        let name = "searchhost.exe";
+        let path = Path::new(r"C:\Windows\SystemApps\SearchPackage").join(name);
+        let set_instance =
+            |coordinator: &mut CpuAllocationCoordinator<FakePlatform>, creation, deny| {
+                let mut state = coordinator.platform.state.borrow_mut();
+                state.deny_open = deny;
+                state.processes.get_mut(&42).unwrap().identity =
+                    ProcessIdentity::new(42, name.into(), path.clone(), creation, Some(1));
+            };
+        let topology = test_topology();
+        let mut manager = CpuAllocationManager::with_action_log_feature(feature);
+        let mut log = ActionLog::default();
+        let mut process_guard = ProcessGuardSettings::default();
+        process_guard.set_enabled(name, false);
+        let mut update = |coordinator: &mut CpuAllocationCoordinator<FakePlatform>,
+                          creation_time| {
+            let mut target = allocation_target(42, 3, hard);
+            target.process_name = name.into();
+            target.executable_path = path.to_str().unwrap().into();
+            target.creation_time = creation_time;
+            manager
+                .reconcile_targets(
+                    coordinator,
+                    Ok(&topology),
+                    owner,
+                    &process_guard,
+                    vec![target],
+                    None,
+                    None,
+                    1,
+                    true,
+                    &mut log,
+                )
+                .snapshot
         };
-    let topology = test_topology();
-    let owner = ControlOwner::ProcessorAffinityHard;
-    let mut manager =
-        CpuAllocationManager::with_action_log_feature(ActionLogFeature::ProcessorAffinityHard);
-    let mut log = ActionLog::default();
-    let mut process_guard = ProcessGuardSettings::default();
-    process_guard.set_enabled(name, false);
-    let mut update = |coordinator: &mut CpuAllocationCoordinator<FakePlatform>, creation_time| {
-        let mut target = allocation_target(42, 3, true);
-        target.process_name = name.into();
-        target.executable_path = path.to_str().unwrap().into();
-        target.creation_time = creation_time;
-        manager
-            .reconcile_targets(
-                coordinator,
-                Ok(&topology),
-                owner,
-                Some(&process_guard),
-                vec![target],
-                None,
-                None,
-                1,
-                true,
-                &mut log,
-            )
-            .snapshot
-    };
 
-    set_instance(&mut coordinator, 7, true);
-    for _ in 0..2 {
-        let snapshot = update(&mut coordinator, 7);
-        assert_eq!(snapshot.last_error.as_deref(), Some("open denied"));
-        assert!(snapshot.auto_excluded_processes.is_empty());
+        set_instance(&mut coordinator, 7, true);
+        for _ in 0..2 {
+            let snapshot = update(&mut coordinator, 7);
+            assert_eq!(snapshot.last_error.as_deref(), Some("open denied"));
+            assert!(snapshot.auto_excluded_processes.is_empty());
+        }
+        set_instance(&mut coordinator, 8, false);
+        assert_eq!(update(&mut coordinator, 8).last_error, None);
+        let active = process_state(&coordinator);
+        if hard {
+            assert_eq!(active.affinity, 3);
+        } else {
+            assert_eq!(active.cpu_sets, vec![100, 101]);
+        }
+
+        manager.reconcile_empty_generation(&mut coordinator, owner, 1, &mut log);
+        assert_eq!(process_state(&coordinator).affinity, 15);
+        assert!(process_state(&coordinator).cpu_sets.is_empty());
     }
-    set_instance(&mut coordinator, 8, false);
-    assert_eq!(update(&mut coordinator, 8).last_error, None);
-    assert_eq!(process_state(&coordinator).affinity, 3);
-
-    manager.reconcile_empty_generation(&mut coordinator, owner, 1, &mut log);
-    assert_eq!(process_state(&coordinator).affinity, 15);
 }
 
 #[test]
@@ -666,7 +684,7 @@ fn episode_placement_admits_a_real_restriction_past_an_external_matching_mask() 
         &mut coordinator,
         Ok(&topology),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         vec![
             allocation_target(42, 3, true),
             allocation_target(43, 3, true),
@@ -806,7 +824,7 @@ fn stale_selection_restores_its_allocation_without_suppressing_apps_or_releasing
             &mut coordinator,
             Ok(&changed),
             ControlOwner::CpuSetsSoft,
-            None,
+            &Default::default(),
             vec![allocation_target(42, 1, false)],
             None,
             None,
@@ -1425,7 +1443,7 @@ fn mapping_failure_is_shared_without_suppressing_apps_or_losing_assignments() {
             coordinator,
             Ok(&test_topology()),
             ControlOwner::CpuSetsSoft,
-            None,
+            &Default::default(),
             targets(),
             None,
             None,
@@ -1522,7 +1540,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         fallback(),
         None,
         None,
@@ -1541,7 +1559,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         fallback(),
         None,
         zones(),
@@ -1567,7 +1585,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         fallback(),
         None,
         zones(),
@@ -1591,7 +1609,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         fallback(),
         None,
         None,
@@ -1607,7 +1625,7 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         Vec::new(),
         None,
         None,
@@ -1675,7 +1693,7 @@ fn failed_or_shadowed_background_never_narrows_foreground() {
             &mut coordinator,
             Ok(&test_topology()),
             ControlOwner::AdaptiveEngine,
-            None,
+            &Default::default(),
             Vec::new(),
             None,
             Some((
@@ -1729,7 +1747,7 @@ fn partial_foreground_failure_withdraws_successful_zone_roles() {
         &mut coordinator,
         Ok(&test_topology()),
         ControlOwner::AdaptiveEngine,
-        None,
+        &Default::default(),
         vec![allocation_target(42, 3, true)],
         None,
         Some((
@@ -3006,8 +3024,78 @@ fn target_affinity_mask_preserves_group_zero() {
 }
 
 #[test]
+#[ignore = "requires Windows group 0 with two available processors; modifies a disposable process"]
+fn native_guarded_hard_affinity_applies_and_restores_an_owned_process() {
+    use crate::{
+        config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
+        cpu_allocation::{CpuAllocationManager, CpuAllocationMode},
+        platform::windows::process::{self, ProcessAccess},
+        runtime::observations::CycleObservations,
+    };
+
+    crate::control::process_guard_fixture::with_guarded_process(
+        "hard-affinity",
+        |process, path, _| {
+            let readback = process::open(process.id, ProcessAccess::SafetyOnly).unwrap();
+            windows_cpu_allocation::validate_group_zero_affinity(&readback).unwrap();
+            let read_mask = || windows_cpu_allocation::query_affinity(&readback).unwrap().0;
+            let baseline = read_mask();
+            assert!(
+                baseline.count_ones() > 1,
+                "the disposable process needs two available processors"
+            );
+            let requested = 1usize << baseline.trailing_zeros();
+            let topology = windows_cpu_allocation::topology::query().unwrap();
+            let selection =
+                CpuSelection::from_group_zero_mask(&topology, requested as u64).unwrap();
+            let settings = CpuAllocationSettings {
+                enabled: true,
+                rules: vec![CpuAllocationRule {
+                    enabled: true,
+                    selector: path.to_str().unwrap().into(),
+                    focus_selection: selection.clone(),
+                    visible_window_selection: selection.clone(),
+                    background_selection: selection,
+                }],
+            };
+            let mut guard = ProcessGuardSettings::default();
+            let feature = ActionLogFeature::ProcessorAffinityHard;
+            let mut manager = CpuAllocationManager::with_action_log_feature(feature);
+            let mut coordinator = CpuAllocationCoordinator::default();
+            let mut log = ActionLog::default();
+            let mut update = |guard: &ProcessGuardSettings| {
+                let snapshot = manager.update(
+                    &mut coordinator,
+                    ControlOwner::ProcessorAffinityHard,
+                    &settings,
+                    &[],
+                    guard,
+                    (CpuAllocationMode::HardAffinity, feature),
+                    true,
+                    true,
+                    &mut CycleObservations::with_processes(vec![process.clone()]),
+                    &mut log,
+                );
+                assert!(snapshot.last_error.is_none(), "{snapshot:?}");
+                snapshot.adjusted_processes
+            };
+            assert_eq!(update(&guard), 0);
+            assert_eq!(read_mask(), baseline);
+            guard.set_enabled(&process.name, false);
+            assert_eq!(update(&guard), 1);
+            let applied = read_mask();
+            assert_eq!(applied, requested);
+            guard.set_enabled(&process.name, true);
+            assert_eq!(update(&guard), 0);
+            let restored = read_mask();
+            assert_eq!(restored, baseline);
+            println!("Processor Affinity (Hard), group 0: baseline {baseline:#x}, requested {requested:#x}, applied {applied:#x}, restored {restored:#x}.");
+        },
+    );
+}
+
+#[test]
 #[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
-#[allow(unknown_lints, clippy::manual_isolate_lowest_one)]
 fn cpu_allocation_live_apply_and_clean_release() -> Result<(), String> {
     struct DisposableProcess(Child);
 
@@ -3059,7 +3147,7 @@ fn cpu_allocation_live_apply_and_clean_release() -> Result<(), String> {
         && topology.groups()[0].number == 0
         && available_affinity.count_ones() > 1
     {
-        let expected_affinity = available_affinity & available_affinity.wrapping_neg();
+        let expected_affinity = 1_usize << available_affinity.trailing_zeros();
         coordinator
             .apply_policy_claim(
                 &mut CpuSetInventory::default(),

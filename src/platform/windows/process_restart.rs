@@ -1,4 +1,4 @@
-use std::{mem::size_of, os::windows::ffi::OsStrExt, path::Path, ptr};
+use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, WAIT_OBJECT_0, WAIT_TIMEOUT},

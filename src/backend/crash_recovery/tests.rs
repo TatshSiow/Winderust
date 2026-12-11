@@ -26,14 +26,54 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
-            CreateEventW, CreateProcessW, GetCurrentProcess, OpenProcessToken, ResumeThread,
-            WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED,
-            IDLE_PRIORITY_CLASS, PROCESS_INFORMATION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            PROCESS_QUERY_INFORMATION, STARTUPINFOW, THREAD_PRIORITY_BELOW_NORMAL,
-            THREAD_PRIORITY_LOWEST,
+            CreateEventW, CreateProcessW, GetCurrentProcess, GetProcessIdOfThread,
+            OpenProcessToken, ResumeThread, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
+            CREATE_SUSPENDED, IDLE_PRIORITY_CLASS, PROCESS_INFORMATION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_QUERY_INFORMATION, STARTUPINFOW,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
         },
     },
 };
+
+#[test]
+fn watchdog_handoff_reserves_the_mutex_through_the_operation() -> std::io::Result<()> {
+    use std::{io::ErrorKind, process, thread};
+
+    let name = format!(r"Local\Winderust.RecoveryHandoff.Test.{}", process::id());
+    thread::scope(|scope| {
+        let prior_owner =
+            NamedMutexGuard::acquire(&name, 0)?.expect("test owns its recovery handoff mutex");
+        let blocked: std::io::Result<()> = scope
+            .spawn(|| {
+                with_named_watchdog_handoff(&name, 0, || {
+                    panic!("startup work ran while previous recovery owned the handoff");
+                })
+            })
+            .join()
+            .expect("previous recovery check completes");
+        assert_eq!(
+            blocked
+                .expect_err("work waits for previous recovery")
+                .kind(),
+            ErrorKind::TimedOut
+        );
+        drop(prior_owner);
+
+        let can_acquire = || {
+            scope
+                .spawn(|| NamedMutexGuard::acquire(&name, 0).map(|guard| guard.is_some()))
+                .join()
+                .expect("competing recovery probe completes")
+        };
+        let entered_during_work = with_named_watchdog_handoff(&name, 0, can_acquire)??;
+        assert!(
+            !entered_during_work,
+            "handoff must remain owned during work"
+        );
+        assert!(can_acquire()?, "handoff must release after work");
+        Ok(())
+    })
+}
 
 #[test]
 fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
@@ -216,7 +256,11 @@ fn test_thread_handle(process_id: u32) -> Result<WinHandle, String> {
                 )
             };
             if !thread.is_null() {
-                return Ok(WinHandle::new(thread));
+                let thread = WinHandle::new(thread);
+                // SAFETY: the test owns this query-capable thread handle.
+                if unsafe { GetProcessIdOfThread(thread.raw()) } == process_id {
+                    return Ok(thread);
+                }
             }
         }
         // SAFETY: snapshot remains live and entry remains writable for the next record.
@@ -1511,7 +1555,6 @@ fn dynamic_priority_boost_recovery_restores_a_disposable_process() -> Result<(),
 }
 
 #[test]
-#[allow(unknown_lints, clippy::manual_isolate_lowest_one)]
 fn affinity_recovery_restores_a_disposable_process() -> Result<(), String> {
     let child = DisposableChild::spawn()?;
     let process = child.process_handle()?;
@@ -1523,7 +1566,7 @@ fn affinity_recovery_restores_a_disposable_process() -> Result<(), String> {
     if original_mask.count_ones() <= 1 {
         return Ok(());
     }
-    let expected = ProcessValue::Affinity(original_mask & original_mask.wrapping_neg());
+    let expected = ProcessValue::Affinity(1 << original_mask.trailing_zeros());
     let original = ProcessValue::Affinity(original_mask);
     let entry = RecoveryEntry::Process {
         identity: process_identity(process.raw())?,

@@ -6,10 +6,7 @@ use std::{
 
 use crate::{
     crash_recovery::{self, RecoveryIntent},
-    foreground::{
-        is_builtin_process_excluded, process_runs_as_service_account_from_handle,
-        ProcessActionTarget,
-    },
+    foreground::{process_runs_as_service_account_from_handle, ProcessActionTarget},
     platform::windows::{
         job::{self as windows_job, JobHandle, JobObjectError},
         process as windows_process, suspension as windows_suspension,
@@ -75,6 +72,14 @@ impl SuspensionTarget {
         }
     }
 
+    pub(crate) fn with_process_guard(
+        mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Self {
+        self.process = self.process.with_process_guard(guard);
+        self
+    }
+
     pub(crate) fn key(&self) -> ProcessTargetKey {
         self.process.key()
     }
@@ -82,7 +87,7 @@ impl SuspensionTarget {
 
 #[cfg(test)]
 pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
-    !is_builtin_process_excluded(&target.name)
+    !crate::foreground::is_builtin_process_excluded(&target.name)
         && target.session_id.is_some_and(|session_id| session_id != 0)
         && target.is_service_account == Some(false)
 }
@@ -91,8 +96,7 @@ pub(crate) fn verify_unmanaged_resume_target(
     target: &SuspensionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(), SuspensionError> {
-    if is_builtin_process_excluded(&target.process.name) || target.is_service_account != Some(false)
-    {
+    if target.is_service_account != Some(false) {
         return Err(SuspensionError::AccessDenied);
     }
     let (identity, process) =
@@ -192,6 +196,7 @@ impl SuspensionController<WindowsSuspensionPlatform> {
         &self,
         targets: &[ProcessActionTarget],
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<bool, String> {
         let frozen_jobs = self
             .managed
@@ -220,7 +225,7 @@ impl SuspensionController<WindowsSuspensionPlatform> {
         // The restart parent can pass the entire job to its replacement, including its freeze.
         for target in targets {
             let (_, process) = open_process_for_observation(
-                &ProcessControlTarget::from_action_target(target),
+                &ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 allow_cross_session_process_control,
             )
             .map_err(|error| error.to_string())?;
@@ -426,16 +431,13 @@ where
     pub(crate) fn thaw_keep_target(
         &mut self,
         target: &SuspensionTarget,
-        force: bool,
     ) -> Result<SuspensionThawOutcome, SuspensionError> {
         let key = target.key();
-        if !self.managed.contains_key(&key) {
+        let Some(managed) = self.managed.get_mut(&key) else {
             return Err(SuspensionError::ProcessExited);
-        }
-        if let Some(managed) = self.managed.get_mut(&key) {
-            managed.app_suspension_phase = Some(false);
-        }
-        self.thaw_keep_key(&key, force)
+        };
+        managed.app_suspension_phase = Some(false);
+        self.thaw_keep_key(&key, true)
     }
 
     pub(crate) fn set_cpu_limiter_phase(
@@ -664,11 +666,14 @@ where
                 }
                 Some(SuspensionState::Thawed | SuspensionState::Frozen) | None => continue,
             };
-            if let Err(error) = result {
-                debug_assert!(
-                    matches!(error, SuspensionError::RetryPending(_)),
-                    "pending suspension reconciliation returned an unexpected error: {error}"
-                );
+            match result {
+                Err(error) if error.should_report() => {
+                    crate::backend::diagnostics::error(
+                        "process.suspension.cleanup_failed",
+                        format_args!("Suspension cleanup failed for process {}: {error}", key.id),
+                    );
+                }
+                Ok(()) | Err(_) => {}
             }
         }
     }
@@ -961,9 +966,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Handle), SuspensionError> {
-        if is_builtin_process_excluded(&target.process.name)
-            || target.is_service_account != Some(false)
-        {
+        if target.is_service_account != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =
@@ -1016,9 +1019,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         target: &SuspensionTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<bool, SuspensionError> {
-        if is_builtin_process_excluded(&target.process.name)
-            || target.is_service_account != Some(false)
-        {
+        if target.is_service_account != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let (identity, process_handle) =
@@ -1329,7 +1330,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_commit_compensation_is_retried_without_another_freeze_request() {
+    fn failed_commit_compensation_retries_a_later_cleanup_failure_without_thawing_twice() {
         let (mut controller, state) = controller();
         {
             let mut state = state.borrow_mut();
@@ -1340,6 +1341,9 @@ mod tests {
             state
                 .freeze_results
                 .push_back(Err(SuspensionError::Failed("thaw failed".to_owned())));
+            state
+                .forget_results
+                .push_back(Err(SuspensionError::Failed("forget failed".to_owned())));
         }
 
         assert!(controller.freeze(&target(7), true).is_err());
@@ -1355,6 +1359,13 @@ mod tests {
 
         controller.reconcile_pending(true);
         assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
+        assert_eq!(state.borrow().forget_calls, 1);
+        assert!(!controller.is_frozen_process(42));
+        assert!(controller.contains_process(42));
+
+        controller.reconcile_pending(true);
+        assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
+        assert_eq!(state.borrow().forget_calls, 2);
         assert!(!controller.contains_process(42));
     }
 
@@ -1440,11 +1451,11 @@ mod tests {
 
         // The inert job has no Windows handle, so preflight must fail closed until thawed.
         assert!(controller
-            .app_suspension_blocks_restart(&[], false)
+            .app_suspension_blocks_restart(&[], false, &Default::default())
             .is_err());
-        controller.thaw_keep_target(&target, true).unwrap();
+        controller.thaw_keep_target(&target).unwrap();
         assert_eq!(
-            controller.app_suspension_blocks_restart(&[], false),
+            controller.app_suspension_blocks_restart(&[], false, &Default::default()),
             Ok(false)
         );
     }
@@ -1506,7 +1517,7 @@ mod tests {
         controller.freeze(&target(7), true).unwrap();
 
         assert_eq!(
-            controller.thaw_keep_target(&target(8), true),
+            controller.thaw_keep_target(&target(8)),
             Err(SuspensionError::ProcessExited)
         );
         assert!(controller.is_frozen_process(42));
@@ -1535,7 +1546,7 @@ mod tests {
             .unwrap();
         controller.freeze(&target, true).unwrap();
 
-        controller.thaw_keep_target(&target, true).unwrap();
+        controller.thaw_keep_target(&target).unwrap();
 
         assert!(controller.is_frozen_target(&target.key()));
         assert_eq!(state.borrow().freeze_calls, vec![true]);

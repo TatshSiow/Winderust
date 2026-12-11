@@ -214,9 +214,20 @@ pub(crate) fn group_matches<'a>(
 }
 
 impl ResourceThresholdsManager {
+    pub(crate) fn withdraw_guarded(&mut self, names: &BTreeSet<&str>) {
+        if !names.is_empty() {
+            self.states.retain(|(_, path), _| {
+                path.to_str()
+                    .and_then(crate::foreground::builtin_process_name)
+                    .is_none_or(|name| !names.contains(name))
+            });
+        }
+    }
+
     pub(crate) fn update(
         &mut self,
         settings: &ResourceThresholdsSettings,
+        guard: &crate::config::ProcessGuardSettings,
         enabled: bool,
         observations: &mut CycleObservations,
     ) -> (ResourceThresholdsSnapshot, Vec<ResourceThresholdsEvent>) {
@@ -234,13 +245,16 @@ impl ResourceThresholdsManager {
                 Vec::new(),
             );
         }
+        self.states
+            .retain(|(_, path), _| path.to_str().is_none_or(|path| !guard.excludes(path)));
         let prior_members = self
             .states
             .values()
             .flat_map(|state| state.members.keys().copied())
             .collect();
         let processes = match observations.processes_for_path_matching(|process| {
-            needs_path_observation(process, settings, &prior_members)
+            !guard.excludes(&process.name)
+                && needs_path_observation(process, settings, &prior_members)
         }) {
             Ok(processes) => processes,
             Err(error) => {
@@ -261,6 +275,9 @@ impl ResourceThresholdsManager {
         let matched: Vec<_> = processes
             .iter()
             .filter(|process| {
+                !guard.excludes(&process.name) && !crate::backend::is_helper_process(process.id)
+            })
+            .filter(|process| {
                 let path = settings
                     .rules
                     .iter()
@@ -276,10 +293,9 @@ impl ResourceThresholdsManager {
                 }
                 path.is_some()
             })
-            .cloned()
             .collect();
         let sampling = sampling_mode(settings);
-        let samples = sample_process_resources(&matched, sampling);
+        let samples = sample_process_resources(matched.iter().copied(), sampling);
         // Treat fallback evidence as current only when this pass also sampled
         // the exact process generation.
         for (&(pid, time), path) in &mut path_gaps {
@@ -303,7 +319,7 @@ impl ResourceThresholdsManager {
             .flatten();
         self.evaluate_catalog(
             settings,
-            &matched,
+            matched.iter().copied(),
             &path_gaps,
             &samples,
             total_memory,
@@ -318,10 +334,10 @@ impl ResourceThresholdsManager {
         }
     }
 
-    fn evaluate_catalog(
+    fn evaluate_catalog<'a>(
         &mut self,
-        settings: &ResourceThresholdsSettings,
-        processes: &[ProcessInfo],
+        settings: &'a ResourceThresholdsSettings,
+        processes: impl IntoIterator<Item = &'a ProcessInfo> + Clone,
         path_gaps: &BTreeMap<ProcessIdentity, Option<&Path>>,
         samples: &BTreeMap<u32, ProcessResourceSample>,
         total_memory: Option<u64>,
@@ -349,7 +365,7 @@ impl ResourceThresholdsManager {
             .enumerate()
             .filter(|(_, rule)| rule.enabled)
             .flat_map(|(index, rule)| {
-                group_matches(&rule.selector, processes)
+                group_matches(&rule.selector, processes.clone())
                     .into_iter()
                     .map(move |(path, group)| ((index, path.to_owned()), rule, group))
             });
@@ -1011,14 +1027,15 @@ mod tests {
         settings.rules[0].memory.warning.action = ResourceThresholdsAction::None;
         assert!(tick(&mut manager, &settings, &process, start, 23, Some(950)).is_empty());
         let mut observations = CycleObservations::default();
-        let (status, events) = manager.update(&settings, false, &mut observations);
+        let (status, events) =
+            manager.update(&settings, &Default::default(), false, &mut observations);
         assert_eq!(status, ResourceThresholdsSnapshot::default());
         assert!(events.is_empty());
         assert!(manager.states.is_empty());
         assert!(tick(&mut manager, &settings, &process, start, 25, Some(950)).is_empty());
         settings.enabled = false;
         assert!(manager
-            .update(&settings, true, &mut observations)
+            .update(&settings, &Default::default(), true, &mut observations)
             .1
             .is_empty());
         assert!(manager.states.is_empty());
@@ -1355,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn name_rules_can_alert_and_cannot_dispatch_process_actions() {
+    fn name_rules_can_restart_verified_targets() {
         let mut settings = settings();
         settings.rules[0].selector = ResourceThresholdsSelector::ExactName {
             executable_name: "test.exe".into(),
@@ -1368,9 +1385,10 @@ mod tests {
         assert!(tick(&mut manager, &settings, &process, start, 1, Some(950)).is_empty());
         let events = tick(&mut manager, &settings, &process, start, 2, Some(950));
         assert_eq!(events.len(), 1);
-        assert!(events[0].notify && !events[0].critical);
-        assert_eq!(events[0].response.action, ResourceThresholdsAction::Alert);
-        assert!(events[0].targets.is_empty());
+        assert!(events[0].notify && events[0].critical);
+        assert_eq!(events[0].response.action, ResourceThresholdsAction::Restart);
+        assert_eq!(events[0].targets.len(), 1);
+        assert_eq!(events[0].targets[0].id, process.id);
 
         settings.notify = false;
         for second in 3..=5 {
@@ -1379,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn name_pattern_alerts_track_each_verified_path_without_dispatching_actions() {
+    fn name_pattern_actions_track_each_verified_path() {
         let mut settings = settings();
         settings.rules[0].selector = ResourceThresholdsSelector::NamePattern {
             executable_name_pattern: ExecutableNamePattern::try_from("test*.exe".to_owned())
@@ -1422,10 +1440,12 @@ mod tests {
             [r"C:\Apps\test.exe", r"C:\Other\test-extra.exe"]
         );
         assert!(events.iter().all(|event| {
-            event.response.action == ResourceThresholdsAction::Alert
+            event.response.action == ResourceThresholdsAction::Terminate
                 && event.notify
                 && event.process_count == 1
-                && event.targets.is_empty()
+                && event.targets.len() == 1
+                && event.targets[0].executable_path == Path::new(&event.name)
+                && event.targets[0].creation_time > 0
         }));
     }
 
@@ -1722,7 +1742,7 @@ mod tests {
             .iter()
             .all(|target| children.iter().any(|child| target.id == child.0.id())));
         crate::control::process_termination::ProcessTerminationController::default()
-            .terminate_batch(event.targets, false)
+            .terminate_batch(event.targets, false, &Default::default())
             .into_termination_result()
             .unwrap();
         for child in &mut children {

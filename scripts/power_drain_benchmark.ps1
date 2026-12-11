@@ -13,56 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Get-CounterPaths {
-    param([string]$CounterSetName)
-    try {
-        return @(Get-Counter -ListSet $CounterSetName | Select-Object -ExpandProperty PathsWithInstances)
-    } catch {
-        return @()
-    }
-}
-
-function Resolve-PowerCounterPath {
-    if (-not [string]::IsNullOrWhiteSpace($CounterPath)) {
-        [void](Get-Counter -Counter $CounterPath -MaxSamples 1)
-        return $CounterPath
-    }
-
-    $paths = @()
-    $paths += Get-CounterPaths 'Energy Meter'
-    $paths += Get-CounterPaths 'Power Meter'
-    $powerPaths = @($paths | Where-Object { $_ -match '\\Power$' })
-
-    foreach ($pattern in @(
-        '\\Energy Meter\(RAPL_Package\d+_PKG\)\\Power$',
-        '\\Energy Meter\(.*Package.*\)\\Power$',
-        '\\Energy Meter\(Current Socket Power\)\\Power$',
-        '\\Energy Meter\(Apu Power\)\\Power$',
-        '\\Energy Meter\(_Total\)\\Power$',
-        '\\Power Meter\(_Total\)\\Power$'
-    )) {
-        $match = @($powerPaths | Where-Object { $_ -match $pattern } | Select-Object -First 1)
-        if ($match.Length -gt 0) {
-            return $match[0]
-        }
-    }
-
-    if ($powerPaths.Length -gt 0) {
-        return $powerPaths[0]
-    }
-
-    throw 'No Energy Meter or Power Meter watt counter was found. Install/expose a CPU package power sensor or pass -CounterPath.'
-}
-
-function Get-PowerCounterScale {
-    param([string]$ResolvedCounterPath)
-
-    # ponytail: Windows Energy Meter exposes milliwatts on common RAPL providers; add vendor adapters only if this counter is missing.
-    if ($ResolvedCounterPath -match '\\Energy Meter\(') {
-        return 0.001
-    }
-    return 1.0
-}
+. (Join-Path $PSScriptRoot 'benchmark_power_counters.ps1')
 
 function Get-Average {
     param([double[]]$Values)
@@ -184,7 +135,10 @@ if ($Phases.Length -lt 1) {
     throw '-Phases must include at least one phase.'
 }
 
-$resolvedCounterPath = Resolve-PowerCounterPath
+$resolvedCounterPath = Resolve-PowerCounterPath $CounterPath
+if (-not $resolvedCounterPath) {
+    throw 'No Energy Meter or Power Meter watt counter was found. Install/expose a CPU package power sensor or pass -CounterPath.'
+}
 $wattsScale = Get-PowerCounterScale $resolvedCounterPath
 $rows = @()
 $finalSummary = @()

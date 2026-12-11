@@ -1,4 +1,4 @@
-use std::{mem::size_of, sync::LazyLock};
+use std::sync::LazyLock;
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::{

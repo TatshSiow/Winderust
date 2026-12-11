@@ -85,9 +85,9 @@ fn batch_processes(count: usize) -> Vec<ProcessInfo> {
                 id,
                 creation_time: Some(1),
                 parent_id: None,
-                session_id: None,
+                session_id: Some(1),
                 user_name: None,
-                is_service_account: None,
+                is_service_account: Some(false),
                 is_critical: Some(false),
                 can_set_information: true,
                 image_path: Some(PathBuf::from(r"C:\Apps").join(&name)),
@@ -103,9 +103,9 @@ fn batch_observations(processes: &[ProcessInfo], foreground_path: &str) -> Cycle
         id: u32::MAX,
         creation_time: Some(1),
         parent_id: None,
-        session_id: None,
+        session_id: Some(1),
         user_name: None,
-        is_service_account: None,
+        is_service_account: Some(false),
         is_critical: Some(false),
         can_set_information: true,
         image_path: Some(foreground_path.into()),
@@ -146,6 +146,7 @@ fn run_observed_batch_pass(
             process_idle_seconds: 0,
             ..Default::default()
         },
+        &Default::default(),
         true,
         true,
         mode,
@@ -153,6 +154,56 @@ fn run_observed_batch_pass(
         &mut ActionLog::new(16),
         || Ok(memory_load_percent),
     )
+}
+
+#[test]
+fn manual_trim_runs_with_both_switches_off_and_honors_exclusions() {
+    let mut processes = batch_processes(2);
+    processes[1].name = "audiodg.exe".into();
+    processes[1].image_path = Some(r"C:\Apps\audiodg.exe".into());
+    let settings = MemoryTrimSettings {
+        enabled: false,
+        process_working_set_threshold_mb: 1,
+        exclusions: vec![crate::config::ProcessExclusionRule {
+            selector: crate::config::ExecutableSelector::ExactName {
+                executable_name: processes[0].name.clone(),
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut manager = MemoryTrimManager::default();
+    let mut controller =
+        MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0));
+    let mut log = ActionLog::new(16);
+    let mut guard = ProcessGuardSettings::default();
+    let mut run = |mode, guard: &ProcessGuardSettings| {
+        manager.update_with_mode(
+            &mut controller,
+            &settings,
+            guard,
+            false,
+            false,
+            mode,
+            &mut batch_observations(&processes, r"C:\Foreground\foreground.exe"),
+            &mut log,
+            || Ok(0),
+        )
+    };
+
+    let automatic = run(MemoryTrimMode::Automatic, &guard);
+    assert_eq!(automatic.status, MemoryTrimStatus::AutomationDisabled);
+    assert_eq!(automatic.trimmed_processes, 0);
+
+    assert_eq!(run(MemoryTrimMode::Manual, &guard).trimmed_processes, 0);
+    guard.set_enabled("audiodg.exe", false);
+    let manual = run(MemoryTrimMode::Manual, &guard);
+    assert_eq!(manual.status, MemoryTrimStatus::ManualCompleted);
+    assert!(!manual.enabled);
+    assert_eq!(manual.trimmed_processes, 1);
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(log.entries()[0].process_id, Some(processes[1].id));
+    assert_eq!(log.entries()[0].result, ActionLogResult::Applied);
 }
 
 #[test]
@@ -296,6 +347,7 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
         ..Default::default()
     };
     for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
+        settings.enabled = mode == MemoryTrimMode::Automatic;
         for (exclude_foreground, exclude_visible_windows, expected) in [
             (true, true, 2),
             (true, false, 4),
@@ -315,6 +367,7 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
                         0,
                     )),
                     &settings,
+                    &Default::default(),
                     true,
                     true,
                     mode,
@@ -335,6 +388,84 @@ fn focus_and_visible_window_exclusions_apply_to_both_bulk_trim_modes() {
 }
 
 #[test]
+fn bulk_trim_protects_services_and_checks_children_individually() {
+    const SERVICE_PID: u32 = u32::MAX - 1;
+    let mut processes = batch_processes(6);
+    processes[0].id = SERVICE_PID;
+    processes[1].session_id = Some(0);
+    processes[1].parent_id = Some(SERVICE_PID);
+    processes[2].is_service_account = Some(true);
+    processes[3].session_id = None;
+    processes[4].is_service_account = None;
+    processes[5].parent_id = Some(SERVICE_PID);
+    let interactive_child_pid = processes[5].id;
+
+    let start = Instant::now();
+    for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
+        let mut manager = MemoryTrimManager::default();
+        let mut run = |seconds| {
+            let mut observations = batch_observations(&processes, r"C:\Foreground\foreground.exe");
+            observations.set_service_process_ids_source(|| Ok(BTreeSet::from([SERVICE_PID])));
+            run_observed_batch_pass(
+                &mut manager,
+                observations,
+                mode,
+                BatchTestPlatform::new(start + Duration::from_secs(seconds), interactive_child_pid),
+                90,
+            )
+        };
+        let snapshot = if mode == MemoryTrimMode::Automatic {
+            assert_eq!(run(0).trimmed_processes, 0);
+            run(1)
+        } else {
+            run(0)
+        };
+        assert_eq!(snapshot.candidate_processes, 1, "{mode:?}");
+        assert_eq!(snapshot.trimmed_processes, 1, "{mode:?}");
+        assert_eq!(snapshot.failed_processes, 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn unavailable_services_pause_bulk_trim_and_break_automatic_idle_sampling() {
+    let processes = batch_processes(1);
+    let mut manager = MemoryTrimManager::default();
+    let start = Instant::now();
+    let mut run = |mode, seconds, load, service_source| {
+        let mut observations = batch_observations(&processes, r"C:\Foreground\foreground.exe");
+        observations.set_service_process_ids_source(service_source);
+        run_observed_batch_pass(
+            &mut manager,
+            observations,
+            mode,
+            BatchTestPlatform::new(start + Duration::from_secs(seconds), 0),
+            load,
+        )
+    };
+    let auto = MemoryTrimMode::Automatic;
+    let available = || Ok(BTreeSet::new());
+    let unavailable = || Err("service inventory unavailable".to_owned());
+    let low_pressure = run(auto, 0, 79, || {
+        panic!("service inventory should be deferred")
+    });
+    assert!(matches!(
+        low_pressure.status,
+        MemoryTrimStatus::WaitingForMemoryLoad { .. }
+    ));
+    assert_eq!(run(auto, 1, 90, available).trimmed_processes, 0);
+    for (mode, seconds) in [(auto, 2), (MemoryTrimMode::Manual, 3)] {
+        let result = run(mode, seconds, 90, unavailable);
+        assert_eq!(
+            result.status,
+            MemoryTrimStatus::Error("service inventory unavailable".into())
+        );
+        assert_eq!(result.trimmed_processes, 0);
+    }
+    assert_eq!(run(auto, 4, 90, available).trimmed_processes, 0);
+    assert_eq!(run(auto, 5, 90, available).trimmed_processes, 1);
+}
+
+#[test]
 fn missing_visible_windows_pause_trim_only_when_exclusion_is_enabled() {
     let processes = batch_processes(1);
     let mut manager = MemoryTrimManager::default();
@@ -348,6 +479,7 @@ fn missing_visible_windows_pause_trim_only_when_exclusion_is_enabled() {
         manager.update_with_mode(
             &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
             settings,
+            &Default::default(),
             true,
             true,
             MemoryTrimMode::Manual,
@@ -379,9 +511,7 @@ fn temporary_visible_window_exclusion_preserves_trim_failures() {
     let process = &processes[0];
     let key = executable_grouping_key(process.image_path.as_deref().unwrap());
     let mut manager = MemoryTrimManager::default();
-    manager
-        .failure_suppression
-        .suppress_key_failure(key.as_os_str());
+    manager.failure_suppression.suppress_key_failure(&*key);
     let settings = MemoryTrimSettings {
         enabled: true,
         exclude_visible_windows: true,
@@ -392,6 +522,7 @@ fn temporary_visible_window_exclusion_preserves_trim_failures() {
         manager.update_with_mode(
             &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
             &settings,
+            &Default::default(),
             true,
             true,
             MemoryTrimMode::Manual,
@@ -528,8 +659,8 @@ fn sibling_success_and_pressure_gaps_preserve_trim_failures() {
     assert_eq!(suppressed.skipped_processes, 2);
     assert_eq!(suppressed.auto_excluded_processes.len(), 1);
     assert_eq!(
-        executable_grouping_key(Path::new(&suppressed.auto_excluded_processes[0])),
-        r"C:\Apps\worker.exe"
+        &*executable_grouping_key(Path::new(&suppressed.auto_excluded_processes[0])),
+        OsStr::new(r"C:\Apps\worker.exe")
     );
     assert!(run(&mut manager, 2, after_last_attempt + 1, 90)
         .auto_excluded_processes
@@ -646,15 +777,6 @@ fn both_trim_modes_wait_after_working_set_falls_below_minimum() {
 }
 
 #[test]
-fn working_set_reduction_uses_decimal_byte_units() {
-    assert_eq!(size_label(999), "999 B");
-    assert_eq!(size_label(1_000), "1 KB");
-    assert_eq!(size_label(999_999), "999 KB");
-    assert_eq!(size_label(1_000_000), "1 MB");
-    assert_eq!(size_label(256_000_000), "256 MB");
-}
-
-#[test]
 fn trim_failure_suppression_preserves_native_executable_paths() {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
@@ -694,6 +816,7 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
                 fail_before_pid,
             )),
             settings,
+            &Default::default(),
             true,
             false,
             MemoryTrimMode::Manual,
@@ -726,7 +849,7 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
 
     let configured = MemoryTrimSettings {
         exclusions: vec![crate::config::ProcessExclusionRule {
-            executable_path: replacement.to_owned(),
+            selector: replacement.to_owned().into(),
             ..Default::default()
         }],
         ..settings
@@ -818,9 +941,10 @@ fn successful_trim_clears_failures_after_deferred_sibling_is_attempted() {
 
 #[test]
 fn builtin_exclusions_cover_sensitive_windows_processes() {
-    assert!(is_builtin_process_excluded("csrss.exe"));
-    assert!(is_builtin_process_excluded("winlogon.exe"));
-    assert!(!is_builtin_process_excluded("worker.exe"));
+    let guard = ProcessGuardSettings::default();
+    assert!(guard.excludes("csrss.exe"));
+    assert!(guard.excludes("winlogon.exe"));
+    assert!(!guard.excludes("worker.exe"));
 }
 
 #[test]
@@ -1035,7 +1159,7 @@ fn invalid_cpu_deltas_break_idleness_without_rearming() {
 #[test]
 fn trim_reason_reports_working_set_reduction_without_claiming_reclaimed_ram() {
     for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
-        assert!(trim_reason(mode, Some(MB)).ends_with("working-set reduction 1 MB."));
+        assert!(trim_reason(mode, Some(MB)).ends_with("working-set reduction 976.6 KiB."));
         assert!(trim_reason(mode, None).ends_with("working-set reduction unavailable."));
     }
 }

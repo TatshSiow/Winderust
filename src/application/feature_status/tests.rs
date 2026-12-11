@@ -1,0 +1,385 @@
+use super::*;
+
+fn rendered_status(panel: FeatureStatus) -> Vec<String> {
+    fn collect(rows: Vec<StatusRow>, text: &mut Vec<String>) {
+        for row in rows {
+            match row {
+                StatusRow::Badge { label, .. } => text.push(t!(label).into_owned()),
+                StatusRow::Muted(value) => text.push(value),
+                StatusRow::Metric { label, value } | StatusRow::Detail { label, value } => {
+                    text.extend([t!(label).into_owned(), value]);
+                }
+                StatusRow::Pair { title, detail } => text.extend([title, detail]),
+            }
+        }
+    }
+
+    let mut text = Vec::new();
+    collect(panel.overview, &mut text);
+    for section in panel.sections {
+        text.push(t!(section.title).into_owned());
+        collect(section.rows, &mut text);
+    }
+    text
+}
+
+#[test]
+fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses() {
+    use crate::control::{priority_efficiency::AdaptiveRestraintProcess, process::ProcessIdentity};
+    use std::sync::Arc;
+
+    let mut settings = Settings::default();
+    settings.adaptive_engine.enabled = true;
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    let row = |id, name: &str, state| AdaptiveRestraintProcess {
+        process: ProcessIdentity::new(id, name.into(), format!("C:\\Apps\\{name}").into(), 1, None),
+        state,
+    };
+    let mut runtime = RuntimeStatusSnapshot {
+        generation: 1,
+        ..Default::default()
+    };
+    Arc::make_mut(&mut runtime.feature_status).adaptive_engine_process =
+        AdaptiveEngineProcessSnapshot {
+            source: Some(PowerSourceProfile::PluggedIn),
+            enabled: true,
+            restraint_processes: Some(Arc::from([
+                row(1, "verified.exe", AdaptiveRestraintState::Verified),
+                row(2, "restore.exe", AdaptiveRestraintState::RestorationPending),
+                row(
+                    3,
+                    "uncertain.exe",
+                    AdaptiveRestraintState::ConfirmationPending,
+                ),
+                row(
+                    4,
+                    "placement.exe",
+                    AdaptiveRestraintState::PlacementVerified,
+                ),
+            ])),
+            ..Default::default()
+        };
+    let render = |settings: &Settings, runtime: &RuntimeStatusSnapshot, plugged_in| {
+        rendered_status(adaptive_engine_status(
+            &SettingsEditor::with_settings(settings.clone()),
+            runtime,
+            plugged_in,
+        ))
+    };
+    let live = render(&settings, &runtime, Some(true));
+    let mismatched = render(&settings, &runtime, Some(false));
+    let mut disabled = settings.clone();
+    disabled.adaptive_engine.enabled = false;
+    let inactive = render(&disabled, &runtime, Some(true));
+
+    let item_visible = |status: &[String], name: &str, key: &str| {
+        status
+            .windows(2)
+            .any(|pair| pair[0] == name && pair[1] == t!(key))
+    };
+    assert!(item_visible(
+        &live,
+        "verified.exe (1)",
+        "adaptive_engine_process.restraint_verified",
+    ));
+    assert!(item_visible(
+        &live,
+        "placement.exe (4)",
+        "adaptive_engine_process.restraint_placement_verified",
+    ));
+    for status in [&live, &mismatched, &inactive] {
+        assert!(item_visible(
+            status,
+            "restore.exe (2)",
+            "adaptive_engine_process.restraint_restoration_pending",
+        ));
+        assert!(item_visible(
+            status,
+            "uncertain.exe (3)",
+            "adaptive_engine_process.restraint_confirmation_pending",
+        ));
+    }
+    for status in [mismatched, inactive] {
+        assert!(!status.iter().any(|line| line == "verified.exe (1)"));
+        assert!(!status.iter().any(|line| line == "placement.exe (4)"));
+    }
+
+    settings.adaptive_engine_process.pause_restraint_when_idle = true;
+    for (pause, key) in [
+        (
+            RestraintIdlePause::Idle,
+            "adaptive_engine_process.restraint_paused_idle",
+        ),
+        (
+            RestraintIdlePause::Unavailable,
+            "adaptive_engine_process.restraint_paused_input_unavailable",
+        ),
+    ] {
+        Arc::make_mut(&mut runtime.feature_status)
+            .adaptive_engine_process
+            .restraint_idle_pause = Some(pause);
+        let live = render(&settings, &runtime, Some(true));
+        assert!(live.iter().any(|line| line == t!(key).as_ref()));
+        assert!(item_visible(
+            &live,
+            "restore.exe (2)",
+            "adaptive_engine_process.restraint_restoration_pending",
+        ));
+        assert!(!live.iter().any(|line| line == "verified.exe (1)"));
+        let mismatched = render(&settings, &runtime, Some(false));
+        assert!(!mismatched.iter().any(|line| line == t!(key).as_ref()));
+    }
+}
+
+#[test]
+fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup_failures() {
+    use crate::action_log::{ActionLog, ActionLogFeature, ActionLogResult};
+    use crate::adaptive_engine_process::{
+        AdaptiveEngineProcessSnapshot, DynamicResourceZoneSnapshot, ZoneStatus,
+    };
+
+    fn value<'a>(status: &'a [String], key: &str) -> &'a str {
+        let label = t!(key);
+        status
+            .windows(2)
+            .find(|pair| pair[0] == label)
+            .map(|pair| pair[1].as_str())
+            .expect("status metric")
+    }
+
+    let mut saved = Settings::default();
+    let battery = saved.battery_profile_mut();
+    battery.adaptive_engine.enabled = true;
+    battery
+        .adaptive_engine_process
+        .dynamic_resource_zones_enabled = true;
+    battery
+        .adaptive_engine_process
+        .limit_background_processors_enabled = true;
+    let mut editor = SettingsEditor::with_settings(saved);
+    editor.adaptive_engine.enabled = true;
+    let mut action_log = ActionLog::new(4);
+    action_log.record(
+        ActionLogFeature::AdaptiveEngine,
+        None,
+        "test.exe",
+        ActionLogResult::Failed,
+        "earlier process error",
+    );
+    let mut runtime = RuntimeStatusSnapshot {
+        generation: 1,
+        action_log_summaries: action_log.summaries().into(),
+        ..Default::default()
+    };
+    let features = std::sync::Arc::make_mut(&mut runtime.feature_status);
+    features.adaptive_engine_process = AdaptiveEngineProcessSnapshot {
+        source: Some(PowerSourceProfile::OnBattery),
+        zones: DynamicResourceZoneSnapshot {
+            status: ZoneStatus::Active,
+            foreground_targets: 3,
+            ..Default::default()
+        },
+        enabled: true,
+        adjusted_processes: 4,
+        last_error: Some("reported process error".into()),
+        ..Default::default()
+    };
+    features.bottleneck_classifier.enabled = true;
+    features.bottleneck_classifier.total_cpu_tenths = Some(420);
+    let render = |observed, runtime: &RuntimeStatusSnapshot| {
+        rendered_status(adaptive_engine_status(&editor, runtime, observed))
+    };
+    for observed in [Some(false), None] {
+        let status = render(observed, &runtime);
+        assert_eq!(value(&status, "common.adjusted_processes"), "4");
+        assert_eq!(
+            value(&status, "adaptive_engine_process.zone_foreground_targets"),
+            "3"
+        );
+        assert!(status.iter().any(|text| text == "reported process error"));
+    }
+
+    let status = render(Some(true), &runtime);
+    assert_eq!(status[0], t!("common.inactive"));
+    assert_eq!(
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
+        t!("common.inactive")
+    );
+    assert_eq!(
+        value(&status, "adaptive_engine_process.zone_foreground_targets"),
+        count(None)
+    );
+    assert_eq!(value(&status, "common.adjusted_processes"), count(None));
+    assert!(!status.iter().any(|text| text == "reported process error"));
+    assert!(!status
+        .iter()
+        .any(|text| text.contains("earlier process error")));
+
+    std::sync::Arc::make_mut(&mut runtime.feature_status).adaptive_engine_process =
+        AdaptiveEngineProcessSnapshot {
+            source: Some(PowerSourceProfile::PluggedIn),
+            zones: DynamicResourceZoneSnapshot {
+                status: ZoneStatus::Degraded,
+                reason: "zone_retry",
+                ..Default::default()
+            },
+            last_error: Some("could not restore process allocation".into()),
+            ..Default::default()
+        };
+    let status = render(Some(true), &runtime);
+    assert_eq!(
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
+        t!("adaptive_engine_process.zone_degraded")
+    );
+    assert!(status
+        .iter()
+        .any(|text| text == "could not restore process allocation"));
+    let status = render(Some(false), &runtime);
+    assert_eq!(status[0], t!("common.unknown"));
+    assert_eq!(
+        value(&status, "adaptive_engine_process.dynamic_resource_zones"),
+        t!("common.unknown")
+    );
+    assert_eq!(
+        value(
+            &status,
+            "adaptive_engine_process.limit_background_processors"
+        ),
+        t!("common.unknown")
+    );
+    assert_eq!(
+        value(&status, "adaptive_engine_process.zone_foreground_targets"),
+        count(None)
+    );
+    assert!(!status
+        .iter()
+        .any(|text| text == "could not restore process allocation"));
+    assert!(status.iter().any(|text| text == "42.0%"));
+}
+
+#[test]
+fn adaptive_background_limit_status_follows_effective_restraint_scope() {
+    use crate::config::AdaptiveRestraintPriority;
+
+    let mut settings = Settings::default();
+    settings.adaptive_engine.enabled = true;
+    settings
+        .adaptive_engine_process
+        .limit_background_processors_enabled = true;
+    settings
+        .adaptive_engine_process
+        .limit_background_processors_during_restraint = true;
+    let runtime = RuntimeStatusSnapshot::default();
+    let label = t!("adaptive_engine_process.limit_background_processors");
+    let shows_limit = |settings: &Settings| {
+        rendered_status(adaptive_engine_status(
+            &SettingsEditor::with_settings(settings.clone()),
+            &runtime,
+            Some(true),
+        ))
+        .iter()
+        .any(|text| text == label.as_ref())
+    };
+    assert!(!shows_limit(&settings));
+
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    assert!(shows_limit(&settings));
+
+    settings
+        .adaptive_engine_process
+        .limit_background_processors_enabled = false;
+    settings.adaptive_engine_process.restraint_priority =
+        AdaptiveRestraintPriority::ProcessorPlacementOnly;
+    assert!(shows_limit(&settings));
+}
+
+#[test]
+fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
+    use crate::bottleneck_classifier::{BottleneckSnapshot, BottleneckState};
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.adaptive_engine.enabled = true;
+    let status_text = |settings: &Settings, snapshot, key| {
+        let mut runtime = RuntimeStatusSnapshot {
+            generation: 1,
+            ..Default::default()
+        };
+        std::sync::Arc::make_mut(&mut runtime.feature_status).bottleneck_classifier = snapshot;
+        let status = adaptive_engine_status(
+            &SettingsEditor::with_settings(settings.clone()),
+            &runtime,
+            Some(true),
+        );
+        let title = t!("adaptive_engine.bottleneck_classifier");
+        let mut values = rendered_status(status)
+            .into_iter()
+            .skip_while(|value| value != title.as_ref())
+            .skip(1);
+        assert_eq!(values.next(), Some(t!("common.status").into_owned()));
+        assert_eq!(values.next(), Some(t!(key).into_owned()));
+        values.collect::<Vec<_>>()
+    };
+
+    let collecting = "adaptive_engine.bottleneck_unknown";
+    let startup = status_text(&settings, BottleneckSnapshot::default(), collecting);
+    assert_eq!(
+        startup
+            .iter()
+            .filter(|value| value.as_str() == "\u{2014}")
+            .count(),
+        3
+    );
+
+    let priming = BottleneckSnapshot {
+        enabled: true,
+        total_cpu_tenths: Some(420),
+        ..Default::default()
+    };
+    let pending = status_text(&settings, priming.clone(), collecting);
+    assert!(pending.iter().any(|value| value == "42.0%"));
+
+    let pdh_error = "PDH GPU Engine query failed with status 0xC0000BB8.";
+    let failure = BottleneckSnapshot {
+        last_error: Some(pdh_error.into()),
+        ..priming.clone()
+    };
+    let unavailable = status_text(&settings, failure.clone(), "common.unavailable");
+    assert!(unavailable.iter().any(|value| value == "42.0%"));
+    assert!(unavailable.iter().any(|value| value == pdh_error));
+
+    let recovered = BottleneckSnapshot {
+        state: BottleneckState::GpuBound,
+        busiest_gpu_tenths: Some(875),
+        ..priming
+    };
+    let healthy = status_text(
+        &settings,
+        recovered.clone(),
+        "adaptive_engine.bottleneck_gpu_bound",
+    );
+    assert!(healthy.iter().any(|value| value == "87.5%"));
+    assert!(!healthy.iter().any(|value| value == pdh_error));
+
+    settings.adaptive_engine.enabled = false;
+    let inactive = status_text(&settings, failure, "common.inactive");
+    assert!(!inactive.iter().any(|value| value == pdh_error));
+    assert_eq!(
+        inactive
+            .iter()
+            .filter(|value| value.as_str() == "\u{2014}")
+            .count(),
+        3
+    );
+
+    settings.adaptive_engine.enabled = true;
+    settings.general.enabled = false;
+    assert_eq!(
+        status_text(&settings, recovered, "common.inactive"),
+        inactive
+    );
+}

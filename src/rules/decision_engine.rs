@@ -1,8 +1,7 @@
 use crate::{
     activity::ActivityState,
-    config::{ByFocusRule, ByFocusSettings, ExecutableSelector, Settings},
+    config::{ByFocusRule, ByFocusSettings, ProcessGuardSettings, Settings},
     features::power_plan_control::{ByCpuLoadDecision, ByCpuLoadMatch, ByTimeDecision},
-    foreground::{process_list::path_has_executable_name, same_executable_path},
 };
 use std::path::{Path, PathBuf};
 
@@ -113,23 +112,24 @@ pub fn decide(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
 
 pub(crate) fn matching_by_focus_rules<'a>(
     settings: &'a ByFocusSettings,
+    guard: &'a ProcessGuardSettings,
     executable_path: &'a Path,
 ) -> impl Iterator<Item = (usize, &'a ByFocusRule, &'a str)> + 'a {
+    let eligible = executable_path.is_absolute()
+        && executable_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !guard.excludes(name));
     settings
         .rules
         .iter()
         .enumerate()
+        .filter(move |_| eligible)
         .filter_map(move |(index, rule)| {
             let plan = rule.configured_plan()?;
-            let matches = match &rule.selector {
-                ExecutableSelector::ExactPath {
-                    executable_path: target,
-                } => same_executable_path(Path::new(target.trim_start()), executable_path),
-                ExecutableSelector::ExactName { executable_name } => {
-                    path_has_executable_name(executable_path, executable_name)
-                }
-            };
-            matches.then_some((index, rule, plan))
+            rule.selector
+                .matches_path(executable_path)
+                .then_some((index, rule, plan))
         })
 }
 
@@ -162,7 +162,7 @@ fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
         .as_deref()
         .filter(|_| settings.by_focus.enabled)
         .and_then(|path| {
-            matching_by_focus_rules(&settings.by_focus, path)
+            matching_by_focus_rules(&settings.by_focus, &settings.advanced.process_guard, path)
                 .next()
                 .map(|rule| (path, rule))
         });
@@ -341,7 +341,7 @@ impl DecisionOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::PowerPlanSettings;
+    use crate::config::{ExecutableSelector, PowerPlanSettings};
 
     fn test_settings() -> Settings {
         let mut settings = Settings::default();
@@ -562,6 +562,29 @@ mod tests {
     }
 
     #[test]
+    fn by_focus_requires_the_listed_app_guard_to_be_off_for_a_pattern() {
+        let mut settings = test_settings();
+        settings.by_focus.rules.push(ByFocusRule {
+            enabled: true,
+            name: "Search".into(),
+            selector: ExecutableSelector::from_name("search*.exe").unwrap(),
+            power_plan_guid: Some("search-plan".into()),
+        });
+        let mut input = inactive_input();
+        input.foreground_executable_path = Some(r"C:\Apps\searchhost.exe".into());
+        for (guard_enabled, matches) in [(true, false), (false, true), (true, false)] {
+            settings
+                .advanced
+                .process_guard
+                .set_enabled("SearchHost.exe", guard_enabled);
+            assert_eq!(
+                decide(&settings, input.clone()).state == DecisionState::ByFocus,
+                matches
+            );
+        }
+    }
+
+    #[test]
     fn overlapping_focus_selectors_use_first_enabled_match_with_a_plan() {
         let mut settings = test_settings();
         let path = r"C:\Apps\editor.exe";
@@ -591,9 +614,13 @@ mod tests {
         assert_eq!(decision.rule_index, Some(0));
         assert_eq!(decision.power_plan_guid.as_deref(), Some("name-plan"));
         assert_eq!(
-            matching_by_focus_rules(&settings.by_focus, Path::new(path))
-                .map(|(index, _, plan)| (index, plan))
-                .collect::<Vec<_>>(),
+            matching_by_focus_rules(
+                &settings.by_focus,
+                &settings.advanced.process_guard,
+                Path::new(path)
+            )
+            .map(|(index, _, plan)| (index, plan))
+            .collect::<Vec<_>>(),
             [(0, "name-plan"), (1, "path-plan")]
         );
 
@@ -601,13 +628,32 @@ mod tests {
         assert_eq!(decide(&settings, input.clone()).rule_index, Some(1));
 
         settings.by_focus.enabled = false;
-        let (rule_index, rule, plan) = matching_by_focus_rules(&settings.by_focus, Path::new(path))
-            .next()
-            .unwrap();
+        let (rule_index, rule, plan) = matching_by_focus_rules(
+            &settings.by_focus,
+            &settings.advanced.process_guard,
+            Path::new(path),
+        )
+        .next()
+        .unwrap();
         assert_eq!(rule_index, 1);
         assert_eq!(rule.name, "Path rule");
         assert_eq!(plan, "path-plan");
         assert_ne!(decide(&settings, input).state, DecisionState::ByFocus);
+
+        let name_rule = &mut settings.by_focus.rules[0];
+        name_rule.enabled = true;
+        name_rule.selector = ExecutableSelector::from_name("edi*or.EXE").unwrap();
+        let candidate = Path::new(r"D:\Tools\Editor.exe");
+        assert_eq!(
+            matching_by_focus_rules(
+                &settings.by_focus,
+                &settings.advanced.process_guard,
+                candidate
+            )
+            .map(|(index, _, plan)| (index, plan))
+            .collect::<Vec<_>>(),
+            [(0, "name-plan")]
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::{
     backend::crash_recovery::{
         forget_gpu_priority_change, record_process_change, ProcessValue, RecoveryIntent,
     },
-    config::ProcessGpuPriority,
+    config::{ProcessGpuPriority, ProcessGuardSettings},
     foreground::ProcessActionTarget,
     platform::windows::gpu_priority::{self as windows_gpu_priority, GpuPriorityError},
     win_util::WinHandle,
@@ -186,16 +186,60 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         target: &ProcessActionTarget,
         priority: ProcessGpuPriority,
         allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
     ) -> Result<GpuPriorityApplyOutcome, ProcessControlError> {
         self.apply_claim(
             GpuPriorityClaim {
-                target: ProcessControlTarget::from_action_target(target),
+                target: ProcessControlTarget::from_action_target(target).with_process_guard(guard),
                 owner: ControlOwner::ProcessList,
                 priority,
                 preservation: GpuPriorityPreservation::Exact,
             },
             allow_cross_session_process_control,
         )
+    }
+
+    pub(crate) fn restore_process_list_action(
+        &mut self,
+        target: &ProcessActionTarget,
+        priority: ProcessGpuPriority,
+        allow_cross_session_process_control: bool,
+        guard: &crate::config::ProcessGuardSettings,
+    ) -> Result<bool, ProcessControlError> {
+        let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
+        let (identity, process) = match self
+            .platform
+            .open(&target, allow_cross_session_process_control)
+        {
+            Ok(opened) => opened,
+            Err(ProcessControlError::ProcessExited) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !self.managed.get(&identity).is_some_and(|managed| {
+            managed.owner == ControlOwner::ProcessList
+                && managed.expected == gpu_priority_raw(priority)
+        }) {
+            return Ok(false);
+        }
+        let result = match self.release_opened(&identity, &process) {
+            Err(ProcessControlError::ProcessExited) => {
+                self.platform.relinquish(&identity).map(|()| false)
+            }
+            result => result,
+        };
+        match result {
+            Ok(restored) => {
+                self.managed.remove(&identity);
+                self.pending_releases.remove(&identity);
+                Ok(restored)
+            }
+            Err(error) => {
+                self.pending_releases.insert(identity);
+                self.next_release_retry
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                Err(error)
+            }
+        }
     }
 
     fn apply_claim(
@@ -270,13 +314,7 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
 
         let sequence = self.next_apply_sequence;
         self.next_apply_sequence = self.next_apply_sequence.wrapping_add(1).max(1);
-        match apply_transition(
-            &mut self.platform,
-            &process,
-            current,
-            desired,
-            CommitFailureBehavior::RetainOwnership,
-        ) {
+        match apply_transition(&mut self.platform, &process, current, desired) {
             Ok(()) => {
                 self.pending_releases.remove(&identity);
                 self.managed.insert(
@@ -290,16 +328,7 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
                 );
                 Ok(GpuPriorityApplyOutcome::Applied)
             }
-            Err(mut failure) => {
-                if failure.relinquish_recovery {
-                    if let Err(error) = self.platform.relinquish(&identity) {
-                        failure.error = ProcessControlError::Failed(format!(
-                            "{} Recovery journal relinquish failed: {error}.",
-                            failure.error
-                        ));
-                        failure.uncertain = true;
-                    }
-                }
+            Err(failure) => {
                 if failure.uncertain {
                     self.managed.insert(
                         identity,
@@ -314,6 +343,18 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
                     self.managed.insert(identity, managed);
                 }
                 Err(failure.error)
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_process_list_releases(
+        &mut self,
+        guard: &crate::config::ProcessGuardSettings,
+    ) {
+        for (identity, managed) in &self.managed {
+            if managed.owner == ControlOwner::ProcessList && guard.excludes(&identity.name) {
+                self.pending_releases.insert(identity.clone());
+                self.next_release_retry = Some(Instant::now());
             }
         }
     }
@@ -436,24 +477,26 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<bool, ProcessControlError> {
+        let target = identity.target();
+        let (_, process) = self.platform.open(&target, true)?;
+        self.release_opened(identity, &process)
+    }
+
+    fn release_opened(
+        &mut self,
+        identity: &ProcessIdentity,
+        process: &P::Process,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed.get(identity) else {
             return Ok(false);
         };
-        let target = identity.target();
-        let (_, process) = self.platform.open(&target, true)?;
-        let current = self.platform.query(&process)?;
+        let current = self.platform.query(process)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish(identity)?;
             return Ok(false);
         }
         let baseline = managed.baseline;
-        match apply_transition(
-            &mut self.platform,
-            &process,
-            current,
-            baseline,
-            CommitFailureBehavior::RelinquishRestored,
-        ) {
+        match apply_transition(&mut self.platform, process, current, baseline) {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -504,14 +547,7 @@ impl<P: GpuPriorityPlatform> Drop for GpuPriorityController<P> {
 struct TransitionFailure {
     error: ProcessControlError,
     uncertain: bool,
-    relinquish_recovery: bool,
     expected_preserved: bool,
-}
-
-#[derive(Clone, Copy)]
-enum CommitFailureBehavior {
-    RetainOwnership,
-    RelinquishRestored,
 }
 
 fn apply_transition<P: GpuPriorityPlatform>(
@@ -519,14 +555,12 @@ fn apply_transition<P: GpuPriorityPlatform>(
     process: &P::Process,
     original: u32,
     expected: u32,
-    commit_failure_behavior: CommitFailureBehavior,
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
         .map_err(|error| TransitionFailure {
             error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         })?;
     if let Err(error) = platform.apply(process, expected) {
@@ -558,20 +592,11 @@ fn apply_transition<P: GpuPriorityPlatform>(
         let message = format!("Crash recovery commit failed: {error}");
         // The helper may have compacted this transition into an earlier baseline.
         // Keep the verified target so both pending and committed journals can unwind it.
-        return match commit_failure_behavior {
-            CommitFailureBehavior::RetainOwnership => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: true,
-                relinquish_recovery: false,
-                expected_preserved: true,
-            }),
-            CommitFailureBehavior::RelinquishRestored => Err(TransitionFailure {
-                error: ProcessControlError::Failed(message),
-                uncertain: false,
-                relinquish_recovery: true,
-                expected_preserved: true,
-            }),
-        };
+        return Err(TransitionFailure {
+            error: ProcessControlError::Failed(message),
+            uncertain: true,
+            expected_preserved: true,
+        });
     }
     Ok(())
 }
@@ -587,7 +612,6 @@ fn compensate_with_intent<P: GpuPriorityPlatform>(
         Ok(()) => TransitionFailure {
             error: primary_error,
             uncertain: false,
-            relinquish_recovery: false,
             expected_preserved: false,
         },
         Err(compensation_error) => {
@@ -595,7 +619,6 @@ fn compensate_with_intent<P: GpuPriorityPlatform>(
             TransitionFailure {
                 error: transition_failure_error(primary_error, compensation_error, recovery_error),
                 uncertain: true,
-                relinquish_recovery: false,
                 expected_preserved: false,
             }
         }
@@ -656,13 +679,16 @@ fn gpu_priority_from_raw(priority: u32) -> Option<ProcessGpuPriority> {
 pub(crate) fn current_process_gpu_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
+    guard: &ProcessGuardSettings,
 ) -> Result<ProcessGpuPriority, String> {
+    // Windows requires a set-information handle even for the WDDM query.
+    if guard.excludes(&target.name) {
+        return Err(crate::foreground::ProcessActionTargetError::ProtectedProcess.to_string());
+    }
     let mut platform = WindowsGpuPriorityPlatform;
+    let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
     let (_, process) = platform
-        .open(
-            &ProcessControlTarget::from_action_target(target),
-            allow_cross_session_process_control,
-        )
+        .open(&target, allow_cross_session_process_control)
         .map_err(|error| error.to_string())?;
     let raw = platform
         .query(&process)

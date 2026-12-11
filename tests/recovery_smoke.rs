@@ -3,8 +3,9 @@
 #![warn(unsafe_op_in_unsafe_fn)]
 
 use std::{
+    ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::{ffi::OsStringExt, io::AsRawHandle, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
@@ -25,6 +26,7 @@ use windows_sys::Win32::{
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CPU_SETS_PENDING_APPLIED: &str = "cpu-sets-pending-applied";
+const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Identity {
@@ -151,6 +153,11 @@ fn committed_chain_restores_after_pipe_eof() -> Result<(), String> {
 }
 
 #[test]
+fn runtime_restores_priority_before_finishing_recovery() -> Result<(), String> {
+    exercise(CLEAN_RUNTIME_EXIT, false)
+}
+
+#[test]
 fn committed_chain_restores_after_parent_death() -> Result<(), String> {
     exercise("committed", true)
 }
@@ -180,13 +187,31 @@ fn cleared_cpu_set_restores_its_exact_baseline_after_parent_death() -> Result<()
     exercise(CPU_SETS_PENDING_APPLIED, true)
 }
 
+#[test]
+fn smoke_mode_rejects_non_unicode_arguments_without_panicking() -> Result<(), String> {
+    let invalid = OsString::from_wide(&[0xd800]);
+    let mut child = OwnedChild(
+        Command::new(env!("CARGO_BIN_EXE_winderust"))
+            .args(["--recovery-smoke-parent", "committed"])
+            .arg(invalid)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|error| format!("Could not start fixture: {error}"))?,
+    );
+    assert_eq!(wait_child(&mut child.0)?.code(), Some(2));
+    Ok(())
+}
+
 fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
     let system_root =
         std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot is unavailable.".to_owned())?;
     let path = Path::new(&system_root).join("System32").join("ping.exe");
     let mut target = OwnedChild(
         Command::new(&path)
-            .args(["-t", "127.0.0.1"])
+            .args(["-n", "45", "127.0.0.1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

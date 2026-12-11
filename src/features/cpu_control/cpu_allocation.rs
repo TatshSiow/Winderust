@@ -4,30 +4,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
+    config::{CpuAllocationRule, CpuAllocationSettings, ExecutableSelector, ProcessGuardSettings},
     control::{
         cpu_allocation::{
             CpuAllocationApplyError, CpuAllocationApplyOutcome, CpuAllocationClaim,
             CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationReconciliationSummary,
             CpuAllocationReleaseSummary, CpuAllocationRequest, CpuSetInventory,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessGuardOperation,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
-    cpu::active_processor_group_count,
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
     foreground::{
-        is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
-        process_executable_path, process_failure_key,
+        is_foreground_process, process_executable_path, process_failure_key,
         process_list::{catalog_process_executable_path, unicode_case_match},
-        process_session_id, same_executable_path, ProtectedProcesses,
+        process_session_id, ProtectedProcesses,
     },
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
@@ -139,6 +132,7 @@ impl CpuAllocationManager {
         coordinator: &mut CpuAllocationCoordinator,
         owner: ControlOwner,
         settings: &CpuAllocationSettings,
+        soft_reservations: &[CpuAllocationRule],
         process_guard: &ProcessGuardSettings,
         allocation: (CpuAllocationMode, ActionLogFeature),
         automation_enabled: bool,
@@ -147,9 +141,6 @@ impl CpuAllocationManager {
         action_log: &mut ActionLog,
     ) -> CpuAllocationSnapshot {
         let (mode, action_log_feature) = allocation;
-        let process_guard = (owner == ControlOwner::ProcessorAffinityHard
-            && mode == CpuAllocationMode::HardAffinity)
-            .then_some(process_guard);
         self.action_log_feature = action_log_feature;
         self.status_after_release = None;
         if !automation_enabled {
@@ -173,12 +164,22 @@ impl CpuAllocationManager {
         }
 
         let enabled_process_names = enabled_rule_process_names(&settings.rules);
+        let enabled_patterns = settings
+            .rules
+            .iter()
+            .filter_map(|rule| match &rule.selector {
+                ExecutableSelector::NamePattern {
+                    executable_name_pattern,
+                } if cpu_allocation_rule_is_active(rule) => Some(executable_name_pattern),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         let unicode_process_names = enabled_process_names
             .iter()
             .map(String::as_str)
             .filter(|name| !name.is_ascii())
             .collect::<Vec<_>>();
-        if enabled_process_names.is_empty() {
+        if enabled_process_names.is_empty() && enabled_patterns.is_empty() {
             let reason = format!("no {} rules configured", self.feature_label());
             return self.disabled_snapshot(coordinator, owner, true, &reason, action_log);
         }
@@ -213,8 +214,7 @@ impl CpuAllocationManager {
             Default::default()
         };
 
-        // SAFETY: GetCurrentProcessId takes no arguments and has no caller requirements.
-        let current_process_id = unsafe { GetCurrentProcessId() };
+        let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
             return self.paused_snapshot(
                 coordinator,
@@ -258,18 +258,19 @@ impl CpuAllocationManager {
         );
         let mut targets = Vec::new();
         for process in processes.iter() {
-            let allow_guard_exception =
-                process_guard.is_some_and(|guard| !guard.is_enabled(&process.name));
+            let allow_guard_exception = !process_guard.is_enabled(&process.name);
             if process.id == 0
                 || process.is_critical != Some(false)
                 || process.id == current_process_id
-                || (!allow_guard_exception
-                    && (!process.can_set_information || is_builtin_process_excluded(&process.name)))
-                || !process_name_may_match(
+                || process_guard.excludes(&process.name)
+                || (!process.can_set_information && !allow_guard_exception)
+                || (!process_name_may_match(
                     &enabled_process_names,
                     &unicode_process_names,
                     &process.name,
-                )
+                ) && !enabled_patterns
+                    .iter()
+                    .any(|pattern| pattern.matches(&process.name)))
             {
                 continue;
             }
@@ -283,10 +284,13 @@ impl CpuAllocationManager {
             let Some(executable_path) = process_executable_path(process) else {
                 continue;
             };
-            if allow_guard_exception
-                && !process_guard
-                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path))
+            if soft_reservations
+                .iter()
+                .any(|rule| rule.selector.matches_path(&executable_path))
             {
+                continue;
+            }
+            if allow_guard_exception && !process_guard.allows_listed_path(&executable_path) {
                 continue;
             }
             let Some(creation_time) = process.creation_time else {
@@ -383,7 +387,7 @@ impl CpuAllocationManager {
         coordinator: &mut CpuAllocationCoordinator<P>,
         topology: Result<&CpuTopology, &str>,
         owner: ControlOwner,
-        process_guard: Option<&ProcessGuardSettings>,
+        process_guard: &ProcessGuardSettings,
         targets: Vec<CpuAllocationTarget>,
         episode_limit: Option<usize>,
         zones: Option<(Vec<CpuAllocationTarget>, Vec<CpuAllocationTarget>)>,
@@ -490,10 +494,14 @@ impl CpuAllocationManager {
             let episode = episode_limit.is_some() && zone_role.is_none();
             let episode_key = episode.then(|| cpu_allocation_target_key(&target));
             let executable_path = PathBuf::from(&target.executable_path);
-            let allow_guard_exception = owner == ControlOwner::ProcessorAffinityHard
-                && target.mode == CpuAllocationMode::HardAffinity
-                && process_guard
-                    .is_some_and(|guard| allows_process_guard_exception(guard, &executable_path));
+            let control_target = ProcessControlTarget::automatic(
+                target.process_id,
+                target.process_name.clone(),
+                executable_path,
+                target.creation_time,
+            )
+            .with_process_guard(process_guard);
+            let allow_guard_exception = control_target.guard_disabled();
             let guarded_key = allow_guard_exception.then(|| cpu_allocation_target_key(&target));
             if let Some(message) = guarded_key
                 .as_ref()
@@ -560,16 +568,6 @@ impl CpuAllocationManager {
                     preserve_custom_affinity,
                 },
             };
-            let mut control_target = ProcessControlTarget::automatic(
-                target.process_id,
-                target.process_name.clone(),
-                executable_path,
-                target.creation_time,
-            );
-            if allow_guard_exception {
-                control_target = control_target
-                    .with_process_guard_exception(ProcessGuardOperation::ProcessorAffinityHard);
-            }
             let claim = CpuAllocationClaim {
                 target: control_target,
                 owner,
@@ -1156,12 +1154,19 @@ fn cpu_allocation_request_label(
     }
 }
 
-pub fn contains_process(list: &[String], executable_path: &str) -> bool {
-    list.iter().any(|path| {
-        crate::foreground::same_executable_path(
-            std::path::Path::new(path),
-            std::path::Path::new(executable_path),
-        )
+pub(crate) fn contains_process(list: &[&[CpuAllocationRule]], executable_path: &str) -> bool {
+    let executable_path = Path::new(executable_path);
+    list.iter()
+        .any(|rules| matching_rule(rules, executable_path).is_some())
+}
+
+pub(crate) fn hard_target_reserved_by_soft(
+    rules: &[CpuAllocationRule],
+    target: &ExecutableSelector,
+) -> bool {
+    rules.iter().any(|rule| match target.exact_path() {
+        Some(path) => rule.selector.matches_path(Path::new(path.trim_start())),
+        None => rule.selector.same_target(target),
     })
 }
 
@@ -1209,10 +1214,6 @@ pub fn logical_processor_no_smt_mask(processors: &[LogicalProcessorInfo]) -> u64
         }
     }
     mask
-}
-
-pub fn has_multiple_processor_groups() -> bool {
-    active_processor_group_count() > 1
 }
 
 pub(crate) fn processor_topology() -> Result<crate::cpu_topology::CpuTopology, String> {
@@ -1312,8 +1313,15 @@ fn enabled_rule_process_names(rules: &[CpuAllocationRule]) -> HashSet<String> {
     rules
         .iter()
         .filter(|rule| cpu_allocation_rule_is_active(rule))
-        .filter_map(|rule| Path::new(rule.executable_path.trim_start()).file_name())
-        .filter_map(|name| name.to_str())
+        .filter_map(|rule| match &rule.selector {
+            ExecutableSelector::ExactPath { executable_path } => {
+                Path::new(executable_path.trim_start())
+                    .file_name()
+                    .and_then(|name| name.to_str())
+            }
+            ExecutableSelector::ExactName { executable_name } => Some(executable_name.as_str()),
+            ExecutableSelector::NamePattern { .. } => None,
+        })
         .map(str::to_ascii_lowercase)
         .collect()
 }
@@ -1323,7 +1331,8 @@ fn process_name_may_match(
     unicode_names: &[&str],
     process_name: &str,
 ) -> bool {
-    if names.contains(&process_name.to_ascii_lowercase()) {
+    // Catalog names already have lowercase ASCII characters.
+    if names.contains(process_name) {
         return true;
     }
     if process_name.is_ascii() {
@@ -1337,28 +1346,28 @@ fn process_name_may_match(
     }
 }
 
-fn allows_process_guard_exception(guard: &ProcessGuardSettings, path: &Path) -> bool {
-    is_process_guard_override_path(path)
-        && path.to_str().is_some_and(|path| !guard.is_enabled(path))
-}
-
 fn matching_rule<'a>(
     rules: &'a [CpuAllocationRule],
     executable_path: &Path,
 ) -> Option<&'a CpuAllocationRule> {
-    rules.iter().find(|rule| {
-        cpu_allocation_rule_is_active(rule)
-            && same_executable_path(
-                Path::new(rule.executable_path.trim_start()),
-                executable_path,
-            )
-    })
+    // A disabled exact rule also preserves the per-path process guard exclusion.
+    if let Some(rule) = rules.iter().find(|rule| {
+        rule.selector.exact_path().is_some() && rule.selector.matches_path(executable_path)
+    }) {
+        return cpu_allocation_rule_is_active(rule).then_some(rule);
+    }
+    rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.exact_path().is_none()
+                && cpu_allocation_rule_is_active(rule)
+                && rule.selector.matches_path(executable_path)
+        })
+        .min_by_key(|rule| rule.selector.specificity())
 }
 
-fn cpu_allocation_rule_is_active(rule: &CpuAllocationRule) -> bool {
-    rule.enabled
-        && rule.has_cpu_selection()
-        && Path::new(rule.executable_path.trim_start()).is_absolute()
+pub(crate) fn cpu_allocation_rule_is_active(rule: &CpuAllocationRule) -> bool {
+    rule.enabled && rule.has_cpu_selection() && rule.selector.is_configured()
 }
 
 fn cpu_allocation_observation_requirements(rules: &[CpuAllocationRule]) -> (bool, bool) {
@@ -1390,6 +1399,7 @@ fn cpu_allocation_rule_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::foreground::is_builtin_process_excluded;
     use crate::foreground::ProcessInfo;
 
     #[test]
@@ -1419,21 +1429,21 @@ mod tests {
         let rules = vec![
             CpuAllocationRule {
                 enabled: false,
-                executable_path: r"C:\Apps\Browser\browser.exe".to_owned(),
+                selector: r"C:\Apps\Browser\browser.exe".into(),
                 focus_selection: crate::cpu_topology::test_selection(1),
                 visible_window_selection: crate::cpu_topology::test_selection(1),
                 background_selection: crate::cpu_topology::test_selection(1),
             },
             CpuAllocationRule {
                 enabled: true,
-                executable_path: r"C:\Apps\Backup\backup.exe".to_owned(),
+                selector: r"C:\Apps\Backup\backup.exe".into(),
                 focus_selection: crate::cpu_topology::test_selection(0),
                 visible_window_selection: crate::cpu_topology::test_selection(0),
                 background_selection: crate::cpu_topology::test_selection(0),
             },
             CpuAllocationRule {
                 enabled: true,
-                executable_path: r" C:\Apps\Worker\Worker.EXE".to_owned(),
+                selector: r" C:\Apps\Worker\Worker.EXE".into(),
                 focus_selection: crate::cpu_topology::test_selection(0b001),
                 visible_window_selection: crate::cpu_topology::test_selection(0b010),
                 background_selection: crate::cpu_topology::test_selection(0b100),
@@ -1446,12 +1456,12 @@ mod tests {
         assert!(matching_rule(&rules, Path::new(r"D:\Other\worker.exe")).is_none());
 
         let literal_rules = [CpuAllocationRule {
-            executable_path: r"C:\Apps\Worker\Worker.EXE ".to_owned(),
+            selector: r"C:\Apps\Worker\Worker.EXE ".into(),
             ..rules[2].clone()
         }];
         assert!(matching_rule(&literal_rules, Path::new(r"c:\apps\worker\worker.exe")).is_none());
         assert!(
-            matching_rule(&literal_rules, Path::new(&literal_rules[0].executable_path)).is_some()
+            matching_rule(&literal_rules, Path::new(literal_rules[0].selector.value())).is_some()
         );
     }
 
@@ -1459,7 +1469,7 @@ mod tests {
     fn process_name_prefilter_allows_trimmed_and_unicode_rule_spellings() {
         let rule = |path: &str| CpuAllocationRule {
             enabled: true,
-            executable_path: path.to_owned(),
+            selector: path.into(),
             focus_selection: crate::cpu_topology::test_selection(1),
             visible_window_selection: crate::cpu_topology::test_selection(1),
             background_selection: crate::cpu_topology::test_selection(1),
@@ -1496,7 +1506,7 @@ mod tests {
     fn cpu_allocation_rule_prefers_focus_then_visible_window_then_background() {
         let rule = CpuAllocationRule {
             enabled: true,
-            executable_path: r"C:\Apps\Worker\worker.exe".to_owned(),
+            selector: r"C:\Apps\Worker\worker.exe".into(),
             focus_selection: crate::cpu_topology::test_selection(0b001),
             visible_window_selection: crate::cpu_topology::test_selection(0b010),
             background_selection: crate::cpu_topology::test_selection(0b100),
@@ -1532,7 +1542,7 @@ mod tests {
         ] {
             let rule = CpuAllocationRule {
                 enabled: true,
-                executable_path: r"C:\Apps\Worker\worker.exe".to_owned(),
+                selector: r"C:\Apps\Worker\worker.exe".into(),
                 focus_selection: crate::cpu_topology::test_selection(focus),
                 visible_window_selection: crate::cpu_topology::test_selection(visible),
                 background_selection: crate::cpu_topology::test_selection(background),
@@ -1577,7 +1587,7 @@ mod tests {
                 enabled: true,
                 rules: vec![CpuAllocationRule {
                     enabled: true,
-                    executable_path: r"C:\Apps\Worker\worker.exe".to_owned(),
+                    selector: r"C:\Apps\Worker\worker.exe".into(),
                     focus_selection: crate::cpu_topology::test_selection(1),
                     visible_window_selection: crate::cpu_topology::test_selection(2),
                     background_selection: crate::cpu_topology::test_selection(2),
@@ -1588,6 +1598,7 @@ mod tests {
                     &mut coordinator,
                     owner,
                     settings,
+                    &[],
                     &ProcessGuardSettings::default(),
                     (mode, feature),
                     true,
