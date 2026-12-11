@@ -593,6 +593,10 @@ User-facing behavior:
 - It restores managed state when claims disappear, automation is disabled, or
   Winderust exits, in reverse successful-application order.
 
+After confirmed helper exit, the Efficiency Mode controller can release a
+verified Power Throttling override through the same adapter. It checks the last
+managed state and reads back the restored baseline on the exact process.
+
 ### EcoQoS APIs
 
 | API | Used for | Reference |

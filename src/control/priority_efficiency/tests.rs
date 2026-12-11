@@ -148,7 +148,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _original: u32,
         _expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
-        if std::mem::take(&mut self.fail_next_priority_begin) {
+        if std::mem::take(&mut self.fail_next_priority_begin) || self.recovery_helper_exited {
             if let Some(priority) = self.priority_drift_on_begin_failure.take() {
                 self.processes.get_mut(process).unwrap().priority = priority;
             }
@@ -177,7 +177,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _original: PowerThrottlingState,
         _expected: PowerThrottlingState,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
-        if std::mem::take(&mut self.fail_next_power_begin) {
+        if std::mem::take(&mut self.fail_next_power_begin) || self.recovery_helper_exited {
             return Err(ProcessControlError::Failed(
                 "injected power begin failure".to_owned(),
             ));
@@ -721,6 +721,62 @@ fn dead_helper_priority_release_retries_only_while_its_last_write_is_owned() {
             if ownership_lost { 1 } else { 2 }
         );
     }
+}
+
+#[test]
+fn dead_helper_power_release_requires_committed_ownership() {
+    for (exited, committed) in [(false, true), (true, false), (true, true)] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        controller.platform.fail_next_power_commit = !committed;
+        assert_eq!(
+            controller
+                .apply_effective_power(power_claim(7, 1, false), true)
+                .is_ok(),
+            committed
+        );
+        controller.platform.recovery_helper_exited = exited;
+        controller.platform.fail_next_power_begin = true;
+        let restored = exited && committed;
+        assert_eq!(controller.shutdown().is_ok(), restored);
+        assert_eq!(
+            controller.platform.processes[&7].power,
+            if restored {
+                baseline_power()
+            } else {
+                baseline_power().with_efficiency_enabled(false)
+            }
+        );
+        assert_eq!(controller.has_managed_state(), !restored);
+        if restored {
+            assert!(controller
+                .apply_effective_power(power_claim(7, 1, false), true)
+                .is_err());
+            assert_eq!(controller.platform.processes[&7].power, baseline_power());
+        }
+    }
+}
+
+#[test]
+fn dead_helper_power_release_preserves_observed_drift_after_rebound() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_effective_power(power_claim(7, 1, false), true)
+        .unwrap();
+    controller.platform.recovery_helper_exited = true;
+    let foreign = PowerThrottlingState {
+        control_mask: 0,
+        ..baseline_power()
+    };
+    controller.platform.power_after_apply = Some(foreign);
+    assert!(controller.shutdown().is_err());
+    assert_eq!(controller.platform.processes[&7].power, foreign);
+    controller.platform.processes.get_mut(&7).unwrap().power =
+        baseline_power().with_efficiency_enabled(false);
+    controller.platform.events.clear();
+    assert!(controller.shutdown().is_err());
+    assert!(controller.platform.events.is_empty());
 }
 
 #[test]

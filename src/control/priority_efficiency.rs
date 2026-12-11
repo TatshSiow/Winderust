@@ -2029,18 +2029,59 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         };
         let (_, process) = self.platform.open(&identity.target(), true)?;
         if managed.ownership == PropertyOwnership::RelinquishPending {
-            self.platform.relinquish_power(identity)?;
-            return Ok(false);
+            return self.finish_power_relinquishment(identity).map(|()| false);
         }
         let current = self.platform.query_power(&process)?;
-        if current != managed.expected || current == managed.baseline {
-            if let Some(owned) = self.managed_power.get_mut(identity) {
-                owned.ownership.note_failed_forget();
-            }
-            self.platform.relinquish_power(identity)?;
-            return Ok(false);
+        let mut ownership = managed.ownership;
+        if ownership.observe_release(current, managed.expected, managed.baseline) {
+            return Ok(true);
         }
-        match apply_power_transition(&mut self.platform, &process, current, managed.baseline) {
+        if let Some(owned) = self.managed_power.get_mut(identity) {
+            owned.ownership = ownership;
+        }
+        if ownership == PropertyOwnership::Unconfirmed
+            && current != managed.baseline
+            && self.platform.recovery_helper_has_exited()
+        {
+            return Err(ProcessControlError::Failed(
+                "Power Throttling restoration remains unconfirmed.".to_owned(),
+            ));
+        }
+        if current != managed.expected || current == managed.baseline {
+            return self.finish_power_relinquishment(identity).map(|()| false);
+        }
+        let transition = match self
+            .platform
+            .begin_power_change(&process, current, managed.baseline)
+        {
+            Ok(intent) => apply_journaled_power_transition(
+                &mut self.platform,
+                &process,
+                current,
+                managed.baseline,
+                intent,
+            ),
+            Err(_)
+                if ownership == PropertyOwnership::Verified
+                    && self.platform.recovery_helper_has_exited() =>
+            {
+                let result = restore_process_property_without_journal(
+                    &mut self.platform,
+                    &mut ownership,
+                    managed.expected,
+                    managed.baseline,
+                    "Power Throttling",
+                    |platform| platform.query_power(&process),
+                    |platform, value| platform.apply_power(&process, value),
+                );
+                if let Some(owned) = self.managed_power.get_mut(identity) {
+                    owned.ownership = ownership;
+                }
+                return result;
+            }
+            Err(error) => Err(transition_rejected(error)),
+        };
+        match transition {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -2068,6 +2109,21 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             }
             Err(failure) => finish_failed_release(&mut self.managed_power, identity, failure),
         }
+    }
+
+    fn finish_power_relinquishment(
+        &mut self,
+        identity: &ProcessIdentity,
+    ) -> Result<(), ProcessControlError> {
+        if let Err(error) = self.platform.relinquish_power(identity) {
+            if !self.platform.recovery_helper_has_exited() {
+                if let Some(managed) = self.managed_power.get_mut(identity) {
+                    managed.ownership.note_failed_forget();
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn drop_exited_priority(
@@ -2098,7 +2154,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let Some(identity) = identity else {
             return;
         };
-        match self.platform.relinquish_power(identity) {
+        match self.finish_power_relinquishment(identity) {
             Ok(()) => {
                 self.managed_power.remove(identity);
             }
@@ -2344,8 +2400,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 },
                 Err(ProcessControlError::ProcessExited) => {
                     let relinquish = match property {
-                        ManagedProperty::Priority => self.platform.relinquish_priority(&identity),
-                        ManagedProperty::Power => self.platform.relinquish_power(&identity),
+                        ManagedProperty::Priority => self.finish_priority_relinquishment(&identity),
+                        ManagedProperty::Power => self.finish_power_relinquishment(&identity),
                     };
                     if let Err(error) = relinquish {
                         failures.push(format!("{} ({}): {error}", identity.name, identity.id));
