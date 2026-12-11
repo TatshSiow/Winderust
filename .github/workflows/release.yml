@@ -6,7 +6,7 @@ on:
       - v*
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
@@ -18,6 +18,21 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Validate release commit
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $headCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($headCommit -cne $tagCommit) { throw "Checked-out commit does not match tag $tag" }
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git merge-base --is-ancestor $tagCommit refs/remotes/origin/main
+          if ($LASTEXITCODE -eq 1) { throw "Tag $tag does not point to a commit on origin/main" }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install Rust
         run: |
@@ -97,10 +112,26 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/release-notes.md
           if-no-files-found: error
+
+  draft:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download workflow artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Winderust-${{ github.ref_name }}-windows-x64
+          path: dist
 
       - name: Create draft prerelease
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |

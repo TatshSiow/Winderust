@@ -361,7 +361,10 @@ branch unless the user explicitly requests it. Keep `main` for releasable code;
 promote tested `dev` changes to `main` for an explicitly requested release.
 CI runs on pushes to `main`, `dev`, and `cpui-port`, and on every pull request.
 Its Windows job checks and tests the default build and the build with both
-`runtime-benchmark` and `recovery-smoke` enabled. Release automation remains tag-only.
+`runtime-benchmark` and `recovery-smoke` enabled. The tag-only release workflow
+verifies that the tagged commit is reachable from freshly fetched `origin/main`
+before building. A separate job with release write access creates the draft
+from the checked build artifact.
 
 ## Rust Engineering Practices
 
