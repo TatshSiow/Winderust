@@ -15,13 +15,9 @@
 <p align="center">Powered by <strong>Rust</strong> and <strong>CPUI</strong>.</p>
 
 <p align="center">
-  <a href="https://github.com/TatshSiow/Winderust/releases">
-    <img src="resources/download-button.svg" alt="Download" width="124" height="40">
-  </a>
+  <a href="https://github.com/TatshSiow/Winderust/releases"><img src="resources/download-button.svg" alt="Download" width="124" height="40"></a>
   &nbsp;
-  <a href="https://discord.com/invite/M7nctFZUxX">
-    <img src="resources/discord-button.svg" alt="Join the Winderust Discord community" width="144" height="40">
-  </a>
+  <a href="https://discord.com/invite/M7nctFZUxX"><img src="resources/discord-button.svg" alt="Join the Winderust Discord community" width="144" height="40"></a>
 </p>
 
 
