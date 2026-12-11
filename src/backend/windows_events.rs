@@ -39,7 +39,7 @@ use windows_sys::Win32::{
 
 use super::diagnostics;
 use crate::{
-    platform::windows::message_loop::MessageLoop,
+    platform::windows::message_loop::{MessageLoop, MessageLoopStartError},
     win_util::{last_error, wide_null},
 };
 
@@ -108,11 +108,11 @@ struct PowerNotifications {
 }
 
 impl WindowsEventWatcher {
-    pub fn start(
+    pub(crate) fn start(
         mode: WindowsEventWatcherMode,
         callback: EventCallback,
         on_stopped: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MessageLoopStartError<Self>> {
         let (sender, receiver) = mpsc::channel();
         let message_loop = Arc::new(MessageLoop::new().map_err(|error| {
             format!("CreateEventW for the Windows event watcher failed: {error}")
@@ -133,21 +133,21 @@ impl WindowsEventWatcher {
                 format!("Could not start the Windows event watcher thread: {error}")
             })?;
 
-        match receiver.recv() {
-            Ok(Ok(())) => Ok(Self {
-                mode,
-                message_loop,
-                thread: Some(thread),
-                stopped,
+        let watcher = Self {
+            mode,
+            message_loop,
+            thread: Some(thread),
+            stopped,
+        };
+        match watcher
+            .message_loop
+            .wait_for_start(receiver, "The Windows event watcher")
+        {
+            Ok(()) => Ok(watcher),
+            Err(detail) => Err(MessageLoopStartError {
+                detail,
+                retiring: Some(watcher),
             }),
-            Ok(Err(err)) => {
-                let _ = thread.join();
-                Err(err)
-            }
-            Err(err) => {
-                let _ = thread.join();
-                Err(format!("Windows event watcher did not start: {err}"))
-            }
         }
     }
 
@@ -156,18 +156,28 @@ impl WindowsEventWatcher {
     }
 
     pub fn is_running(&self) -> bool {
-        !self.stopped.load(Ordering::Acquire)
-            && self
-                .thread
-                .as_ref()
-                .is_some_and(|thread| !thread.is_finished())
+        !self.message_loop.is_stopping()
+            && !self.stopped.load(Ordering::Acquire)
+            && !self.has_finished()
+    }
+
+    pub(crate) fn has_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    pub(crate) fn stop(&mut self) -> std::io::Result<()> {
+        self.message_loop.stop_and_join(&mut self.thread)
     }
 }
 
 impl Drop for WindowsEventWatcher {
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            if let Err(error) = self.message_loop.stop_and_join(thread) {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            if let Err(error) = self.message_loop.request_stop() {
                 diagnostics::error(
                     "windows.watcher.shutdown_failed",
                     format_args!("Windows event watcher shutdown failed: {error}"),
@@ -181,7 +191,7 @@ fn event_thread(
     sender: mpsc::Sender<Result<(), String>>,
     callback: EventCallback,
     mode: WindowsEventWatcherMode,
-    message_loop: &MessageLoop,
+    message_loop: &Arc<MessageLoop>,
     notification: WatcherStopped,
 ) {
     let full = mode == WindowsEventWatcherMode::Full;
@@ -193,15 +203,12 @@ fn event_thread(
         }
     };
 
-    let callback = if full {
-        callback
-    } else {
-        Arc::new(move |event| {
-            if mode.accepts(event) {
-                callback(event);
-            }
-        })
-    };
+    let callback_loop = Arc::clone(message_loop);
+    let callback = Arc::new(move |event| {
+        if !callback_loop.is_stopping() && mode.accepts(event) {
+            callback(event);
+        }
+    });
     EVENT_CALLBACK.with(|slot| {
         *slot.borrow_mut() = Some(callback);
     });
@@ -235,7 +242,7 @@ fn event_thread(
         &power_notifications,
         session_notifications_registered,
     ) {
-        if sender.send(Ok(())).is_ok() {
+        if !message_loop.is_stopping() && sender.send(Ok(())).is_ok() {
             if let Err(error) = message_loop.run() {
                 diagnostics::error(
                     "windows.watcher.loop_failed",
@@ -696,7 +703,7 @@ mod tests {
         }
 
         let (events, received) = mpsc::channel();
-        let watcher = WindowsEventWatcher::start(
+        let mut watcher = WindowsEventWatcher::start(
             WindowsEventWatcherMode::AppearanceOnly,
             Arc::new(move |event| events.send(event).unwrap()),
             Arc::new(|| {}),
@@ -729,6 +736,9 @@ mod tests {
         assert!(received
             .try_iter()
             .all(|event| event == WindowsAutomationEvent::AppearanceChanged));
+        watcher.stop().unwrap();
+        assert!(!watcher.is_running());
+        assert!(watcher.has_finished());
     }
 
     #[cfg(not(miri))]

@@ -34,9 +34,11 @@ use rust_i18n::t;
 use std::{
     io,
     sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const EXIT_DIALOG: &str = "workspace-exit";
+const EXIT_DELAY_NOTICE_AFTER: Duration = Duration::from_secs(5);
 const SETTINGS_IMPORT: &str = "workspace-settings-import";
 const SETTINGS_EXPORT: &str = "workspace-settings-export";
 const LOG_EXPORT: &str = "workspace-action-log-export";
@@ -68,9 +70,13 @@ enum ExitAction {
     ExitWithoutSaving,
 }
 
-struct Shutdown {
-    done: mpsc::Receiver<()>,
-    action: ExitAction,
+enum Shutdown {
+    Restoring {
+        done: mpsc::Receiver<Result<(), String>>,
+        action: ExitAction,
+        notice_at: Instant,
+    },
+    Unconfirmed,
 }
 
 pub(crate) fn run_workspace(
@@ -186,11 +192,27 @@ struct Workspace {
 impl App for Workspace {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if let Some(shutdown) = &self.shutdown {
-            if shutdown.done.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                self.exit_dialog(ui);
-            } else {
-                ui.quit();
+            if let Shutdown::Restoring { done, .. } = shutdown {
+                match done.try_recv() {
+                    Ok(Ok(())) => {
+                        ui.quit();
+                        return;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Ok(Err(error)) => {
+                        crate::backend::diagnostics::error("application.exit.unconfirmed", error);
+                        self.shutdown = Some(Shutdown::Unconfirmed);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        crate::backend::diagnostics::error(
+                            "application.exit.unconfirmed",
+                            "The shutdown worker exited before confirming cleanup.",
+                        );
+                        self.shutdown = Some(Shutdown::Unconfirmed);
+                    }
+                }
             }
+            self.exit_dialog(ui);
             return;
         }
         let window_events = self.refresh(ui);
@@ -1548,8 +1570,25 @@ impl Workspace {
     }
 
     fn exit_dialog(&mut self, ui: &mut Ui<'_>) {
-        let action = self.shutdown.as_ref().map(|shutdown| shutdown.action);
-        let exiting = action.is_some();
+        let (action, shutdown_message) = match &self.shutdown {
+            Some(Shutdown::Restoring {
+                action, notice_at, ..
+            }) => {
+                let now = Instant::now();
+                let message = if now < *notice_at {
+                    ui.request_repaint_after(*notice_at - now);
+                    "exit_prompt.restoring"
+                } else {
+                    // Also observe a disconnected worker if it panics before waking the UI.
+                    ui.request_repaint_after(EXIT_DELAY_NOTICE_AFTER);
+                    "exit_prompt.still_restoring"
+                };
+                (Some(*action), Some(message))
+            }
+            Some(Shutdown::Unconfirmed) => (None, Some("exit_prompt.unconfirmed")),
+            None => (None, None),
+        };
+        let exiting = shutdown_message.is_some();
         if std::mem::take(&mut self.request_exit) {
             self.advanced_power_plan.cancel_review(ui);
             self.exit_after_tuning_review = false;
@@ -1573,8 +1612,8 @@ impl Workspace {
             .title(t!("exit_prompt.title"))
             .children(|ui| {
                 ui.scroll().w_fill().h(88).gap(8).children(|ui| {
-                    ui.text(t!(if exiting {
-                        "exit_prompt.restoring"
+                    ui.text(t!(if let Some(message) = shutdown_message {
+                        message
                     } else if let Some(blocking) = blocking {
                         blocking
                     } else if pending {
@@ -1584,6 +1623,12 @@ impl Workspace {
                     }));
                 });
                 dialog_footer(ui, |ui| {
+                    if matches!(self.shutdown, Some(Shutdown::Unconfirmed)) {
+                        if ui.button(t!("tray.exit")).primary().clicked() {
+                            ui.quit();
+                        }
+                        return;
+                    }
                     if ui
                         .button(t!("common.cancel"))
                         .outline()
@@ -1643,27 +1688,30 @@ impl Workspace {
         match std::thread::Builder::new()
             .name("winderust-shutdown".into())
             .spawn(move || {
-                if let Err(error) = shutdown_runtime_and_recovery(&runtime, recovery.as_deref()) {
-                    crate::backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
+                let restoration = shutdown_runtime_and_recovery(&runtime, recovery.as_deref());
+                let capture = capture.map_or(Ok(()), |capture| {
+                    capture.finish().map_err(|error| error.to_string())
+                });
+                if let Err(error) = &capture {
+                    crate::backend::diagnostics::error(
+                        "interrupt_timing.capture.finish_failed",
+                        error,
+                    );
                 }
-                if let Some(capture) = capture {
-                    if let Err(error) = capture.finish() {
-                        crate::backend::diagnostics::error(
-                            "interrupt_timing.capture.finish_failed",
-                            &error,
-                        );
-                    }
-                }
-                let _ = finished.send(());
+                let _ = finished.send(restoration.and(capture));
                 wake.wake();
             }) {
             Ok(_) => {
-                self.shutdown = Some(Shutdown { done, action });
+                self.shutdown = Some(Shutdown::Restoring {
+                    done,
+                    action,
+                    notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+                });
                 ui.request_repaint();
             }
             Err(error) => {
                 crate::backend::diagnostics::error("ui.shutdown_worker.start_failed", &error);
-                ui.quit();
+                notifications::error(ui, t!("exit_prompt.start_failed"));
             }
         }
     }
@@ -2713,8 +2761,12 @@ mod tests {
             if action == ExitAction::SaveAndExit {
                 app.0.settings.cancel();
             }
-            let (_finished, done) = mpsc::channel();
-            app.0.shutdown = Some(Shutdown { done, action });
+            let (finished, done) = mpsc::channel();
+            app.0.shutdown = Some(Shutdown::Restoring {
+                done,
+                action,
+                notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+            });
             surface.invalidate();
             context.frame(&mut surface, &mut app);
 
@@ -2733,6 +2785,30 @@ mod tests {
             surface.invalidate();
             context.frame(&mut surface, &mut app);
             assert_eq!(dialog(&context), before);
+
+            if let Some(Shutdown::Restoring { notice_at, .. }) = &mut app.0.shutdown {
+                *notice_at = Instant::now();
+            }
+            let shows_message = |context: &cpui::Context, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            };
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog(&context), before);
+            assert!(shows_message(&context, &t!("exit_prompt.still_restoring")));
+
+            finished
+                .send(Err("simulated restore failure".into()))
+                .unwrap();
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog(&context), before);
+            assert!(shows_message(&context, &t!("exit_prompt.unconfirmed")));
+            assert!(!button(&context, &t!("tray.exit")).1.is_disabled());
         }
     }
 

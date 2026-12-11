@@ -256,6 +256,7 @@ held state through the controller's active-GUID observation.
 | `RegisterSuspendResumeNotification` | Delivers suspend and resume notifications to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification |
 | `WTSRegisterSessionNotification` | Delivers current-session lock, unlock, logon, logoff, and related session changes. | https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification |
 | `CreateEventW`, `SetEvent`, `MsgWaitForMultipleObjectsEx`, `PeekMessageW` | `src/platform/windows/message_loop.rs` lets the watcher and input hook wait for a private stop event or Windows messages. Shutdown wakes a blocked worker independently of message queue capacity. Each worker checks the stop request while processing queued messages. The watcher publishes lost availability on exit, including on a failed native wait. | [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw), [SetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex), [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew) |
+| `WaitForSingleObject` | Before replacing an event watcher or input hook, `src/platform/windows/message_loop.rs` waits up to one second for its native thread to terminate. A timed-out source is cancelled and retained for retirement before replacement. Readiness uses a separate one-second deadline. Each source cleans up its own registrations. | [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) |
 
 ## By Time clock invalidation
 
@@ -403,12 +404,18 @@ closes the pipe. The watchdog also invokes the existing narrowly identified
 `Winderust Adaptive` stale-plan cleanup. No recovery journal is persisted to
 disk.
 
+The parent launches its own executable with private inherited stdin/stdout
+pipes and the parent's Windows token. The helper entry point does not elevate.
+The protocol trusts the writer that holds the inherited pipe and revalidates
+each native target before restoration. The production loop has no additional
+command allowlist. The fixture's allowlist limits its test scope.
+
 The optional `recovery-smoke` feature adds isolated subprocess fixtures in
 `src/backend/crash_recovery/smoke.rs`, exercised by `tests/recovery_smoke.rs`.
 They use the same `run_watchdog_loop`, command acknowledgements, exact-process
 validation, native priority adapter, and retrying journal replay as the normal
-helper. A command gate permits only conservative Process Priority entries for
-one exact disposable `System32\ping.exe` identity; power-plan, job, thread, and
+helper. A command gate limits Process Priority and CPU Sets entries to one
+exact disposable `System32\ping.exe` identity. Power-plan, job, thread, and
 other process-property entries are rejected before handling. The fixture injects
 no-op stale-plan cleanup and bypasses application startup. The production helper
 continues to use `restore_stale_adaptive_plans`; these tests do not establish

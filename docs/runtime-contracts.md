@@ -224,6 +224,18 @@ Read the relevant section before changing feature policy, ownership, restoration
   and `PowerPlanController` own automatic restoration order; `RuntimeHandle`
   restores Winderust self-power. Manual reversible Process List actions remain
   owned by `RuntimeCore`.
+- Shutdown closes admission and rejects queued commands before waiting for the
+  automation owner, outside the admission lock. The owner finishes any policy
+  pass it has already taken. Commands recheck admission before dispatch. A
+  watcher or hook that misses its startup or stop deadline is treated as
+  unavailable. The next reconciliation retires that instance before starting
+  a replacement. The Exit confirmation reports a delay after five seconds and
+  reports unconfirmed cleanup if the worker returns an error. Recovery stays
+  available while the runtime drains.
+- A panic in the automation owner, a poisoned intake state, or failed cleanup
+  during worker retirement stops automation for the session. Intake rejects new
+  commands and discards pending commands. A replacement worker cannot adopt
+  uncertain ownership. The recovery helper retains its journal through Exit.
 - Re-selecting a checked priority or Efficiency Mode setting in the Process List
   restores its controller-owned baseline for matching manual overrides. The worker
   rechecks identity, the expected value, and ownership. Group actions restore each
@@ -244,6 +256,15 @@ Read the relevant section before changing feature policy, ownership, restoration
   evidence and must not discard restoration state.
 - The live recovery helper PID is protected at the shared process-control acquisition boundary, including manual actions, priority changes, CPU allocation, suspension, termination, and trimming. The PID is published when the helper starts and read without the recovery-journal mutex; acquiring protection must not deadlock a caller holding a recovery intent. Keep this protection through shutdown, including unconfirmed helper completion. Restoration and helper-owned recovery remain independent of new-mutation eligibility.
 - At watchdog EOF, unresolved intents remain separate from committed transitions. Recovery unwinds an expected value, or skips an unapplied pending edge only when the current value equals its original value. Committed mismatches and unrelated external values stop the chain; never compact pending intents into committed baselines.
+- The journal is in memory. If both Winderust and its helper terminate before
+  restoration, changes can remain on surviving targets. A later start can still
+  clean up a temporary plan identified as `Winderust Adaptive`. The original
+  GUID of an ordinary power-plan switch and process baselines are session data.
+- If the retained helper process has exited, Process Priority can release a
+  verified override on the exact live process, after checking its expected
+  priority and reading back the restored baseline. New changes still require
+  the helper. An unavailable pipe or a timeout alone proves nothing about
+  whether the helper can still replay.
 - A recovery retry reopens only journal keys whose restore failed. Completed
   restores and keys relinquished to external changes remain resolved while
   other keys or Adaptive plan cleanup retry.
@@ -1289,10 +1310,12 @@ Read the relevant section before changing feature policy, ownership, restoration
   feature. Suspend/resume takes precedence over saved settings first observed
   in the same worker pass. Power-source changes preserve this suppression.
   Winderust can preserve a quick disable and re-enable between worker passes
-  while Windows event coverage remains continuous. Winderust retains up to four
-  intermediate saves per worker pass. Overflow or a session or watcher
-  transition discards that history and the worker evaluates the latest saved
-  configuration normally.
+  while Windows event coverage remains continuous. Up to four intermediate
+  re-arm policy changes are retained per worker pass. Unrelated settings and
+  display-only changes do not use those slots. In a larger burst of rule or
+  guard changes, Winderust keeps a whole-feature disable and re-enable before
+  evaluating the latest settings. A session or watcher transition or any gap
+  in suspend or session event coverage discards the queued changes.
   User sleep, lid actions, critical-battery handling, and Windows policy remain
   authoritative.
   A missing or stopped Windows event watcher blocks new requests, releases owned

@@ -49,6 +49,15 @@ enum FixtureState {
         priority: u32,
         rejected: usize,
     },
+    AcquisitionBlocked,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixtureExit {
+    Clean,
+    KillParent,
+    KillHelper,
+    KillBoth,
 }
 
 struct OwnedChild(Child);
@@ -109,7 +118,7 @@ impl HelperGuard {
         Ok(Self { handle })
     }
 
-    fn wait_success(&self) -> Result<(), String> {
+    fn exit_code(&self) -> Result<u32, String> {
         // SAFETY: the guard owns a verified helper handle opened with SYNCHRONIZE.
         let status = unsafe { WaitForSingleObject(self.handle.0, TIMEOUT.as_millis() as u32) };
         if status != WAIT_OBJECT_0 {
@@ -125,8 +134,20 @@ impl HelperGuard {
                 std::io::Error::last_os_error()
             ));
         }
-        if code != 0 {
-            return Err(format!("Smoke helper exited with code {code}."));
+        Ok(code)
+    }
+
+    fn terminate(&self) -> Result<(), String> {
+        // SAFETY: the guard holds PROCESS_TERMINATE on the exact owned fixture helper.
+        if unsafe { TerminateProcess(self.handle.0, 2) } == 0 {
+            return Err(format!(
+                "Could not terminate fixture helper: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let code = self.exit_code()?;
+        if code != 2 {
+            return Err(format!("Terminated smoke helper exited with code {code}."));
         }
         Ok(())
     }
@@ -149,42 +170,53 @@ impl Drop for HelperGuard {
 
 #[test]
 fn committed_chain_restores_after_pipe_eof() -> Result<(), String> {
-    exercise("committed", false)
+    exercise("committed", FixtureExit::Clean)
 }
 
 #[test]
 fn runtime_restores_priority_before_finishing_recovery() -> Result<(), String> {
-    exercise(CLEAN_RUNTIME_EXIT, false)
+    exercise(CLEAN_RUNTIME_EXIT, FixtureExit::Clean)
+}
+
+#[test]
+fn runtime_blocks_new_priority_and_restores_owned_priority_after_helper_termination(
+) -> Result<(), String> {
+    exercise(CLEAN_RUNTIME_EXIT, FixtureExit::KillHelper)
+}
+
+#[test]
+fn surviving_target_keeps_priority_after_both_recovery_owners_terminate() -> Result<(), String> {
+    exercise(CLEAN_RUNTIME_EXIT, FixtureExit::KillBoth)
 }
 
 #[test]
 fn committed_chain_restores_after_parent_death() -> Result<(), String> {
-    exercise("committed", true)
+    exercise("committed", FixtureExit::KillParent)
 }
 
 #[test]
 fn applied_pending_intent_restores_after_pipe_eof() -> Result<(), String> {
-    exercise("pending-applied", false)
+    exercise("pending-applied", FixtureExit::Clean)
 }
 
 #[test]
 fn applied_pending_intent_restores_after_parent_death() -> Result<(), String> {
-    exercise("pending-applied", true)
+    exercise("pending-applied", FixtureExit::KillParent)
 }
 
 #[test]
 fn unapplied_pending_intent_preserves_older_baseline_after_pipe_eof() -> Result<(), String> {
-    exercise("pending-unapplied", false)
+    exercise("pending-unapplied", FixtureExit::Clean)
 }
 
 #[test]
 fn unapplied_pending_intent_preserves_older_baseline_after_parent_death() -> Result<(), String> {
-    exercise("pending-unapplied", true)
+    exercise("pending-unapplied", FixtureExit::KillParent)
 }
 
 #[test]
 fn cleared_cpu_set_restores_its_exact_baseline_after_parent_death() -> Result<(), String> {
-    exercise(CPU_SETS_PENDING_APPLIED, true)
+    exercise(CPU_SETS_PENDING_APPLIED, FixtureExit::KillParent)
 }
 
 #[test]
@@ -205,7 +237,7 @@ fn smoke_mode_rejects_non_unicode_arguments_without_panicking() -> Result<(), St
     Ok(())
 }
 
-fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
+fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     let system_root =
         std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot is unavailable.".to_owned())?;
     let path = Path::new(&system_root).join("System32").join("ping.exe");
@@ -292,6 +324,11 @@ fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
     if cpu_set_baseline.is_some() && default_cpu_set(&target.0)?.is_some() {
         return Err("The target CPU Set was not cleared before parent termination.".to_owned());
     }
+    let kill_helper = matches!(exit, FixtureExit::KillHelper | FixtureExit::KillBoth);
+    let kill_parent = matches!(exit, FixtureExit::KillParent | FixtureExit::KillBoth);
+    if kill_helper {
+        helper.terminate()?;
+    }
     if kill_parent {
         parent
             .0
@@ -300,14 +337,27 @@ fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
     } else {
         drop(parent.0.stdin.take());
     }
+    if exit == FixtureExit::KillHelper
+        && !matches!(next_state(&messages)?, FixtureState::AcquisitionBlocked)
+    {
+        return Err("Fixture did not verify new priority acquisition was blocked.".to_owned());
+    }
     let status = wait_child(&mut parent.0)?;
     if kill_parent && status.success() {
         return Err("Terminated fixture parent reported a successful exit.".to_owned());
     }
-    if !kill_parent && !status.success() {
+    if exit == FixtureExit::KillHelper && status.code() != Some(2) {
+        return Err(format!("Fixture did not report helper failure: {status}."));
+    }
+    if exit == FixtureExit::Clean && !status.success() {
         return Err(format!("Fixture parent failed during clean EOF: {status}."));
     }
-    helper.wait_success()?;
+    if !kill_helper {
+        let code = helper.exit_code()?;
+        if code != 0 {
+            return Err(format!("Smoke helper exited with code {code}."));
+        }
+    }
     if target
         .0
         .try_wait()
@@ -316,8 +366,16 @@ fn exercise(scenario: &str, kill_parent: bool) -> Result<(), String> {
     {
         return Err("Disposable target exited before restoration could be established.".to_owned());
     }
-    if priority(&target.0)? != NORMAL_PRIORITY_CLASS {
-        return Err("Helper exited without restoring the original Normal priority.".to_owned());
+    let expected_priority = if exit == FixtureExit::KillBoth {
+        expected
+    } else {
+        NORMAL_PRIORITY_CLASS
+    };
+    let actual = priority(&target.0)?;
+    if actual != expected_priority {
+        return Err(format!(
+            "Disposable target has priority {actual}, expected {expected_priority}."
+        ));
     }
     if let Some(expected) = cpu_set_baseline {
         let restored = default_cpu_set(&target.0)?;

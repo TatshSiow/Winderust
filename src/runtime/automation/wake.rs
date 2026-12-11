@@ -5,7 +5,7 @@ pub(super) fn wait_for_wake(
     wait_for: Option<Duration>,
     observed_generation: u64,
 ) -> bool {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     if state.stop_requested {
         return true;
     }
@@ -13,18 +13,23 @@ pub(super) fn wait_for_wake(
         return false;
     }
 
-    if let Some(wait_for) = wait_for {
-        let (state, _) = shared
+    let state = match wait_for {
+        Some(wait_for) => shared
             .changed
             .wait_timeout(state, wait_for)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.stop_requested
-    } else {
-        let state = shared
+            .map(|(state, _)| state)
+            .map_err(|poisoned| poisoned.into_inner().0),
+        None => shared
             .changed
             .wait(state)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.stop_requested
+            .map_err(std::sync::PoisonError::into_inner),
+    };
+    match state {
+        Ok(state) => state.stop_requested,
+        Err(mut state) => {
+            shared.stop_after_state_failure(&mut state);
+            true
+        }
     }
 }
 pub(super) fn input_hook_should_check_activity(

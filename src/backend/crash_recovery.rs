@@ -680,14 +680,18 @@ pub(crate) fn shutdown_runtime_and_recovery(
     runtime: &crate::runtime::automation::RuntimeHandle,
     recovery: Option<&Mutex<RecoveryClient>>,
 ) -> Result<(), String> {
-    // The runtime reports its own shutdown failure. The helper can still restore its journal.
-    let _ = runtime.shutdown();
-    recovery.map_or(Ok(()), |recovery| {
+    let runtime = runtime.shutdown();
+    // Try the helper even when local cleanup failed. Its journal covers only managed changes.
+    let helper = recovery.map_or(Ok(()), |recovery| {
         recovery
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .finish()
-    })
+    });
+    match (runtime, helper) {
+        (Err(runtime), Err(helper)) => Err(format!("{runtime} {helper}")),
+        (runtime, helper) => runtime.and(helper),
+    }
 }
 
 fn finish_recovery_runtime(mut runtime: RecoveryRuntime) -> Result<(), String> {
@@ -743,6 +747,14 @@ fn initialize_inner() -> Result<(), String> {
 
 pub(crate) fn startup_error() -> Option<String> {
     STARTUP_ERROR.get().cloned()
+}
+
+pub(crate) fn recovery_helper_has_exited() -> bool {
+    RUNTIME.lock().is_ok_and(|mut runtime| {
+        runtime
+            .as_mut()
+            .is_some_and(|runtime| matches!(runtime.child.try_wait(), Ok(Some(_))))
+    })
 }
 
 pub(crate) fn record_process_change(

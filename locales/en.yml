@@ -1295,6 +1295,9 @@ power_source:
 exit_prompt:
   exiting: "Exiting..."
   restoring: "Restoring managed settings before closing Winderust."
+  still_restoring: "Restoring managed settings is taking longer than expected. Winderust will close when it finishes."
+  unconfirmed: "Winderust could not confirm that cleanup finished. You can still exit."
+  start_failed: "Winderust could not start cleanup. Try exiting again."
   title: "Exit Winderust?"
   message: "Are you sure you want to exit Winderust?"
   unsaved: "You have unsaved changes. Save them before exiting, or exit without saving."

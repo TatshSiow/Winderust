@@ -9,7 +9,7 @@ pub(crate) use crate::platform::windows::priority_efficiency::PowerThrottlingSta
 use crate::{
     backend::crash_recovery::{
         forget_power_throttling_change, forget_priority_class_change, record_process_change,
-        ProcessValue, RecoveryIntent,
+        recovery_helper_has_exited, ProcessValue, RecoveryIntent,
     },
     config::ProcessPrioritySetting,
     foreground::ProcessActionTarget,
@@ -293,6 +293,7 @@ pub(crate) trait PriorityEfficiencyPlatform {
         original: u32,
         expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError>;
+    fn recovery_helper_has_exited(&mut self) -> bool;
     fn begin_power_change(
         &mut self,
         process: &Self::Process,
@@ -354,6 +355,10 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
             ProcessValue::PriorityClass(expected),
         )
         .map_err(ProcessControlError::Failed)
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        recovery_helper_has_exited()
     }
 
     fn begin_power_change(
@@ -1888,10 +1893,41 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         };
         let current = self.platform.query_priority(process)?;
         if current != managed.expected || current == managed.baseline {
-            self.platform.relinquish_priority(identity)?;
+            if let Err(error) = self.platform.relinquish_priority(identity) {
+                if !self.platform.recovery_helper_has_exited() {
+                    return Err(error);
+                }
+            }
             return Ok(false);
         }
-        match apply_priority_transition(&mut self.platform, process, current, managed.baseline) {
+        let transition =
+            match self
+                .platform
+                .begin_priority_change(process, current, managed.baseline)
+            {
+                Ok(intent) => apply_journaled_priority_transition(
+                    &mut self.platform,
+                    process,
+                    current,
+                    managed.baseline,
+                    intent,
+                ),
+                Err(_) if managed.verified && self.platform.recovery_helper_has_exited() => {
+                    // The exact helper can no longer replay. Release the captured value only
+                    // if it still matches this controller's last verified write.
+                    if self.platform.query_priority(process)? != managed.expected {
+                        return Ok(false);
+                    }
+                    return restore_and_verify_priority(
+                        &mut self.platform,
+                        process,
+                        managed.baseline,
+                    )
+                    .map(|()| true);
+                }
+                Err(error) => Err(transition_begin_failure(error)),
+            };
+        match transition {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -2299,6 +2335,16 @@ fn apply_priority_transition<P: PriorityEfficiencyPlatform>(
     let intent = platform
         .begin_priority_change(process, original, expected)
         .map_err(transition_begin_failure)?;
+    apply_journaled_priority_transition(platform, process, original, expected, intent)
+}
+
+fn apply_journaled_priority_transition<P: PriorityEfficiencyPlatform>(
+    platform: &mut P,
+    process: &P::Process,
+    original: u32,
+    expected: u32,
+    intent: P::RecoveryIntent,
+) -> Result<(), TransitionFailure> {
     if let Err(error) = platform.apply_priority(process, expected) {
         return Err(compensate_priority_with_intent(
             platform, process, original, intent, error,

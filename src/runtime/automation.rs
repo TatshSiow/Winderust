@@ -142,6 +142,7 @@ const MEMORY_TRIM_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MEMORY_TRIM_FOLLOW_UP_INTERVAL: Duration = Duration::from_secs(3);
 const TIMER_RESOLUTION_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SLEEP_PREVENTION_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const TEMPORARY_SLEEP_WATCHER_RETIREMENT_INTERVAL: Duration = Duration::from_secs(1);
 const KEEP_RUNNING_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const INSTANCE_LIMITS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const PROCESS_APPEARANCE_SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -416,6 +417,29 @@ struct SharedAutomationState {
     auto_exclusion_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+impl SharedAutomationState {
+    fn lock_state(&self) -> MutexGuard<'_, AutomationWorkerState> {
+        self.state.lock().unwrap_or_else(|poisoned| {
+            let mut state = poisoned.into_inner();
+            self.stop_after_state_failure(&mut state);
+            state
+        })
+    }
+
+    fn stop_after_state_failure(&self, state: &mut AutomationWorkerState) {
+        const ERROR: &str = "Automation stopped after a runtime state failure. Restart Winderust to resume automation.";
+        state.stop_requested = true;
+        for command in state.process_control_commands.drain(..) {
+            command.reject(RuntimeCommandError::RuntimeStopped);
+        }
+        state.status.worker_error = Some(ERROR.to_owned());
+        bump_status_generation(self, state);
+        self.state.clear_poison();
+        self.changed.notify_all();
+        crate::backend::diagnostics::error("runtime.automation.state_failed", ERROR);
+    }
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -450,22 +474,67 @@ struct AutomationWorkerState {
 
 #[derive(Default)]
 struct PendingSleepPreventionSettings {
-    intermediate: Vec<Arc<Settings>>,
-    overflowed: bool,
+    history: SleepPreventionSettingsHistory,
+    disabled: Option<Arc<Settings>>,
+}
+
+enum SleepPreventionSettingsHistory {
+    Complete(Vec<Arc<Settings>>),
+    Overflowed,
+    CoverageInterrupted,
+}
+
+impl Default for SleepPreventionSettingsHistory {
+    fn default() -> Self {
+        Self::Complete(Vec::new())
+    }
 }
 
 impl PendingSleepPreventionSettings {
-    fn record(&mut self, settings: &Arc<Settings>) {
-        // shortcut: Keep four intermediate saves, revisit when larger bursts need replay.
+    fn record(&mut self, settings: &Arc<Settings>, next: &Settings) {
         const MAX_INTERMEDIATE_SETTINGS: usize = 4;
-        if self.overflowed {
+        if matches!(
+            self.history,
+            SleepPreventionSettingsHistory::CoverageInterrupted
+        ) {
             return;
         }
-        if self.intermediate.len() == MAX_INTERMEDIATE_SETTINGS {
-            self.intermediate.clear();
-            self.overflowed = true;
+        // A saved configuration can filter callbacks before the watcher is synced,
+        // even when it does not change Sleep Prevention's rule policy.
+        if !Self::covers_sleep_events(settings) {
+            self.history = SleepPreventionSettingsHistory::CoverageInterrupted;
+            self.disabled = None;
+            return;
+        }
+        if !settings.sleep_prevention.enabled && next.sleep_prevention.enabled {
+            self.disabled.get_or_insert_with(|| Arc::clone(settings));
+        }
+        let SleepPreventionSettingsHistory::Complete(intermediate) = &mut self.history else {
+            return;
+        };
+        if SleepPreventionManager::same_rearm_policy(settings, next) {
+            return;
+        }
+        if intermediate.len() == MAX_INTERMEDIATE_SETTINGS {
+            self.history = SleepPreventionSettingsHistory::Overflowed;
         } else {
-            self.intermediate.push(Arc::clone(settings));
+            intermediate.push(Arc::clone(settings));
+        }
+    }
+
+    fn covers_sleep_events(settings: &Settings) -> bool {
+        windows_event_watcher_required(settings)
+            && windows_event_wake_required(settings, WindowsAutomationEvent::SuspendResume)
+            && windows_event_wake_required(settings, WindowsAutomationEvent::SessionChanged)
+    }
+
+    fn replay(&self) -> &[Arc<Settings>] {
+        match &self.history {
+            SleepPreventionSettingsHistory::Complete(intermediate) => intermediate,
+            // A complete disable changed coverage for every enabled rule,
+            // independent of any overlap between selectors.
+            SleepPreventionSettingsHistory::Overflowed => self.disabled.as_slice(),
+            SleepPreventionSettingsHistory::CoverageInterrupted => &[],
         }
     }
 }
@@ -595,7 +664,7 @@ impl RuntimeHandle {
 
     pub fn replace_settings(&self, settings: &RuntimeSettingsSnapshot) {
         let settings_changed = {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
             if state.stop_requested {
                 return;
             }
@@ -637,7 +706,7 @@ impl RuntimeHandle {
                 if state.pending_events.settings_changed {
                     state
                         .pending_sleep_prevention_settings
-                        .record(&state.settings);
+                        .record(&state.settings, &settings.value);
                 }
                 state.settings = Arc::clone(&settings.value);
                 state.runtime_revision = settings.runtime_revision;
@@ -651,8 +720,7 @@ impl RuntimeHandle {
         if settings_changed {
             if let Some(watcher) = lock_unpoisoned(&self.self_power).as_ref() {
                 // Release the settings lock before self-power can report a result.
-                let preserve =
-                    preserve_self_priority_in_tray(&lock_unpoisoned(&self.shared.state).settings);
+                let preserve = preserve_self_priority_in_tray(&self.shared.lock_state().settings);
                 watcher.request().set_preserve_priority_in_tray(preserve);
             }
             self.sync_windows_event_watcher(settings);
@@ -662,13 +730,13 @@ impl RuntimeHandle {
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        let _lifecycle = lock_unpoisoned(&self.lifecycle);
         let mut result = lock_unpoisoned(&self.shutdown_result);
         if let Some(result) = result.as_ref() {
             return result.clone();
         }
-        {
-            let mut state = lock_unpoisoned(&self.shared.state);
+        let (event_watcher, input_hook, tray_visibility_watcher, thread) = {
+            let _lifecycle = lock_unpoisoned(&self.lifecycle);
+            let mut state = self.shared.lock_state();
             if !state.stop_requested {
                 state.stop_requested = true;
                 for command in state.process_control_commands.drain(..) {
@@ -676,23 +744,28 @@ impl RuntimeHandle {
                 }
                 self.shared.changed.notify_one();
             }
-        }
-
-        {
-            let mut watcher = lock_unpoisoned(&self.event_watcher);
-            watcher.take();
-        }
-        {
-            let mut input_hook = lock_unpoisoned(&self.input_hook);
-            input_hook.take();
-        }
-        {
-            let mut watcher = lock_unpoisoned(&self.tray_visibility_watcher);
-            watcher.take();
-        }
-        let thread = lock_unpoisoned(&self.thread).take();
+            drop(state);
+            (
+                lock_unpoisoned(&self.event_watcher).take(),
+                lock_unpoisoned(&self.input_hook).take(),
+                lock_unpoisoned(&self.tray_visibility_watcher).take(),
+                lock_unpoisoned(&self.thread).take(),
+            )
+        };
+        // New admissions now see the stopped state while the existing owner drains.
+        drop(tray_visibility_watcher);
 
         let mut errors = Vec::new();
+        if let Some(mut watcher) = event_watcher {
+            if let Err(error) = watcher.stop() {
+                errors.push(format!("Windows event watcher shutdown failed: {error}"));
+            }
+        }
+        if let Some(mut hook) = input_hook {
+            if let Err(error) = hook.stop() {
+                errors.push(format!("Input hook shutdown failed: {error}"));
+            }
+        }
         if let Some(thread) = thread {
             match thread.join() {
                 Ok(Ok(())) => {}
@@ -736,7 +809,7 @@ impl RuntimeHandle {
             return None;
         }
 
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.status.generation == observed_generation {
             return None;
         }
@@ -748,7 +821,7 @@ impl RuntimeHandle {
     }
 
     pub fn clear_action_log(&self) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.stop_requested {
             return;
         }
@@ -764,7 +837,7 @@ impl RuntimeHandle {
         self.shared.changed.notify_one();
     }
 
-    /// The callback must only enqueue a wake; it runs while runtime state is locked.
+    /// The callback runs after the pending patch is published and the runtime lock is released.
     pub(crate) fn set_auto_exclusion_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *lock_unpoisoned(&self.shared.auto_exclusion_wake) = Some(wake);
     }
@@ -782,12 +855,12 @@ impl RuntimeHandle {
             return None;
         }
 
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         let generation = self
             .shared
             .pending_auto_exclusions_generation
             .load(Ordering::Acquire);
-        if generation == *observed_generation {
+        if state.stop_requested || generation == *observed_generation {
             return None;
         }
         if state
@@ -804,7 +877,7 @@ impl RuntimeHandle {
     }
 
     pub fn requeue_auto_exclusion_patch(&self, patch: AutoExclusionPatch) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.stop_requested {
             return;
         }
@@ -1108,7 +1181,7 @@ impl RuntimeHandle {
         let mut thread = lock_unpoisoned(&self.thread);
         let start_requested = command.is_some();
         let worker_accepting_work = {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
             if state.stop_requested {
                 return Err(RuntimeCommandError::RuntimeStopped);
             }
@@ -1150,14 +1223,17 @@ impl RuntimeHandle {
                     }
                 }
             }
-            lock_unpoisoned(&self.shared.state).worker_accepting_work = false;
+            self.shared.lock_state().worker_accepting_work = false;
         }
 
         if thread.is_some() {
             return Ok(());
         }
         {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
+            if state.stop_requested {
+                return Err(RuntimeCommandError::RuntimeStopped);
+            }
             if !start_requested && !automation_worker_required(&state.settings) {
                 return Ok(());
             }
@@ -1172,7 +1248,7 @@ impl RuntimeHandle {
                 let detail = format!("Could not start the background automation worker. {error}");
                 let error = RuntimeCommandError::CommandFailed(detail.clone());
                 {
-                    let mut state = lock_unpoisoned(&self.shared.state);
+                    let mut state = self.shared.lock_state();
                     state.worker_accepting_work = false;
                     for command in state.process_control_commands.drain(..) {
                         command.reject(error.clone());
@@ -1186,15 +1262,23 @@ impl RuntimeHandle {
 
     fn sync_windows_event_watcher(&self, settings: &RuntimeSettingsSnapshot) {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        if lock_unpoisoned(&self.shared.state).stop_requested {
+        if self.shared.lock_state().stop_requested {
             return;
         }
         let mode = windows_event_watcher_mode(&settings.value);
         let mut watcher = lock_unpoisoned(&self.event_watcher);
-        if watcher
-            .as_ref()
-            .is_some_and(|watcher| Some(watcher.mode()) != mode || !watcher.is_running())
+        if let Some(retiring) = watcher
+            .as_mut()
+            .filter(|watcher| Some(watcher.mode()) != mode || !watcher.is_running())
         {
+            set_windows_event_watcher_active(&self.shared, false);
+            if let Err(error) = retiring.stop() {
+                update_worker_error(
+                    &self.shared,
+                    Some(format!("Could not stop the Windows event watcher: {error}")),
+                );
+                return;
+            }
             *watcher = None;
         }
 
@@ -1207,7 +1291,10 @@ impl RuntimeHandle {
                 Arc::new(move || set_windows_event_watcher_active(&stopped_shared, false)),
             ) {
                 Ok(started) => *watcher = Some(started),
-                Err(error) => update_worker_error(&self.shared, Some(error)),
+                Err(error) => {
+                    *watcher = error.retiring;
+                    update_worker_error(&self.shared, Some(error.detail));
+                }
             }
         }
 
@@ -1229,22 +1316,29 @@ impl RuntimeHandle {
 
     fn sync_input_hook(&self, settings: &RuntimeSettingsSnapshot) {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        if lock_unpoisoned(&self.shared.state).stop_requested {
+        if self.shared.lock_state().stop_requested {
             return;
         }
         let mut input_hook = lock_unpoisoned(&self.input_hook);
         let config = input_hook_config(&settings.value);
         if input_hook
             .as_ref()
-            .is_some_and(|input_hook| input_hook.config() == config)
-            && lock_unpoisoned(&self.shared.state)
-                .input_hook_source
-                .is_some()
+            .is_some_and(|hook| hook.config() == config && hook.is_running())
+            && self.shared.lock_state().input_hook_source.is_some()
         {
             return;
         }
         configure_input_activity(&self.shared, None);
-        input_hook.take();
+        if let Some(retiring) = input_hook.as_mut() {
+            if let Err(error) = retiring.stop() {
+                update_worker_error(
+                    &self.shared,
+                    Some(format!("Could not stop the input hook: {error}")),
+                );
+                return;
+            }
+            *input_hook = None;
+        }
         if config == InputHookConfig::default() {
             return;
         }
@@ -1263,7 +1357,10 @@ impl RuntimeHandle {
                 *input_hook = Some(installed);
                 configure_input_activity(&self.shared, Some((source, config)));
             }
-            Err(error) => update_worker_error(&self.shared, Some(error)),
+            Err(error) => {
+                *input_hook = error.retiring;
+                update_worker_error(&self.shared, Some(error.detail));
+            }
         }
     }
 }
@@ -1290,7 +1387,7 @@ fn report_self_power_result(
             crate::backend::diagnostics::error("runtime.event_source.failed", error);
         }
     }
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if (state.status.worker_error.is_none() || state.status.worker_error == *previous)
         && state.status.worker_error != error
     {
@@ -1312,7 +1409,11 @@ struct AutomationWorkerExitGuard<'a> {
 
 impl Drop for AutomationWorkerExitGuard<'_> {
     fn drop(&mut self) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
+        if std::thread::panicking() && !state.stop_requested {
+            // A new worker cannot reconstruct the panicked worker's native ownership.
+            self.shared.stop_after_state_failure(&mut state);
+        }
         let exited_while_accepting_work = state.worker_accepting_work;
         state.worker_accepting_work = false;
         let balancing_cleared = instance_balancing::clear_rule_status(&mut state);
@@ -2253,7 +2354,7 @@ fn run_background_automation(
             );
             runner.keep_running.notify_retry_exhaustion(
                 |rule| {
-                    let state = lock_unpoisoned(&shared.state);
+                    let state = shared.lock_state();
                     keep_running_notification_is_current(&state, rule, windows_event_watcher_active)
                 },
                 &mut runner.action_log,
@@ -2353,7 +2454,20 @@ fn run_background_automation(
             .temporary_wait(now)
             .is_none()
         {
-            temporary_sleep_watcher = None;
+            if let Some(retiring) = temporary_sleep_watcher
+                .as_mut()
+                .filter(|watcher| watcher.is_running() || watcher.has_finished())
+            {
+                match retiring.stop() {
+                    Ok(()) => temporary_sleep_watcher = None,
+                    Err(error) => update_worker_error(
+                        &shared,
+                        Some(format!(
+                            "Could not stop the temporary sleep watcher: {error}"
+                        )),
+                    ),
+                }
+            }
         }
 
         // Reuse the catalogue if a process policy has already requested it this pass.
@@ -2590,6 +2704,12 @@ fn run_background_automation(
         }
         if let Some(delay) = runner.sleep_prevention_manager.temporary_wait(wait_now) {
             wait_for = Some(min_worker_wait(wait_for, delay));
+        } else if temporary_sleep_watcher.is_some() {
+            // Keep the worker's ownership until the retiring watcher can be joined.
+            wait_for = Some(min_worker_wait(
+                wait_for,
+                TEMPORARY_SLEEP_WATCHER_RETIREMENT_INTERVAL,
+            ));
         }
         if automation_worker_can_exit(
             wait_for,
@@ -2602,18 +2722,14 @@ fn run_background_automation(
             let shutdown_result = runner.shutdown();
             let (power_plan_status, rule_context) = runner.power_plan_status();
             update_power_plan_status(&shared, power_plan_status, rule_context);
+            drop(runner);
             if let Err(error) = &shutdown_result {
-                update_worker_error(
-                    &shared,
-                    Some(format!(
-                        "Background automation worker cleanup failed: {error}"
-                    )),
-                );
+                shared.stop_after_state_failure(&mut shared.lock_state());
+                crate::backend::diagnostics::error("runtime.automation.cleanup_failed", error);
             }
             if commit_worker_exit(&shared, change_generation) {
                 return shutdown_result;
             }
-            drop(runner);
             runner = RuntimeCore::for_worker(&shared)?;
             scheduler = RefreshScheduler::new(Instant::now());
             cpu_allocation_reconciliation_retry_interval =
@@ -2667,7 +2783,7 @@ fn current_resource_thresholds_settings(
     notification_rule: Option<usize>,
     app: &str,
 ) -> Option<Arc<Settings>> {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     let current = &state.settings.resource_thresholds;
     let allowed = !state.stop_requested
         && !state.pending_events.suspend_resume
@@ -2697,7 +2813,7 @@ fn reserve_keep_running_commit(
     now: Instant,
     observation: Observation<'_>,
 ) -> CommitDisposition {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     let current_intents_clear = keep_running_context_is_current(&state, expected_watcher_active)
         && state.settings.general.enabled == expected_settings.general.enabled
         && state.settings.keep_running == expected_settings.keep_running
@@ -2782,6 +2898,18 @@ fn ensure_temporary_sleep_watcher(
         .as_ref()
         .is_some_and(WindowsEventWatcher::is_running)
     {
+        let unavailable = || {
+            RuntimeCommandError::CommandFailed(
+                t!("sleep_prevention.watcher_unavailable").into_owned(),
+            )
+        };
+        if let Some(retiring) = watcher.as_mut() {
+            if !retiring.has_finished() {
+                return Err(unavailable());
+            }
+            retiring.stop().map_err(|_| unavailable())?;
+            *watcher = None;
+        }
         let events = Arc::clone(shared);
         let stopped = Arc::clone(shared);
         let started = WindowsEventWatcher::start(
@@ -2797,15 +2925,21 @@ fn ensure_temporary_sleep_watcher(
             Arc::new(move || notify_temporary_sleep_watcher(&stopped, false)),
         );
         match started {
-            Ok(started) if started.is_running() => *watcher = Some(started),
-            _ => {
-                return Err(RuntimeCommandError::CommandFailed(
-                    t!("sleep_prevention.watcher_unavailable").into_owned(),
-                ));
+            Ok(started) => *watcher = Some(started),
+            Err(error) => {
+                *watcher = error.retiring;
+                update_worker_error(shared, Some(error.detail));
             }
         }
+        if !watcher
+            .as_ref()
+            .is_some_and(WindowsEventWatcher::is_running)
+        {
+            return Err(unavailable());
+        }
     }
-    let pending_interruption = lock_unpoisoned(&shared.state)
+    let pending_interruption = shared
+        .lock_state()
         .pending_events
         .temporary_sleep_prevention_interrupted_at;
     if [interrupted, pending_interruption]
@@ -2850,12 +2984,12 @@ fn next_cpu_allocation_reconciliation_retry_interval(current: Duration) -> Durat
 }
 
 fn worker_exit_is_still_idle(shared: &SharedAutomationState, observed_generation: u64) -> bool {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     state.stop_requested || state.change_generation == observed_generation
 }
 
 fn commit_worker_exit(shared: &SharedAutomationState, observed_generation: u64) -> bool {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if !state.stop_requested && state.change_generation != observed_generation {
         return false;
     }
@@ -2959,7 +3093,7 @@ mod keep_running_intake_tests {
         settings.keep_running.rules[0].notify = true;
         let rule = &settings.keep_running.rules[0];
         let shared = shared(&settings);
-        let mut state = lock_unpoisoned(&shared.state);
+        let mut state = shared.lock_state();
         for (master, feature, allowed) in [
             (false, true, false),
             (true, false, false),
@@ -3049,7 +3183,7 @@ mod keep_running_intake_tests {
         ];
         for block in blockers {
             let shared = shared(&settings);
-            block(&mut lock_unpoisoned(&shared.state));
+            block(&mut shared.lock_state());
             let (mut manager, ticket) = ready(base, &context);
             assert_eq!(
                 reserve_keep_running_commit(
@@ -3092,9 +3226,7 @@ mod keep_running_intake_tests {
             members: &[],
         };
         for stop in stops {
-            lock_unpoisoned(&shared.state)
-                .process_control_commands
-                .push_back(stop);
+            shared.lock_state().process_control_commands.push_back(stop);
             assert_eq!(
                 reserve_keep_running_commit(
                     &shared,
@@ -3107,9 +3239,7 @@ mod keep_running_intake_tests {
                 ),
                 CommitDisposition::Deferred
             );
-            lock_unpoisoned(&shared.state)
-                .process_control_commands
-                .clear();
+            shared.lock_state().process_control_commands.clear();
         }
         assert_eq!(
             reserve_keep_running_commit(

@@ -12,12 +12,12 @@ pub(super) struct AutomationSnapshot {
     pub(super) keep_running_resets: keep_running::PendingResets,
     pub(super) instance_limits_resets: instance_limits::PendingResets,
     pub(super) instance_balancing_resets: instance_balancing::PendingResets,
-    pub(super) sleep_prevention_settings: Vec<Arc<Settings>>,
+    pub(super) sleep_prevention_settings: PendingSleepPreventionSettings,
     pub(super) windows_event_watcher_active: bool,
 }
 
 pub(super) fn automation_snapshot(shared: &SharedAutomationState) -> Option<AutomationSnapshot> {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     (!state.stop_requested).then(|| AutomationSnapshot {
         settings: state.settings.clone(),
         input_activity: state.input_activity,
@@ -29,14 +29,13 @@ pub(super) fn automation_snapshot(shared: &SharedAutomationState) -> Option<Auto
         keep_running_resets: std::mem::take(&mut state.pending_keep_running_resets),
         instance_limits_resets: std::mem::take(&mut state.pending_instance_limits_resets),
         instance_balancing_resets: std::mem::take(&mut state.pending_instance_balancing_resets),
-        sleep_prevention_settings: std::mem::take(&mut state.pending_sleep_prevention_settings)
-            .intermediate,
+        sleep_prevention_settings: std::mem::take(&mut state.pending_sleep_prevention_settings),
         windows_event_watcher_active: state.windows_event_watcher_active,
     })
 }
 
 pub(super) fn set_windows_event_watcher_active(shared: &SharedAutomationState, active: bool) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.windows_event_watcher_active == active {
         return;
     }
@@ -56,7 +55,7 @@ pub(super) fn set_windows_event_watcher_active(shared: &SharedAutomationState, a
 }
 
 pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.stop_requested || !state.worker_accepting_work {
         return;
     }
@@ -66,7 +65,7 @@ pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState) {
 }
 
 pub(super) fn notify_temporary_sleep_watcher(shared: &SharedAutomationState, interrupted: bool) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.stop_requested || !state.worker_accepting_work {
         return;
     }
@@ -80,7 +79,7 @@ pub(super) fn notify_temporary_sleep_watcher(shared: &SharedAutomationState, int
 }
 
 pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: WindowsAutomationEvent) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.stop_requested || !windows_event_wake_required(&state.settings, event) {
         return;
     }
@@ -109,7 +108,7 @@ pub(super) fn notify_input_event(
     source: &Arc<AtomicBool>,
     events: InputHookEvents,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.stop_requested
         || !state
             .input_hook_source
@@ -435,7 +434,7 @@ pub(super) fn update_sleep_prevention_status(
 }
 
 pub(super) fn update_worker_error(shared: &SharedAutomationState, error: Option<String>) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if state.status.worker_error != error {
         if let Some(error) = &error {
             crate::backend::diagnostics::error("runtime.automation.worker_failed", error);
@@ -450,7 +449,7 @@ pub(super) fn update_power_plan_status(
     status: PowerPlanStatus,
     rule_context: Option<&PowerPlanRuleContext>,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     let plan_changed = state.status.power_plan_status.as_ref() != &status;
     let context_changed = state.status.power_plan_rule_context.as_ref() != rule_context;
     if !plan_changed && !context_changed {
@@ -471,7 +470,7 @@ pub(super) fn update_feature_status<T: PartialEq>(
     current: impl for<'a> FnOnce(&'a RuntimeFeatureStatus) -> &'a T,
     field: impl for<'a> FnOnce(&'a mut RuntimeFeatureStatus) -> &'a mut T,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if current(state.status.feature_status.as_ref()) == &status {
         return;
     }
@@ -487,11 +486,12 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
     current_status: impl for<'a> FnOnce(&'a RuntimeFeatureStatus) -> &'a T,
     status_field: impl for<'a> FnOnce(&'a mut RuntimeFeatureStatus) -> &'a mut T,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
-    if pending_update(
+    let mut state = shared.lock_state();
+    let pending_changed = pending_update(
         &mut state.pending_auto_exclusions,
         auto_excluded_processes(&status),
-    ) {
+    );
+    if pending_changed {
         let persisted_revision = state.persisted_revision;
         let base_revision = *state
             .pending_auto_exclusions_revision
@@ -500,16 +500,19 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
         shared
             .pending_auto_exclusions_generation
             .fetch_add(1, Ordering::Release);
-        if let Some(wake) = lock_unpoisoned(&shared.auto_exclusion_wake).as_ref() {
+    }
+
+    if current_status(state.status.feature_status.as_ref()) != &status {
+        *status_field(Arc::make_mut(&mut state.status.feature_status)) = status;
+        bump_status_generation(shared, &mut state);
+    }
+    drop(state);
+    if pending_changed {
+        let wake = lock_unpoisoned(&shared.auto_exclusion_wake).clone();
+        if let Some(wake) = wake {
             wake();
         }
     }
-
-    if current_status(state.status.feature_status.as_ref()) == &status {
-        return;
-    }
-    *status_field(Arc::make_mut(&mut state.status.feature_status)) = status;
-    bump_status_generation(shared, &mut state);
 }
 
 pub(super) fn update_action_log(
@@ -545,7 +548,7 @@ pub(super) fn configure_input_activity(
     shared: &SharedAutomationState,
     source: Option<(Arc<AtomicBool>, InputHookConfig)>,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     // The same state lock orders readiness publication and worker exit for this generation.
     if source
         .as_ref()
@@ -557,7 +560,7 @@ pub(super) fn configure_input_activity(
 }
 
 pub(super) fn input_hook_stopped(shared: &SharedAutomationState, source: &Arc<AtomicBool>) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     source.store(true, Ordering::Relaxed);
     if state
         .input_hook_source

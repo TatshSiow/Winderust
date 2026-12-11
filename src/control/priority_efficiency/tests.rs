@@ -43,6 +43,8 @@ struct FakePlatform {
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
     fail_next_priority_begin: bool,
+    priority_drift_on_begin_failure: Option<u32>,
+    recovery_helper_exited: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
     fail_next_power_apply: bool,
@@ -127,11 +129,14 @@ impl PriorityEfficiencyPlatform for FakePlatform {
 
     fn begin_priority_change(
         &mut self,
-        _process: &Self::Process,
+        process: &Self::Process,
         _original: u32,
         _expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
         if std::mem::take(&mut self.fail_next_priority_begin) {
+            if let Some(priority) = self.priority_drift_on_begin_failure.take() {
+                self.processes.get_mut(process).unwrap().priority = priority;
+            }
             return Err(ProcessControlError::Failed(
                 "injected priority begin failure".to_owned(),
             ));
@@ -140,6 +145,10 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             fail: std::mem::take(&mut self.fail_next_priority_commit),
             retained: Rc::clone(&self.retained_intents),
         })
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.recovery_helper_exited
     }
 
     fn begin_power_change(
@@ -601,6 +610,38 @@ fn checked_process_list_priority_preserves_external_values_and_reused_pids() {
         controller.platform.processes[&7].priority,
         ABOVE_NORMAL_PRIORITY_CLASS
     );
+}
+
+#[test]
+fn priority_release_after_failed_begin_requires_confirmed_helper_exit_and_fresh_value() {
+    let target = action_target(7, 1);
+    let guard = Default::default();
+    let choice = ProcessPrioritySetting::Idle;
+    for (exited, drift, expected) in [
+        (false, None, IDLE_PRIORITY_CLASS),
+        (true, None, NORMAL_PRIORITY_CLASS),
+        (
+            true,
+            Some(BELOW_NORMAL_PRIORITY_CLASS),
+            BELOW_NORMAL_PRIORITY_CLASS,
+        ),
+    ] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        controller
+            .apply_process_list_priority(&target, choice, true, &guard)
+            .unwrap();
+        controller.platform.recovery_helper_exited = exited;
+        controller.platform.fail_next_priority_begin = true;
+        controller.platform.priority_drift_on_begin_failure = drift;
+        let result = controller.restore_process_list_priority(&target, choice, true, &guard);
+        if exited {
+            assert_eq!(result, Ok(drift.is_none()));
+        } else {
+            assert!(result.is_err());
+        }
+        assert_eq!(controller.platform.processes[&7].priority, expected);
+    }
 }
 
 #[test]

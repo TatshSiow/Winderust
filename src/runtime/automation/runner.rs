@@ -302,7 +302,8 @@ impl ResourceThresholdsActionCycle {
 
 impl RuntimeCore {
     pub(super) fn for_worker(shared: &Arc<SharedAutomationState>) -> Result<Self, String> {
-        let action_log = lock_unpoisoned(&shared.state)
+        let action_log = shared
+            .lock_state()
             .idle_action_log
             .take()
             .ok_or_else(|| "Action Log is already owned by an automation worker.".to_owned())?;
@@ -771,7 +772,8 @@ impl RuntimeCore {
         let Some(previous) = &self.last_settings else {
             return;
         };
-        if snapshot.sleep_prevention_settings.is_empty()
+        let intermediate = snapshot.sleep_prevention_settings.replay();
+        if intermediate.is_empty()
             || !snapshot.windows_event_watcher_active
             || events.windows_event_watcher_change.is_some()
             || events.suspend_resume
@@ -780,21 +782,10 @@ impl RuntimeCore {
             return;
         }
 
-        // A saved configuration can filter these callbacks before the watcher is synced.
-        let covered = std::iter::once(&previous.configured)
-            .chain(&snapshot.sleep_prevention_settings)
-            .chain(std::iter::once(&snapshot.settings))
-            .all(|settings| {
-                windows_event_watcher_required(settings)
-                    && [
-                        WindowsAutomationEvent::SuspendResume,
-                        WindowsAutomationEvent::SessionChanged,
-                    ]
-                    .into_iter()
-                    .all(|event| windows_event_wake_required(settings, event))
-            });
-        if covered {
-            for settings in &snapshot.sleep_prevention_settings {
+        if PendingSleepPreventionSettings::covers_sleep_events(&previous.configured)
+            && PendingSleepPreventionSettings::covers_sleep_events(&snapshot.settings)
+        {
+            for settings in intermediate {
                 self.sleep_prevention_manager.note_configuration(settings);
             }
         }
@@ -921,12 +912,7 @@ impl RuntimeCore {
 
         let entries = self.action_log.entries_snapshot();
         let summaries = self.action_log.summaries();
-        update_action_log(
-            shared,
-            &mut lock_unpoisoned(&shared.state),
-            entries,
-            summaries,
-        );
+        update_action_log(shared, &mut shared.lock_state(), entries, summaries);
         self.published_action_log_revision = revision;
     }
 
@@ -1947,7 +1933,14 @@ impl RuntimeCore {
         let mut statuses = ProcessControlCommandStatuses::default();
         for command in commands {
             // A guard may have been saved while this command waited behind other work.
-            let current = Arc::clone(&lock_unpoisoned(&shared.state).settings);
+            let current = {
+                let state = shared.lock_state();
+                if state.stop_requested {
+                    command.reject(RuntimeCommandError::RuntimeStopped);
+                    continue;
+                }
+                Arc::clone(&state.settings)
+            };
             let settings = current.as_ref();
             match command {
                 ProcessControlCommand::ProcessPriority {
@@ -2322,7 +2315,7 @@ impl RuntimeCore {
             shared: &SharedAutomationState,
             select: impl FnOnce(&RuntimeFeatureStatus) -> &T,
         ) -> T {
-            select(&lock_unpoisoned(&shared.state).status.feature_status).clone()
+            select(&shared.lock_state().status.feature_status).clone()
         }
 
         let process_failure = |property, process_name, process_id, error| {
@@ -3312,7 +3305,7 @@ impl Drop for RuntimeCore {
     fn drop(&mut self) {
         let _ = self.shutdown();
         if let Some(shared) = self.action_log_session.take() {
-            let mut state = lock_unpoisoned(&shared.state);
+            let mut state = shared.lock_state();
             let mut log = std::mem::take(&mut self.action_log);
             if std::mem::take(&mut state.action_log_clear_requested) {
                 log.clear();

@@ -220,6 +220,26 @@ impl SleepPreventionManager {
         self.apply(controller, mode, snapshot, action_log)
     }
 
+    pub(crate) fn same_rearm_policy(previous: &Settings, next: &Settings) -> bool {
+        fn enabled_selectors(
+            settings: &SleepPreventionSettings,
+        ) -> impl Iterator<Item = &ExecutableSelector> {
+            settings
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .map(|rule| &rule.selector)
+        }
+
+        let previous_enabled = previous.general.enabled && previous.sleep_prevention.enabled;
+        let next_enabled = next.general.enabled && next.sleep_prevention.enabled;
+        previous_enabled == next_enabled
+            && previous.advanced.process_guard == next.advanced.process_guard
+            && (!next_enabled
+                || enabled_selectors(&previous.sleep_prevention)
+                    .eq(enabled_selectors(&next.sleep_prevention)))
+    }
+
     pub(crate) fn note_configuration(&mut self, settings: &Settings) {
         let enabled = settings.general.enabled;
         let rules = &settings.sleep_prevention;

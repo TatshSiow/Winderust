@@ -114,7 +114,7 @@ impl RuntimeCore {
             ));
         }
         let events = {
-            let state = lock_unpoisoned(&shared.state);
+            let state = shared.lock_state();
             if sample_is_current(&state, settings, watcher_active) {
                 self.instance_limits.observe_groups(
                     &counts,

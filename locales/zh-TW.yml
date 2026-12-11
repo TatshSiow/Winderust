@@ -1295,6 +1295,9 @@ power_source:
   on_battery: "使用電池"
   unavailable: "無法取得電源來源"
 exit_prompt:
+  still_restoring: "還原受管理的設定所需的時間比預期更久。完成後將結束 Winderust。"
+  unconfirmed: "Winderust 無法確認清理作業是否完成。您仍可結束程式。"
+  start_failed: "Winderust 無法開始清理作業，請重試。"
   exiting: "正在結束..."
   restoring: "正在還原受管理的設定，完成後將結束 Winderust。"
   title: "結束 Winderust？"

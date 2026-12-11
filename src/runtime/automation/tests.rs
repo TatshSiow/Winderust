@@ -296,14 +296,91 @@ fn process_appearance_detector_reports_new_process_ids() {
 }
 
 #[test]
-fn poisoned_automation_mutex_is_recovered() {
-    let mutex = Mutex::new(42);
-    let _ = std::panic::catch_unwind(|| {
-        let _guard = mutex.lock().expect("test mutex starts healthy");
-        panic!("poison test mutex");
-    });
+fn poisoned_automation_state_rejects_queued_and_new_commands() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let (result, receiver) = sync_channel(1);
+    assert!(std::panic::catch_unwind(|| {
+        let mut state = runtime.shared.state.lock().expect("healthy runtime state");
+        state
+            .process_control_commands
+            .push_back(ProcessControlCommand::DynamicPriorityBoost {
+                targets: Vec::new(),
+                state: DynamicPriorityBoostState::Enabled,
+                result,
+            });
+        panic!("interrupted command admission");
+    })
+    .is_err());
 
-    assert_eq!(*lock_unpoisoned(&mutex), 42);
+    let generation = runtime.status_generation();
+    assert!(automation_snapshot(&runtime.shared).is_none());
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(Err(RuntimeCommandError::RuntimeStopped))
+    ));
+    assert_eq!(
+        runtime.sync_worker(None),
+        Err(RuntimeCommandError::RuntimeStopped)
+    );
+    let status = runtime
+        .status_snapshot_since(generation)
+        .expect("published failure");
+    assert!(status
+        .worker_error
+        .unwrap()
+        .contains("runtime state failure"));
+}
+
+#[test]
+fn shutdown_rejects_admission_while_existing_worker_is_draining() {
+    let runtime = Arc::new(RuntimeHandle::start(&runtime_settings(Settings::default())));
+    let (release, blocked) = sync_channel::<()>(1);
+    *lock_unpoisoned(&runtime.thread) = Some(thread::spawn(move || {
+        blocked.recv().map_err(|error| error.to_string())
+    }));
+    let (finished, done) = sync_channel(1);
+    let stopping = Arc::clone(&runtime);
+    let shutdown = thread::spawn(move || {
+        let _ = finished.send(stopping.shutdown());
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !runtime.shared.lock_state().stop_requested && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    let (admitted, replied) = sync_channel(1);
+    let accepting = Arc::clone(&runtime);
+    let admission = thread::spawn(move || {
+        let _ = admitted.send(accepting.sync_worker(None));
+    });
+    let result = replied.recv_timeout(Duration::from_secs(2));
+    assert!(done.try_recv().is_err());
+    release.send(()).expect("test worker still waiting");
+    shutdown.join().expect("shutdown caller");
+    admission.join().expect("admission caller");
+    assert_eq!(result, Ok(Err(RuntimeCommandError::RuntimeStopped)));
+    assert_eq!(done.try_recv(), Ok(Ok(())));
+}
+
+#[test]
+fn shutdown_rejects_a_command_already_taken_from_the_queue() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let mut runner = RuntimeCore::for_worker(&runtime.shared).expect("idle runtime");
+    let (result, receiver) = sync_channel(1);
+    let commands = VecDeque::from([ProcessControlCommand::DynamicPriorityBoost {
+        targets: Vec::new(),
+        state: DynamicPriorityBoostState::Enabled,
+        result,
+    }]);
+    runtime.shared.lock_state().stop_requested = true;
+    runner.run_process_control_commands(
+        &runtime.shared,
+        commands,
+        &mut CycleObservations::default(),
+    );
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(Err(RuntimeCommandError::RuntimeStopped))
+    ));
 }
 
 #[test]
@@ -1181,6 +1258,24 @@ fn runtime_handle_shutdown_surfaces_thread_panic() {
         .shutdown()
         .expect_err("worker panic should surface on shutdown");
     assert!(error.contains("panicked during shutdown"));
+}
+
+#[test]
+fn worker_panic_stops_admission_even_without_poisoning_shared_state() {
+    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let shared = Arc::clone(&automation.shared);
+    let crashed = thread::spawn(move || {
+        let _exit = AutomationWorkerExitGuard { shared: &shared };
+        panic!("simulated panic while owning runtime state");
+    });
+    assert!(crashed.join().is_err());
+    assert!(!automation.shared.state.is_poisoned());
+
+    assert_eq!(
+        automation.sync_worker_with_spawn(None, |_| panic!("must not start a replacement worker")),
+        Err(RuntimeCommandError::RuntimeStopped)
+    );
+    assert!(automation.shared.lock_state().status.worker_error.is_some());
 }
 
 #[test]
@@ -2074,21 +2169,171 @@ fn runtime_settings_snapshot_revision_noop_update_does_not_bump_worker_settings(
 }
 
 #[test]
-fn sleep_prevention_discards_the_whole_burst_when_intermediate_saves_overflow() {
-    let settings = Arc::new(Settings::default());
+fn sleep_prevention_preserves_a_whole_feature_reset_after_complex_history_overflows() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Amoled;
+    settings.general.accent.source = AccentColorSource::Custom;
+    settings.sleep_prevention.enabled = true;
+    settings
+        .sleep_prevention
+        .rules
+        .push(crate::config::SleepPreventionRule {
+            enabled: true,
+            selector: r"C:\Apps\worker.exe".into(),
+            keep_display_on: false,
+        });
+    settings.app_suspension.enabled = true;
+    settings
+        .app_suspension
+        .suspendable_apps
+        .push(app_suspension_rule(r"C:\Apps\other.exe"));
+
     let mut pending = PendingSleepPreventionSettings::default();
-    for _ in 0..4 {
-        pending.record(&settings);
+    let mut previous = Arc::new(settings);
+    for index in 0..5 {
+        let mut next = previous.as_ref().clone();
+        next.sleep_prevention.rules[0].selector = format!(r"C:\Apps\worker{index}.exe").into();
+        pending.record(&previous, &next);
+        previous = Arc::new(next);
     }
-    assert_eq!(pending.intermediate.len(), 4);
+    assert!(pending.replay().is_empty());
 
-    pending.record(&settings);
-    pending.record(&settings);
-    assert!(std::mem::take(&mut pending).intermediate.is_empty());
+    let mut disabled = previous.clone();
+    Arc::make_mut(&mut disabled).sleep_prevention.enabled = false;
+    pending.record(&previous, &disabled);
+    pending.record(&disabled, &previous);
+    assert_eq!(pending.replay(), std::slice::from_ref(&disabled));
 
-    pending.record(&settings);
-    assert_eq!(pending.intermediate.len(), 1);
-    assert!(Arc::ptr_eq(&pending.intermediate[0], &settings));
+    let mut uncovered = disabled.as_ref().clone();
+    uncovered.app_suspension.enabled = false;
+    pending.record(&Arc::new(uncovered), &previous);
+    pending.record(&disabled, &previous);
+    assert!(pending.replay().is_empty());
+}
+
+#[test]
+fn sleep_prevention_rearms_only_the_changed_rule_after_many_saves() {
+    use crate::{
+        config::SleepPreventionRule,
+        features::watchdog::sleep_prevention::SleepPreventionEnvironment,
+        foreground::ProcessInfo,
+        platform::windows::sleep_prevention::{
+            RequestKind, SleepPreventionError, SleepPreventionPlatform,
+        },
+    };
+
+    struct RequestPlatform;
+
+    impl SleepPreventionPlatform for RequestPlatform {
+        type Handle = ();
+
+        fn create(&self, _: &str) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+
+        fn set(&self, _: &(), _: RequestKind) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+
+        fn clear(&self, _: &(), _: RequestKind) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+    }
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.allow_cross_session_process_control = true;
+    settings.sleep_prevention.enabled = true;
+    let processes: Vec<_> = [(1, "worker.exe", false), (2, "video.exe", true)]
+        .into_iter()
+        .map(|(id, name, keep_display_on)| {
+            let path = format!(r"C:\Apps\{name}");
+            settings.sleep_prevention.rules.push(SleepPreventionRule {
+                enabled: true,
+                selector: ExecutableSelector::from(path.clone()),
+                keep_display_on,
+            });
+            ProcessInfo {
+                id,
+                creation_time: Some(u64::from(id)),
+                parent_id: None,
+                session_id: Some(1),
+                user_name: None,
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+                name: name.into(),
+                image_path: Some(path.into()),
+            }
+        })
+        .collect();
+    let settings = Arc::new(settings);
+    let mut runner = RuntimeCore::default();
+    runner.note_settings(&settings, AutomationWakeEvents::default(), Some(true));
+    let mut controller = SleepPreventionController::new(RequestPlatform);
+    let mut action_log = ActionLog::default();
+    let mut observe = |runner: &mut RuntimeCore| {
+        runner.sleep_prevention_manager.update(
+            &mut controller,
+            &settings,
+            SleepPreventionEnvironment {
+                windows_event_watcher_active: true,
+                suspended_instances: &[],
+            },
+            &mut CycleObservations::with_processes(processes.clone()),
+            &mut action_log,
+        )
+    };
+    assert!(observe(&mut runner).display_requested);
+    runner.sleep_prevention_manager.suppress_and_release(
+        &mut SleepPreventionController::default(),
+        &settings,
+        &mut ActionLog::default(),
+    );
+    assert!(!observe(&mut runner).system_requested);
+
+    let shared = shared_automation_state(settings.as_ref().clone());
+    {
+        let mut state = lock_unpoisoned(&shared.state);
+        let pending = &mut state.pending_sleep_prevention_settings;
+        let mut previous = Arc::clone(&settings);
+        for interval in 5_000..5_008 {
+            let mut unrelated = settings.as_ref().clone();
+            unrelated.general.check_interval_ms = interval;
+            unrelated.sleep_prevention.rules[0].keep_display_on = interval % 2 == 0;
+            pending.record(&previous, &unrelated);
+            previous = Arc::new(unrelated);
+        }
+        let mut disabled = previous.as_ref().clone();
+        disabled.sleep_prevention.rules[0].enabled = false;
+        pending.record(&previous, &disabled);
+        pending.record(&Arc::new(disabled), &settings);
+    }
+    let mut snapshot = automation_snapshot(&shared).unwrap();
+    for events in [
+        AutomationWakeEvents {
+            suspend_resume: true,
+            ..Default::default()
+        },
+        AutomationWakeEvents {
+            session_changed: true,
+            ..Default::default()
+        },
+        AutomationWakeEvents {
+            windows_event_watcher_change: Some(WindowsEventWatcherChange::Lost),
+            ..Default::default()
+        },
+    ] {
+        snapshot.wake_events = events;
+        runner.replay_sleep_prevention_settings(&snapshot);
+        assert!(!observe(&mut runner).system_requested);
+    }
+    snapshot.wake_events = AutomationWakeEvents::default();
+    runner.replay_sleep_prevention_settings(&snapshot);
+    let reapplied = observe(&mut runner);
+    assert!(reapplied.system_requested);
+    assert!(!reapplied.display_requested);
 }
 
 #[test]

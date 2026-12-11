@@ -392,14 +392,36 @@ fn run_clean_exit_parent(
     };
     let result = (|| {
         let receiver = runtime
-            .request_process_priority_action(vec![Ok(action)], ProcessPrioritySetting::Idle)
+            .request_process_priority_action(vec![Ok(action.clone())], ProcessPrioritySetting::Idle)
             .map_err(|error| error.to_string())?;
         receiver
             .recv_timeout(Duration::from_secs(2))
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?
             .into_process_list_result()?;
-        wait_for_exit_request(target, process, IDLE_PRIORITY_CLASS, rejected)
+        wait_for_exit_request(target, process, IDLE_PRIORITY_CLASS, rejected)?;
+        if recovery_helper_has_exited() {
+            let result = runtime
+                .request_process_priority_action(
+                    vec![Ok(action)],
+                    ProcessPrioritySetting::BelowNormal,
+                )
+                .map_err(|error| error.to_string())?
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?
+                .into_process_list_result();
+            if result.is_ok()
+                || query_process_value(process.raw(), &ProcessValue::PriorityClass(0))?
+                    != ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS)
+            {
+                return Err(
+                    "A new priority adjustment was not blocked after helper exit.".to_owned(),
+                );
+            }
+            report(serde_json::json!({"state": "acquisition_blocked"}))?;
+        }
+        Ok(())
     })();
     let shutdown = shutdown_runtime_and_recovery(&runtime, Some(&recovery));
     result.and(shutdown)

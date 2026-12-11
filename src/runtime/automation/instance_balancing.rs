@@ -595,7 +595,7 @@ fn context_is_current(
     {
         return false;
     }
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     intake_is_current(&state, configured, true)
 }
 
@@ -620,7 +620,7 @@ pub(super) fn publish_status(
     watcher_active: bool,
     status: InstanceBalancingSnapshot,
 ) {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if !intake_is_current(&state, configured, watcher_active)
         || (state.pending_events.power_changed
             && watcher_active
