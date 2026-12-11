@@ -2447,37 +2447,47 @@ fn run_background_automation(
             );
         }
         for command in command_statuses.temporary_sleep_prevention {
-            if command.duration.is_some() {
-                if let Err(error) = ensure_temporary_sleep_watcher(
-                    &mut temporary_sleep_watcher,
-                    &shared,
-                    wake_events.temporary_sleep_prevention_interrupted_at,
-                    command.requested_at,
-                ) {
+            let commit = match commit_temporary_sleep_prevention(
+                &shared,
+                &mut runner.sleep_prevention_manager,
+                &command,
+                wake_events.temporary_sleep_prevention_interrupted_at,
+                || ensure_temporary_sleep_watcher(&mut temporary_sleep_watcher, &shared),
+            ) {
+                Ok(commit) => commit,
+                Err(error) => {
                     let _ = command.result.try_send(Err(error));
                     continue;
                 }
-            }
-            runner.sleep_prevention_manager.set_temporary(
-                command.kind,
-                command.duration,
-                Instant::now(),
-            );
-            let status = runner.run_sleep_prevention_update(
-                &configured_settings,
-                &mut observations,
-                windows_event_watcher_active,
-            );
-            let result =
-                if command.duration.is_some() && status.temporary.until(command.kind).is_none() {
-                    Err(RuntimeCommandError::CommandFailed(
-                        status.last_error.clone().unwrap_or_else(|| {
-                            t!("sleep_prevention.temporary_failed").into_owned()
-                        }),
-                    ))
-                } else {
-                    Ok(())
-                };
+            };
+            let (status, result) = match commit {
+                TemporarySleepPreventionCommit::Update => {
+                    let status = runner.run_sleep_prevention_update(
+                        &configured_settings,
+                        &mut observations,
+                        windows_event_watcher_active,
+                    );
+                    let result = if command.duration.is_some()
+                        && status.temporary.until(command.kind).is_none()
+                    {
+                        Err(RuntimeCommandError::CommandFailed(
+                            status.last_error.clone().unwrap_or_else(|| {
+                                t!("sleep_prevention.temporary_failed").into_owned()
+                            }),
+                        ))
+                    } else {
+                        Ok(())
+                    };
+                    (status, result)
+                }
+                TemporarySleepPreventionCommit::ReleaseForShutdown => {
+                    let status = runner.release_sleep_prevention();
+                    let result = status.last_error.clone().map_or(Ok(()), |error| {
+                        Err(RuntimeCommandError::CommandFailed(error))
+                    });
+                    (status, result)
+                }
+            };
             update_sleep_prevention_status(&shared, status);
             let _ = command.result.try_send(result);
         }
@@ -2924,8 +2934,6 @@ fn active_power_source_settings(settings: &Settings, plugged_in: Option<bool>) -
 fn ensure_temporary_sleep_watcher(
     watcher: &mut Option<WindowsEventWatcher>,
     shared: &Arc<SharedAutomationState>,
-    interrupted: Option<Instant>,
-    requested_at: Instant,
 ) -> Result<(), RuntimeCommandError> {
     if !watcher
         .as_ref()
@@ -2971,20 +2979,50 @@ fn ensure_temporary_sleep_watcher(
             return Err(unavailable());
         }
     }
-    let pending_interruption = shared
-        .lock_state()
+    Ok(())
+}
+
+enum TemporarySleepPreventionCommit {
+    Update,
+    ReleaseForShutdown,
+}
+
+fn commit_temporary_sleep_prevention(
+    shared: &SharedAutomationState,
+    manager: &mut SleepPreventionManager,
+    command: &TemporarySleepPreventionCommand,
+    interrupted: Option<Instant>,
+    ensure_watcher: impl FnOnce() -> Result<(), RuntimeCommandError>,
+) -> Result<TemporarySleepPreventionCommit, RuntimeCommandError> {
+    let starts = command.duration.is_some();
+    if starts {
+        ensure_watcher()?;
+    }
+    // Watcher startup can wait. Commit the timer only after rechecking intake, and
+    // leave the native reconciliation outside this lock.
+    let state = shared.lock_state();
+    if state.stop_requested {
+        return if starts {
+            Err(RuntimeCommandError::RuntimeStopped)
+        } else {
+            Ok(TemporarySleepPreventionCommit::ReleaseForShutdown)
+        };
+    }
+    let pending_interruption = state
         .pending_events
         .temporary_sleep_prevention_interrupted_at;
-    if [interrupted, pending_interruption]
-        .into_iter()
-        .flatten()
-        .any(|event| event >= requested_at)
+    if starts
+        && [interrupted, pending_interruption]
+            .into_iter()
+            .flatten()
+            .any(|event| event >= command.requested_at)
     {
         return Err(RuntimeCommandError::CommandFailed(
             t!("sleep_prevention.temporary_interrupted").into_owned(),
         ));
     }
-    Ok(())
+    manager.set_temporary(command.kind, command.duration, Instant::now());
+    Ok(TemporarySleepPreventionCommit::Update)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

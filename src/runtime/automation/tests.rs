@@ -136,6 +136,103 @@ fn restored_watcher_retains_a_coalesced_rule_watcher_loss() {
 }
 
 #[test]
+fn staged_sleep_prevention_start_rechecks_shutdown_and_clear_can_release() {
+    use TemporarySleepPrevention::{KeepAwake, KeepDisplayOn};
+
+    let shared = shared_automation_state(Settings::default());
+    let mut runner = RuntimeCore::default();
+    let requested_at = Instant::now();
+    let duration = TemporarySleepPreventionDuration::from_minutes(17);
+    let command = |kind, duration| {
+        ProcessControlCommand::TemporarySleepPrevention(TemporarySleepPreventionCommand {
+            kind,
+            duration,
+            requested_at,
+            result: sync_channel(1).0,
+        })
+    };
+    let statuses = runner.run_process_control_commands(
+        &shared,
+        VecDeque::from([command(KeepDisplayOn, duration), command(KeepAwake, None)]),
+        &mut CycleObservations::default(),
+    );
+    let [start, clear] = statuses.temporary_sleep_prevention.as_slice() else {
+        panic!("both commands should be staged before shutdown");
+    };
+    runner.sleep_prevention_manager.set_temporary(
+        KeepAwake,
+        TemporarySleepPreventionDuration::from_minutes(60),
+        requested_at,
+    );
+    assert!(matches!(
+        commit_temporary_sleep_prevention(
+            &shared,
+            &mut runner.sleep_prevention_manager,
+            start,
+            None,
+            || {
+                shared.request_session_end();
+                Ok(())
+            },
+        ),
+        Err(RuntimeCommandError::RuntimeStopped)
+    ));
+    assert_eq!(
+        runner.sleep_prevention_manager.temporary_wait(requested_at),
+        Some(Duration::from_secs(3600))
+    );
+    assert!(matches!(
+        commit_temporary_sleep_prevention(
+            &shared,
+            &mut runner.sleep_prevention_manager,
+            clear,
+            None,
+            || panic!("clearing a request does not start a watcher"),
+        ),
+        Ok(TemporarySleepPreventionCommit::ReleaseForShutdown)
+    ));
+    let cleared = runner.release_sleep_prevention();
+    assert!(!cleared.temporary.any_active());
+    assert!(!cleared.system_requested && !cleared.display_requested);
+}
+
+#[test]
+fn staged_sleep_prevention_start_rejects_both_snapshotted_and_pending_interruptions() {
+    let requested_at = Instant::now();
+    let command = TemporarySleepPreventionCommand {
+        kind: TemporarySleepPrevention::KeepAwake,
+        duration: TemporarySleepPreventionDuration::from_minutes(17),
+        requested_at,
+        result: sync_channel(1).0,
+    };
+    for interrupted_in_snapshot in [false, true] {
+        let shared = shared_automation_state(Settings::default());
+        let mut manager = SleepPreventionManager::default();
+        let interrupted = interrupted_in_snapshot.then_some(requested_at);
+        let start_watcher = || {
+            if !interrupted_in_snapshot {
+                shared
+                    .lock_state()
+                    .pending_events
+                    .temporary_sleep_prevention_interrupted_at = Some(requested_at);
+            }
+            Ok(())
+        };
+        assert!(matches!(
+            commit_temporary_sleep_prevention(
+                &shared,
+                &mut manager,
+                &command,
+                interrupted,
+                start_watcher
+            ),
+            Err(RuntimeCommandError::CommandFailed(_))
+        ));
+        assert!(manager.temporary_wait(requested_at).is_none());
+    }
+}
+
+#[test]
 #[ignore = "briefly holds real Windows system and display power requests"]
 fn native_temporary_sleep_prevention_accepts_and_releases_both_requests() {
     use TemporarySleepPrevention::{KeepAwake, KeepDisplayOn};
@@ -3451,7 +3548,7 @@ fn automation_shutdown_restores_reversible_features_in_reverse_order() {
         "pub(super) fn shutdown(&mut self)",
         "pub(super) fn note_settings",
         &[
-            "self.sleep_prevention_manager",
+            "self.release_sleep_prevention(",
             "self.run_timer_resolution_update(",
             "self.run_by_running_app_update(",
             "self.run_cpu_limiter_update(",

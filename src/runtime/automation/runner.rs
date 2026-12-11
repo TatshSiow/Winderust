@@ -700,9 +700,7 @@ impl RuntimeCore {
         collect_restore_error(
             &mut errors,
             "Sleep Prevention",
-            self.sleep_prevention_manager
-                .reset(&mut self.sleep_prevention_controller, &mut self.action_log)
-                .last_error,
+            self.release_sleep_prevention().last_error,
         );
         self.run_timer_resolution_update(&settings, false, &mut observations);
         if let Err(error) = self.timer_resolution_controller.shutdown() {
@@ -2752,6 +2750,11 @@ impl RuntimeCore {
             observations,
             &mut self.action_log,
         )
+    }
+
+    pub(super) fn release_sleep_prevention(&mut self) -> SleepPreventionSnapshot {
+        self.sleep_prevention_manager
+            .reset(&mut self.sleep_prevention_controller, &mut self.action_log)
     }
 
     pub(super) fn timer_resolution_request_active(&self) -> bool {

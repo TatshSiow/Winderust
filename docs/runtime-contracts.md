@@ -1312,6 +1312,8 @@ Read the relevant section before changing feature policy, ownership, restoration
   rules off and continue across power-source changes. Stop or expiry releases
   only that timer's claim. Suspend/resume, a session change, loss of the
   temporary action's Windows event watcher, or Exit cancels both timers.
+  Shutdown rejects staged starts that have yet to commit and routes staged
+  stops through request release.
   The dedicated watcher runs only while temporary requests are active.
   If Windows rejects clearing the display request when its last claim ends,
   Winderust closes the shared handle. Windows applies its ordinary power policy
