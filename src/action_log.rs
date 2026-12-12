@@ -109,14 +109,13 @@ pub struct ActionLog {
 
 impl ActionLog {
     pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
         Self {
-            entries: VecDeque::with_capacity(capacity),
+            entries: VecDeque::new(),
             entries_snapshot: None,
             next_sequence: 1,
             batch_id: None,
             revision: 0,
-            capacity,
+            capacity: capacity.max(1),
             mode: ActionLogMode::Full,
             summaries: BTreeMap::new(),
         }
@@ -228,7 +227,7 @@ impl ActionLog {
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.entries = VecDeque::new();
         self.entries_snapshot = None;
         self.summaries.clear();
         self.revision = self.revision.wrapping_add(1);
@@ -361,7 +360,8 @@ mod tests {
 
     #[test]
     fn action_log_clear_removes_entries_without_resetting_sequence() {
-        let mut log = ActionLog::new(8);
+        let mut log = ActionLog::default();
+        assert_eq!(log.entries.capacity(), 0);
         log.record(
             ActionLogFeature::CpuLimiter,
             Some(1),
@@ -370,9 +370,12 @@ mod tests {
             "first",
         );
         let captured = log.entries_snapshot();
+        assert!(log.entries.capacity() < DEFAULT_ACTION_LOG_CAPACITY);
         log.clear();
+        assert_eq!(log.entries.capacity(), 0);
         assert!(log.entries_snapshot().is_empty());
         assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].reason, "first");
         log.record(
             ActionLogFeature::CpuLimiter,
             Some(2),
@@ -475,6 +478,7 @@ mod tests {
         );
 
         assert!(log.entries().is_empty());
+        assert_eq!(log.entries.capacity(), 0);
         let summary = &log.summaries()[&ActionLogFeature::ByFocus];
         assert_eq!(summary.successful_actions, 1);
         assert_eq!(summary.failed_actions, 1);

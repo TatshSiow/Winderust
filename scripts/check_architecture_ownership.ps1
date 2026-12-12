@@ -720,6 +720,7 @@ if ($settingsCoordinatorSource -notmatch '(?m)^#\[cfg\(test\)\]\r?\nmod tests;\r
 $runtimeObservationConsumers = @(
     'src/runtime/automation.rs',
     'src/runtime/automation/runner.rs',
+    'src/runtime/automation/runner',
     'src/features'
 )
 Assert-NoSourceMatch `

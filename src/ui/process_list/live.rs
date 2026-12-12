@@ -17,8 +17,8 @@ use rust_i18n::t;
 use crate::{
     application::{
         process_list_values::{
-            compare_measurements, compare_process_names, format_cpu_time, format_mebibytes,
-            format_memory_usage, live_action_available, load_population, protected, Population,
+            compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
+            live_action_available, load_population, percentage_sort_key, protected, Population,
         },
         SettingsEditor,
     },
@@ -884,25 +884,7 @@ impl List {
         }
         let (column, direction) = self.effective_sort();
         let descending = direction == SortDirection::Descending;
-        let pid = |row: &Row| processes[row.members()[0]].id;
-        let compare = |left: &Row, right: &Row| {
-            left.compare(right, column, snapshot, descending)
-                .then_with(|| pid(left).cmp(&pid(right)))
-        };
-        match column {
-            Column::Status => {
-                sort_rows_by_key(
-                    &mut rows,
-                    descending,
-                    |row| row.status(snapshot, status, &self.guard),
-                    pid,
-                );
-            }
-            Column::User => {
-                sort_rows_by_key(&mut rows, descending, |row| row.user(snapshot), pid);
-            }
-            _ => rows.sort_by(compare),
-        }
+        self.sort_rows(&mut rows, column, snapshot, status, descending);
         if self.expanded.is_empty() {
             return rows;
         }
@@ -925,11 +907,54 @@ impl List {
                     });
                 }
                 if sort_children {
-                    expanded[start..].sort_by(compare);
+                    self.sort_rows(&mut expanded[start..], column, snapshot, status, descending);
                 }
             }
         }
         expanded
+    }
+
+    fn sort_rows(
+        &self,
+        rows: &mut [Row],
+        column: Column,
+        snapshot: &Snapshot,
+        status: &RuntimeFeatureStatus,
+        descending: bool,
+    ) {
+        let first = |row: &Row| &snapshot.population.processes[row.members()[0]];
+        let pid = |row: &Row| first(row).id;
+        match column {
+            Column::Name | Column::Pid => rows.sort_by(|left, right| {
+                let order = if column == Column::Name {
+                    compare_process_names(&first(left).name, &first(right).name)
+                } else {
+                    pid(left).cmp(&pid(right))
+                };
+                (if descending { order.reverse() } else { order })
+                    .then_with(|| pid(left).cmp(&pid(right)))
+            }),
+            Column::Status => sort_rows_by_key(
+                rows,
+                descending,
+                |row| Some(row.status(snapshot, status, &self.guard)),
+                pid,
+            ),
+            Column::User => sort_rows_by_key(rows, descending, |row| Some(row.user(snapshot)), pid),
+            Column::Cpu | Column::Gpu => sort_rows_by_key(
+                rows,
+                descending,
+                |row| row.percent(column, snapshot).map(percentage_sort_key),
+                pid,
+            ),
+            Column::CpuTime
+            | Column::WorkingSet
+            | Column::PrivateCommit
+            | Column::DedicatedGpuMemory
+            | Column::SharedGpuMemory => {
+                sort_rows_by_key(rows, descending, |row| row.quantity(column, snapshot), pid);
+            }
+        }
     }
 }
 
@@ -969,13 +994,26 @@ fn visibility_checkbox<T: Copy + PartialEq>(
 fn sort_rows_by_key<K: Ord>(
     rows: &mut [Row],
     descending: bool,
-    key: impl Fn(&Row) -> K,
+    key: impl Fn(&Row) -> Option<K>,
     pid: impl Fn(&Row) -> u32,
 ) {
+    fn sort<T: Ord>(rows: &mut [Row], key: impl Fn(&Row) -> T) {
+        // Two expanded children need one comparison and no allocation for keys.
+        if rows.len() <= 2 {
+            rows.sort_by_key(key);
+        } else {
+            rows.sort_by_cached_key(key);
+        }
+    }
+
+    // Missing measurements sort last in either direction. PID ties always ascend.
     if descending {
-        rows.sort_by_cached_key(|row| (Reverse(key(row)), pid(row)));
+        sort(rows, |row| (Reverse(key(row)), pid(row)));
     } else {
-        rows.sort_by_cached_key(|row| (key(row), pid(row)));
+        sort(rows, |row| {
+            let value = key(row);
+            (value.is_none(), value, pid(row))
+        });
     }
 }
 
@@ -1139,47 +1177,6 @@ impl Row {
             }
         };
         value.unwrap_or_else(|| "—".to_owned())
-    }
-
-    fn compare(
-        &self,
-        other: &Row,
-        column: Column,
-        snapshot: &Snapshot,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        let processes = &snapshot.population.processes;
-        let order = match column {
-            Column::Name => compare_process_names(
-                &processes[self.members()[0]].name,
-                &processes[other.members()[0]].name,
-            ),
-            Column::Pid => processes[self.members()[0]]
-                .id
-                .cmp(&processes[other.members()[0]].id),
-            Column::Status | Column::User => unreachable!("column uses cached keys"),
-            Column::Cpu | Column::Gpu => {
-                return compare_measurements(
-                    self.percent(column, snapshot),
-                    other.percent(column, snapshot),
-                    descending,
-                    |left, right| left.total_cmp(&right),
-                );
-            }
-            _ => {
-                return compare_measurements(
-                    self.quantity(column, snapshot),
-                    other.quantity(column, snapshot),
-                    descending,
-                    |left, right| left.cmp(&right),
-                );
-            }
-        };
-        if descending {
-            order.reverse()
-        } else {
-            order
-        }
     }
 }
 
@@ -1421,6 +1418,74 @@ mod interaction_tests {
             let rows = &list.projection.rows;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].members(), [expected]);
+        }
+    }
+
+    #[test]
+    fn numeric_sort_uses_group_totals_with_pid_ties_and_missing_values_last() {
+        use crate::cpu::ProcessCpuSample;
+
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let template = snapshot.population.processes[0].clone();
+        snapshot.population.processes.clear();
+        let sampled_at = std::time::Instant::now();
+        for (id, group, value) in [
+            (40, 40, 4u64),
+            (41, 40, 6),
+            (20, 20, 10),
+            (10, 10, 0),
+            (50, 50, u64::MAX),
+            (51, 50, 1),
+            (30, 30, 7),
+        ] {
+            snapshot.population.processes.push(ProcessInfo {
+                id,
+                image_path: Some(PathBuf::from(format!(r"C:\Apps\group{group}.exe"))),
+                ..template.clone()
+            });
+            if id == 10 {
+                continue;
+            }
+            // Group 50 has incomplete CPU data and overflows a byte sum.
+            if id != 50 {
+                snapshot.cpu.insert(id, value as f32);
+            }
+            Arc::make_mut(&mut snapshot.population.samples).insert(
+                id,
+                ProcessResourceSample {
+                    cpu: ProcessCpuSample {
+                        cpu_time_100ns: value,
+                        sampled_at,
+                    },
+                    creation_time: template.creation_time.unwrap(),
+                    working_set_bytes: Some(value),
+                    private_commit_bytes: Some(value),
+                    efficiency_mode: None,
+                },
+            );
+        }
+        let status = RuntimeFeatureStatus::default();
+        for column in [
+            Column::Cpu,
+            Column::WorkingSet,
+            Column::PrivateCommit,
+            Column::CpuTime,
+        ] {
+            for (direction, expected) in [
+                (SortDirection::Ascending, [30, 20, 40, 10, 50]),
+                (SortDirection::Descending, [20, 40, 30, 10, 50]),
+            ] {
+                let list = List {
+                    sort: Some((column, direction)),
+                    ..List::default()
+                };
+                let ids: Vec<_> = list
+                    .rows(&snapshot, &status)
+                    .iter()
+                    .map(|row| snapshot.population.processes[row.members()[0]].id)
+                    .collect();
+                assert_eq!(ids, expected, "{column:?} {direction:?}");
+            }
         }
     }
 

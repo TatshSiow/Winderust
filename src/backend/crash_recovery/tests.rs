@@ -372,7 +372,7 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
             }
             let committed_len = append_pending_intents(&mut entries, pending);
             assert_eq!(
-                unwind_power_plan_guid("power_plan", "third", &entries, committed_len),
+                unwind_power_plan_guid("third", &entries, committed_len),
                 "original"
             );
         });
@@ -385,12 +385,7 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
         assert!(deferred.entry.is_none());
         let current = if applied { "second" } else { "first" };
         assert_eq!(
-            unwind_power_plan_guid(
-                "power_plan",
-                current,
-                &runtime.entries,
-                runtime.entries.len()
-            ),
+            unwind_power_plan_guid(current, &runtime.entries, runtime.entries.len()),
             "original"
         );
         helper.join().unwrap();
@@ -434,7 +429,7 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
         let mut entries = vec![baseline];
         let committed_len = append_pending_intents(&mut entries, vec![(42, helper_transition)]);
         assert_eq!(
-            unwind_power_plan_guid("power_plan", "second", &entries, committed_len),
+            unwind_power_plan_guid("second", &entries, committed_len),
             "original"
         );
     });
@@ -442,7 +437,7 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
     assert!(commit_error.contains("further recovery commands are blocked"));
     let later_error = runtime
         .transport
-        .send(&RecoveryCommand::Begin {
+        .send(RecoveryCommand::Begin {
             id: 43,
             entry: RecoveryEntry::PowerPlan {
                 original_guid: "second".to_owned(),
@@ -452,12 +447,7 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
         .unwrap_err();
     assert_eq!(later_error, commit_error);
     assert_eq!(
-        unwind_power_plan_guid(
-            "power_plan",
-            "second",
-            &runtime.entries,
-            runtime.entries.len()
-        ),
+        unwind_power_plan_guid("second", &runtime.entries, runtime.entries.len()),
         "original"
     );
     finish_recovery_runtime(runtime)?;
@@ -479,13 +469,12 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         original: ProcessValue::PriorityClass(2),
         expected: ProcessValue::PriorityClass(3),
     };
-    let key = baseline.key();
     runtime.entries.push(baseline.clone());
     retain_pending_recovery(&mut runtime);
     assert_eq!(runtime.entries.as_slice(), std::slice::from_ref(&baseline));
     assert!(runtime
         .transport
-        .send(&RecoveryCommand::Begin {
+        .send(RecoveryCommand::Begin {
             id: 43,
             entry: uncertain.clone(),
         })
@@ -493,10 +482,11 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         .contains("intent remains pending"));
     let mut helper_entries = vec![baseline];
     let committed_len = append_pending_intents(&mut helper_entries, vec![(42, uncertain)]);
+    let key = helper_entries[0].key();
     for current in [2, 3] {
         assert_eq!(
             unwind_process_value(
-                &key,
+                key,
                 &ProcessValue::PriorityClass(current),
                 &helper_entries,
                 committed_len
@@ -506,7 +496,7 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
     }
     assert_eq!(
         unwind_process_value(
-            &key,
+            key,
             &ProcessValue::PriorityClass(4),
             &helper_entries,
             committed_len
@@ -524,7 +514,6 @@ fn power_plan_replay_preserves_an_external_selection_before_the_final_setter() {
     }];
     let mut queries = [Ok("managed".to_owned()), Ok("external".to_owned())].into_iter();
     recover_power_plan_key_with(
-        "power_plan",
         &entries,
         1,
         || queries.next().unwrap(),
@@ -549,7 +538,6 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
             [Ok("managed".to_owned()), Ok("managed".to_owned()), readback].into_iter();
         let mut applied = Vec::new();
         let result = recover_power_plan_key_with(
-            "power_plan",
             &entries,
             1,
             || queries.next().unwrap(),
@@ -570,7 +558,6 @@ fn power_plan_replay_verifies_restoration_and_preserves_failures_for_retry() {
     ] {
         let mut queries = queries.into_iter();
         assert!(recover_power_plan_key_with(
-            "power_plan",
             &entries,
             1,
             || queries.next().unwrap(),
@@ -641,7 +628,7 @@ fn external_state_break_starts_a_new_recovery_segment() {
     let key = entries[0].key();
     assert_eq!(
         unwind_process_value(
-            &key,
+            key,
             &ProcessValue::PriorityClass(3),
             &entries,
             entries.len()
@@ -650,7 +637,7 @@ fn external_state_break_starts_a_new_recovery_segment() {
     );
     assert_eq!(
         unwind_process_value(
-            &key,
+            key,
             &ProcessValue::PriorityClass(2),
             &entries,
             entries.len()
@@ -928,7 +915,7 @@ fn pending_intents_preserve_committed_baselines_at_eof() {
             match kind {
                 0 => assert_eq!(
                     unwind_process_value(
-                        &key,
+                        key,
                         &ProcessValue::PriorityClass(actual),
                         &entries,
                         committed_len
@@ -936,11 +923,11 @@ fn pending_intents_preserve_committed_baselines_at_eof() {
                     ProcessValue::PriorityClass(expected)
                 ),
                 1 => assert_eq!(
-                    unwind_thread_priority(&key, actual as i32, &entries, committed_len),
+                    unwind_thread_priority(key, actual as i32, &entries, committed_len),
                     expected as i32
                 ),
                 _ => assert_eq!(
-                    unwind_power_plan_guid(&key, &actual.to_string(), &entries, committed_len),
+                    unwind_power_plan_guid(&actual.to_string(), &entries, committed_len),
                     expected.to_string()
                 ),
             }
@@ -1127,7 +1114,7 @@ fn forget_power_plan_removes_committed_and_pending_edges_without_other_ownership
     assert_eq!(pending, vec![(2, property)]);
     let committed_len = append_pending_intents(&mut entries, pending);
     assert_eq!(
-        unwind_power_plan_guid("power_plan", "managed", &entries, committed_len),
+        unwind_power_plan_guid("managed", &entries, committed_len),
         "managed"
     );
 }
@@ -1290,9 +1277,9 @@ fn live_nonreplying_watchdog_cannot_block_transport_or_shutdown() {
     .unwrap();
     let started = Instant::now();
     let command = RecoveryCommand::Cancel { id: 1 };
-    let error = transport.send(&command).unwrap_err();
+    let error = transport.send(command.clone()).unwrap_err();
     assert!(error.contains("outcome is unknown"));
-    assert_eq!(transport.send(&command).unwrap_err(), error);
+    assert_eq!(transport.send(command).unwrap_err(), error);
     assert!(child.child.try_wait().unwrap().is_none());
     drop(transport);
     assert!(wait_for_watchdog(&mut child.child, Duration::from_millis(50)).is_err());
@@ -1340,11 +1327,11 @@ fn blocked_write_times_out_and_late_ack_cannot_acknowledge_another_command() {
     .unwrap();
     let command = RecoveryCommand::Cancel { id: 9 };
     assert!(transport
-        .send(&command)
+        .send(command.clone())
         .unwrap_err()
         .contains("outcome is unknown"));
     release.send(()).unwrap();
-    assert!(transport.send(&RecoveryCommand::Cancel { id: 10 }).is_err());
+    assert!(transport.send(RecoveryCommand::Cancel { id: 10 }).is_err());
     assert!(closed.recv_timeout(Duration::from_millis(50)).is_err());
     drop(transport);
     closed.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -1365,11 +1352,11 @@ fn explicit_watchdog_rejection_does_not_poison_a_synchronized_transport() {
     .unwrap();
     assert_eq!(
         transport
-            .send(&RecoveryCommand::Cancel { id: 1 })
+            .send(RecoveryCommand::Cancel { id: 1 })
             .unwrap_err(),
         "rejected"
     );
-    assert!(transport.send(&RecoveryCommand::Cancel { id: 2 }).is_ok());
+    assert!(transport.send(RecoveryCommand::Cancel { id: 2 }).is_ok());
 }
 
 #[test]
@@ -1383,8 +1370,11 @@ fn recovery_transport_requires_an_acknowledgement_before_returning_success() {
         },
     };
     let mut written = Vec::new();
+    let mut buffers = RecoveryBuffers::default();
     let mut ok = Cursor::new(b"ok\n");
-    send_command(&mut written, &mut ok, &command).unwrap();
+    buffers
+        .send_command(&mut written, &mut ok, &command)
+        .unwrap();
     let encoded = String::from_utf8(written).unwrap();
     assert!(encoded.ends_with('\n'));
     assert_eq!(
@@ -1395,14 +1385,101 @@ fn recovery_transport_requires_an_acknowledgement_before_returning_success() {
     let mut written = Vec::new();
     let mut rejected = Cursor::new(b"error:watchdog rejected Begin\n");
     assert!(
-        matches!(send_command(&mut written, &mut rejected, &command), Err(RecoveryTransportError::Rejected(error)) if error == "watchdog rejected Begin")
+        matches!(buffers.send_command(&mut written, &mut rejected, &command), Err(RecoveryTransportError::Rejected(error)) if error == "watchdog rejected Begin")
     );
 
     let mut written = Vec::new();
     let mut invalid = Cursor::new(b"maybe\n");
     assert!(
-        matches!(send_command(&mut written, &mut invalid, &command), Err(RecoveryTransportError::Uncertain(error)) if error == "Invalid recovery watchdog response: maybe")
+        matches!(buffers.send_command(&mut written, &mut invalid, &command), Err(RecoveryTransportError::Uncertain(error)) if error == "Invalid recovery watchdog response: maybe")
     );
+}
+
+#[test]
+fn watchdog_frames_are_flushed_individually_and_replies_cannot_be_reused() {
+    struct Pipe {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+        max_write: usize,
+        fail_flush: bool,
+    }
+    impl Write for Pipe {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            let n = bytes.len().min(self.max_write);
+            self.bytes.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            if self.fail_flush {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        }
+    }
+    let mut pipe = Pipe {
+        bytes: Vec::new(),
+        writes: 0,
+        flushes: 0,
+        max_write: usize::MAX,
+        fail_flush: false,
+    };
+    let mut buffers = RecoveryBuffers::default();
+    let mut replies = Cursor::new(b"ok\nok\n");
+    let begin = RecoveryCommand::Begin {
+        id: 9,
+        entry: RecoveryEntry::Process {
+            identity: identity(),
+            original: ProcessValue::CpuSets(vec![1, 3, 5]),
+            expected: ProcessValue::CpuSets(Vec::new()),
+        },
+    };
+    let cancel = RecoveryCommand::Cancel { id: 9 };
+    buffers
+        .send_command(&mut pipe, &mut replies, &begin)
+        .unwrap();
+    assert_eq!((pipe.writes, pipe.flushes), (1, 1));
+    pipe.max_write = 3;
+    buffers
+        .send_command(&mut pipe, &mut replies, &cancel)
+        .unwrap();
+    assert_eq!(pipe.flushes, 2);
+    let expected = format!(
+        "{}\n{}\n",
+        serde_json::to_string(&begin).unwrap(),
+        serde_json::to_string(&cancel).unwrap()
+    );
+    assert_eq!(pipe.bytes, expected.as_bytes());
+
+    // The watchdog must accept these frames separately and see no outstanding intent at EOF.
+    let mut output = Vec::new();
+    run_watchdog_loop(
+        Cursor::new(&pipe.bytes),
+        &mut output,
+        |_| Ok(()),
+        || panic!("canceled intent replayed"),
+    )
+    .unwrap();
+    assert_eq!(output, b"ok\nok\n");
+    assert!(matches!(
+        buffers.send_command(&mut pipe, &mut replies, &cancel),
+        Err(RecoveryTransportError::Uncertain(_))
+    ));
+
+    let mut unread = Cursor::new(b"ok\n");
+    pipe.fail_flush = true;
+    assert!(matches!(
+        buffers.send_command(&mut pipe, &mut unread, &cancel),
+        Err(RecoveryTransportError::Uncertain(_))
+    ));
+    pipe.max_write = 0;
+    assert!(matches!(
+        buffers.send_command(&mut pipe, &mut unread, &cancel),
+        Err(RecoveryTransportError::Uncertain(_))
+    ));
+    assert_eq!(unread.position(), 0);
 }
 
 #[test]

@@ -6,6 +6,30 @@ Keep machine-specific reports, raw results, and captures local under ignored
 methodology; retain hardware, build, settings, test conditions, and limitations
 alongside each local run.
 
+## CPU, allocation and I/O comparisons
+
+Use the same optimized profile and inputs for both revisions. Warm each
+workload, alternate the order of repeated runs and report the median and
+spread. [Google Benchmark's guide](https://google.github.io/benchmark/user_guide.html)
+describes repetitions and warmup. Record elapsed time separately from
+[thread cycles](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime).
+Measure heap allocations in a separate run so counting them does not affect
+the timing. Distinguish cumulative requested bytes, peak live heap and the
+process working set.
+
+| Workload | What to compare | Correctness check |
+| --- | --- | --- |
+| Adaptive Processor Power | Prime the I/O sampler with 512 stable process IDs, then repeat with turnover, duplicate IDs and failed reads. Measure live Windows reads separately. | Compare all rates and tracked identities. Release handles and retry with the same PID and a new creation time. |
+| Process List | Exercise a snapshot with many repeated account SIDs. Include unresolved names. | Compare account and service flags, count successful lookups per SID and retry failures. |
+| Process List sorting | Sort two expanded members, then 256 groups of four. Use shuffled, sorted and tied measurements, and count temporary bytes per sort. | Compare row identities in both directions. Check missing readings, equal values, PID order and expanded GPU rows. |
+| Exclusion picker | Run installed discovery with one name and with all built-in executable names. Count direct file probes and package listings separately. | Compare the complete candidate maps, including access flags and running instances. |
+| Action Log | Measure empty, first entry, full history and Clear. | Check eviction order, retained export snapshots and recording modes. |
+| Action Log search | Filter and group 512 entries with default and partial selections, ASCII and Unicode names, and numeric queries. Include batches with repeated or missing PIDs. | Compare every group and its entry order. A numeric query can match both an exact PID and text in a name. |
+| Recovery | Insert batches of 1, 32 and 256 distinct process identities into an empty journal. Separately exercise repeated changes to one property. Count writes and flushes per watchdog frame. | Verify final baselines, pending intents and short writes. Run the [subprocess checks](../docs/development.md#recovery-subprocess-tests) for actual restoration. |
+
+These workloads isolate individual costs. Report their scope alongside any
+result. File probes and pipe writes alone cannot establish physical disk traffic.
+
 For CPU Limiter duty cycling versus fixed half-pool Processor Affinity (Hard),
 use the [disposable-worker comparison](../docs/development.md#cpu-limiter-mechanism-comparison).
 It measures synthetic work, CPU time, and response latency inside the target,
@@ -130,6 +154,13 @@ For a read-only observation-cost probe, run
 alone on an interactive Windows desktop. It checks that the visible-process
 prefilter preserves membership and prints observation and path-grouping timings.
 These component timings are not ST/MT throughput results.
+
+For optimized timings, add `--release` before the test name. Run the command
+in several fresh processes. Record the first `bottleneck` sample separately
+from later samples. To investigate a slow first sample, time GPU Engine query
+creation and counter registration separately from collection. Keep the first
+unavailable value distinct from zero usage. [Windows performance counters](https://learn.microsoft.com/en-us/windows/win32/perfctrs/collecting-performance-data)
+can require two readings to report a rate.
 
 Run from the repository root:
 

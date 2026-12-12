@@ -464,7 +464,7 @@ fn transition(
     commit: bool,
 ) -> Result<(), String> {
     let (original, expected) = values;
-    transport.send(&RecoveryCommand::Begin {
+    transport.send(RecoveryCommand::Begin {
         id,
         entry: RecoveryEntry::Process {
             identity: target.clone(),
@@ -479,7 +479,7 @@ fn transition(
         }
     }
     if commit {
-        transport.send(&RecoveryCommand::Commit { id })?;
+        transport.send(RecoveryCommand::Commit { id })?;
     }
     Ok(())
 }
@@ -547,10 +547,10 @@ fn verify_scope_rejections(
     let mut rejected = 0;
     for entry in entries.into_iter().chain(cpu_set_entries) {
         let id = 100 + rejected as u64;
-        match transport.send(&RecoveryCommand::Begin { id, entry }) {
+        match transport.send(RecoveryCommand::Begin { id, entry }) {
             Err(error) if error.contains("Smoke scope permits only") => rejected += 1,
             other => {
-                let _ = transport.send(&RecoveryCommand::Cancel { id });
+                let _ = transport.send(RecoveryCommand::Cancel { id });
                 return Err(format!(
                     "Smoke helper accepted or mishandled an out-of-scope command: {other:?}"
                 ));

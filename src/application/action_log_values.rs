@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{borrow::Cow, num::NonZeroU32};
 
 use jiff::{Timestamp, ZonedDateTime};
 use rust_i18n::t;
@@ -29,22 +29,23 @@ pub(crate) fn group_entries<'a>(
 ) -> Vec<ActionLogGroup<'a>> {
     let mut groups: Vec<ActionLogGroup<'_>> = Vec::new();
     for entry in entries {
-        if let Some(group) = groups
-            .iter_mut()
-            .rev()
-            .take_while(|group| group.first.batch_id == entry.batch_id)
-            .find(|group| {
-                let first = group.first;
-                entry.process_id.is_some()
-                    && first.process_id.is_some()
-                    && entry.feature == first.feature
-                    && entry.result == first.result
-                    && entry.reason == first.reason
-                    && !group.iter().any(|old| old.process_id == entry.process_id)
-            })
-        {
-            group.rest.push(entry);
-            continue;
+        if let Some(pid) = entry.process_id {
+            if let Some(group) = groups
+                .iter_mut()
+                .rev()
+                .take_while(|group| group.first.batch_id == entry.batch_id)
+                .find(|group| {
+                    let first = group.first;
+                    first.process_id.is_some()
+                        && entry.feature == first.feature
+                        && entry.result == first.result
+                        && entry.reason == first.reason
+                        && !group.iter().any(|old| old.process_id == Some(pid))
+                })
+            {
+                group.rest.push(entry);
+                continue;
+            }
         }
         groups.push(ActionLogGroup {
             first: entry,
@@ -118,14 +119,26 @@ pub(crate) fn action_log_filtered_entries<'a>(
     feature_filter: &'a [ActionLogFeature],
     search: &str,
 ) -> impl Iterator<Item = &'a ActionLogEntry> {
+    let all_levels = level_filter == ActionLogLevel::ALL;
+    let all_features = feature_filter == FEATURES;
     let search = search.trim().to_lowercase();
     let pid = search.parse::<NonZeroU32>().ok().map(NonZeroU32::get);
+    let mut name = String::new();
     entries.iter().rev().filter(move |entry| {
-        level_filter.contains(&entry.result.level())
-            && feature_filter.contains(&entry.feature)
-            && (search.is_empty()
-                || pid.is_some_and(|pid| entry.process_id == Some(pid))
-                || entry.process_name.to_lowercase().contains(search.as_str()))
+        if (!all_levels && !level_filter.contains(&entry.result.level()))
+            || (!all_features && !feature_filter.contains(&entry.feature))
+        {
+            return false;
+        }
+        if search.is_empty() || pid.is_some_and(|pid| entry.process_id == Some(pid)) {
+            return true;
+        }
+        if !entry.process_name.is_ascii() {
+            return entry.process_name.to_lowercase().contains(&search);
+        }
+        name.clone_from(&entry.process_name);
+        name.make_ascii_lowercase();
+        name.contains(&search)
     })
 }
 
@@ -227,13 +240,13 @@ fn action_log_local_time(
 
 pub(crate) fn action_log_process_label(entry: &ActionLogEntry) -> String {
     let name = if entry.process_name.trim().is_empty() {
-        t!("common.none").to_string()
+        t!("common.none")
     } else {
-        entry.process_name.clone()
+        Cow::Borrowed(entry.process_name.as_str())
     };
     match entry.process_id {
-        Some(process_id) => format!("{name} ({})", process_id),
-        None => name,
+        Some(process_id) => format!("{name} ({process_id})"),
+        None => name.into_owned(),
     }
 }
 
@@ -258,6 +271,70 @@ pub(crate) fn log_label(v: ActionLogMode) -> String {
 mod tests {
     use super::*;
     use crate::platform::windows::local_clock::test_zone;
+
+    #[test]
+    fn log_filters_preserve_group_order_and_separate_missing_or_repeated_pids() {
+        let entries = [None, Some(9), Some(7), None, Some(7), Some(8)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, process_id)| ActionLogEntry {
+                sequence: index as u64,
+                batch_id: 1,
+                timestamp_epoch_ms: 0,
+                feature: FEATURES[0],
+                process_id,
+                process_name: "Éditeur.exe".into(),
+                result: ActionLogResult::Applied,
+                reason: "applied".into(),
+            })
+            .collect::<Vec<_>>();
+        let visible = |levels: &[ActionLogLevel], features: &[ActionLogFeature], search: &str| {
+            group_entries(action_log_filtered_entries(
+                &entries, levels, features, search,
+            ))
+            .iter()
+            .map(|group| group.iter().map(|entry| entry.sequence).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+        };
+        let all = ActionLogLevel::ALL;
+        assert_eq!(
+            visible(&all, &FEATURES, ""),
+            [vec![5, 4], vec![3], vec![2, 1], vec![0]]
+        );
+        assert_eq!(
+            visible(&all, &FEATURES, " éDi "),
+            visible(&all, &FEATURES, "")
+        );
+        assert_eq!(visible(&all, &FEATURES, "7"), [vec![4], vec![2]]);
+        let mut missing = FEATURES;
+        missing[0] = FEATURES[1];
+        assert!(visible(&all, &missing, "").is_empty());
+        assert!(visible(&[ActionLogLevel::Error; 3], &FEATURES, "").is_empty());
+        assert_eq!(action_log_process_label(&entries[1]), "Éditeur.exe (9)");
+    }
+
+    #[test]
+    fn log_search_matches_pid_or_name_without_carrying_over_previous_text() {
+        let names = [(7, "b"), (6, "x"), (5, "Éditeur"), (4, "TEST-App7.exe")];
+        let entries = names.map(|(pid, name)| ActionLogEntry {
+            sequence: u64::from(pid),
+            batch_id: 1,
+            timestamp_epoch_ms: 0,
+            feature: FEATURES[0],
+            process_id: Some(pid),
+            process_name: name.into(),
+            result: ActionLogResult::Applied,
+            reason: String::new(),
+        });
+        let matches = |query| {
+            action_log_filtered_entries(&entries, &ActionLogLevel::ALL, &FEATURES, query)
+                .map(|entry| entry.sequence)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches(" 7 "), [4, 7]);
+        assert_eq!(matches("aPP"), [4]);
+        assert_eq!(matches("éDi"), [5]);
+    }
 
     #[test]
     fn action_log_csv_time_retains_milliseconds_offset_and_epoch_fallback() {

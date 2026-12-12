@@ -108,16 +108,37 @@ fn working_set_uses_mebibytes_or_percentage_of_physical_ram() {
     );
 }
 
-pub(crate) fn compare_measurements<T>(
-    left: Option<T>,
-    right: Option<T>,
-    descending: bool,
-    compare: impl FnOnce(T, T) -> std::cmp::Ordering,
-) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) if descending => compare(right, left),
-        (Some(left), Some(right)) => compare(left, right),
-        (left, right) => right.is_some().cmp(&left.is_some()),
+/// An unsigned key with the same order as `f32::total_cmp`, including signed zero.
+pub(crate) fn percentage_sort_key(value: f32) -> u32 {
+    let bits = value.to_bits();
+    if value.is_sign_negative() {
+        !bits
+    } else {
+        bits ^ (1 << 31)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn percentage_keys_preserve_total_order() {
+    let values = [
+        -f32::NAN,
+        f32::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        f32::INFINITY,
+        f32::NAN,
+        f32::from_bits(0x7fc0_0001),
+    ];
+    for left in values {
+        for right in values {
+            assert_eq!(
+                percentage_sort_key(left).cmp(&percentage_sort_key(right)),
+                left.total_cmp(&right)
+            );
+        }
     }
 }
 

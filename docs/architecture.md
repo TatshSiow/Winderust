@@ -144,7 +144,18 @@ remain available in Git history rather than in the active documentation set.
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
-- `src/runtime/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/runtime/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
+- `src/runtime/automation.rs` owns `RuntimeHandle`, event sources and the worker
+  scheduling loop. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
+  order and power-plan policy state. `runner/resource_thresholds.rs` coordinates
+  Resource Thresholds actions within a pass. Wake decisions live in `wake.rs`,
+  status publication in `status.rs` and refresh timing in `requirements.rs`.
+- `src/backend/crash_recovery.rs` owns the watchdog connection, acknowledgements
+  and native restoration. `src/backend/crash_recovery/journal.rs` groups entries
+  by target and property, compacts committed changes and determines the baseline
+  to restore. Pending intents stay separate until replay.
+- `src/foreground/process_list.rs` owns live Process List observations and the
+  per-refresh account cache. `src/foreground/process_list/installed_guard_candidates.rs`
+  adds installed Process Guard candidates without granting control access.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
