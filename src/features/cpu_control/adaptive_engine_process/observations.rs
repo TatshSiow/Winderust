@@ -24,7 +24,7 @@ pub(super) fn foreground_zone_processes<'a>(
 }
 
 pub(super) struct ProcessExclusions<'a> {
-    settings: &'a AdaptiveEngineProcessSettings,
+    pub(super) settings: &'a AdaptiveEngineProcessSettings,
     pub(super) exact_paths_required: bool,
     name_exclusions_enabled: bool,
 }

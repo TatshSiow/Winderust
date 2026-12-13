@@ -753,327 +753,26 @@ impl<P: Platform> Coordinator<P> {
             self.pause_all(PauseReason::UnsupportedContext);
             None
         };
-        let mut known = matches!(&context, Some(Ok(_)));
-        let mut evidence = BTreeMap::new();
+        let mut known = false;
         if let Some(Ok(context)) = context {
             let binding = DesktopBindingKey::new(P::binding(&context));
-            let catalog = settings
-                .rules
-                .iter()
-                .filter(|rule| rule.enabled)
-                .nth(1)
-                .map(|_| P::Catalog::default());
-            for (index, owner) in self
-                .owners
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, owner)| owner.active)
-            {
-                if owner.policy.state() == KeepRunningState::Disabled {
-                    continue;
-                }
-                let mut exits_known = true;
-                owner.members.retain(|key, member| match P::exited(member) {
-                    Ok(true) => {
-                        owner.policy.exited(now, key);
-                        false
-                    }
-                    Ok(false) => true,
-                    Err(error) => {
-                        owner.last_error = Some(RuleError::Pending(error.message));
-                        exits_known = false;
-                        true
-                    }
-                });
-                if self.flight.as_ref().is_some_and(|flight| {
-                    Arc::ptr_eq(&flight.owner, &owner.id)
-                        && !matches!(flight.phase, Phase::Ready(_))
-                }) {
-                    owner.policy.observe(now, Observation::Partial);
-                    known = false;
-                    continue;
-                }
-                match P::identity(&owner.rule, &self.process_guard) {
-                    Ok(identity) if owner.identity.as_ref().is_none_or(|old| old == &identity) => {
-                        owner.identity.get_or_insert(identity);
-                        owner.replacement_identity = None;
-                    }
-                    Ok(identity) => {
-                        // Use the current file for conflicts while keeping the launch identity pinned.
-                        owner.replacement_identity = Some(identity);
-                        owner.policy.pause(PauseReason::UnsupportedContext);
-                        owner.last_error = Some(RuleError::Pending(
-                            "The Keep Running executable changed; edit the rule before resuming."
-                                .into(),
-                        ));
-                        exits_known = false;
-                    }
-                    Err(error) => {
-                        if matches!(error.kind, FailureKind::UnsupportedContext) {
-                            owner.policy.pause(PauseReason::UnsupportedContext);
-                        }
-                        owner.last_error = Some(RuleError::Pending(error.message));
-                        exits_known = false;
-                    }
-                }
-                let exclude = self
-                    .flight
-                    .as_ref()
-                    .filter(|flight| Arc::ptr_eq(&flight.owner, &owner.id))
-                    .and_then(|flight| match &flight.phase {
-                        Phase::Ready(launch) => P::launch_key(launch),
-                        _ => None,
-                    });
-                let scan = P::scan(
-                    &owner.rule,
-                    &context,
-                    exclude.as_ref(),
-                    catalog.as_ref(),
-                    &self.process_guard,
-                );
-                let now = clock();
-                match scan {
-                    Ok(members) if exits_known => {
-                        if !matches!(owner.policy.state(), KeepRunningState::Paused(_)) {
-                            owner.last_error = None;
-                        }
-                        let keys: Vec<_> = members.iter().map(P::key).collect();
-                        owner.policy.observe(
-                            now,
-                            Observation::Complete {
-                                observed_at: now,
-                                context: &binding,
-                                members: &keys,
-                            },
-                        );
-                        for member in members {
-                            owner.members.entry(P::key(&member)).or_insert(member);
-                        }
-                        evidence.insert(index, keys);
-                    }
-                    Ok(_) => {
-                        known = false;
-                        owner.policy.observe(now, Observation::Partial);
-                    }
-                    Err(error) => {
-                        known = false;
-                        if matches!(error.kind, FailureKind::UnsupportedContext) {
-                            owner.policy.pause(PauseReason::UnsupportedContext);
-                        }
-                        owner.last_error = Some(RuleError::Pending(error.message));
-                        owner.policy.observe(now, Observation::Unavailable);
-                    }
-                }
-            }
-            drop(catalog);
-            // File identities catch hard links and reparse aliases; no rule wins by list order.
-            let mut conflicts = BTreeSet::new();
-            for i in 0..self.owners.len() {
-                for j in i + 1..self.owners.len() {
-                    let overlapping_members = evidence
-                        .get(&i)
-                        .zip(evidence.get(&j))
-                        .is_some_and(|(a, b)| a.iter().any(|key| b.contains(key)));
-                    let left = &self.owners[i];
-                    let right = &self.owners[j];
-                    let left_identity = left
-                        .replacement_identity
-                        .as_ref()
-                        .or(left.identity.as_ref());
-                    let right_identity = right
-                        .replacement_identity
-                        .as_ref()
-                        .or(right.identity.as_ref());
-                    if left.active
-                        && right.active
-                        && left.rule.enabled
-                        && right.rule.enabled
-                        && ((left_identity.is_some() && left_identity == right_identity)
-                            || overlapping_members)
-                    {
-                        for index in [i, j] {
-                            let owner = &mut self.owners[index];
-                            owner.policy.pause(PauseReason::UnsupportedContext);
-                            if owner.replacement_identity.is_none() {
-                                owner.last_error = Some(RuleError::AliasConflict);
-                            }
-                            conflicts.insert(index);
-                        }
-                    }
-                }
-            }
-            for index in conflicts {
-                evidence.remove(&index);
-            }
-            if let Some(mut flight) = self.flight.take() {
-                if let Some(index) = self
-                    .owners
-                    .iter()
-                    .position(|owner| Arc::ptr_eq(&owner.id, &flight.owner))
-                {
-                    if let Phase::Ready(launch) = flight.phase {
-                        // Re-enumerate immediately before the shared intake reservation, never use the cycle cache.
-                        let owner = &mut self.owners[index];
-                        let exclude = P::launch_key(&launch);
-                        let fresh = P::scan_fresh(
-                            &owner.rule,
-                            &context,
-                            exclude.as_ref(),
-                            &self.process_guard,
-                        );
-                        let now = clock();
-                        let disposition = match fresh {
-                            Ok(members) => {
-                                let keys: Vec<_> = members.iter().map(P::key).collect();
-                                let observation = Observation::Complete {
-                                    observed_at: now,
-                                    context: &binding,
-                                    members: &keys,
-                                };
-                                let disposition = reserve(
-                                    &owner.rule,
-                                    &mut owner.policy,
-                                    &flight.ticket,
-                                    now,
-                                    observation,
-                                );
-                                for member in members {
-                                    owner.members.entry(P::key(&member)).or_insert(member);
-                                }
-                                disposition
-                            }
-                            Err(error) => {
-                                known = false;
-                                owner.last_error = Some(RuleError::Pending(error.message));
-                                if matches!(error.kind, FailureKind::UnsupportedContext) {
-                                    owner.policy.pause(PauseReason::UnsupportedContext);
-                                }
-                                owner.policy.timeout(now, &flight.ticket);
-                                if owner.policy.disposal_required(&flight.ticket) {
-                                    CommitDisposition::DisposeProvisional
-                                } else {
-                                    CommitDisposition::Deferred
-                                }
-                            }
-                        };
-                        flight.phase = match disposition {
-                            CommitDisposition::Reserved => match self.send(Work::Commit(launch)) {
-                                Ok(()) => Phase::Committing,
-                                Err((error, work)) => {
-                                    let Work::Commit(launch) = *work else {
-                                        unreachable!("commit submission returns its own command")
-                                    };
-                                    self.owners[index].launch_failed(
-                                        now,
-                                        &flight.ticket,
-                                        Failure {
-                                            message: error,
-                                            kind: FailureKind::Retryable,
-                                        },
-                                        log,
-                                    );
-                                    Phase::CleanupRetry(launch)
-                                }
-                            },
-                            CommitDisposition::DisposeProvisional | CommitDisposition::Ignore => {
-                                Phase::CleanupRetry(launch)
-                            }
-                            CommitDisposition::Deferred => Phase::Ready(launch),
-                        };
-                    }
-                }
-                self.flight = Some(flight);
+            let observations = self.observe_rules(settings, &context, &binding, now, &clock);
+            known = observations.known;
+            // A partial result from another rule never suppresses pending cleanup.
+            if let Some(flight) = self.flight.take() {
+                known &= self.advance_launch(flight, &context, &binding, &mut reserve, log, &clock);
             } else if enabled {
-                for index in evidence.keys().copied() {
-                    let now = clock();
-                    if !matches!(self.owners[index].policy.state(), KeepRunningState::Retrying { next_attempt } if now >= next_attempt)
-                    {
-                        continue;
-                    }
-                    let members = match P::scan_fresh(
-                        &self.owners[index].rule,
-                        &context,
-                        None,
-                        &self.process_guard,
-                    ) {
-                        Ok(members) => members,
-                        Err(error) => {
-                            let owner = &mut self.owners[index];
-                            if matches!(error.kind, FailureKind::UnsupportedContext) {
-                                owner.policy.pause(PauseReason::UnsupportedContext);
-                            }
-                            owner.last_error = Some(RuleError::Pending(error.message));
-                            owner.policy.observe(clock(), Observation::Unavailable);
-                            known = false;
-                            continue;
-                        }
-                    };
-                    let keys: Vec<_> = members.iter().map(P::key).collect();
-                    for member in members {
-                        self.owners[index]
-                            .members
-                            .entry(P::key(&member))
-                            .or_insert(member);
-                    }
-                    let now = clock();
-                    if let PrepareDisposition::Prepare(ticket) =
-                        self.owners[index].policy.try_prepare(
-                            now,
-                            Observation::Complete {
-                                observed_at: now,
-                                context: &binding,
-                                members: &keys,
-                            },
-                        )
-                    {
-                        let rule = self.owners[index].rule.as_ref().clone();
-                        let owner = self.owners[index].id.clone();
-                        let Some(identity) = self.owners[index].identity.clone() else {
-                            self.owners[index].policy.failed(
-                                now,
-                                &ticket,
-                                FailureKind::UnsupportedContext,
-                            );
-                            self.owners[index]
-                                .policy
-                                .cleanup_ack(&ticket, CleanupOutcome::NoChildCreated);
-                            continue;
-                        };
-                        let phase = match self.send(Work::Prepare(
-                            rule,
-                            P::binding(&context),
-                            identity,
-                            self.process_guard.clone(),
-                        )) {
-                            Ok(()) => Phase::Preparing,
-                            Err((error, _)) => {
-                                self.owners[index].launch_failed(
-                                    now,
-                                    &ticket,
-                                    Failure {
-                                        message: error,
-                                        kind: FailureKind::Retryable,
-                                    },
-                                    log,
-                                );
-                                self.owners[index]
-                                    .policy
-                                    .cleanup_ack(&ticket, CleanupOutcome::NoChildCreated);
-                                continue;
-                            }
-                        };
-                        self.flight = Some(InFlight {
-                            owner,
-                            ticket,
-                            phase,
-                        });
-                        break;
-                    }
-                }
+                known &= self.prepare_retry(
+                    observations.eligible_indices(),
+                    &context,
+                    &binding,
+                    log,
+                    &clock,
+                );
             }
             // An incomplete scan cannot rule out overlapping live members.
             if known {
-                for &index in evidence.keys() {
+                for index in observations.eligible_indices() {
                     let error = &mut self.owners[index].last_error;
                     if matches!(error, Some(RuleError::AliasConflict)) {
                         *error = None;
@@ -1092,7 +791,16 @@ impl<P: Platform> Coordinator<P> {
                 }
             }
         }
-        let now = clock();
+        self.snapshot(enabled, known, clock(), log)
+    }
+
+    fn snapshot(
+        &mut self,
+        enabled: bool,
+        known: bool,
+        now: Instant,
+        log: &mut ActionLog,
+    ) -> KeepRunningSnapshot {
         let mut snapshot = KeepRunningSnapshot {
             enabled,
             observation_known: known,
@@ -1111,8 +819,11 @@ impl<P: Platform> Coordinator<P> {
             if !matches!(state, KeepRunningState::Retrying { .. }) {
                 owner.retry_error = None;
             }
-            let published = (state, owner.last_error.clone());
-            if owner.published.as_ref() != Some(&published) {
+            if owner
+                .published
+                .as_ref()
+                .is_none_or(|(previous, error)| *previous != state || error != &owner.last_error)
+            {
                 if let Some(error) = owner
                     .last_error
                     .as_ref()
@@ -1126,7 +837,7 @@ impl<P: Platform> Coordinator<P> {
                         error.message(),
                     );
                 }
-                owner.published = Some(published);
+                owner.published = Some((state, owner.last_error.clone()));
             }
             let last_error = owner
                 .last_error
@@ -1176,7 +887,9 @@ impl<P: Platform> Drop for Coordinator<P> {
 
 pub(super) struct Windows;
 
+mod launch;
 mod native;
+mod observations;
 
 #[cfg(test)]
 mod tests;

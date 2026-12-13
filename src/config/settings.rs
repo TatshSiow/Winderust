@@ -1,25 +1,36 @@
-use jiff::civil::Weekday;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use super::executable_selector::ExecutableSelectorFields;
-use super::{AdaptiveEngineExclusionRule, ExecutableSelector, RuleTime};
+use super::{AdaptiveEngineExclusionRule, ExecutableSelector};
 
 use crate::cpu_topology::CpuSelection;
-use crate::power::plan::{
-    AdaptivePowerBoostValues, AdvancedPowerPlanTuningValues, ProcessorBoostMode,
-    ProcessorPowerValues,
-};
+use crate::power::plan::{AdaptivePowerBoostValues, ProcessorBoostMode, ProcessorPowerValues};
 use crate::rules::{
     normalize_execution_failure_suppression_threshold,
     DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
 };
 
 mod adaptive_processor_power;
+mod app_suspension;
+mod memory_trim;
+mod power_plan_control;
 mod restraint_time_seconds;
+mod sleep_prevention;
 mod validation;
 
 pub use adaptive_processor_power::AdaptiveProcessorPowerPreset;
+pub use app_suspension::{
+    AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, NetworkThresholdUnit,
+};
+pub use memory_trim::MemoryTrimSettings;
+pub use power_plan_control::{
+    AdvancedPowerPlanTuningPreset, ByActivitySettings, ByCpuLoadRule, ByCpuLoadSettings,
+    ByCpuLoadStability, ByFocusRule, ByFocusSettings, ByRunningAppRule, ByRunningAppSettings,
+    ByTimeRule, ByTimeSettings, CpuLoadPercent, CpuUsageComparison, InputDetectionSettings,
+    PowerPlanSettings, WeekdaySetting,
+};
+pub use sleep_prevention::{SleepPreventionRule, SleepPreventionSettings};
 
 pub const CHECK_INTERVAL_MIN_MS: u64 = 250;
 pub const CHECK_INTERVAL_MAX_MS: u64 = 60 * 1000;
@@ -442,115 +453,6 @@ impl AppLanguage {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PowerPlanSettings {
-    pub power_save_guid: Option<String>,
-    pub performance_guid: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByActivitySettings {
-    pub enabled: bool,
-    pub idle_timeout_seconds: u64,
-    pub switch_to_performance_on_resume: bool,
-    #[serde(default)]
-    pub input_detection: InputDetectionSettings,
-    #[serde(default)]
-    pub power_plans: PowerPlanSettings,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputDetectionSettings {
-    #[serde(default = "default_true")]
-    pub keyboard: bool,
-    #[serde(default = "default_true")]
-    pub mouse: bool,
-    #[serde(default = "default_true")]
-    pub controller: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByFocusSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub rules: Vec<ByFocusRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByFocusRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub name: String,
-    #[serde(flatten)]
-    pub selector: ExecutableSelector,
-    #[serde(default)]
-    pub power_plan_guid: Option<String>,
-}
-
-impl ByFocusRule {
-    pub(crate) fn configured_plan(&self) -> Option<&str> {
-        self.power_plan_guid.as_deref().filter(|_| {
-            self.enabled
-                && match &self.selector {
-                    ExecutableSelector::ExactPath { executable_path } => {
-                        Path::new(executable_path.trim()).is_absolute()
-                    }
-                    ExecutableSelector::ExactName { executable_name } => {
-                        !executable_name.is_empty()
-                    }
-                    ExecutableSelector::NamePattern { .. } => true,
-                }
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByTimeSettings {
-    pub enabled: bool,
-    pub rules: Vec<ByTimeRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByTimeRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub name: String,
-    pub days: Vec<WeekdaySetting>,
-    pub start_time: RuleTime,
-    pub end_time: RuleTime,
-    #[serde(default)]
-    pub power_plan_guid: Option<String>,
-}
-
-impl ByTimeRule {
-    pub(crate) fn configured_plan(&self) -> Option<&str> {
-        self.power_plan_guid
-            .as_deref()
-            .filter(|_| self.enabled && !self.days.is_empty() && self.start_time != self.end_time)
-    }
-}
-
-impl Default for ByTimeRule {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            name: String::new(),
-            days: Vec::new(),
-            start_time: const { RuleTime::from_hm(22, 0).unwrap() },
-            end_time: const { RuleTime::from_hm(8, 0).unwrap() },
-            power_plan_guid: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByCpuLoadSettings {
-    pub enabled: bool,
-    pub rules: Vec<ByCpuLoadRule>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EfficiencyModeSettings {
     pub enabled: bool,
@@ -759,47 +661,6 @@ impl BackgroundProcessorSelection {
     ];
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppSuspensionSettings {
-    pub enabled: bool,
-    pub background_delay_seconds: u64,
-    #[serde(default)]
-    pub suspend_visible_window_apps: bool,
-    #[serde(default = "default_true")]
-    pub suspend_background_apps: bool,
-    #[serde(default)]
-    pub temporary_thaw_enabled: bool,
-    #[serde(default = "default_temporary_thaw_interval_seconds")]
-    pub temporary_thaw_interval_seconds: u64,
-    #[serde(default = "default_temporary_thaw_duration_seconds")]
-    pub temporary_thaw_duration_seconds: u64,
-    #[serde(default)]
-    pub network_wake_enabled: bool,
-    #[serde(default = "default_network_wake_duration_seconds")]
-    pub network_wake_duration_seconds: u64,
-    #[serde(default)]
-    pub audio_wake_enabled: bool,
-    #[serde(default = "default_audio_wake_duration_seconds")]
-    pub audio_wake_duration_seconds: u64,
-    #[serde(default)]
-    pub suspendable_apps: Vec<AppSuspensionRule>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppSuspensionWindowPolicy {
-    pub suspend_visible_window_apps: bool,
-    pub suspend_background_apps: bool,
-}
-
-impl Default for AppSuspensionWindowPolicy {
-    fn default() -> Self {
-        Self {
-            suspend_visible_window_apps: false,
-            suspend_background_apps: true,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuAllocationSettings {
     pub enabled: bool,
@@ -812,12 +673,6 @@ pub struct CpuAllocationSettings {
 pub struct CpuAllocationPreset {
     pub name: String,
     pub selection: CpuSelection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdvancedPowerPlanTuningPreset {
-    pub name: String,
-    pub values: AdvancedPowerPlanTuningValues,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1244,33 +1099,6 @@ impl CpuLimiterRule {
         ]
         .into_iter()
         .all(|value| (1..=100).contains(&value))
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByRunningAppSettings {
-    pub enabled: bool,
-    #[serde(default)]
-    pub rules: Vec<ByRunningAppRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByRunningAppRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub name: String,
-    #[serde(flatten)]
-    pub selector: ExecutableSelector,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power_plan_guid: Option<String>,
-}
-
-impl ByRunningAppRule {
-    pub(crate) fn configured_plan(&self) -> Option<&str> {
-        self.power_plan_guid
-            .as_deref()
-            .filter(|_| self.enabled && !self.selector.value().trim().is_empty())
     }
 }
 
@@ -1791,42 +1619,6 @@ pub struct TimerResolutionSettings {
     pub rules: Vec<TimerResolutionRule>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SleepPreventionSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub rules: Vec<SleepPreventionRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SleepPreventionRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(flatten)]
-    pub selector: ExecutableSelector,
-    #[serde(default)]
-    pub keep_display_on: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryTrimSettings {
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub exclude_foreground: bool,
-    #[serde(default)]
-    pub exclude_visible_windows: bool,
-    #[serde(default = "default_memory_trim_system_memory_load_threshold_percent")]
-    pub system_memory_load_threshold_percent: u8,
-    #[serde(default = "default_memory_trim_process_working_set_threshold_mb")]
-    /// Working-set threshold in decimal megabytes (1 MB = 1,000,000 bytes).
-    pub process_working_set_threshold_mb: u64,
-    #[serde(default = "default_memory_trim_process_idle_seconds")]
-    pub process_idle_seconds: u64,
-    #[serde(default)]
-    pub exclusions: Vec<ProcessExclusionRule>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimerResolutionRule {
     #[serde(default = "default_true")]
@@ -2150,185 +1942,6 @@ impl ProcessDynamicPriorityBoostSetting {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppSuspensionRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(flatten)]
-    pub selector: ExecutableSelector,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_policy: Option<AppSuspensionWindowPolicy>,
-    #[serde(default = "default_true")]
-    pub network_wake_enabled: bool,
-    #[serde(default = "default_true")]
-    pub audio_wake_enabled: bool,
-    #[serde(default = "default_rule_network_download_threshold_bytes")]
-    pub network_download_threshold_bytes: u64,
-    #[serde(default)]
-    pub network_download_threshold_unit: NetworkThresholdUnit,
-    #[serde(default)]
-    pub network_upload_threshold_bytes: u64,
-    #[serde(default)]
-    pub network_upload_threshold_unit: NetworkThresholdUnit,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkThresholdUnit {
-    #[default]
-    Bytes,
-    Kilobytes,
-    Megabytes,
-    Gigabytes,
-}
-
-/// A By CPU Load threshold in the inclusive range 0% to 100%.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "u8", into = "u8")]
-pub struct CpuLoadPercent(u8);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("By CPU Load percentage must be between 0 and 100")]
-pub struct CpuLoadPercentError;
-
-impl CpuLoadPercent {
-    pub const MAX: Self = Self(100);
-
-    pub const fn new(value: u8) -> Result<Self, CpuLoadPercentError> {
-        if value <= 100 {
-            Ok(Self(value))
-        } else {
-            Err(CpuLoadPercentError)
-        }
-    }
-
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl TryFrom<u8> for CpuLoadPercent {
-    type Error = CpuLoadPercentError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<CpuLoadPercent> for u8 {
-    fn from(value: CpuLoadPercent) -> Self {
-        value.get()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "ByCpuLoadRuleWire")]
-pub struct ByCpuLoadRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub name: String,
-    pub comparison: CpuUsageComparison,
-    pub threshold_percent: CpuLoadPercent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upper_threshold_percent: Option<CpuLoadPercent>,
-    pub duration_seconds: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stability: Option<ByCpuLoadStability>,
-    #[serde(default)]
-    pub power_plan_guid: Option<String>,
-    #[serde(default)]
-    pub else_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub else_power_plan_guid: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ByCpuLoadRuleWire {
-    #[serde(default = "default_true")]
-    enabled: bool,
-    name: String,
-    comparison: CpuUsageComparison,
-    threshold_percent: CpuLoadPercent,
-    #[serde(default)]
-    upper_threshold_percent: Option<CpuLoadPercent>,
-    duration_seconds: u64,
-    #[serde(default)]
-    stability: Option<ByCpuLoadStability>,
-    #[serde(default)]
-    power_plan_guid: Option<String>,
-    #[serde(default)]
-    else_enabled: bool,
-    #[serde(default)]
-    else_power_plan_guid: Option<String>,
-}
-
-impl TryFrom<ByCpuLoadRuleWire> for ByCpuLoadRule {
-    type Error = String;
-
-    fn try_from(wire: ByCpuLoadRuleWire) -> Result<Self, Self::Error> {
-        let rule = Self {
-            enabled: wire.enabled,
-            name: wire.name,
-            comparison: wire.comparison,
-            threshold_percent: wire.threshold_percent,
-            upper_threshold_percent: wire.upper_threshold_percent,
-            duration_seconds: wire.duration_seconds,
-            stability: wire.stability,
-            power_plan_guid: wire.power_plan_guid,
-            else_enabled: wire.else_enabled,
-            else_power_plan_guid: wire.else_power_plan_guid,
-        };
-        rule.validate()?;
-        Ok(rule)
-    }
-}
-
-impl Default for ByCpuLoadRule {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            name: String::new(),
-            comparison: CpuUsageComparison::AtOrBelow,
-            threshold_percent: CpuLoadPercent(20),
-            upper_threshold_percent: None,
-            duration_seconds: 30,
-            stability: None,
-            power_plan_guid: None,
-            else_enabled: false,
-            else_power_plan_guid: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ByCpuLoadStability {
-    pub exit_threshold_percent: CpuLoadPercent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_upper_threshold_percent: Option<CpuLoadPercent>,
-    pub minimum_hold_seconds: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CpuUsageComparison {
-    AtOrAbove,
-    AtOrBelow,
-    Between,
-    Else,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WeekdaySetting {
-    Mon,
-    Tue,
-    Wed,
-    Thu,
-    Fri,
-    Sat,
-    Sun,
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -2361,24 +1974,9 @@ impl Default for Settings {
             adaptive_engine: AdaptiveEngineSettings::default(),
             adaptive_engine_presets: Vec::new(),
             adaptive_processor_power_presets: Vec::new(),
-            by_activity: ByActivitySettings {
-                enabled: false,
-                idle_timeout_seconds: 300,
-                switch_to_performance_on_resume: true,
-                input_detection: InputDetectionSettings::default(),
-                power_plans: PowerPlanSettings::default(),
-            },
+            by_activity: ByActivitySettings::default(),
             by_focus: ByFocusSettings::default(),
-            by_time: ByTimeSettings {
-                enabled: false,
-                rules: vec![ByTimeRule {
-                    enabled: true,
-                    name: "Night Idle Plan".to_owned(),
-                    days: WeekdaySetting::all().to_vec(),
-                    power_plan_guid: None,
-                    ..ByTimeRule::default()
-                }],
-            },
+            by_time: ByTimeSettings::default(),
             by_cpu_load: ByCpuLoadSettings::default(),
             efficiency_mode: EfficiencyModeSettings::default(),
             app_suspension: AppSuspensionSettings::default(),
@@ -2425,52 +2023,8 @@ fn default_execution_failure_suppression_threshold() -> u8 {
     DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD
 }
 
-impl Default for InputDetectionSettings {
-    fn default() -> Self {
-        Self {
-            keyboard: true,
-            mouse: true,
-            controller: true,
-        }
-    }
-}
-
 pub(super) const fn default_true() -> bool {
     true
-}
-
-impl Default for ByCpuLoadSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            rules: vec![
-                ByCpuLoadRule {
-                    enabled: true,
-                    name: "Low CPU Idle".to_owned(),
-                    comparison: CpuUsageComparison::AtOrBelow,
-                    threshold_percent: CpuLoadPercent(15),
-                    upper_threshold_percent: None,
-                    duration_seconds: 60,
-                    stability: None,
-                    power_plan_guid: None,
-                    else_enabled: false,
-                    else_power_plan_guid: None,
-                },
-                ByCpuLoadRule {
-                    enabled: true,
-                    name: "High CPU Active".to_owned(),
-                    comparison: CpuUsageComparison::AtOrAbove,
-                    threshold_percent: CpuLoadPercent(50),
-                    upper_threshold_percent: None,
-                    duration_seconds: 10,
-                    stability: None,
-                    power_plan_guid: None,
-                    else_enabled: false,
-                    else_power_plan_guid: None,
-                },
-            ],
-        }
-    }
 }
 
 impl Default for EfficiencyModeSettings {
@@ -2605,158 +2159,8 @@ const fn default_cpu_limiter_focus_allowed_cpu_time_percent() -> u8 {
     100
 }
 
-const fn default_memory_trim_system_memory_load_threshold_percent() -> u8 {
-    80
-}
-
-const fn default_memory_trim_process_working_set_threshold_mb() -> u64 {
-    256
-}
-
-const fn default_memory_trim_process_idle_seconds() -> u64 {
-    300
-}
-
 const fn default_timer_resolution_100ns() -> u32 {
     10_000
-}
-
-const fn default_temporary_thaw_interval_seconds() -> u64 {
-    900
-}
-
-const fn default_temporary_thaw_duration_seconds() -> u64 {
-    20
-}
-
-const fn default_network_wake_duration_seconds() -> u64 {
-    30
-}
-
-const fn default_audio_wake_duration_seconds() -> u64 {
-    10
-}
-
-const fn default_rule_network_download_threshold_bytes() -> u64 {
-    1
-}
-
-impl NetworkThresholdUnit {
-    pub const ALL: [Self; 4] = [
-        Self::Bytes,
-        Self::Kilobytes,
-        Self::Megabytes,
-        Self::Gigabytes,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Bytes => "B",
-            Self::Kilobytes => "KB",
-            Self::Megabytes => "MB",
-            Self::Gigabytes => "GB",
-        }
-    }
-
-    const fn threshold_scale(self) -> u64 {
-        match self {
-            Self::Bytes => 1,
-            Self::Kilobytes => 1_000,
-            Self::Megabytes => 1_000_000,
-            Self::Gigabytes => 1_000_000_000,
-        }
-    }
-
-    pub(crate) fn format_threshold(self, bytes: u64) -> String {
-        let scale = self.threshold_scale();
-        let whole = bytes / scale;
-        let fraction = bytes % scale;
-        if fraction == 0 {
-            return whole.to_string();
-        }
-        let width = scale.ilog10() as usize;
-        let fraction = format!("{fraction:0width$}");
-        format!("{whole}.{}", fraction.trim_end_matches('0'))
-    }
-
-    pub(crate) fn parse_threshold(self, value: &str) -> Option<u64> {
-        let negative = value.starts_with('-');
-        let value = value.strip_prefix(['+', '-']).unwrap_or(value);
-        let (mantissa, exponent) = match value.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => (mantissa, threshold_exponent(exponent)?),
-            None => (value, 0),
-        };
-        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        let digits = whole.bytes().chain(fraction.bytes());
-        let len = whole.len() + fraction.len();
-        if len == 0 || !digits.clone().all(|digit| digit.is_ascii_digit()) {
-            return None;
-        }
-        let leading_zeros = digits.clone().take_while(|&digit| digit == b'0').count();
-        if leading_zeros == len {
-            return Some(0);
-        }
-        if negative {
-            return None;
-        }
-
-        // Shift by the unit's decimal scale, then round any fractional byte up.
-        let point = (whole.len() as i64 - leading_zeros as i64)
-            .saturating_add(exponent)
-            .saturating_add(i64::from(self.threshold_scale().ilog10()));
-        if point <= 0 {
-            return Some(1);
-        }
-        if point > 19 {
-            return None;
-        }
-
-        let mut digits = digits.skip(leading_zeros);
-        let bytes = digits
-            .by_ref()
-            .chain(std::iter::repeat(b'0'))
-            .take(point as usize)
-            .try_fold(0_i64, |bytes, digit| {
-                bytes.checked_mul(10)?.checked_add(i64::from(digit - b'0'))
-            })?;
-        bytes
-            .checked_add(i64::from(digits.any(|digit| digit != b'0')))
-            .map(|bytes| bytes as u64)
-    }
-}
-
-fn threshold_exponent(value: &str) -> Option<i64> {
-    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
-        return None;
-    }
-    Some(value.parse().unwrap_or_else(|_| {
-        if value.starts_with('-') {
-            i64::MIN
-        } else {
-            i64::MAX
-        }
-    }))
-}
-
-impl Default for AppSuspensionSettings {
-    fn default() -> Self {
-        let window_policy = AppSuspensionWindowPolicy::default();
-        Self {
-            enabled: false,
-            background_delay_seconds: 300,
-            suspend_visible_window_apps: window_policy.suspend_visible_window_apps,
-            suspend_background_apps: window_policy.suspend_background_apps,
-            temporary_thaw_enabled: false,
-            temporary_thaw_interval_seconds: default_temporary_thaw_interval_seconds(),
-            temporary_thaw_duration_seconds: default_temporary_thaw_duration_seconds(),
-            network_wake_enabled: false,
-            network_wake_duration_seconds: default_network_wake_duration_seconds(),
-            audio_wake_enabled: false,
-            audio_wake_duration_seconds: default_audio_wake_duration_seconds(),
-            suspendable_apps: Vec::new(),
-        }
-    }
 }
 
 impl Default for CpuLimiterSettings {
@@ -2967,22 +2371,6 @@ impl Default for TimerResolutionSettings {
     }
 }
 
-impl Default for MemoryTrimSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            exclude_foreground: true,
-            exclude_visible_windows: false,
-            system_memory_load_threshold_percent:
-                default_memory_trim_system_memory_load_threshold_percent(),
-            process_working_set_threshold_mb: default_memory_trim_process_working_set_threshold_mb(
-            ),
-            process_idle_seconds: default_memory_trim_process_idle_seconds(),
-            exclusions: Vec::new(),
-        }
-    }
-}
-
 impl IoPrioritySettings {
     pub fn override_for(
         &self,
@@ -3097,45 +2485,6 @@ impl TimerResolutionSettings {
             .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
             .min_by_key(|rule| rule.selector.specificity())
             .map(|rule| (rule.selector.value(), rule.desired_100ns))
-    }
-}
-
-impl MemoryTrimSettings {
-    pub fn exclusion_enabled_for(&self, process_name: &str) -> bool {
-        self.exclusions
-            .iter()
-            .any(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
-    }
-}
-
-impl AppSuspensionSettings {
-    pub(crate) fn window_policy(&self) -> AppSuspensionWindowPolicy {
-        AppSuspensionWindowPolicy {
-            suspend_visible_window_apps: self.suspend_visible_window_apps,
-            suspend_background_apps: self.suspend_background_apps,
-        }
-    }
-
-    pub(crate) fn window_policy_for(&self, path: &str) -> AppSuspensionWindowPolicy {
-        self.matching_suspendable_app(path)
-            .and_then(|rule| rule.window_policy)
-            .unwrap_or_else(|| self.window_policy())
-    }
-
-    pub(crate) fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
-        self.suspendable_apps
-            .iter()
-            // A disabled exact path is also used by the runtime to exclude an app after failures.
-            .filter(|rule| {
-                (rule.enabled || rule.selector.exact_path().is_some())
-                    && rule.selector.matches_path(Path::new(path))
-            })
-            .min_by_key(|rule| rule.selector.specificity())
-            .filter(|rule| rule.enabled)
-    }
-
-    pub fn suspendable_app_enabled_for(&self, path: &str) -> bool {
-        self.matching_suspendable_app(path).is_some()
     }
 }
 
@@ -3267,106 +2616,6 @@ impl AdaptiveEngineProcessSettings {
                 && rule.selector.exact_path().is_some()
                 && rule.selector.matches_path(Path::new(path))
         })
-    }
-}
-
-impl InputDetectionSettings {
-    pub const fn any_enabled(&self) -> bool {
-        self.keyboard || self.mouse || self.controller
-    }
-}
-
-impl WeekdaySetting {
-    pub const fn all() -> [Self; 7] {
-        [
-            Self::Mon,
-            Self::Tue,
-            Self::Wed,
-            Self::Thu,
-            Self::Fri,
-            Self::Sat,
-            Self::Sun,
-        ]
-    }
-
-    pub const fn from_weekday(day: Weekday) -> Self {
-        match day {
-            Weekday::Monday => Self::Mon,
-            Weekday::Tuesday => Self::Tue,
-            Weekday::Wednesday => Self::Wed,
-            Weekday::Thursday => Self::Thu,
-            Weekday::Friday => Self::Fri,
-            Weekday::Saturday => Self::Sat,
-            Weekday::Sunday => Self::Sun,
-        }
-    }
-}
-
-impl ByCpuLoadRule {
-    pub fn automatic_stability(&self) -> Option<ByCpuLoadStability> {
-        const RELEASE_MARGIN_PERCENT: u8 = 5;
-
-        // Preserve an attainable release boundary when entry excludes an endpoint.
-        let widen_down = |threshold: CpuLoadPercent| {
-            let entry = threshold.get();
-            CpuLoadPercent(
-                entry
-                    .saturating_sub(RELEASE_MARGIN_PERCENT)
-                    .max(entry.min(1)),
-            )
-        };
-        let widen_up = |threshold: CpuLoadPercent| {
-            let entry = threshold.get();
-            let last = CpuLoadPercent::MAX.get();
-            CpuLoadPercent((entry + RELEASE_MARGIN_PERCENT).min(entry.max(last - 1)))
-        };
-        let entry = self.threshold_percent;
-        let (exit_threshold_percent, exit_upper_threshold_percent) = match self.comparison {
-            CpuUsageComparison::AtOrAbove => (widen_down(entry), None),
-            CpuUsageComparison::AtOrBelow => (widen_up(entry), None),
-            CpuUsageComparison::Between => (
-                widen_down(entry),
-                Some(widen_up(
-                    self.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX),
-                )),
-            ),
-            CpuUsageComparison::Else => return None,
-        };
-        Some(ByCpuLoadStability {
-            exit_threshold_percent,
-            exit_upper_threshold_percent,
-            minimum_hold_seconds: 0,
-        })
-    }
-
-    pub fn effective_stability(&self) -> Option<ByCpuLoadStability> {
-        if self.is_else() {
-            return None;
-        }
-        self.stability
-            .clone()
-            .or_else(|| self.automatic_stability())
-    }
-
-    pub fn matches_usage(&self, cpu_usage_percent: f32) -> bool {
-        let threshold = f32::from(self.threshold_percent.get());
-        match self.comparison {
-            CpuUsageComparison::AtOrAbove => cpu_usage_percent >= threshold,
-            CpuUsageComparison::AtOrBelow => cpu_usage_percent <= threshold,
-            CpuUsageComparison::Between => {
-                let upper = f32::from(
-                    self.upper_threshold_percent
-                        .unwrap_or(CpuLoadPercent::MAX)
-                        .get(),
-                );
-                cpu_usage_percent >= threshold && cpu_usage_percent <= upper
-            }
-            CpuUsageComparison::Else => false,
-        }
-    }
-
-    pub const fn is_else(&self) -> bool {
-        matches!(self.comparison, CpuUsageComparison::Else)
     }
 }
 

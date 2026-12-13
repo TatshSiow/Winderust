@@ -40,9 +40,12 @@ Windows events / UI intent / persisted settings
 - `RuntimeHandle` owns worker lifecycle, event sources, typed commands, and published status.
 - `RuntimeCore` owns reconciliation order, shared observations, controller composition, and
   shutdown.
-- Keep Running adds one bounded native-launch worker behind its runtime coordinator.
-  Per-rule policy stays separate from native resources; unresolved operations retain
-  their owner even after rule removal. Native calls never hold the shared intake lock.
+- Keep Running has one bounded native-launch worker. In
+  `src/runtime/automation/keep_running/`, `observations.rs` verifies retained
+  members and checks all rule pairs for file or process conflicts. `launch.rs`
+  scans again before preparation and before reserving a launch. The coordinator
+  retains unresolved operations even after rule removal. Native calls never
+  hold the shared intake lock.
 - Instance Limits uses one fresh read-only process catalog per pass, a control-layer
   safety adapter, and a pure incident manager. The collector retains exact observed
   members and their live handles; the count adapter drops them before publishing
@@ -143,8 +146,10 @@ remain available in Git history rather than in the active documentation set.
   generated read and write accessors. Profile selection stays with the caller.
 - `src/runtime/benchmark.rs` and `src/runtime/benchmark/`: optional runtime
   measurement and CPU Limiter benchmark entry points.
-- `src/config/settings.rs`: persisted settings structs and defaults;
-  `src/config/settings/validation.rs` owns shared persistence preflight and UI limits.
+- `src/config/settings.rs` assembles the persisted settings and their defaults.
+  Within `src/config/settings/`, `power_plan_control.rs`, `app_suspension.rs`,
+  `memory_trim.rs` and `sleep_prevention.rs` own their feature types and rules.
+  `validation.rs` coordinates shared persistence checks and UI limits.
 - `src/config/storage.rs`: config path, TOML load/save/import/export.
 - `src/application/settings.rs`: `SettingsEditor`, the sole settings draft/revision/persistence and
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
@@ -293,10 +298,11 @@ remain available in Git history rather than in the active documentation set.
   `adaptive_engine_process/process_control.rs`; its Process Priority, Power Throttling,
   and Memory Priority mutations route through typed controllers.
   Within `adaptive_engine_process/`, `observations.rs` gathers pressure and
-  foreground data, `sampling.rs` checks CPU samples against process identities,
+  foreground data. `eligibility.rs` filters process candidates for each role
+  and `sampling.rs` checks CPU samples against process identities.
   `policy.rs` ranks eligible apps and `placement.rs` selects processor limits
-  and zones. `adaptive_engine_process.rs` owns restraint episodes, controller
-  checks and release order.
+  and zones. `restraint.rs` coordinates preflight, release of previous claims
+  and verification of new restraint episodes through the shared controllers.
 
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.

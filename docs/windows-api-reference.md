@@ -1776,6 +1776,9 @@ request, undocumented information class, or persistent timeout change is used.
 
 Policy lives in `src/features/watchdog/keep_running.rs`; the bounded
 worker and intake ordering live in `src/runtime/automation/keep_running.rs`.
+Within `src/runtime/automation/keep_running/`, `observations.rs` checks retained
+handles and conflicting rules. `launch.rs` requests fresh scans before preparation
+and reservation. `native.rs` adapts those requests to the control layer.
 `src/control/keep_running.rs` applies the shared protected-process and exact-target
 acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
 

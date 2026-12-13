@@ -49,6 +49,8 @@ fn key(id: u32, path: &str) -> ProcessTargetKey {
 thread_local! {
     static IDENTITY_READS: Cell<&'static [(&'static str, Option<&'static str>)]> = const { Cell::new(&[]) };
     static CATALOG_CALLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static OBSERVED_MEMBERS: RefCell<Vec<(&'static str, ProcessTargetKey)>> = const { RefCell::new(Vec::new()) };
+    static KEY_READS: Cell<usize> = const { Cell::new(0) };
     static ACTION_IDENTITIES: RefCell<Vec<(ProcessActionTarget, &'static str)>> = const { RefCell::new(Vec::new()) };
     static ACTION_READS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
@@ -111,6 +113,13 @@ impl Platform for Fake {
         catalog: Option<&Self::Catalog>,
         _: &ProcessGuardSettings,
     ) -> Result<Vec<ProcessTargetKey>, Failure> {
+        if let Some(member) = OBSERVED_MEMBERS.with_borrow(|rows| {
+            rows.iter()
+                .find(|(path, _)| *path == rule.launch_executable())
+                .map(|(_, member)| member.clone())
+        }) {
+            return Ok(vec![member]);
+        }
         let mut state = state().0.lock().unwrap();
         state.elapsed += state.scan_cost;
         let present = if let Some(catalog) = catalog {
@@ -146,6 +155,7 @@ impl Platform for Fake {
         Self::scan(rule, context, exclude, None, guard)
     }
     fn key(member: &ProcessTargetKey) -> ProcessTargetKey {
+        KEY_READS.set(KEY_READS.get() + 1);
         member.clone()
     }
     fn exited(member: &ProcessTargetKey) -> Result<bool, Failure> {
@@ -972,6 +982,71 @@ fn stop_pauses_a_pinned_alias_only_from_verified_action_identity() {
     coordinator.pause_targets(&[alias], reason, &Default::default());
     assert_eq!(coordinator.owners[0].policy.state(), paused);
     assert_eq!(ACTION_READS.get(), (0, 0));
+}
+
+#[test]
+fn overlapping_file_and_member_conflicts_pause_every_owner_in_either_order() {
+    const FIRST: &str = r"C:\Watch\first.exe";
+    const ALIAS: &str = r"C:\Watch\alias.exe";
+    const OVERLAP: &str = r"C:\Watch\overlap.exe";
+    const UNRELATED: &str = r"C:\Watch\unrelated.exe";
+    let member = key(21, ALIAS);
+    let reused_pid = crate::control::process::ProcessControlTarget::automatic(
+        21,
+        "alias.exe".into(),
+        ALIAS.into(),
+        99,
+    )
+    .key();
+    IDENTITY_READS.set(&[(FIRST, Some("same-file")), (ALIAS, Some("same-file"))]);
+    OBSERVED_MEMBERS.replace(vec![
+        (FIRST, key(20, FIRST)),
+        (ALIAS, member.clone()),
+        (OVERLAP, member),
+        (UNRELATED, reused_pid),
+    ]);
+
+    for paths in [
+        [FIRST, ALIAS, OVERLAP, UNRELATED],
+        [UNRELATED, OVERLAP, ALIAS, FIRST],
+    ] {
+        let settings = KeepRunningSettings {
+            enabled: true,
+            rules: paths.map(|path| KeepRunningRule::new(path.into())).into(),
+        };
+        let mut coordinator = Coordinator::<Fake>::default();
+        let now = Instant::now();
+        KEY_READS.set(0);
+        let snapshot = coordinator.tick(
+            &settings,
+            true,
+            true,
+            |_, _, _, _, _| panic!("observing live members cannot authorize a launch"),
+            &mut ActionLog::default(),
+            || now,
+        );
+        assert!(snapshot.observation_known);
+        assert_eq!(snapshot.rules.len(), paths.len());
+        assert_eq!(KEY_READS.get(), paths.len());
+        assert!(!coordinator.has_pending());
+        for entry in &snapshot.rules {
+            if entry.rule.launch_executable() == UNRELATED {
+                assert_eq!(entry.state, KeepRunningState::Armed);
+                assert!(entry.last_error.is_none());
+            } else {
+                assert_eq!(
+                    entry.state,
+                    KeepRunningState::Paused(PauseReason::UnsupportedContext)
+                );
+                assert_eq!(
+                    entry.last_error.as_deref(),
+                    Some(RuleError::AliasConflict.message())
+                );
+            }
+        }
+    }
+    IDENTITY_READS.set(&[]);
+    OBSERVED_MEMBERS.take();
 }
 
 #[test]

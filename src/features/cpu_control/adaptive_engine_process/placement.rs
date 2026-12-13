@@ -156,3 +156,40 @@ impl AdaptiveEngineProcessManager {
         }
     }
 }
+
+impl DynamicResourceZoneSnapshot {
+    pub(super) fn record_allocation(
+        &mut self,
+        allocation: &cpu_allocation::CpuAllocationGeneration,
+        attempted_zones: bool,
+        zones_enabled: bool,
+    ) {
+        if let Some((foreground, background)) = allocation.zone_counts {
+            self.status = ZoneStatus::Active;
+            self.reason = "zone_active";
+            self.foreground_targets = foreground;
+            self.background_targets = background;
+        } else {
+            self.foreground_processors = 0;
+            self.background_processors = 0;
+            self.background_limit_targets = allocation.fallback_count;
+            if attempted_zones {
+                use crate::cpu_allocation::ZoneAllocationFailure;
+                (self.status, self.reason) = match allocation.zone_failure {
+                    ZoneAllocationFailure::Waiting => (ZoneStatus::Waiting, "zone_waiting"),
+                    ZoneAllocationFailure::Overridden => {
+                        (ZoneStatus::Overridden, "zone_foreground_unavailable")
+                    }
+                    ZoneAllocationFailure::Unavailable => {
+                        (ZoneStatus::Unavailable, "zone_unavailable")
+                    }
+                    ZoneAllocationFailure::Degraded => (ZoneStatus::Degraded, "zone_retry"),
+                };
+            }
+        }
+        if allocation.snapshot.failed_processes > 0 && zones_enabled {
+            self.status = ZoneStatus::Degraded;
+            self.reason = "zone_retry";
+        }
+    }
+}

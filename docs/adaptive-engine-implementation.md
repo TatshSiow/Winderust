@@ -14,9 +14,11 @@ use the shared automation runtime and foreground demand observations.
   profile, and coordinates feature policies and controllers.
 - `src/features/cpu_control/adaptive_engine_process.rs` coordinates temporary
   background priority restraint and processor placement. Its `observations.rs`
-  module gathers pressure and foreground data. `sampling.rs` validates CPU samples,
-  `placement.rs` selects processor limits and zone masks, and `policy.rs` ranks
-  candidates. The manager applies the results through the shared controllers.
+  module gathers pressure and foreground data. `eligibility.rs` checks service,
+  session and foreground protections for each role. `sampling.rs` validates CPU
+  samples, `placement.rs` selects processor limits and zone masks, and
+  `policy.rs` ranks candidates. `restraint.rs` coordinates the shared controllers
+  so a failed release blocks replacement and only verified actions start an episode.
 - `src/control/priority_efficiency.rs`, `src/control/cpu_allocation.rs`, and
   `src/control/power_plan.rs` own live mutations, baselines, compensation, and restoration.
 - `src/power/powercfg.rs` provides typed power-plan operations; raw power APIs remain in
