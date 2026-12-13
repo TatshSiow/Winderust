@@ -3,7 +3,7 @@ use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Instant,
 };
 
@@ -23,6 +23,11 @@ use crate::{
 };
 
 pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
+
+struct PriorityVisibility {
+    visible: Arc<ProtectedProcesses>,
+    matches: Box<[Option<bool>]>,
+}
 
 pub(crate) struct PriorityChildProcesses {
     focused: Option<Arc<BTreeSet<u32>>>,
@@ -154,6 +159,7 @@ pub(crate) struct CycleObservations {
     foreground_process_id: Observation<Option<u32>>,
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
+    priority_visibility: Option<PriorityVisibility>,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     active_audio_process_ids: OnceCell<Option<BTreeSet<u32>>>,
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
@@ -216,6 +222,7 @@ impl CycleObservations {
             foreground_process_id: Observation::NotRequested,
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
+            priority_visibility: None,
             top_level_window_process_ids: Observation::NotRequested,
             active_audio_process_ids: OnceCell::new(),
             priority_focused_children: None,
@@ -223,6 +230,59 @@ impl CycleObservations {
             cpu_topology: Observation::NotRequested,
             service_process_ids: Observation::NotRequested,
         }
+    }
+
+    /// Only the fully enriched catalog is stable for the rest of this pass.
+    /// Earlier snapshots must neither populate nor reuse its visible path set.
+    pub(crate) fn priority_visible_processes(
+        &mut self,
+        processes: &Arc<[ProcessInfo]>,
+        enabled: bool,
+    ) -> Result<Arc<ProtectedProcesses>, String> {
+        if !enabled {
+            static DISABLED: LazyLock<Arc<ProtectedProcesses>> = LazyLock::new(Arc::default);
+            return Ok(Arc::clone(&DISABLED));
+        }
+        let shared_catalog = self.process_paths_enriched
+            && matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes));
+        if let Some(cache) = self.priority_visibility.as_ref().filter(|_| shared_catalog) {
+            return Ok(Arc::clone(&cache.visible));
+        }
+        let owners = self.visible_window_process_ids()?;
+        let visible = Arc::new(ProtectedProcesses::capture(processes, false, None, owners));
+        if shared_catalog {
+            self.priority_visibility = Some(PriorityVisibility {
+                visible: Arc::clone(&visible),
+                matches: vec![None; processes.len()].into_boxed_slice(),
+            });
+        }
+        Ok(visible)
+    }
+
+    /// Share the path comparison only for this pass's exact window snapshot and
+    /// catalog row. Paths recovered on demand can differ between reads.
+    pub(crate) fn priority_visible_match(
+        &mut self,
+        visible: &ProtectedProcesses,
+        index: usize,
+        process: &ProcessInfo,
+        path: &Path,
+    ) -> bool {
+        let check = || visible.contains(process.id, path);
+        let (Some(cache), Observation::Available(catalog)) =
+            (&mut self.priority_visibility, &self.processes)
+        else {
+            return check();
+        };
+        if !std::ptr::eq(cache.visible.as_ref(), visible)
+            || !catalog
+                .get(index)
+                .is_some_and(|row| std::ptr::eq(row, process))
+            || process.image_path.as_deref().map(Path::as_os_str) != Some(path.as_os_str())
+        {
+            return check();
+        }
+        *cache.matches[index].get_or_insert_with(check)
     }
 
     pub(crate) fn priority_child_protection(
@@ -316,6 +376,8 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_visible_windows(mut self, process_ids: BTreeSet<u32>) -> Self {
         self.visible_window_process_ids = Observation::Available(Arc::new(process_ids));
+        self.priority_visibility = None;
+        self.priority_visible_children = None;
         self
     }
 
@@ -1449,6 +1511,112 @@ mod tests {
         );
         assert_eq!(result.failed_processes, 0);
         assert_eq!(result.adjusted_processes, 0);
+    }
+
+    #[test]
+    fn priority_visible_paths_are_shared_only_for_the_enriched_catalog_in_one_pass() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
+        let mut observations = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_window_source(visible_windows)
+            .with_process_path_source(|entry| {
+                entry.image_path = Some(PathBuf::from(r"C:\Apps\updated.exe"));
+            });
+        let early = observations.processes().unwrap();
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 0);
+        let initial = observations
+            .priority_visible_processes(&early, true)
+            .unwrap();
+        let enriched = observations.processes_with_paths().unwrap();
+        let first = observations
+            .priority_visible_processes(&enriched, true)
+            .unwrap();
+        let old = Path::new(r"C:\Apps\test.exe");
+        let updated = Path::new(r"C:\Apps\updated.exe");
+        assert!(initial.contains(43, old));
+        assert!(first.contains(43, updated));
+        assert!(!first.contains(43, old));
+        assert!(observations
+            .priority_visible_processes(&early, true)
+            .unwrap()
+            .contains(43, old));
+        let second = observations
+            .priority_visible_processes(&enriched, true)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
+
+        let mut next = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_windows(BTreeSet::new());
+        let catalog = next.processes_with_paths().unwrap();
+        let empty = next.priority_visible_processes(&catalog, true).unwrap();
+        assert!(!empty.contains(42, updated));
+        assert!(!empty.contains(43, old));
+    }
+
+    #[test]
+    fn priority_visibility_matches_require_the_original_window_set_row_and_path() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mut rows = processes().unwrap();
+        let mut sibling = rows[0].clone();
+        sibling.id = 43;
+        rows.push(sibling);
+        let mut observations =
+            CycleObservations::with_processes(rows).with_visible_windows(BTreeSet::from([42]));
+        let catalog = observations.processes_with_paths().unwrap();
+        let visible = observations
+            .priority_visible_processes(&catalog, true)
+            .unwrap();
+        let sibling = &catalog[1];
+        let path = sibling.image_path.as_deref().unwrap();
+        let other = Path::new(r"C:\Other\test.exe");
+        assert!(observations.priority_visible_match(&visible, 1, sibling, path));
+        assert_eq!(
+            &*observations.priority_visibility.as_ref().unwrap().matches,
+            &[None, Some(true)]
+        );
+        assert!(!observations.priority_visible_match(&visible, 1, sibling, other));
+        assert!(!observations.priority_visible_match(
+            &visible,
+            1,
+            &ProcessInfo {
+                image_path: Some(other.to_owned()),
+                ..sibling.clone()
+            },
+            other
+        ));
+        let disabled = observations
+            .priority_visible_processes(&catalog, false)
+            .unwrap();
+        assert!(!observations.priority_visible_match(&disabled, 1, sibling, path));
+        assert!(observations.priority_visible_match(&visible, 1, sibling, path));
+
+        let mut changed = observations.with_visible_windows(BTreeSet::new());
+        let empty = changed.priority_visible_processes(&catalog, true).unwrap();
+        assert!(!changed.priority_visible_match(&empty, 1, sibling, path));
+    }
+
+    #[test]
+    fn unavailable_priority_windows_stay_unavailable_for_the_pass() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
+        let mut observations = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_window_source(unavailable_visible_windows);
+        let catalog = observations.processes_with_paths().unwrap();
+        let disabled = observations
+            .priority_visible_processes(&catalog, false)
+            .unwrap();
+        assert!(disabled.window_owner_ids().is_empty());
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 0);
+        for _ in 0..2 {
+            assert_eq!(
+                observations
+                    .priority_visible_processes(&catalog, true)
+                    .unwrap_err(),
+                "Visible windows are unavailable."
+            );
+        }
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
     }
 
     #[test]

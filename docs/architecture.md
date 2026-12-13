@@ -164,6 +164,18 @@ remain available in Git history rather than in the active documentation set.
   seven Priority Control features. Thread Priority uses the observed session and
   checks access per thread. Process Priority keeps its guarded path check.
   Each controller revalidates identity and permissions before making changes.
+  `src/features/priority_control/classification.rs` assigns foreground, visible
+  window, and background tiers and applies child protection. An unavailable
+  service list blocks defaults while leaving explicit path rules available.
+  `src/runtime/observations.rs` shares visible-window membership for the same
+  catalog row and image path within a single pass. Paths queried on demand
+  bypass the membership cache.
+  `src/features/priority_control/reconciliation.rs` selects targets for I/O
+  Priority, GPU Priority, and Dynamic Priority Boost. A focus-dependent rule can
+  pause the whole pass before any claim changes. Suppressed instances stay in
+  the active set while their next attempt is deferred.
+  `src/features/priority_control/failures.rs` shares retry suppression and
+  failure reporting. Each manager classifies its own controller outcomes.
   `src/features/priority_control/gpu_priority/restrictions.rs` tracks confirmed
   restrictions using the existing process inventory. No process handles are cached.
   `src/features/priority_control/gpu_priority/skip_log.rs` collects GPU Priority

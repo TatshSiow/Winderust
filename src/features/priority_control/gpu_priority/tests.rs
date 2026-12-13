@@ -54,30 +54,52 @@ fn unverified_foreground_pauses_when_policy_depends_on_focus() {
 fn repeated_failures_emit_one_gpu_auto_exclusion_and_success_resets_it() {
     let mut manager = GpuPriorityManager::default();
     let mut log = ActionLog::new(8);
-    let mut auto_excluded = BTreeSet::new();
     let path = r"C:\Apps\app.exe";
-
+    let mut observations = super::super::reconciliation::tests::sibling_processes();
+    let settings = GpuPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_priority: ProcessGpuPrioritySetting::Idle,
+        ..Default::default()
+    };
+    let mut controller = GpuPriorityController::default();
     manager.failure_suppression.record_process_failure(path);
     manager
         .failure_suppression
         .record_process_failure(r"C:/Apps/app.exe");
-    assert!(!manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
+    assert!(
+        !manager
+            .failure_suppression
+            .process_suppression(path)
+            .suppressed
+    );
     manager.failure_suppression.record_process_failure(path);
-    assert!(manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
-    assert!(manager.is_process_suppressed(
-        43,
-        "app.exe",
-        r"C:/Apps/app.exe",
-        &mut log,
-        &mut auto_excluded,
-    ));
-    assert_eq!(auto_excluded, BTreeSet::from([path.to_owned()]));
+    for expected in [vec![path.to_owned()], Vec::new()] {
+        let status = manager.update(
+            &mut controller,
+            &settings,
+            &ProcessGuardSettings::default(),
+            true,
+            true,
+            None,
+            &mut observations,
+            &mut log,
+        );
+        assert_eq!(status.skipped_processes, 2);
+        assert_eq!(status.auto_excluded_processes, expected);
+        assert_eq!(status.failed_processes, 0);
+        assert_eq!(status.adjusted_processes, 0);
+    }
     assert_eq!(log.entries().len(), 1);
     assert_eq!(log.entries()[0].feature, ActionLogFeature::GpuPriority);
-
     manager.failure_suppression.clear_process_failure(path);
-    auto_excluded.clear();
-    assert!(!manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
+    assert!(
+        !manager
+            .failure_suppression
+            .process_suppression(path)
+            .suppressed
+    );
 }
 
 #[test]

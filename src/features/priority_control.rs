@@ -3,12 +3,15 @@ use crate::{
     foreground::{process_session_id, ProcessInfo},
 };
 
+mod classification;
 pub(crate) mod dynamic_priority_boost;
 pub(crate) mod efficiency_mode;
+mod failures;
 pub(crate) mod gpu_priority;
 pub(crate) mod io_priority;
 pub(crate) mod memory_priority;
 pub(crate) mod process_priority;
+mod reconciliation;
 pub(crate) mod thread_priority;
 
 /// Keep Winderust's own processes out of automatic claims and failure tracking.
