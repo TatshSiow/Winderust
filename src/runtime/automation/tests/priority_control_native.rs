@@ -1,0 +1,139 @@
+use super::{CycleObservations, RuntimeCore, Settings};
+use crate::{
+    control::{
+        priority_efficiency::{
+            PriorityClassValue, PriorityEfficiencyPlatform, WindowsPriorityEfficiencyPlatform,
+        },
+        process::open_process_for_property_query,
+    },
+    foreground::{
+        capture_process_action_target, process_list::observe_policy_process_metadata, ProcessInfo,
+    },
+};
+use std::{
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+struct OwnedChild(Child);
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "changes and restores priority and Efficiency Mode on an owned Windows process"]
+fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() -> Result<(), String>
+{
+    let image = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
+        .join(r"System32\PING.EXE");
+    let mut child = OwnedChild(
+        Command::new(&image)
+            .args(["-n", "60", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?,
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let target = loop {
+        match capture_process_action_target(child.0.id(), &image, false) {
+            Ok(target) => break target,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let mut process = ProcessInfo {
+        id: target.id,
+        creation_time: None,
+        parent_id: Some(std::process::id()),
+        session_id: None,
+        user_name: None,
+        is_service_account: None,
+        is_critical: None,
+        can_set_information: false,
+        name: target.name.clone(),
+        image_path: None,
+    };
+    observe_policy_process_metadata(&mut process, true);
+    assert_eq!(process.creation_time, Some(target.creation_time));
+    assert!(child
+        .0
+        .try_wait()
+        .map_err(|error| error.to_string())?
+        .is_none());
+    let pass = || {
+        CycleObservations::with_processes(vec![process.clone()])
+            .with_foreground_source(|| None)
+            .with_audio_source(|| Ok(Default::default()))
+    };
+    // Efficiency Mode's display flag alone cannot show whether the original
+    // power mask was restored once the priority is no longer Idle.
+    let handle = open_process_for_property_query(&target, false).map_err(|e| e.to_string())?;
+    let read = || -> Result<_, String> {
+        let mut platform = WindowsPriorityEfficiencyPlatform;
+        Ok((
+            platform
+                .query_priority(&handle)
+                .map_err(|e| e.to_string())?,
+            platform.query_power(&handle).map_err(|e| e.to_string())?,
+        ))
+    };
+    let baseline = read()?;
+    let requested = if baseline.0 == PriorityClassValue::BelowNormal.raw() {
+        PriorityClassValue::Normal
+    } else {
+        PriorityClassValue::BelowNormal
+    };
+    let mut settings = Settings::default();
+    settings.general.allow_cross_session_process_control = false;
+    settings.process_priority.enabled = true;
+    settings.process_priority.foreground_detection_enabled = false;
+    settings.process_priority.visible_window_detection_enabled = false;
+    settings.process_priority.background_priority = requested.setting();
+    settings.process_priority.preserve_background_priority = false;
+    settings.efficiency_mode.enabled = true;
+    settings.efficiency_mode.foreground_detection_enabled = false;
+    settings.efficiency_mode.visible_window_detection_enabled = false;
+    settings.efficiency_mode.background_efficiency_mode = true;
+
+    let mut runner = RuntimeCore::default();
+    for priority_first in [true, false] {
+        let priority = runner.run_process_priority_update(&settings, false, &mut pass());
+        assert_eq!(priority.adjusted_processes, 1, "{priority:?}");
+        assert_eq!(read()?, (requested.raw(), baseline.1));
+
+        let mut observations = pass();
+        let mode = runner.run_efficiency_mode_update(&settings, false, &mut observations);
+        assert_eq!(mode.throttled_processes, 1, "{mode:?}");
+        let priority = runner.run_process_priority_update(&settings, false, &mut observations);
+        assert_eq!(
+            priority.efficiency_mode_shadowed_processes, 1,
+            "{priority:?}"
+        );
+        let throttled = read()?;
+        assert_eq!(throttled.0, PriorityClassValue::Idle.raw());
+        assert!(throttled.1.execution_speed_enabled());
+
+        // A power-source pause withdraws only the corresponding feature's claim.
+        if priority_first {
+            runner.run_process_priority_update(&settings, true, &mut pass());
+            assert_eq!(read()?, throttled);
+            runner.run_efficiency_mode_update(&settings, true, &mut pass());
+        } else {
+            runner.run_efficiency_mode_update(&settings, true, &mut pass());
+            assert_eq!(read()?, (requested.raw(), baseline.1));
+            runner.run_process_priority_update(&settings, true, &mut pass());
+        }
+        assert_eq!(read()?, baseline);
+    }
+    runner.shutdown()?;
+    assert_eq!(read()?, baseline);
+    Ok(())
+}

@@ -133,8 +133,10 @@ remain available in Git history rather than in the active documentation set.
 - `src/ui/preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
 - `src/application/process_rules.rs`: shared rule-construction helpers.
-- `src/application/navigation.rs`: shared page enum, section grouping, labels,
-  search, and history.
+- `src/application/navigation.rs` owns pages, section grouping, labels, search,
+  and history. Its `feature_toggles!` list maps each switchable page to one
+  settings field. Navigation, tray switches, and keyboard shortcuts use the
+  generated read and write accessors. Profile selection stays with the caller.
 - `src/runtime/benchmark.rs` and `src/runtime/benchmark/`: optional runtime
   measurement and CPU Limiter benchmark entry points.
 - `src/config/settings.rs`: persisted settings structs and defaults;
@@ -146,8 +148,13 @@ remain available in Git history rather than in the active documentation set.
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
 - `src/runtime/automation.rs` owns `RuntimeHandle`, event sources and the worker
   scheduling loop. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
-  order and power-plan policy state. `runner/resource_thresholds.rs` coordinates
-  Resource Thresholds actions within a pass. Wake decisions live in `wake.rs`,
+  order and power-plan policy state. `runner/priority_control.rs` groups the
+  seven automatic Priority Control managers and their update entry points.
+  `runner/priority_control/release.rs` coordinates pending releases and reports
+  their results. Controllers stay on `RuntimeCore` so automatic updates,
+  manual actions, Adaptive Engine, and shutdown share the same owners.
+  `runner/resource_thresholds.rs` coordinates Resource Thresholds actions
+  within a pass. Wake decisions live in `wake.rs`,
   status publication in `status.rs` and refresh timing in `requirements.rs`.
 - `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
   `src/backend/crash_recovery/transport.rs` handles ordered pipe requests, replies,

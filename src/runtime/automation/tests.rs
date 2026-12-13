@@ -12,6 +12,7 @@ use crate::config::{
 mod instance_limits_native;
 mod keep_running_native;
 mod memory_trim_native;
+mod priority_control_native;
 
 fn runtime_settings(snapshot: Settings) -> RuntimeSettingsSnapshot {
     runtime_settings_with_runtime_and_persisted_revisions(
@@ -3409,12 +3410,22 @@ fn shared_control_inputs_are_characterized() {
     assert!(workload
         .contains("explicit_cpu_allocation_rules(settings, alternate_cpu_allocation_profile)"));
 
-    let process_priority = source_scope(
-        source,
-        "pub(super) fn run_process_priority_update",
-        "pub(super) fn run_thread_priority_update",
-    );
-    assert!(process_priority.contains("priority_efficiency_controller"));
+    let priority_control = include_str!("runner/priority_control.rs");
+    for feature in ["efficiency_mode", "process_priority"] {
+        let method = format!("fn run_{feature}_update(");
+        let update = source_scope(priority_control, &method, "\n    }");
+        for call in [".pause_for_power_source(", ".update("] {
+            let (_, arguments) = update
+                .split_once(call)
+                .unwrap_or_else(|| panic!("{feature} should call {call}"));
+            assert!(
+                arguments
+                    .trim_start()
+                    .starts_with("&mut self.priority_efficiency_controller,"),
+                "{feature} must use the shared controller for {call}"
+            );
+        }
+    }
 
     let cpu_limiter = source_scope(
         source,

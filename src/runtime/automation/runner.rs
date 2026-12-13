@@ -14,7 +14,6 @@ use crate::{
             IoPriorityApplyOutcome, IoPriorityClaim, IoPriorityPreservation,
             IoPriorityReleaseSummary,
         },
-        memory_priority::MemoryPriorityReleaseOwner,
         power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, RestraintCoreParking},
         priority_efficiency::{
             AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityEfficiencyReleaseSummary,
@@ -31,6 +30,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, path::PathBuf};
 
+mod priority_control;
 mod resource_thresholds;
 
 fn app_suspension_lock_failure(error: String) -> AppSuspensionSnapshot {
@@ -153,7 +153,7 @@ pub(super) struct RuntimeCore {
     controller_observed_since: Option<Instant>,
     pub(super) input_activity: InputActivityTracker,
     by_cpu_load_scheduler: ByCpuLoadScheduler,
-    efficiency_mode_manager: EfficiencyModeManager,
+    priority_control: priority_control::PriorityControl,
     pub(super) app_suspension_manager: AppSuspensionManager,
     pub(super) app_suspension_controller: Arc<Mutex<SuspensionController>>,
     last_app_suspension_shell_user_intent: Option<Instant>,
@@ -169,17 +169,11 @@ pub(super) struct RuntimeCore {
     action_log_session: Option<Arc<SharedAutomationState>>,
     adaptive_engine_process_manager: AdaptiveEngineProcessManager,
     adaptive_restraint_processes: Option<Arc<[AdaptiveRestraintProcess]>>,
-    process_priority_manager: ProcessPriorityManager,
     priority_efficiency_controller: PriorityEfficiencyController,
-    thread_priority_manager: ThreadPriorityManager,
     thread_priority_controller: ThreadPriorityController,
-    dynamic_priority_boost_manager: DynamicPriorityBoostManager,
     dynamic_priority_boost_controller: DynamicPriorityBoostController,
-    io_priority_manager: IoPriorityManager,
     io_priority_controller: IoPriorityController,
-    gpu_priority_manager: GpuPriorityManager,
     gpu_priority_controller: GpuPriorityController,
-    memory_priority_manager: MemoryPriorityManager,
     memory_priority_controller: MemoryPriorityController,
     memory_trim_manager: MemoryTrimManager,
     memory_trim_controller: MemoryTrimController,
@@ -507,31 +501,6 @@ impl RuntimeCore {
             now,
         );
         activity_snapshot(idle_for, idle_timeout)
-    }
-
-    pub(super) fn run_efficiency_mode_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> EfficiencyModeSnapshot {
-        if waiting_for_power_source {
-            return self.efficiency_mode_manager.pause_for_power_source(
-                &mut self.priority_efficiency_controller,
-                &mut self.action_log,
-            );
-        }
-        let foreground_process_id = observations.foreground_process_id();
-        self.efficiency_mode_manager.update(
-            &mut self.priority_efficiency_controller,
-            &settings.efficiency_mode,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            foreground_process_id,
-            observations,
-            &mut self.action_log,
-        )
     }
 
     pub(super) fn run_app_suspension_update(
@@ -1371,101 +1340,6 @@ impl RuntimeCore {
             .map(|_| ())
     }
 
-    pub(super) fn run_io_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> IoPrioritySnapshot {
-        if waiting_for_power_source {
-            return self
-                .io_priority_manager
-                .pause_for_power_source(&mut self.io_priority_controller, &mut self.action_log);
-        }
-        self.io_priority_manager.update(
-            &mut self.io_priority_controller,
-            &settings.io_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_process_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> ProcessPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.process_priority_manager.pause_for_power_source(
-                &mut self.priority_efficiency_controller,
-                &mut self.action_log,
-            );
-        }
-        self.process_priority_manager.update(
-            &mut self.priority_efficiency_controller,
-            &settings.process_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_thread_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> ThreadPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.thread_priority_manager.pause_for_power_source(
-                &mut self.thread_priority_controller,
-                &mut self.action_log,
-            );
-        }
-        self.thread_priority_manager.update(
-            &mut self.thread_priority_controller,
-            &settings.thread_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_dynamic_priority_boost_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> DynamicPriorityBoostSnapshot {
-        if waiting_for_power_source {
-            return self.dynamic_priority_boost_manager.pause_for_power_source(
-                &mut self.dynamic_priority_boost_controller,
-                &mut self.action_log,
-            );
-        }
-        self.dynamic_priority_boost_manager.update(
-            &mut self.dynamic_priority_boost_controller,
-            &settings.dynamic_priority_boost,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
     fn restore_process_list_setting(
         &mut self,
         target: &ProcessActionTarget,
@@ -1902,205 +1776,6 @@ impl RuntimeCore {
         error
     }
 
-    fn retry_priority_releases(
-        &mut self,
-        shared: &SharedAutomationState,
-        now: Instant,
-    ) -> Option<String> {
-        fn current_feature_status<T: Clone>(
-            shared: &SharedAutomationState,
-            select: impl FnOnce(&RuntimeFeatureStatus) -> &T,
-        ) -> T {
-            select(&shared.lock_state().status.feature_status).clone()
-        }
-
-        let process_failure = |property, process_name, process_id, error| {
-            format!("{property} restoration failed for {process_name} ({process_id}): {error}")
-        };
-        let retries = if let Some(next) = self.blocked_recovery_recheck.as_mut() {
-            if now < *next
-                || !self
-                    .priority_efficiency_controller
-                    .has_pending_priority_release()
-            {
-                return None;
-            }
-            *next = now + Duration::from_secs(1);
-            if !crate::crash_recovery::recovery_helper_has_exited() {
-                return None;
-            }
-            self.priority_efficiency_controller
-                .retry_priority_after_helper_exit(now)
-        } else {
-            self.priority_efficiency_controller
-                .retry_pending_releases(now)
-        };
-        if retries.process_priority_restored.is_some()
-            || self
-                .process_priority_manager
-                .reported_release_is_resolved(&self.priority_efficiency_controller)
-        {
-            let status = current_feature_status(shared, |features| &features.process_priority);
-            update_process_priority_status(
-                shared,
-                self.process_priority_manager.report_release_retry(
-                    &self.priority_efficiency_controller,
-                    retries.process_priority_restored.unwrap_or_default(),
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        let refresh_efficiency_mode = retries.efficiency_mode.is_some()
-            || self
-                .efficiency_mode_manager
-                .reported_release_is_resolved(&self.priority_efficiency_controller);
-        if let Some(summary) = retries.efficiency_mode {
-            EfficiencyModeManager::record_release_summary(
-                summary,
-                &mut self.action_log,
-                "efficiency_mode.release_reason_retry_completed",
-            );
-        }
-        if refresh_efficiency_mode {
-            let status = current_feature_status(shared, |features| &features.efficiency_mode);
-            update_efficiency_mode_status(
-                shared,
-                self.efficiency_mode_manager
-                    .with_release_status(&self.priority_efficiency_controller, status),
-            );
-        }
-        if let Some(summary) = retries.adaptive_restraint_power {
-            record_adaptive_power_releases(&mut self.action_log, summary);
-        }
-        let mut errors = retries
-            .other
-            .failures
-            .into_iter()
-            .map(|failure| {
-                process_failure(
-                    failure.property,
-                    failure.process_name,
-                    failure.process_id,
-                    failure.error,
-                )
-            })
-            .collect::<Vec<_>>();
-        if self.recovery_blocked() {
-            return (!errors.is_empty()).then(|| errors.join("; "));
-        }
-        if self.thread_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let summary = self.thread_priority_controller.retry_pending_releases(now);
-            let status = current_feature_status(shared, |features| &features.thread_priority);
-            update_thread_priority_status(
-                shared,
-                self.thread_priority_manager.report_release_retry(
-                    &self.thread_priority_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        if self.io_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let retries = self.io_priority_controller.retry_pending_releases(now);
-            record_adaptive_io_releases(&mut self.action_log, retries.adaptive_engine);
-            errors.extend(retries.process_list.failures.into_iter().map(|failure| {
-                process_failure(
-                    "I/O Priority",
-                    failure.process_name,
-                    failure.process_id,
-                    failure.error,
-                )
-            }));
-            let status = current_feature_status(shared, |features| &features.io_priority);
-            update_io_priority_status(
-                shared,
-                self.io_priority_manager.report_release_retry(
-                    &self.io_priority_controller,
-                    retries.static_policy,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        if self.gpu_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let summary = self.gpu_priority_controller.retry_pending_releases(now);
-            let status = current_feature_status(shared, |features| &features.gpu_priority);
-            update_gpu_priority_status(
-                shared,
-                self.gpu_priority_manager.report_release_retry(
-                    &self.gpu_priority_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        let memory_retry_due =
-            self.memory_priority_controller.release_retry_delay(now) == Some(Duration::ZERO);
-        let memory_retries = self.memory_priority_controller.retry_pending_releases(now);
-        for (owner, count) in memory_retries.restored_by_owner {
-            let feature = match owner {
-                MemoryPriorityReleaseOwner::MemoryPriority => ActionLogFeature::MemoryPriority,
-                MemoryPriorityReleaseOwner::AdaptiveEngine => ActionLogFeature::AdaptiveEngine,
-            };
-            MemoryPriorityManager::record_restoration(
-                &mut self.action_log,
-                feature,
-                count,
-                "restoration retry completed",
-            );
-        }
-        errors.extend(
-            memory_retries
-                .failures
-                .into_iter()
-                .filter(|failure| {
-                    failure.pending_owner != Some(MemoryPriorityReleaseOwner::MemoryPriority)
-                })
-                .map(|failure| {
-                    process_failure(
-                        "Memory Priority",
-                        failure.process_name,
-                        failure.process_id,
-                        failure.error,
-                    )
-                }),
-        );
-        if memory_retry_due {
-            let status = current_feature_status(shared, |features| &features.memory_priority);
-            update_feature_status(
-                shared,
-                self.memory_priority_manager
-                    .with_static_release_status(&self.memory_priority_controller, status),
-                |features| &features.memory_priority,
-                |features| &mut features.memory_priority,
-            );
-        }
-        if self
-            .dynamic_priority_boost_controller
-            .release_retry_delay(now)
-            == Some(Duration::ZERO)
-        {
-            let summary = self
-                .dynamic_priority_boost_controller
-                .retry_pending_releases(now);
-            let status =
-                current_feature_status(shared, |features| &features.dynamic_priority_boost);
-            update_dynamic_priority_boost_status(
-                shared,
-                self.dynamic_priority_boost_manager.report_release_retry(
-                    &self.dynamic_priority_boost_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        (!errors.is_empty()).then(|| errors.join("; "))
-    }
-
     pub(super) fn control_release_retry_delay(&self, now: Instant) -> Option<Duration> {
         let cleanup = self.power_plan_controller.cleanup_retry_delay(now);
         if let Some(next) = self.blocked_recovery_recheck {
@@ -2197,53 +1872,6 @@ impl RuntimeCore {
 
     pub(super) fn temporary_power_plan_retry_delay(&self) -> Option<Duration> {
         self.power_plan_controller.temporary_release_retry_delay()
-    }
-
-    pub(super) fn run_gpu_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> GpuPrioritySnapshot {
-        if waiting_for_power_source {
-            return self
-                .gpu_priority_manager
-                .pause_for_power_source(&mut self.gpu_priority_controller, &mut self.action_log);
-        }
-        self.gpu_priority_manager.update(
-            &mut self.gpu_priority_controller,
-            &settings.gpu_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_memory_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> MemoryPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.memory_priority_manager.pause_for_power_source(
-                &mut self.memory_priority_controller,
-                &mut self.action_log,
-            );
-        }
-        self.memory_priority_manager.update_rules(
-            &mut self.memory_priority_controller,
-            &settings.memory_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
     }
 
     pub(super) fn run_memory_trim_update(
