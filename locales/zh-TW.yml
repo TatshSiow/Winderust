@@ -1243,6 +1243,8 @@ about:
   check_for_updates: "檢查更新"
   up_to_date: "已是最新版本"
   update_check_failed: "無法檢查更新。"
+  update_check_cooldown: "請間隔一分鐘再檢查。"
+  no_published_release: "此頻道尚無發行版本。"
   github: "GitHub"
   discord: "Discord"
   documentation: "說明文件"

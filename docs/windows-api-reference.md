@@ -38,7 +38,7 @@ window rendering and infrastructure calls are not duplicated here.
 | App Suspension | `src/features/watchdog/app_suspension.rs`, `src/control/suspension.rs`, `src/platform/windows/job.rs`, `src/platform/windows/suspension.rs`, and `app_suspension/wake_activity.rs` | Policy, shared App Suspension / CPU Limiter lifecycle controller, named Job Object primitives, compatibility-sensitive freeze information class, and audio/network wake detection |
 | Timer Resolution | `src/features/advanced_controls/timer_resolution.rs`, `src/control/timer_resolution.rs`, and `src/platform/windows/timer_resolution.rs` | Foreground-rule policy, process-lifetime ownership, and the sole raw WinMM adapter |
 | Win32 Priority Separation | `src/application/win32_priority_separation.rs`, `src/backend/win_registry.rs`, and `src/ui/advanced_controls.rs` | Typed persistent backup/apply/restore service, narrow registry adapter, and UI presentation for the `Win32PrioritySeparation` value |
-| Update checks | `src/backend/update_checker.rs` and `src/ui/settings_pages.rs` | Synchronous HTTPS WinHTTP requests on a background task, bounded response parsing, and typed diagnostic errors |
+| Update checks | `src/backend/update_checker.rs` and `src/ui/settings_pages/updates.rs` | One synchronous HTTPS WinHTTP request on a worker, bounded manifest parsing, and typed diagnostic errors |
 
 ## Interrupt Timing
 
@@ -99,18 +99,19 @@ diagnostic changes no driver settings.
 
 ## Update Checks
 
-`src/backend/update_checker.rs` owns WinHTTP handles and captures native errors
-immediately on failure. It requires successful timeout configuration before
-connecting, queries the numeric HTTP status after receiving headers, and accepts
-only HTTP 200 before reading a response of at most 64 KiB. The Stable endpoint
-parses one release object; the Pre-release endpoint parses a release list. Release
-tags become private, fallibly constructed semantic versions before comparison.
-The UI logs typed failure details while retaining its localized failure message.
+`src/backend/update_checker.rs` owns the WinHTTP handles for one HTTPS GET to
+[`updates.json`](https://tatshsiow.github.io/Winderust/updates.json). It requires
+successful timeout and redirect policy configuration and captures native errors
+immediately. Only HTTP 200 may supply a manifest. The client requires both
+channel fields and validates semantic versions before constructing links under
+the fixed Winderust release URL. There is no GitHub REST request from the app.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `WinHttpSetTimeouts` | Sets five-second resolve, connect, send, and receive timeouts; failure stops the request. These are per-operation timeouts, not a total request deadline. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsettimeouts |
-| `WinHttpQueryHeaders` | Reads `WINHTTP_QUERY_STATUS_CODE` with `WINHTTP_QUERY_FLAG_NUMBER` into a DWORD after `WinHttpReceiveResponse`. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpqueryheaders |
+| `WinHttpSetTimeouts` | Sets five-second resolve, connect, send, and receive timeouts per operation. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsettimeouts |
+| `WinHttpSetOption` | Sets [`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags#winhttp_option_redirect_policy) on the unsent request. Redirects return a status to the caller. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsetoption |
+| `WinHttpQueryHeaders` | Reads numeric HTTP status into a DWORD after receiving headers. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpqueryheaders |
+| `WinHttpReadData` | Reads through EOF with a 4 KiB limit and one extra byte to detect overflow. The five-second body budget is checked after each synchronous read. An in-flight read can extend the total time. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpreaddata |
 
 ## Process Icons
 

@@ -39,9 +39,36 @@
    the final assets before publishing. Publish the draft only when the user
    explicitly requests publication or has already approved the complete release flow.
 7. After publication, verify the release is a prerelease rather than a draft,
-   confirm both assets are available, sync local `main` with `origin/main`, and
+   confirm both assets are available, verify the [update manifest](#update-manifest),
+   sync local `main` with `origin/main`, and
    keep `dev` as the integration branch for subsequent work.
 
 Never move or recreate a published tag. If a draft workflow fails, fix the
 cause on `main`; only replace an unpublished tag when no release was published
 and the corrected commit must be the tagged source.
+
+## Update manifest
+
+The [Update manifest workflow](../.github/workflows/updates.yml) rebuilds
+[updates.json](https://tatshsiow.github.io/Winderust/updates.json) on publication,
+release edits, withdrawals and deletion. It also runs for generator changes on
+`main`. Keep Pages configured for GitHub Actions and allow `main` and `v*` tags
+in the `github-pages` environment. Only `updates.json` is deployed.
+
+Check that the deployment succeeded and compare the live fields with published
+`v<semver>` tags. `stable` is the highest full version with neither a prerelease
+flag nor a SemVer prerelease suffix. `pre_release` is the highest version across
+both channels. Values omit the leading `v`. A channel without releases is
+explicitly `null`. Drafts never qualify.
+
+Run the following checks from the repository root. The live test uses the
+desktop WinHTTP client and prints both channel versions.
+
+```powershell
+cargo test --locked --manifest-path .github/update-manifest/Cargo.toml --target-dir target/manifest-tool
+cargo test --locked --bin winderust live_update_manifest -- --ignored --nocapture
+```
+
+If the deployment failed or an older release did not trigger the workflow,
+run **Update manifest** manually from `main` and verify the live response again.
+Allow for Pages caching before announcing the new version.

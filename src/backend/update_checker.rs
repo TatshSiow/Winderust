@@ -1,17 +1,24 @@
-use std::{ffi::c_void, io, ptr};
+use std::{
+    ffi::c_void,
+    io, ptr,
+    time::{Duration, Instant},
+};
 
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 use crate::{config::UpdateChannel, win_util::wide_null};
 
-const RELEASE_URL: &str = "https://github.com/TatshSiow/Winderust/releases/tag/";
+const RELEASE_URL: &str = "https://github.com/TatshSiow/Winderust/releases/tag/v";
+const MAX_MANIFEST_BYTES: usize = 4096;
+const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub(crate) struct AvailableUpdate {
@@ -24,6 +31,21 @@ pub(crate) struct ReleaseCheck {
     pub available_update: Option<AvailableUpdate>,
 }
 
+#[derive(Debug)]
+pub(crate) struct UpdateManifest {
+    pub stable: Option<ReleaseCheck>,
+    pub pre_release: Option<ReleaseCheck>,
+}
+
+impl UpdateManifest {
+    pub(crate) fn for_channel(&self, channel: UpdateChannel) -> Option<&ReleaseCheck> {
+        match channel {
+            UpdateChannel::Stable => self.stable.as_ref(),
+            UpdateChannel::PreRelease => self.pre_release.as_ref(),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UpdateCheckError {
     #[error("{operation} failed: {source}")]
@@ -32,14 +54,16 @@ pub(crate) enum UpdateCheckError {
         #[source]
         source: io::Error,
     },
-    #[error("GitHub returned HTTP {0}")]
+    #[error("Update manifest request returned HTTP {0}")]
     HttpStatus(u32),
-    #[error("GitHub release response exceeds 64 KiB")]
+    #[error("Update manifest exceeds 4 KiB")]
     ResponseTooLarge,
-    #[error("Invalid GitHub release response: {0}")]
+    #[error("Update manifest read timed out")]
+    ReadTimeout,
+    #[error("Invalid update manifest: {0}")]
     InvalidResponse(#[from] serde_json::Error),
-    #[error("GitHub returned no releases")]
-    NoReleases,
+    #[error("Invalid update channels")]
+    InvalidChannels,
     #[error("Invalid application version: {0}")]
     InvalidCurrentVersion(semver::Error),
 }
@@ -53,15 +77,10 @@ impl UpdateCheckError {
     }
 }
 
-pub(crate) fn check(channel: UpdateChannel) -> Result<ReleaseCheck, UpdateCheckError> {
-    let body = get_latest_release(channel)?;
-    release_check_from_response(&body, channel, env!("CARGO_PKG_VERSION"))
-}
-
-fn get_latest_release(channel: UpdateChannel) -> Result<Vec<u8>, UpdateCheckError> {
+pub(crate) fn check() -> Result<UpdateManifest, UpdateCheckError> {
     let agent = wide_null(concat!("Winderust/", env!("CARGO_PKG_VERSION")));
-    let host = wide_null("api.github.com");
-    let path = wide_null(releases_path(channel));
+    let host = wide_null("tatshsiow.github.io");
+    let path = wide_null("/Winderust/updates.json");
     let get = wide_null("GET");
 
     // SAFETY: agent is terminated UTF-16; optional proxy strings are null as documented.
@@ -104,6 +123,20 @@ fn get_latest_release(channel: UpdateChannel) -> Result<Vec<u8>, UpdateCheckErro
         "WinHttpOpenRequest",
     )?;
 
+    let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: request is live and unsent. The policy is a readable DWORD of the given byte size.
+    if unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            ptr::from_ref(&policy).cast(),
+            std::mem::size_of_val(&policy) as u32,
+        )
+    } == 0
+    {
+        return Err(UpdateCheckError::winhttp("WinHttpSetOption"));
+    }
+
     // SAFETY: request is live and no headers or request body are supplied.
     let sent = unsafe { WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, 0) };
     if sent == 0 {
@@ -132,89 +165,100 @@ fn get_latest_release(channel: UpdateChannel) -> Result<Vec<u8>, UpdateCheckErro
     {
         return Err(UpdateCheckError::winhttp("WinHttpQueryHeaders"));
     }
+    read_manifest(status, |buffer| read_chunk(&request, buffer))
+}
+
+fn read_manifest(
+    status: u32,
+    mut read_chunk: impl FnMut(&mut [u8]) -> Result<usize, UpdateCheckError>,
+) -> Result<UpdateManifest, UpdateCheckError> {
     if status != 200 {
         return Err(UpdateCheckError::HttpStatus(status));
     }
-
-    let mut body = Vec::new();
-    let mut buffer = [0_u8; 4096];
-    loop {
-        let mut read = 0;
-        // SAFETY: request is live; buffer and read remain writable for the supplied sizes.
-        let read_ok = unsafe {
-            WinHttpReadData(
-                request.0,
-                buffer.as_mut_ptr().cast::<c_void>(),
-                buffer.len() as u32,
-                &mut read,
-            )
-        };
-        if read_ok == 0 {
-            return Err(UpdateCheckError::winhttp("WinHttpReadData"));
+    // Reserve one byte to distinguish an exact fit from a truncated body.
+    let mut body = [0_u8; MAX_MANIFEST_BYTES + 1];
+    let mut used = 0;
+    let started = Instant::now();
+    while used < body.len() {
+        let read = read_chunk(&mut body[used..])?;
+        if started.elapsed() >= BODY_TIMEOUT {
+            return Err(UpdateCheckError::ReadTimeout);
         }
         if read == 0 {
-            break;
+            return parse_manifest(&body[..used], env!("CARGO_PKG_VERSION"));
         }
-        body.extend_from_slice(&buffer[..read as usize]);
-        if body.len() > 64 * 1024 {
-            return Err(UpdateCheckError::ResponseTooLarge);
-        }
+        used += read;
     }
-
-    Ok(body)
-}
-fn releases_path(channel: UpdateChannel) -> &'static str {
-    match channel {
-        UpdateChannel::Stable => "/repos/TatshSiow/Winderust/releases/latest",
-        UpdateChannel::PreRelease => "/repos/TatshSiow/Winderust/releases?per_page=1",
-    }
+    Err(UpdateCheckError::ResponseTooLarge)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(try_from = "String")]
-struct ReleaseTag {
-    name: String,
-    version: Version,
-}
-
-impl TryFrom<String> for ReleaseTag {
-    type Error = semver::Error;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        let version = Version::parse(name.strip_prefix('v').unwrap_or(&name))?;
-        Ok(Self { name, version })
-    }
-}
-
-#[derive(Deserialize)]
-struct Release {
-    tag_name: ReleaseTag,
-}
-
-fn release_check_from_response(
-    body: &[u8],
-    channel: UpdateChannel,
-    current: &str,
-) -> Result<ReleaseCheck, UpdateCheckError> {
-    let release: Release = match channel {
-        UpdateChannel::Stable => serde_json::from_slice(body)?,
-        UpdateChannel::PreRelease => serde_json::from_slice::<Vec<Release>>(body)?
-            .into_iter()
-            .next()
-            .ok_or(UpdateCheckError::NoReleases)?,
+fn read_chunk(request: &InternetHandle, buffer: &mut [u8]) -> Result<usize, UpdateCheckError> {
+    let mut read = 0;
+    // SAFETY: request is live; buffer and read remain writable for the supplied sizes.
+    let read_ok = unsafe {
+        WinHttpReadData(
+            request.0,
+            buffer.as_mut_ptr().cast::<c_void>(),
+            buffer.len() as u32,
+            &mut read,
+        )
     };
-    let tag = release.tag_name;
+    if read_ok == 0 {
+        return Err(UpdateCheckError::winhttp("WinHttpReadData"));
+    }
+    Ok(read as usize)
+}
+
+// A channel must be present even when its value is explicitly null. Using
+// deserialize_with prevents serde from treating a missing field as None.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Channels {
+    #[serde(deserialize_with = "channel_version")]
+    stable: Option<Version>,
+    #[serde(deserialize_with = "channel_version")]
+    pre_release: Option<Version>,
+}
+
+fn channel_version<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Version>, D::Error> {
+    Option::<String>::deserialize(input)?
+        .as_deref()
+        .map(Version::parse)
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+fn parse_manifest(body: &[u8], current: &str) -> Result<UpdateManifest, UpdateCheckError> {
+    // Serde also accepts positional arrays for structs. Channel names are required.
+    if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(UpdateCheckError::InvalidChannels);
+    }
+    let Channels {
+        stable,
+        pre_release,
+    } = serde_json::from_slice(body)?;
+    // Pre-release includes stable releases, so it cannot lag behind Stable.
+    if stable.as_ref().is_some_and(|version| {
+        !version.pre.is_empty()
+            || pre_release
+                .as_ref()
+                .is_none_or(|latest| latest.cmp_precedence(version).is_lt())
+    }) {
+        return Err(UpdateCheckError::InvalidChannels);
+    }
     let current = Version::parse(current).map_err(UpdateCheckError::InvalidCurrentVersion)?;
-    let available_update = tag
-        .version
-        .cmp_precedence(&current)
-        .is_gt()
-        .then(|| AvailableUpdate {
-            url: format!("{RELEASE_URL}{}", tag.name),
-        });
-    Ok(ReleaseCheck {
-        latest_version: tag.version.to_string(),
-        available_update,
+    let check = |version: Version| ReleaseCheck {
+        latest_version: version.to_string(),
+        available_update: version
+            .cmp_precedence(&current)
+            .is_gt()
+            .then(|| AvailableUpdate {
+                url: format!("{RELEASE_URL}{version}"),
+            }),
+    };
+    Ok(UpdateManifest {
+        stable: stable.map(check),
+        pre_release: pre_release.map(check),
     })
 }
 
@@ -238,104 +282,4 @@ impl Drop for InternetHandle {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn release_response_reports_latest_and_only_offers_newer_versions() {
-        let response = br#"[{"tag_name":"v0.2.0-alpha"}]"#;
-        let newer = release_check_from_response(response, UpdateChannel::PreRelease, "0.1.1-alpha")
-            .unwrap();
-        assert_eq!(newer.latest_version, "0.2.0-alpha");
-        assert_eq!(
-            newer.available_update.unwrap().url,
-            format!("{RELEASE_URL}v0.2.0-alpha")
-        );
-        let current =
-            release_check_from_response(response, UpdateChannel::PreRelease, "0.2.0").unwrap();
-        assert_eq!(current.latest_version, "0.2.0-alpha");
-        assert!(current.available_update.is_none());
-        assert_eq!(
-            release_check_from_response(
-                br#"{"tag_name":"v0.2.0"}"#,
-                UpdateChannel::Stable,
-                "0.1.0"
-            )
-            .unwrap()
-            .latest_version,
-            "0.2.0"
-        );
-        assert!(releases_path(UpdateChannel::Stable).ends_with("/latest"));
-        assert!(releases_path(UpdateChannel::PreRelease).ends_with("per_page=1"));
-    }
-
-    #[test]
-    fn release_responses_reject_invalid_tags_and_unexpected_shapes() {
-        for body in [
-            &b"invalid"[..],
-            br#"{}"#,
-            br#"{"tag_name":null}"#,
-            br#"{"tag_name":42}"#,
-            br#"{"tag_name":"vnext"}"#,
-            br#"{"tag_name":""}"#,
-            br#"{"tag_name":"v0.2.0","tag_name":"v0.3.0"}"#,
-            br#"[{"tag_name":"v0.2.0"}]"#,
-            b"\xff",
-        ] {
-            assert!(
-                matches!(
-                    release_check_from_response(body, UpdateChannel::Stable, "0.1.0"),
-                    Err(UpdateCheckError::InvalidResponse(_))
-                ),
-                "accepted malformed release response: {body:?}"
-            );
-        }
-        assert!(matches!(
-            release_check_from_response(
-                br#"{"tag_name":"v0.2.0"}"#,
-                UpdateChannel::PreRelease,
-                "0.1.0"
-            ),
-            Err(UpdateCheckError::InvalidResponse(_))
-        ));
-        assert!(matches!(
-            release_check_from_response(b"[]", UpdateChannel::PreRelease, "0.1.0"),
-            Err(UpdateCheckError::NoReleases)
-        ));
-        assert!(matches!(
-            release_check_from_response(
-                br#"{"tag_name":"0.2.0"}"#,
-                UpdateChannel::Stable,
-                "invalid"
-            ),
-            Err(UpdateCheckError::InvalidCurrentVersion(_))
-        ));
-    }
-
-    #[test]
-    fn release_metadata_allows_extra_fields_and_preserves_unprefixed_tags() {
-        let check = release_check_from_response(
-            br#"{"tag_name":"0.2.0","body":"release notes","assets":[]}"#,
-            UpdateChannel::Stable,
-            "0.1.0",
-        )
-        .unwrap();
-        assert_eq!(check.latest_version, "0.2.0");
-        assert_eq!(
-            check.available_update.unwrap().url,
-            format!("{RELEASE_URL}0.2.0")
-        );
-    }
-
-    #[test]
-    fn build_metadata_does_not_make_a_release_newer() {
-        let check = release_check_from_response(
-            br#"[{"tag_name":"v0.11.0-alpha+windows"}]"#,
-            UpdateChannel::PreRelease,
-            "0.11.0-alpha",
-        )
-        .unwrap();
-        assert_eq!(check.latest_version, "0.11.0-alpha+windows");
-        assert!(check.available_update.is_none());
-    }
-}
+mod tests;

@@ -674,10 +674,13 @@ supplies feedback.
   buttons use GitHub and Discord marks, a book for Documentation, and scales for
   License, with icon and label centered within the button. The Updates card retains
   its controls and version rows, with update status immediately below Update channel.
-  The result stays visible until another check or a change to the update channel.
+  Changing channels shows the selected result from the same check. Show an empty
+  channel separately from Up to date. While Check for updates is disabled after
+  a request, explain the one-minute wait below Update channel.
 - When a startup or manual check finds an update, show a five-second toast with
   the latest version and keep the title bar badge visible. Place Open release
-  page in About's Update Status row when a release is available.
+  page in About's Update Status row when a release is available. A failed check
+  clears the previous badge and offers the releases list in the same row.
 - By Time uses CPUI's inline 24-hour time input. Type or step the hour and
   minute segments. An incomplete time keeps the rule from being saved.
 - Accent palettes wrap to the available width. Color pickers use the shared

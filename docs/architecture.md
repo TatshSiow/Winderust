@@ -228,7 +228,10 @@ remain available in Git history rather than in the active documentation set.
   restoration of Winderust's hidden-to-tray process priority and Power Throttling state.
   `src/platform/windows/self_power.rs` is the sole raw current-process query/set adapter; this
   process-lifetime state intentionally has no crash-recovery journal.
-- `src/backend/update_checker.rs`: GitHub release checks and Stable/Pre-release filtering.
+- `src/backend/update_checker.rs` fetches and validates the two-channel GitHub Pages
+  manifest. `src/ui/settings_pages/updates.rs` owns the shared result, worker and
+  manual cooldown. The separate [manifest generator](../.github/update-manifest/src/main.rs)
+  runs only in the [publication workflow](../.github/workflows/updates.yml).
 - `src/rules/decision_engine.rs`: power-plan decision priority.
 - Feature backends use the UI names. CPU Sets (Soft) and Processor Affinity
   (Hard) retain separate settings, pages, rules, status, and Action Log labels;

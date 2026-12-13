@@ -22,7 +22,15 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Settings contain Plugged In policies and at most one On Battery profile. Nested
   On Battery profiles fail load, import, save, and export before normalization or
   writing can discard their settings.
-- Update checks support Stable and Pre-release channels. Automatic checks are optional; manual checks remain available on About.
+- About checks for updates manually or once at startup when enabled. One HTTPS
+  request fetches both channels from [updates.json](https://tatshsiow.github.io/Winderust/updates.json).
+  Changing channels reads the same in-memory result. Checks cannot overlap and
+  the manual button waits one minute from the last request. There is no periodic
+  polling, automatic retry, credential, disk cache or automatic installation.
+- Stable includes published full releases. Pre-release also includes published
+  previews. Compare SemVer precedence without build metadata. An empty channel
+  and a failed check have separate states. Release links always open Winderust
+  on GitHub, with the tag derived from a validated version.
 - `SettingsEditor` is the application settings boundary. It privately owns draft/revision state,
   save/cancel/import/export/auto-patch merge, runtime publication, and persisted startup intent.
   Win32 Priority Separation and Advanced Power Plan Tuning use typed application services; they

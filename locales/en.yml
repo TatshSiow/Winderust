@@ -1254,6 +1254,8 @@ about:
   check_for_updates: "Check for updates"
   up_to_date: "Up to date"
   update_check_failed: "Could not check for updates."
+  update_check_cooldown: "Wait a minute between checks."
+  no_published_release: "No release in this channel yet."
 
 update_channel:
   stable: "Stable"
