@@ -154,7 +154,11 @@ remain available in Git history rather than in the active documentation set.
   scheduling loop. `automation/priority_plan.rs` decides which Priority Control
   features need a pass or power-source recheck. The scheduler keeps a separate
   deadline for each feature. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
-  order and power-plan policy state. `runner/priority_control.rs` groups the
+  order and power-plan policy state. `runner/power_plan_control.rs` gathers rule
+  inputs, calls the decision engine once and reconciles the result through the
+  shared controller. It confirms By CPU Load holds on unchanged plans and
+  prepares Action Log details only for switches and failures.
+  `runner/priority_control.rs` groups the
   seven automatic Priority Control managers and their update entry points.
   `runner/priority_control/release.rs` coordinates pending releases and reports
   their results. Controllers stay on `RuntimeCore` so automatic updates,
@@ -170,6 +174,11 @@ remain available in Git history rather than in the active documentation set.
 - `src/foreground/process_list.rs` owns live Process List observations and the
   per-refresh account cache. `src/foreground/process_list/installed_guard_candidates.rs`
   adds installed Process Guard candidates without granting control access.
+- `src/application/process_list_values/sampling.rs` combines resource samples
+  with requested GPU readings and calculates CPU usage across consecutive
+  snapshots. A PID must match the same creation time in both samples.
+  The UI reader owns the sampler's lifetime. `src/ui/process_list/live.rs`
+  owns row presentation and interaction.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
@@ -283,9 +292,11 @@ remain available in Git history rather than in the active documentation set.
   Adaptive Engine process sampling and identity helpers live in
   `adaptive_engine_process/process_control.rs`; its Process Priority, Power Throttling,
   and Memory Priority mutations route through typed controllers.
-  `adaptive_engine_process/policy.rs` ranks eligible apps, plans background
-  placement and calculates core selections. `adaptive_engine_process.rs`
-  owns sampling cadence, restraint episodes, controller checks and release order.
+  Within `adaptive_engine_process/`, `observations.rs` gathers pressure and
+  foreground data, `sampling.rs` checks CPU samples against process identities,
+  `policy.rs` ranks eligible apps and `placement.rs` selects processor limits
+  and zones. `adaptive_engine_process.rs` owns restraint episodes, controller
+  checks and release order.
 
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.

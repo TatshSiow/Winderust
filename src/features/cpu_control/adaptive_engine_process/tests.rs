@@ -1,6 +1,200 @@
 use super::*;
 use crate::config::AdaptiveEngineProcessSettings;
 
+fn observed_process(id: u32) -> ProcessInfo {
+    ProcessInfo {
+        id,
+        creation_time: Some(u64::from(id)),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: format!("{id}.exe"),
+        image_path: Some(PathBuf::from(format!(r"C:\Apps\{id}.exe"))),
+    }
+}
+
+#[test]
+fn foreground_zone_members_match_catalog_order_and_generation() {
+    let catalog = [
+        observed_process(20),
+        observed_process(80),
+        observed_process(10),
+        ProcessInfo {
+            creation_time: Some(99),
+            ..observed_process(20)
+        },
+    ];
+    let group = BTreeSet::from([10, 20, 30]);
+    let members = foreground_zone_processes(&catalog, &group);
+    assert_eq!(
+        members
+            .iter()
+            .map(|p| (p.id, p.creation_time))
+            .collect::<Vec<_>>(),
+        [(10, Some(10)), (20, Some(99))]
+    );
+    assert!(foreground_zone_processes(&catalog, &BTreeSet::new()).is_empty());
+    assert!(foreground_zone_processes(&[], &group).is_empty());
+}
+
+#[test]
+fn quiet_pressure_skips_foreground_and_hot_pressure_requires_visibility() {
+    let settings = AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        pressure_source: AdaptivePressureSource::System,
+        dynamic_resource_zones_enabled: false,
+        foreground_or_system_cpu_threshold_percent: 70,
+        ..Default::default()
+    };
+    let exclusions = ProcessExclusions::new(&settings);
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let coordinator = CpuAllocationCoordinator::default();
+    let mut quiet = CycleObservations::with_processes(Vec::new())
+        .with_foreground_source(|| panic!("quiet pass should not request a foreground sample"))
+        .with_visible_window_source(|| panic!("quiet pass should not request visibility"));
+    let observed = manager
+        .observe_pressure(&exclusions, 42, Some(10.0), &coordinator, &mut quiet)
+        .unwrap();
+    assert!(observed.background_catalog.is_none());
+    assert!(observed.foreground_group.is_empty());
+
+    let mut hot = CycleObservations::with_processes(vec![observed_process(42)])
+        .with_foreground_source(|| Some(42))
+        .with_visible_window_source(|| None);
+    assert!(matches!(
+        manager.observe_pressure(&exclusions, 42, Some(95.0), &coordinator, &mut hot),
+        Err(("visible windows are unavailable", None))
+    ));
+}
+
+#[test]
+fn sampling_forgets_excluded_visible_and_reused_processes() {
+    use AdaptiveEngineProcessTier::{Background, VisibleWindow};
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let priority = PriorityEfficiencyController::default();
+    let allocation = CpuAllocationCoordinator::default();
+    let mut settings = AdaptiveEngineProcessSettings::default();
+    let catalog = [
+        observed_process(41),
+        observed_process(42),
+        observed_process(43),
+        observed_process(44),
+    ];
+    let mut pass = |settings: &AdaptiveEngineProcessSettings,
+                    entries: &[(usize, AdaptiveEngineProcessTier)],
+                    reused_pid: Option<u32>| {
+        let mut processes = entries
+            .iter()
+            .map(|&(index, tier)| {
+                let process = &catalog[index];
+                (process.id, (process, tier))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut reads = Vec::new();
+        manager.sample_candidates(
+            CandidateRules {
+                settings,
+                process_guard: &ProcessGuardSettings::default(),
+                explicit_cpu_allocation_rules: &[],
+                exact_paths_required: !settings.custom_rules.is_empty(),
+                independent_placement_applies: true,
+                audio_process_ids: None,
+            },
+            &mut processes,
+            &mut BTreeMap::new(),
+            &priority,
+            &allocation,
+            |id| {
+                reads.push(id);
+                let generation = if Some(id) == reused_pid {
+                    91
+                } else {
+                    u64::from(id)
+                };
+                Some((
+                    ProcessCpuSample {
+                        sampled_at: Instant::now(),
+                        cpu_time_100ns: 1,
+                    },
+                    generation,
+                ))
+            },
+        );
+        (
+            reads,
+            manager
+                .tracked_processes
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        pass(
+            &settings,
+            &[(2, Background), (0, Background), (1, Background)],
+            None
+        ),
+        (vec![41, 42, 43], vec![41, 42, 43])
+    );
+    settings
+        .custom_rules
+        .push(crate::config::AdaptiveEngineExclusionRule::exact_path(
+            r"C:\Apps\43.exe",
+        ));
+    assert_eq!(
+        pass(
+            &settings,
+            &[
+                (1, VisibleWindow),
+                (0, Background),
+                (3, Background),
+                (2, Background)
+            ],
+            Some(41)
+        ),
+        (vec![41, 44], vec![44])
+    );
+}
+
+#[test]
+fn placement_skips_unused_load_and_reports_missing_zone_topology() {
+    let mut settings = AdaptiveEngineProcessSettings {
+        cpu_allocation_method: CpuAllocationMethod::ReduceAffinity,
+        background_processor_selection: BackgroundProcessorSelection::LeastUsed,
+        ..Default::default()
+    };
+    let limit_only = PlacementPolicies {
+        limit: true,
+        zones: false,
+    };
+    assert!(!limit_only.needs_load(&settings));
+    settings.cpu_allocation_method = CpuAllocationMethod::CpuSetsSoft;
+    assert!(limit_only.needs_load(&settings));
+    settings
+        .dynamic_resource_zone_settings
+        .background_processor_selection = BackgroundProcessorSelection::AllCoresNoSmt;
+    let zones_only = PlacementPolicies {
+        limit: false,
+        zones: true,
+    };
+    assert!(!zones_only.needs_load(&settings));
+    let mut status = DynamicResourceZoneSnapshot::default();
+    let selections = AdaptiveEngineProcessManager::default().placement_selections(
+        &settings,
+        Some(Err("topology missing")),
+        zones_only,
+        false,
+        &mut status,
+    );
+    assert!(selections.limit.is_none() && selections.zones.is_none());
+    assert_eq!(selections.error.as_deref(), Some("topology missing"));
+    assert_eq!(status.status, ZoneStatus::Unavailable);
+}
+
 #[test]
 fn repeated_failures_suppress_future_adaptive_engine_process_attempts_once() {
     let mut manager = AdaptiveEngineProcessManager::default();

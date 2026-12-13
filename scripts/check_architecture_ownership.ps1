@@ -65,7 +65,10 @@ function Assert-SourceMatchCount {
 
 $frontEnd = @('src/ui.rs', 'src/ui')
 $workspacePaths = @('src/ui/workspace.rs', 'src/ui/workspace')
-$processList = @('src/ui/process_list.rs', 'src/ui/process_list')
+$processList = @(
+    'src/ui/process_list.rs', 'src/ui/process_list',
+    'src/application/process_list_values.rs', 'src/application/process_list_values'
+)
 $adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
 
 Assert-NoUnexpectedWriter `
@@ -626,8 +629,8 @@ Assert-NoSourceMatch `
 
 Assert-SourceMatchCount `
     -Boundary 'ordinary power-plan decisions reconcile through RuntimeCore once' `
-    -Pattern 'let\s+decision\s*=\s*decide\(' `
-    -Paths @('src/runtime/automation/runner.rs') `
+    -Pattern '\bdecide\(' `
+    -Paths @('src/runtime/automation/runner.rs', 'src/runtime/automation/runner') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
@@ -726,13 +729,13 @@ Assert-SourceMatchCount `
 Assert-SourceMatchCount `
     -Boundary 'Process List enumeration and confirmed tree refresh stay independent of RuntimeCore observations' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths ($processList + @('src/application/process_list_values.rs')) `
+    -Paths $processList `
     -ExpectedCount 2
 
 Assert-SourceMatchCount `
     -Boundary 'Process List owns one resource sampling call' `
     -Pattern 'sample_process_resources\(' `
-    -Paths ($processList + @('src/application/process_list_values.rs')) `
+    -Paths $processList `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `

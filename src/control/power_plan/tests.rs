@@ -1980,6 +1980,26 @@ fn ordinary_owner_captures_first_baseline_and_releases_it() {
 }
 
 #[test]
+fn unchanged_plan_confirms_only_the_reconciled_cpu_load_rule() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("managed"));
+    let mut request = decision(Some("managed"));
+    request.rule_index = Some(2);
+    for (state, expected) in [
+        (DecisionState::ByCpuLoad, Some(2)),
+        (DecisionState::ByFocus, None),
+        (DecisionState::ByRunningApp, None),
+        (DecisionState::ByTime, None),
+    ] {
+        request.state = state;
+        assert!(!controller.reconcile_ordinary(request.clone(), now).unwrap());
+        assert_eq!(controller.cpu_load_rule_index(), expected);
+    }
+    controller.clear_ordinary_decision();
+    assert_eq!(controller.cpu_load_rule_index(), None);
+}
+
+#[test]
 fn ordinary_reconcile_reports_only_verified_switches() {
     let now = Instant::now();
     let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
@@ -2148,6 +2168,7 @@ fn late_external_plan_read_cancels_cpu_load_retention() {
 
             assert!(!controller.reconcile_ordinary(request, applied_at).unwrap());
             assert_eq!(controller.current_guid(), Some("external"));
+            assert_eq!(controller.cpu_load_rule_index(), None);
             assert_eq!(controller.status().cpu_load_match, None);
             assert_eq!(controller.platform.events.borrow().as_slice(), ["query"]);
         }

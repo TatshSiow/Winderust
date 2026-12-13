@@ -62,9 +62,7 @@ use crate::{
     dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot},
     efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
-    features::power_plan_control::{
-        current_by_time_decision, next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock,
-    },
+    features::power_plan_control::{next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock},
     features::watchdog::{
         instance_limits::{InstanceLimitsEvent, InstanceLimitsManager},
         keep_running::{
@@ -88,10 +86,7 @@ use crate::{
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
-    rules::{
-        decide, set_execution_failure_suppression_threshold, ByRunningAppDecision, DecisionInput,
-        DecisionState,
-    },
+    rules::set_execution_failure_suppression_threshold,
     runtime::{
         observations::CycleObservations,
         scheduler::{RefreshDomain, RefreshScheduler, SchedulerEvent},

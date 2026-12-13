@@ -1,6 +1,8 @@
 use super::*;
 use crate::features::watchdog::memory_trim::MemoryTrimStatus;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
+#[cfg(test)]
+use crate::rules::DecisionState;
 use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
@@ -14,7 +16,7 @@ use crate::{
             IoPriorityApplyOutcome, IoPriorityClaim, IoPriorityPreservation,
             IoPriorityReleaseSummary,
         },
-        power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, RestraintCoreParking},
+        power_plan::{AdaptiveProcessorPowerError, RestraintCoreParking},
         priority_efficiency::{
             AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
@@ -26,12 +28,15 @@ use crate::{
         DutyLimiterCycle,
     },
     foreground::{list_process_ids, process_count_label, process_session_id, ProcessInfo},
-    rules::decision_engine::{matching_by_focus_rules, ordinary_power_plan_stop},
 };
 use std::{collections::BTreeSet, path::PathBuf};
 
+mod power_plan_control;
 mod priority_control;
 mod resource_thresholds;
+
+#[cfg(test)]
+pub(super) use power_plan_control::power_plan_action_log_feature;
 
 fn app_suspension_lock_failure(error: String) -> AppSuspensionSnapshot {
     AppSuspensionSnapshot {
@@ -1849,31 +1854,6 @@ impl RuntimeCore {
         })
     }
 
-    pub(super) fn has_temporary_power_plan(&self) -> bool {
-        self.power_plan_controller.has_temporary_plan()
-    }
-
-    pub(super) fn paused_cpu_load_readback_delay(
-        &self,
-        settings: &Settings,
-        plugged_in: Option<bool>,
-        now: Instant,
-    ) -> Option<Duration> {
-        if matches!(
-            ordinary_power_plan_stop(settings, plugged_in),
-            Some((DecisionState::PausedWhilePluggedIn, _))
-        ) {
-            self.power_plan_controller
-                .idle_active_plan_refresh_delay(now)
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn temporary_power_plan_retry_delay(&self) -> Option<Duration> {
-        self.power_plan_controller.temporary_release_retry_delay()
-    }
-
     pub(super) fn run_memory_trim_update(
         &mut self,
         settings: &Settings,
@@ -2016,272 +1996,6 @@ impl RuntimeCore {
         )
     }
 
-    pub(super) fn run_check(
-        &mut self,
-        configured_settings: &Arc<Settings>,
-        plugged_in: Option<bool>,
-        wall_time: Option<&ByTimeClock>,
-        activity_state: ActivityState,
-        observations: &mut CycleObservations,
-    ) -> Result<(), ActivePlanCheckError> {
-        if self.power_plan_controller.adaptive_active() {
-            self.power_plan_rule_context = None;
-            self.by_cpu_load_scheduler.reset();
-            return Ok(());
-        }
-
-        let active_plan = self
-            .power_plan_controller
-            .refresh_active_plan_for_status(Instant::now(), false);
-        if ordinary_power_plan_waits_for_source(configured_settings, plugged_in) {
-            return active_plan;
-        }
-
-        let settings = active_power_source_settings(configured_settings, plugged_in);
-        let by_time_unavailable = wall_time.is_none() && by_time_rules_required(settings);
-        let by_time_decision =
-            wall_time.and_then(|clock| current_by_time_decision(&settings.by_time, clock.local()));
-        if let Err(error) = active_plan {
-            self.by_cpu_load_scheduler.reset();
-            let status = self.power_plan_controller.status();
-            let activity_conflicts_with_choice = matches!(
-                (status.decision_state, activity_state),
-                (Some(DecisionState::ByActivityIdle), ActivityState::Active)
-                    | (Some(DecisionState::ByActivityActive), ActivityState::Idle)
-            );
-            let schedule_conflicts_with_choice = status.decision_state
-                == Some(DecisionState::ByTime)
-                && !by_time_unavailable
-                && !by_time_decision.as_ref().is_some_and(|decision| {
-                    status.rule_index == Some(decision.rule_index)
-                        && status.target_guid.as_deref().is_some_and(|target| {
-                            target.eq_ignore_ascii_case(&decision.power_plan_guid)
-                        })
-                });
-            if self
-                .power_plan_rule_context
-                .as_ref()
-                .is_some_and(|context| {
-                    let focus_conflicts_with_choice = status.decision_state
-                        == Some(DecisionState::ByFocus)
-                        && observations
-                            .cached_foreground_executable_path()
-                            .is_some_and(|path| {
-                                !settings.by_focus.enabled
-                                    || !matching_by_focus_rules(
-                                        &settings.by_focus,
-                                        &settings.advanced.process_guard,
-                                        path,
-                                    )
-                                    .next()
-                                    .is_some_and(
-                                        |(index, _, plan)| {
-                                            status.rule_index == Some(index)
-                                                && status.target_guid.as_deref().is_some_and(
-                                                    |target| target.eq_ignore_ascii_case(plan),
-                                                )
-                                        },
-                                    )
-                            });
-                    activity_conflicts_with_choice
-                        || focus_conflicts_with_choice
-                        || schedule_conflicts_with_choice
-                        || (status.decision_state == Some(DecisionState::ByRunningApp)
-                            && status.rule_index.is_some_and(|index| {
-                                self.by_running_app_manager.rules_out_selection(index)
-                            }))
-                        || (!Arc::ptr_eq(&context.settings, configured_settings)
-                            && !ordinary_power_plan_choice_matches(
-                                &status,
-                                active_power_source_settings(&context.settings, plugged_in),
-                                settings,
-                            ))
-                })
-            {
-                self.power_plan_rule_context = None;
-            }
-            if let Some(feature) = status
-                .decision_state
-                .and_then(power_plan_action_log_feature)
-            {
-                self.action_log.record(
-                    feature,
-                    None,
-                    String::new(),
-                    ActionLogResult::Failed,
-                    format!("Refreshing the active power plan failed: {error}"),
-                );
-            }
-            return Err(error);
-        }
-        self.by_cpu_load_scheduler
-            .observe_active_plan(self.power_plan_controller.current_guid());
-
-        let cpu_sample = if by_cpu_load_sample_required(settings, plugged_in) {
-            self.refresh_cpu_usage();
-            self.cpu_usage
-                .percent
-                .zip(self.cpu_usage_sampled_at)
-                .filter(|(usage, _)| usage.is_finite() && (0.0..=100.0).contains(usage))
-        } else {
-            None
-        };
-        let observe_foreground = ordinary_power_plan_stop(settings, plugged_in).is_none()
-            && (foreground_lookup_required(settings)
-                || self.power_plan_controller.has_focus_plan());
-        let foreground_process_id = observe_foreground
-            .then(|| observations.foreground_process_id())
-            .flatten();
-        let (foreground_executable_path, focus_process_name) = observe_foreground
-            .then(|| observations.noncritical_foreground_process())
-            .flatten()
-            .map(|process| (process.executable_path, process.name))
-            .unzip();
-        let by_cpu_load_decision = self.by_cpu_load_scheduler.current_decision_for_sample_at(
-            &settings.by_cpu_load,
-            cpu_sample,
-            Instant::now(),
-        );
-        let primary_cpu_load_rule_index = by_cpu_load_decision
-            .as_ref()
-            .filter(|decision| !decision.is_else())
-            .map(|decision| decision.rule_index);
-        let by_running_app = self.by_running_app_manager.active_decision().map(
-            |(rule_index, rule_name, process_name, power_plan_guid)| ByRunningAppDecision {
-                rule_index,
-                rule_name,
-                process_name,
-                power_plan_guid,
-            },
-        );
-        let running_process_name = by_running_app
-            .as_ref()
-            .map(|decision| decision.process_name.clone());
-        let decision_input = DecisionInput {
-            activity_state,
-            foreground_executable_path,
-            foreground_process_id,
-            by_running_app_known: self.by_running_app_manager.observation_known(),
-            cpu_load_known: cpu_sample.is_some(),
-            plugged_in,
-            by_running_app,
-            by_time: by_time_decision,
-            by_cpu_load: by_cpu_load_decision,
-        };
-        let decision = decide(settings, decision_input);
-        if by_time_unavailable
-            && decision.power_plan_guid.is_none()
-            && !matches!(
-                decision.state,
-                DecisionState::Disabled | DecisionState::PausedWhilePluggedIn
-            )
-        {
-            // Higher-priority matches still apply. Retain plan ownership until By Time can be observed.
-            return Ok(());
-        }
-        self.power_plan_rule_context =
-            decision
-                .power_plan_guid
-                .as_ref()
-                .map(|_| PowerPlanRuleContext {
-                    settings: Arc::clone(configured_settings),
-                    source: active_power_source(plugged_in),
-                });
-        let result = self
-            .power_plan_controller
-            .reconcile_ordinary(decision, Instant::now());
-        let status = self.power_plan_controller.status();
-        let action_process_name = match (status.decision_state, status.rule_index) {
-            (Some(DecisionState::ByFocus), Some(_)) => focus_process_name,
-            (Some(DecisionState::ByRunningApp), Some(_)) => running_process_name,
-            _ => None,
-        }
-        .unwrap_or_default();
-        let feature = status
-            .decision_state
-            .and_then(power_plan_action_log_feature);
-        let target_guid = status.target_guid.unwrap_or_default();
-        let reason = status.reason.unwrap_or_default();
-        match result {
-            Ok(applied) => {
-                let selected_cpu_load_rule_index = primary_cpu_load_rule_index.filter(|index| {
-                    status.decision_state == Some(DecisionState::ByCpuLoad)
-                        && status.rule_index == Some(*index)
-                });
-                self.by_cpu_load_scheduler.confirm_applied_rule(
-                    selected_cpu_load_rule_index,
-                    status.current_guid.as_deref(),
-                    Instant::now(),
-                );
-                if let (true, Some(feature)) = (applied, feature) {
-                    self.action_log.record(
-                        feature,
-                        None,
-                        action_process_name,
-                        ActionLogResult::Applied,
-                        format!("{reason} Applied power plan {target_guid}."),
-                    );
-                }
-                Ok(())
-            }
-            Err(error) => {
-                self.by_cpu_load_scheduler
-                    .confirm_applied_rule(None, None, Instant::now());
-                if let Some(feature) = feature {
-                    self.action_log.record(
-                        feature,
-                        None,
-                        action_process_name,
-                        ActionLogResult::Failed,
-                        format!("{reason} Power plan switch failed: {error}"),
-                    );
-                }
-                Err(ActivePlanCheckError::Operation(error))
-            }
-        }
-    }
-
-    fn switch_power_plan(
-        &mut self,
-        settings: &Settings,
-        guid: &str,
-    ) -> Result<(), RuntimeCommandError> {
-        let plans = crate::power::list_plans().map_err(RuntimeCommandError::CommandFailed)?;
-        let Some(plan) = plans
-            .into_iter()
-            .find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        else {
-            return Err(RuntimeCommandError::PowerPlanUnavailable);
-        };
-        if plan.managed_adaptive {
-            return Err(ManualPowerPlanError::ManagedTarget.into());
-        }
-        let now = Instant::now();
-        // Finish Adaptive Processor Power cleanup when the current policy allows it.
-        let adaptive_active = settings.general.enabled && adaptive_power_plan_required(settings);
-        if !(adaptive_active || self.adaptive_power_plan_waiting_for_source())
-            && self.power_plan_controller.has_pending_cleanup()
-        {
-            self.power_plan_controller
-                .release_adaptive(now)
-                .map_err(ManualPowerPlanError::SwitchFailed)?;
-        }
-        let result = self.power_plan_controller.switch_manual(&plan.guid, now);
-        if matches!(
-            result,
-            Ok(true) | Err(ManualPowerPlanError::ActiveRecoveryPending(_))
-        ) {
-            self.by_cpu_load_scheduler
-                .observe_active_plan(Some(&plan.guid));
-        }
-        result.map(|_| ()).map_err(Into::into)
-    }
-
-    pub(super) fn refresh_active_plan(&mut self, force: bool) -> Result<(), ActivePlanCheckError> {
-        self.power_plan_controller
-            .refresh_active_plan_for_status(Instant::now(), force)
-    }
-
     pub(super) fn refresh_cpu_usage(&mut self) {
         if self.cpu_usage_sampled_at.is_none_or(|sampled_at| {
             Instant::now().saturating_duration_since(sampled_at) >= CPU_USAGE_REFRESH_INTERVAL
@@ -2301,72 +2015,6 @@ impl RuntimeCore {
         self.cpu_usage = sample;
         self.cpu_usage_sampled_at = Some(sampled_at);
     }
-
-    pub(super) fn power_plan_status(&mut self) -> (PowerPlanStatus, Option<&PowerPlanRuleContext>) {
-        let adaptive_waits_for_source = self.adaptive_power_plan_waiting_for_source();
-        // Cleanup can complete between Adaptive Processor Power updates.
-        if self.adaptive_processor_power_error.is_some()
-            && !self.power_plan_controller.has_pending_cleanup()
-            && (adaptive_waits_for_source
-                || self.last_settings.as_ref().is_some_and(|observed| {
-                    let settings = observed.effective();
-                    !feature_refresh_required(settings, adaptive_power_plan_required(settings))
-                }))
-        {
-            self.adaptive_processor_power_error = None;
-        }
-        let mut status = self.power_plan_controller.status();
-        status.adaptive_processor_power_error = self.adaptive_processor_power_error.clone();
-        status.adaptive_processor_power_waiting_for_source = adaptive_waits_for_source;
-        let stop_state = self.last_settings.as_ref().and_then(|settings| {
-            ordinary_power_plan_stop(settings.effective(), settings.plugged_in)
-                .map(|(state, _)| state)
-        });
-        let waits_for_source = self.last_settings.as_ref().is_some_and(|settings| {
-            ordinary_power_plan_waits_for_source(&settings.configured, settings.plugged_in)
-        });
-        if status.owner == Some(PowerPlanOwner::AdaptiveProcessorPower)
-            || (!waits_for_source
-                && (status.owner != Some(PowerPlanOwner::OrdinaryAutomation)
-                    || (status.restoring_previous
-                        && (stop_state.is_none() || self.has_temporary_power_plan()))))
-        {
-            self.power_plan_rule_context = None;
-            return (status, None);
-        }
-        if waits_for_source {
-            self.power_plan_rule_context = None;
-        }
-        let context = self.power_plan_rule_context.as_ref();
-        if let Some(decision_state) = waits_for_source
-            .then_some(DecisionState::WaitingForObservation)
-            .or(stop_state)
-            .or_else(|| {
-                context
-                    .is_none()
-                    .then_some(DecisionState::WaitingForObservation)
-            })
-        {
-            // This is a display projection. The controller still owns any pending restoration.
-            return (
-                PowerPlanStatus {
-                    active_plan_read_error: status.active_plan_read_error,
-                    adaptive_processor_power_error: status.adaptive_processor_power_error,
-                    adaptive_processor_power_waiting_for_source: adaptive_waits_for_source,
-                    current_guid: status.current_guid,
-                    decision_state: Some(decision_state),
-                    ..Default::default()
-                },
-                None,
-            );
-        }
-        let rule_context = context.filter(|_| status.rule_index.is_some());
-        (status, rule_context)
-    }
-
-    pub(super) fn clear_ordinary_power_plan_decision(&mut self) {
-        self.power_plan_controller.clear_ordinary_decision();
-    }
 }
 
 fn adaptive_power_launch_eligible(
@@ -2380,85 +2028,6 @@ fn adaptive_power_launch_eligible(
     };
     focus_process_priority_eligible(process_guard, process.id, &process.name, self_id, session)
         && focus_and_launch_profile_eligible(process.id, creation)
-}
-
-fn ordinary_power_plan_choice_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let previous_activity = &previous.by_activity;
-    let activity = &current.by_activity;
-    let same_target = match status.decision_state {
-        Some(DecisionState::ByActivityIdle) => {
-            activity.power_plans.power_save_guid == previous_activity.power_plans.power_save_guid
-        }
-        Some(DecisionState::ByActivityActive) => {
-            activity.switch_to_performance_on_resume
-                && activity.power_plans.performance_guid
-                    == previous_activity.power_plans.performance_guid
-        }
-        _ => return indexed_power_plan_rule_matches(status, previous, current),
-    };
-    same_target
-        && activity.enabled
-        && activity.idle_timeout_seconds == previous_activity.idle_timeout_seconds
-        && activity.input_detection == previous_activity.input_detection
-}
-
-fn indexed_power_plan_rule_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let Some(index) = status.rule_index else {
-        return false;
-    };
-    macro_rules! same_rule {
-        ($feature:ident) => {
-            current.$feature.enabled
-                && current
-                    .$feature
-                    .rules
-                    .get(index)
-                    .is_some_and(|rule| previous.$feature.rules.get(index) == Some(rule))
-        };
-    }
-    match status.decision_state {
-        Some(DecisionState::ByFocus) => {
-            same_rule!(by_focus)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_focus.rules[index].selector,
-                )
-        }
-        Some(DecisionState::ByRunningApp) => {
-            same_rule!(by_running_app)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_running_app.rules[index].selector,
-                )
-        }
-        Some(DecisionState::ByCpuLoad) => same_rule!(by_cpu_load),
-        Some(DecisionState::ByTime) => same_rule!(by_time),
-        _ => false,
-    }
-}
-
-pub(super) fn power_plan_action_log_feature(state: DecisionState) -> Option<ActionLogFeature> {
-    match state {
-        DecisionState::ByFocus => Some(ActionLogFeature::ByFocus),
-        DecisionState::ByRunningApp => Some(ActionLogFeature::ByRunningApp),
-        DecisionState::ByTime => Some(ActionLogFeature::ByTime),
-        DecisionState::ByCpuLoad => Some(ActionLogFeature::ByCpuLoad),
-        DecisionState::ByActivityIdle | DecisionState::ByActivityActive => {
-            Some(ActionLogFeature::ByActivity)
-        }
-        DecisionState::Disabled
-        | DecisionState::PausedWhilePluggedIn
-        | DecisionState::WaitingForObservation
-        | DecisionState::NoPowerPlanSelected => None,
-    }
 }
 
 fn record_adaptive_power_releases(
@@ -2565,6 +2134,9 @@ impl Drop for RuntimeCore {
 
 #[cfg(test)]
 mod settings_tests {
+    use super::power_plan_control::{
+        indexed_power_plan_rule_matches, ordinary_power_plan_choice_matches,
+    };
     use super::*;
 
     #[test]

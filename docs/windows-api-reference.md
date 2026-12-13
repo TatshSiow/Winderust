@@ -132,7 +132,7 @@ Winderust switches Windows power plans through the native Win32 power management
 Implementation paths:
 
 - `src/rules/decision_engine.rs`: unchanged ordinary power-plan precedence and page/rule selections.
-- `src/runtime/automation/runner.rs`: automatic decisions and validation of manual selections against installed schemes.
+- `src/runtime/automation/runner/power_plan_control.rs` coordinates ordinary power-plan decisions and validates manual selections against installed schemes.
 - `src/control/power_plan.rs`: automatic baseline, expected state, recovery transaction, verification, compensation, retry suppression, external and manual rebase, and Adaptive-plan lifecycle.
 - `src/power/powercfg.rs`: typed plan enumeration/tuning semantics and exact managed-plan recognition.
 - `src/platform/windows/power_plan.rs`: GUID conversion, native power-scheme enumeration/mutation,

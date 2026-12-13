@@ -472,6 +472,7 @@ fn power_plan_status_is_published_as_an_independent_runtime_segment() {
 
 #[test]
 fn power_plan_action_logs_are_attributed_to_the_winning_rule_family() {
+    use crate::rules::DecisionState;
     assert_eq!(
         power_plan_action_log_feature(DecisionState::ByFocus),
         Some(ActionLogFeature::ByFocus)

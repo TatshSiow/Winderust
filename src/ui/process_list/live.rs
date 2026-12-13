@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
     sync::Arc,
@@ -11,14 +11,13 @@ use cpui::{
     Align, Color, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
     Theme, Tone, Ui,
 };
-use foldhash::fast::RandomState;
 use rust_i18n::t;
 
 use crate::{
     application::{
         process_list_values::{
             compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
-            live_action_available, load_population, percentage_sort_key, protected, Population,
+            live_action_available, percentage_sort_key, protected, LiveSnapshot, Snapshot,
         },
         SettingsEditor,
     },
@@ -26,10 +25,8 @@ use crate::{
         ProcessGuardSettings, ProcessListColumn as Column, ProcessListSettings,
         ProcessListStatus as Status,
     },
-    cpu::process_cpu_usage_batch,
-    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    foreground::{executable_grouping_key, ProcessInfo},
     memory_units::MEBIBYTE,
-    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         notifications::{self, Observed},
@@ -45,60 +42,17 @@ use crate::{
 use super::{actions, menu, search_placeholder};
 
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use crate::{application::process_list_values::Population, foreground::ProcessResourceSample};
+#[cfg(test)]
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
 const CONTEXT_MENU_REVEAL: &str = "process-context-menu";
-
-#[derive(Default)]
-pub(in crate::ui) struct LiveSampler {
-    gpu_usage_query: Option<GpuUsageQuery>,
-    gpu_memory: GpuMemorySampler,
-    previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
-}
-
-pub(in crate::ui) type LiveSnapshot = Result<Snapshot, String>;
-
-pub(in crate::ui) struct Snapshot {
-    population: Population,
-    cpu: HashMap<u32, f32, RandomState>,
-}
-
-impl LiveSampler {
-    pub(in crate::ui) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
-        if !gpu_usage {
-            self.gpu_usage_query = None;
-        }
-        if !gpu_memory {
-            self.gpu_memory = GpuMemorySampler::default();
-        }
-        let population = load_population(
-            gpu_memory.then_some(&mut self.gpu_memory),
-            gpu_usage.then_some(&mut self.gpu_usage_query),
-        )?;
-        let cpu = self.sample_cpu(&population.samples);
-        Ok(Snapshot { population, cpu })
-    }
-
-    fn sample_cpu(
-        &mut self,
-        samples: &Arc<BTreeMap<u32, ProcessResourceSample>>,
-    ) -> HashMap<u32, f32, RandomState> {
-        let mut measure = process_cpu_usage_batch();
-        let cpu = samples
-            .iter()
-            .filter_map(|(&pid, sample)| {
-                let previous = self.previous.get(&pid)?;
-                (previous.creation_time == sample.creation_time).then_some(())?;
-                Some((pid, measure(previous.cpu, sample.cpu)?))
-            })
-            .collect();
-        self.previous = Arc::clone(samples);
-        cpu
-    }
-}
 
 impl Status {
     const ALL: [Self; 6] = [
@@ -1336,48 +1290,6 @@ mod interaction_tests {
                 }));
             }
         }
-    }
-
-    #[cfg(not(miri))]
-    #[test]
-    fn cpu_samples_share_whole_generations_without_reusing_a_replaced_pid() {
-        use crate::cpu::ProcessCpuSample;
-        use std::time::{Duration, Instant};
-
-        let mut sampler = LiveSampler::default();
-        let pid = 101;
-        let start = Instant::now();
-        let sample = |second, creation_time, cpu_time_100ns| {
-            Arc::new(BTreeMap::from([(
-                pid,
-                ProcessResourceSample {
-                    cpu: ProcessCpuSample {
-                        cpu_time_100ns,
-                        sampled_at: start + Duration::from_secs(second),
-                    },
-                    creation_time,
-                    working_set_bytes: None,
-                    private_commit_bytes: None,
-                    efficiency_mode: None,
-                },
-            )]))
-        };
-        let first = sample(0, 1, 1_000);
-        assert!(sampler.sample_cpu(&first).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &first));
-
-        let later = sample(1, 1, 10_000);
-        assert!(sampler.sample_cpu(&later)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later));
-
-        let replacement = sample(2, 2, 20_000);
-        assert!(sampler.sample_cpu(&replacement).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &replacement));
-
-        let later_replacement = sample(3, 2, 30_000);
-        assert!(sampler.sample_cpu(&later_replacement)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later_replacement));
-        assert_eq!(first[&pid].cpu.cpu_time_100ns, 1_000);
     }
 
     #[test]
