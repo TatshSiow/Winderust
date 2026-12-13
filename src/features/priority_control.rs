@@ -6,6 +6,14 @@ pub(crate) mod memory_priority;
 pub(crate) mod process_priority;
 pub(crate) mod thread_priority;
 
+/// Keep Winderust's own processes out of automatic claims and failure tracking.
+/// The controller still rechecks helper identity when acquiring a live handle.
+pub(crate) fn skip_priority_target(process_id: u32, current_process_id: u32) -> bool {
+    process_id == 0
+        || process_id == current_process_id
+        || crate::backend::is_helper_process(process_id)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PriorityProcessTier {
     Foreground,

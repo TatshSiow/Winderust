@@ -29,6 +29,15 @@ use crate::config::ProcessGuardSettings;
 
 const GPU_PRIORITY_SUMMARY_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Process ID and creation time distinguish simultaneous instances and reused IDs.
+type ProcessInstance = (u32, u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpuPrioritySkip {
+    Unavailable,
+    AccessDenied,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GpuPrioritySnapshot {
     pub enabled: bool,
@@ -47,10 +56,9 @@ pub struct GpuPrioritySnapshot {
 pub struct GpuPriorityManager {
     failure_suppression: ExecutionFailureTracker,
     non_release_failures: GpuPriorityFailures,
-    pending_context: BTreeSet<String>,
+    pending_skips: BTreeMap<ProcessInstance, GpuPrioritySkip>,
     pending_apply_log_count: usize,
-    pending_context_log_count: usize,
-    pending_access_denied_log_count: usize,
+    pending_skip_log: BTreeMap<ProcessInstance, GpuPrioritySkip>,
     last_apply_summary_logged_at: Option<Instant>,
     last_skip_summary_logged_at: Option<Instant>,
 }
@@ -80,6 +88,9 @@ impl GpuPriorityManager {
             };
             let failures = self.clear_all(controller, action_log, reason);
             self.failure_suppression.clear();
+            self.pending_skips.clear();
+            self.pending_skip_log.clear();
+            self.last_skip_summary_logged_at = None;
             return GpuPrioritySnapshot {
                 failed_processes: failures.count,
                 last_error: failures.last_error,
@@ -151,10 +162,9 @@ impl GpuPriorityManager {
         let service_process_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
-            if process.id == 0
+            if super::skip_priority_target(process.id, current_process_id)
                 || process.is_critical != Some(false)
                 || !process.can_set_information
-                || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
                 || process_guard.excludes(&process.name)
@@ -223,8 +233,11 @@ impl GpuPriorityManager {
             .map(|(_, path, _, _, _)| process_failure_key(path))
             .collect::<BTreeSet<_>>();
         self.failure_suppression.retain_keys(&active_target_names);
-        self.pending_context
-            .retain(|path| active_target_names.contains(path));
+        self.pending_skips.retain(|(id, creation_time), _| {
+            target_processes
+                .get(id)
+                .is_some_and(|(_, _, _, _, current)| current == creation_time)
+        });
         let active_targets = target_processes
             .iter()
             .map(|(process_id, (_, executable_path, _, _, creation_time))| {
@@ -273,52 +286,38 @@ impl GpuPriorityManager {
         );
         let mut denied_processes = 0;
         let mut applied_log_count = 0;
-        let mut pending_context_log_count = 0;
-        let mut access_denied_log_count = 0;
         for (claim, executable_path) in claims {
             let process_id = claim.target.id;
+            let instance = (process_id, claim.target.creation_time);
             let process_name = claim.target.name.clone();
-            match controller.apply_policy_claim(claim, allow_cross_session_process_control) {
+            let result = controller.apply_policy_claim(claim, allow_cross_session_process_control);
+            self.observe_skip_result(instance, &executable_path, &result);
+            match result {
                 Ok(GpuPriorityApplyOutcome::Applied) => {
                     applied_log_count += 1;
                     self.failure_suppression
                         .clear_process_failure(&executable_path);
-                    self.clear_process_pending_context(&executable_path);
                 }
                 Ok(GpuPriorityApplyOutcome::Unchanged) => {
                     self.failure_suppression
                         .clear_process_failure(&executable_path);
-                    self.clear_process_pending_context(&executable_path);
                 }
                 Ok(GpuPriorityApplyOutcome::Preserved) => {
                     skipped_processes += 1;
                     self.failure_suppression
                         .clear_process_failure(&executable_path);
-                    self.clear_process_pending_context(&executable_path);
                 }
                 Err(ProcessControlError::ProcessExited) => {
                     skipped_processes += 1;
-                    self.clear_process_pending_context(&executable_path);
                 }
                 Err(ProcessControlError::AccessDenied(_)) => {
                     skipped_processes += 1;
                     denied_processes += 1;
-                    self.clear_process_pending_context(&executable_path);
-                    if self
-                        .failure_suppression
-                        .suppress_process_failure(&executable_path)
-                    {
-                        access_denied_log_count += 1;
-                    }
                 }
                 Err(ProcessControlError::Unavailable(_)) => {
                     skipped_processes += 1;
-                    if self.record_process_pending_context(&executable_path) {
-                        pending_context_log_count += 1;
-                    }
                 }
                 Err(error) => {
-                    self.clear_process_pending_context(&executable_path);
                     record_process_mutation_failure(
                         &mut self.failure_suppression,
                         &executable_path,
@@ -334,13 +333,7 @@ impl GpuPriorityManager {
                 }
             }
         }
-        self.record_pending_log_summaries(
-            applied_log_count,
-            pending_context_log_count,
-            access_denied_log_count,
-            Instant::now(),
-            action_log,
-        );
+        self.record_pending_log_summaries(applied_log_count, Instant::now(), action_log);
 
         let failures = self.with_non_release_failures(release_failures);
         GpuPrioritySnapshot {
@@ -377,6 +370,8 @@ impl GpuPriorityManager {
         observation_error: Option<String>,
     ) -> GpuPrioritySnapshot {
         let failures = self.clear_all(controller, action_log, reason);
+        // A temporary pause must not start a new skip summary window.
+        self.record_pending_log_summaries(0, Instant::now(), action_log);
         self.non_release_failures.last_error = observation_error;
         let failures = self.with_non_release_failures(failures);
         GpuPrioritySnapshot {
@@ -435,8 +430,8 @@ impl GpuPriorityManager {
     ) -> GpuPriorityFailures {
         let summary = controller.release_all_policy();
         let failures = self.record_release_summary(summary, action_log, reason, true);
-        self.pending_context.clear();
-        self.reset_log_summaries();
+        self.pending_apply_log_count = 0;
+        self.last_apply_summary_logged_at = None;
         failures
     }
 
@@ -462,10 +457,8 @@ impl GpuPriorityManager {
                 );
             }
             let skip_reason = match &failure.error {
-                ProcessControlError::AccessDenied(_) => Some("Windows denied access"),
-                ProcessControlError::Unavailable(_) => {
-                    Some("GPU scheduling priority is unavailable")
-                }
+                ProcessControlError::AccessDenied(_) => Some("access was denied"),
+                ProcessControlError::Unavailable(_) => Some("GPU priority was unavailable"),
                 _ => None,
             };
             if let Some(skip_reason) = skip_reason {
@@ -533,27 +526,52 @@ impl GpuPriorityManager {
         true
     }
 
-    fn record_process_pending_context(&mut self, executable_path: &str) -> bool {
-        self.pending_context
-            .insert(process_failure_key(executable_path))
-    }
-
-    fn clear_process_pending_context(&mut self, executable_path: &str) {
-        self.pending_context
-            .remove(&process_failure_key(executable_path));
+    fn observe_skip_result(
+        &mut self,
+        instance: ProcessInstance,
+        executable_path: &str,
+        result: &Result<GpuPriorityApplyOutcome, ProcessControlError>,
+    ) {
+        match result {
+            Err(ProcessControlError::Unavailable(_)) => {
+                if self
+                    .pending_skips
+                    .insert(instance, GpuPrioritySkip::Unavailable)
+                    != Some(GpuPrioritySkip::Unavailable)
+                {
+                    // Preserve a denial observed earlier in this summary window.
+                    self.pending_skip_log
+                        .entry(instance)
+                        .or_insert(GpuPrioritySkip::Unavailable);
+                }
+            }
+            Err(ProcessControlError::AccessDenied(_)) => {
+                self.failure_suppression
+                    .suppress_process_failure(executable_path);
+                // A sibling can clear path-level suppression while this
+                // instance still has a denied result.
+                if self
+                    .pending_skips
+                    .insert(instance, GpuPrioritySkip::AccessDenied)
+                    != Some(GpuPrioritySkip::AccessDenied)
+                {
+                    self.pending_skip_log
+                        .insert(instance, GpuPrioritySkip::AccessDenied);
+                }
+            }
+            _ => {
+                self.pending_skips.remove(&instance);
+            }
+        }
     }
 
     fn record_pending_log_summaries(
         &mut self,
         applied_count: usize,
-        pending_context_count: usize,
-        access_denied_count: usize,
         now: Instant,
         action_log: &mut ActionLog,
     ) {
         self.pending_apply_log_count += applied_count;
-        self.pending_context_log_count += pending_context_count;
-        self.pending_access_denied_log_count += access_denied_count;
 
         if self.pending_apply_log_count > 0
             && gpu_priority_summary_log_due(self.last_apply_summary_logged_at, now)
@@ -569,28 +587,25 @@ impl GpuPriorityManager {
             );
         }
 
-        if (self.pending_context_log_count > 0 || self.pending_access_denied_log_count > 0)
+        if !self.pending_skip_log.is_empty()
             && gpu_priority_summary_log_due(self.last_skip_summary_logged_at, now)
         {
-            let pending_context_count = std::mem::take(&mut self.pending_context_log_count);
-            let access_denied_count = std::mem::take(&mut self.pending_access_denied_log_count);
+            let access_denied_count = self
+                .pending_skip_log
+                .values()
+                .filter(|reason| **reason == GpuPrioritySkip::AccessDenied)
+                .count();
+            let unavailable_count = self.pending_skip_log.len() - access_denied_count;
+            self.pending_skip_log.clear();
             self.last_skip_summary_logged_at = Some(now);
             action_log.record(
                 ActionLogFeature::GpuPriority,
                 None,
                 "",
                 ActionLogResult::Skipped,
-                gpu_priority_skip_summary_message(pending_context_count, access_denied_count),
+                gpu_priority_skip_summary_message(unavailable_count, access_denied_count),
             );
         }
-    }
-
-    fn reset_log_summaries(&mut self) {
-        self.pending_apply_log_count = 0;
-        self.pending_context_log_count = 0;
-        self.pending_access_denied_log_count = 0;
-        self.last_apply_summary_logged_at = None;
-        self.last_skip_summary_logged_at = None;
     }
 }
 
@@ -599,23 +614,23 @@ fn gpu_priority_apply_summary_message(count: usize) -> String {
 }
 
 fn gpu_priority_skip_summary_message(
-    pending_context_count: usize,
+    unavailable_count: usize,
     access_denied_count: usize,
 ) -> String {
-    let total = pending_context_count + access_denied_count;
-    match (pending_context_count, access_denied_count) {
-        (pending, 0) => format!(
-            "Skipped GPU priority for {}: waiting for GPU scheduling context.",
-            process_count_label(pending)
+    let total = unavailable_count + access_denied_count;
+    match (unavailable_count, access_denied_count) {
+        (unavailable, 0) => format!(
+            "GPU priority was unavailable for {}.",
+            process_count_label(unavailable)
         ),
         (0, denied) => format!(
-            "Skipped GPU priority for {}: Windows denied access.",
+            "Skipped GPU priority for {} because access was denied.",
             process_count_label(denied)
         ),
-        (pending, denied) => format!(
-            "Skipped GPU priority for {}: {} waiting for GPU scheduling context, {} denied access.",
+        (unavailable, denied) => format!(
+            "Skipped GPU priority for {}. GPU priority was unavailable for {}, and access was denied for {}.",
             process_count_label(total),
-            process_count_label(pending),
+            process_count_label(unavailable),
             process_count_label(denied)
         ),
     }
@@ -785,50 +800,159 @@ mod tests {
     }
 
     #[test]
-    fn missing_gpu_context_is_deduplicated_without_failure_suppression() {
+    fn gpu_context_pending_state_is_independent_for_sibling_processes() {
         let mut manager = GpuPriorityManager::default();
+        let mut log = ActionLog::new(8);
+        let now = Instant::now();
         let path = r"C:\Apps\app.exe";
+        let ready = (42, 100);
+        let waiting = (43, 101);
+        let missing = Err(ProcessControlError::Unavailable(
+            "GPU context unavailable".to_owned(),
+        ));
+        let unchanged = Ok(GpuPriorityApplyOutcome::Unchanged);
 
-        assert!(manager.record_process_pending_context(path));
-        assert!(!manager.record_process_pending_context(r"C:/Apps/app.exe"));
+        // A ready process and a waiting process can share one executable.
+        // The ready result used to clear the waiting process's pending state.
+        manager.observe_skip_result(ready, path, &unchanged);
+        manager.observe_skip_result(waiting, path, &missing);
+        manager.record_pending_log_summaries(0, now, &mut log);
+        manager.observe_skip_result(ready, path, &unchanged);
+        manager.observe_skip_result(waiting, path, &missing);
+        assert!(manager.pending_skip_log.is_empty());
+        manager.record_pending_log_summaries(0, now + GPU_PRIORITY_SUMMARY_LOG_INTERVAL, &mut log);
+
+        assert_eq!(
+            manager.pending_skips,
+            BTreeMap::from([(waiting, GpuPrioritySkip::Unavailable)])
+        );
+        assert_eq!(log.entries().len(), 1);
+        assert!(manager.failure_suppression.is_empty());
+
+        // If both siblings wait, each is its own pending instance.
+        manager.observe_skip_result(ready, path, &missing);
+        assert_eq!(manager.pending_skips.len(), 2);
+        manager.observe_skip_result(waiting, path, &unchanged);
+        assert_eq!(
+            manager.pending_skips,
+            BTreeMap::from([(ready, GpuPrioritySkip::Unavailable)])
+        );
+    }
+
+    #[test]
+    fn gpu_summary_counts_each_instance_once_through_reentry_and_pid_reuse() {
+        let mut manager = GpuPriorityManager::default();
+        let mut log = ActionLog::new(8);
+        let now = Instant::now();
+        let first = (42, 100);
+        let replacement = (42, 200);
+        let denied = (43, 110);
+        let path = r"C:\Apps\app.exe";
+        let denied_path = r"C:\Apps\restricted.exe";
+        let missing = Err(ProcessControlError::Unavailable(
+            "GPU context unavailable".to_owned(),
+        ));
+        let identity_unavailable = Err(ProcessControlError::Unavailable(
+            "GetProcessTimes(42) failed with error 5.".to_owned(),
+        ));
+        let access_denied = Err(ProcessControlError::AccessDenied(
+            "Windows denied access".to_owned(),
+        ));
+
+        manager.observe_skip_result((1, 50), path, &missing);
+        manager.record_pending_log_summaries(1, now, &mut log);
+        assert_eq!(log.entries().len(), 2);
+        manager.observe_skip_result(first, path, &missing);
+        manager.observe_skip_result(first, path, &Ok(GpuPriorityApplyOutcome::Unchanged));
+        manager.observe_skip_result(first, path, &missing);
+        manager.observe_skip_result(first, path, &Err(ProcessControlError::ProcessExited));
+        manager.observe_skip_result(replacement, path, &identity_unavailable);
+        manager.observe_skip_result(replacement, path, &Ok(GpuPriorityApplyOutcome::Applied));
+        manager.observe_skip_result(denied, denied_path, &missing);
+        manager.observe_skip_result(denied, denied_path, &access_denied);
+        manager.observe_skip_result(denied, denied_path, &missing);
+        manager.record_pending_log_summaries(2, now + Duration::from_secs(1), &mut log);
+        assert_eq!(log.entries().len(), 2);
+        manager.record_pending_log_summaries(0, now + GPU_PRIORITY_SUMMARY_LOG_INTERVAL, &mut log);
+
+        let entries = log.entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            entries[1].reason,
+            "GPU priority was unavailable for 1 process."
+        );
+        assert_eq!(entries[2].reason, "GPU priority updated for 2 processes.");
+        assert_eq!(
+            entries[3].reason,
+            "Skipped GPU priority for 3 processes. GPU priority was unavailable for 2 processes, and access was denied for 1 process."
+        );
+        assert!(manager.pending_skip_log.is_empty());
+    }
+
+    #[test]
+    fn gpu_denial_logging_preserves_path_suppression_and_tracks_exact_instances() {
+        let mut manager = GpuPriorityManager::default();
+        let mut log = ActionLog::new(8);
+        let path = r"C:\Apps\restricted.exe";
+        let denied = (42, 100);
+        let sibling = (43, 101);
+        let error = Err(ProcessControlError::AccessDenied(
+            "Processes in another Windows session cannot be modified.".to_owned(),
+        ));
+
+        manager.observe_skip_result(denied, path, &error);
+        manager.record_pending_log_summaries(0, Instant::now(), &mut log);
+        assert_eq!(
+            log.entries()[0].reason,
+            "Skipped GPU priority for 1 process because access was denied."
+        );
+
+        // A successful sibling can clear the executable's suppression. A new
+        // denial from the same still-denied instance must not start another log.
+        manager.failure_suppression.clear_process_failure(path);
+        manager.observe_skip_result(denied, path, &error);
+        assert!(manager.pending_skip_log.is_empty());
+        // A distinct observed denial is still counted even when the path
+        // already has a failure tracker entry.
+        manager.observe_skip_result(sibling, path, &error);
         assert!(
-            !manager
+            manager
                 .failure_suppression
                 .process_suppression(path)
                 .suppressed
         );
-
-        manager.clear_process_pending_context(path);
-        assert!(manager.record_process_pending_context(path));
+        assert_eq!(
+            manager.pending_skip_log,
+            BTreeMap::from([(sibling, GpuPrioritySkip::AccessDenied)])
+        );
     }
 
     #[test]
-    fn gpu_summary_logs_are_rate_limited_and_accumulate_counts() {
+    fn gpu_observation_pause_preserves_the_skip_summary_window() {
         let mut manager = GpuPriorityManager::default();
         let mut log = ActionLog::new(8);
+        let mut controller = GpuPriorityController::default();
         let now = Instant::now();
+        let path = r"C:\Apps\app.exe";
+        let missing = Err(ProcessControlError::Unavailable(
+            "GPU context unavailable".to_owned(),
+        ));
+        let waiting = (42, 100);
 
-        manager.record_pending_log_summaries(1, 1, 0, now, &mut log);
-        assert_eq!(log.entries().len(), 2);
-        manager.record_pending_log_summaries(2, 2, 1, now + Duration::from_secs(1), &mut log);
-        assert_eq!(log.entries().len(), 2);
-        manager.record_pending_log_summaries(
-            0,
-            0,
-            0,
-            now + GPU_PRIORITY_SUMMARY_LOG_INTERVAL,
+        manager.observe_skip_result((1, 50), path, &missing);
+        manager.record_pending_log_summaries(0, now, &mut log);
+        manager.observe_skip_result(waiting, path, &missing);
+        manager.paused_snapshot(
+            &mut controller,
             &mut log,
+            "temporary observation pause",
+            None,
         );
+        manager.observe_skip_result(waiting, path, &missing);
+        manager.record_pending_log_summaries(0, now + Duration::from_secs(1), &mut log);
 
-        assert_eq!(log.entries().len(), 4);
-        assert!(log
-            .entries()
-            .iter()
-            .any(|entry| entry.reason.contains("2 processes")));
-        assert!(log
-            .entries()
-            .iter()
-            .any(|entry| entry.reason.contains("3 processes")));
+        assert_eq!(log.entries().len(), 1);
+        assert_eq!(manager.pending_skip_log.len(), 1);
     }
 
     #[test]

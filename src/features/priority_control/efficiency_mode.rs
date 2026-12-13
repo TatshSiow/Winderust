@@ -156,8 +156,7 @@ impl EfficiencyModeManager {
         let targets = processes
             .iter()
             .filter_map(|process| {
-                if process.id == 0
-                    || process.id == current_process_id
+                if super::skip_priority_target(process.id, current_process_id)
                     || process.is_critical != Some(false)
                     || !process.can_set_information
                     || process_guard.excludes(&process.name)

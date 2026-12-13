@@ -1645,6 +1645,20 @@ Official references:
 
 ### Thread operation errors and liveness
 
+`src/platform/windows/thread_priority.rs::denied_thread_is_stale` serves only
+managed Thread Priority restoration in `src/control/thread_priority.rs` and
+`src/backend/crash_recovery.rs`. After a denied reopen, a separate
+[`OpenThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openthread)
+request uses `THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE` without set rights.
+The probe checks for a [signaled thread](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-thread),
+then compares [owner PID](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessidofthread)
+and [creation time](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes).
+If the probe cannot resolve identity, a complete Tool Help walk may establish
+that the same TID now has a different, nonzero
+[`th32OwnerProcessID`](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-threadentry32).
+An absent row, failed snapshot or matching owner without generation evidence
+cannot clear a denial. No probe handle is used to modify a thread.
+
 `src/platform/windows/thread_priority.rs` captures the original native error before checking a retained handle with a zero-timeout wait. Only WAIT_OBJECT_0 establishes termination; timeout or failed liveness checks preserve the original operation failure. Error 87 from timing, owner, priority, set or wait operations is not classified as exit. The existing OpenThread-only interpretation of error 87 for a vanished TID with the fixed valid access mask remains a Windows behavior assumption, not a documented universal error-to-exit contract.
 
 - [GetThreadTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes): a failed query reports GetLastError.

@@ -147,10 +147,9 @@ impl DynamicPriorityBoostManager {
         let service_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
         for process in processes.iter() {
-            if process.id == 0
+            if super::skip_priority_target(process.id, current_process_id)
                 || process.is_critical != Some(false)
                 || !process.can_set_information
-                || process.id == current_process_id
                 || (!allow_cross_session_process_control
                     && process_session_id(process.id) != Some(current_session_id))
                 || process_guard.excludes(&process.name)
@@ -271,7 +270,7 @@ impl DynamicPriorityBoostManager {
                 Err(ProcessControlError::ProcessExited) => {
                     skipped_processes += 1;
                 }
-                Err(ProcessControlError::AccessDenied(_)) => {
+                Err(ProcessControlError::AccessDenied(message)) => {
                     skipped_processes += 1;
                     self.failure_suppression
                         .suppress_process_failure(&executable_path);
@@ -280,7 +279,7 @@ impl DynamicPriorityBoostManager {
                         Some(process_id),
                         process_name,
                         ActionLogResult::Skipped,
-                        "Access denied when opening process.",
+                        message,
                     );
                 }
                 Err(err) => {

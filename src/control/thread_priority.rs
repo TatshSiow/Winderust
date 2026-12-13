@@ -147,6 +147,21 @@ pub(crate) trait ThreadPriorityPlatform {
         identity: &ProcessIdentity,
         thread_id: u32,
     ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError>;
+    fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool;
+    fn open_managed_thread(
+        &mut self,
+        process: &Self::Process,
+        identity: &ThreadIdentity,
+    ) -> Result<Self::Thread, ProcessControlError> {
+        match self.open_thread(process, &identity.process, identity.id) {
+            Ok((current, thread)) if current == *identity => Ok(thread),
+            Ok(_) => Err(ProcessControlError::ProcessExited),
+            Err(ProcessControlError::AccessDenied(_)) if self.denied_thread_is_stale(identity) => {
+                Err(ProcessControlError::ProcessExited)
+            }
+            Err(error) => Err(error),
+        }
+    }
     fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError>;
     fn begin_change(
         &mut self,
@@ -227,6 +242,14 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
                 handle,
             },
         ))
+    }
+
+    fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool {
+        windows_thread_priority::denied_thread_is_stale(
+            identity.process.id,
+            identity.id,
+            identity.creation_time,
+        )
     }
 
     fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError> {
@@ -616,14 +639,8 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             // identities owned; only discard confirmed exits or replacement generations.
             let check = self
                 .platform
-                .open_thread(process_handle, process, identity.id)
-                .and_then(|(current, thread)| {
-                    if current != identity {
-                        Err(ProcessControlError::ProcessExited)
-                    } else {
-                        self.platform.query(&thread).map(|_| ())
-                    }
-                });
+                .open_managed_thread(process_handle, &identity)
+                .and_then(|thread| self.platform.query(&thread).map(|_| ()));
             let result = match check {
                 Err(ProcessControlError::ProcessExited) => {
                     self.relinquish_identities(vec![identity])
@@ -791,12 +808,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         let Some(managed) = self.managed.get(identity) else {
             return Ok(false);
         };
-        let (current_identity, thread) =
-            self.platform
-                .open_thread(process, &identity.process, identity.id)?;
-        if current_identity != *identity {
-            return Err(ProcessControlError::ProcessExited);
-        }
+        let thread = self.platform.open_managed_thread(process, identity)?;
         let current = self.platform.query(&thread)?;
         if current != managed.expected || current == managed.baseline {
             self.platform.relinquish(identity)?;
@@ -1062,6 +1074,7 @@ mod tests {
         IdentityUnavailable,
         Inventory,
         OpenExited,
+        OpenDenied,
         BeginExited,
         RecoveryBlocked,
         QueryDenied,
@@ -1201,6 +1214,9 @@ mod tests {
             if self.take_failure(FakeFailure::OpenExited) {
                 return Err(ProcessControlError::ProcessExited);
             }
+            if self.take_failure(FakeFailure::OpenDenied) {
+                return Err(ProcessControlError::AccessDenied("open denied".into()));
+            }
             let thread = self
                 .process
                 .threads
@@ -1214,6 +1230,13 @@ mod tests {
                 },
                 thread_id,
             ))
+        }
+
+        fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool {
+            self.events.lock().unwrap().push("probe".into());
+            self.other_threads.iter().any(|(owner, threads)| {
+                *owner != identity.process.id && threads.contains(&identity.id)
+            })
         }
 
         fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError> {
@@ -1345,6 +1368,54 @@ mod tests {
             session_id: Some(1),
             is_service_account: Some(false),
         }
+    }
+
+    #[test]
+    fn denied_thread_reopens_keep_ownership_until_replacement_is_confirmed() {
+        let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0]));
+        let policy = claim(
+            ControlOwner::ThreadPriority,
+            ProcessThreadPrioritySetting::BelowNormal,
+            ThreadPriorityPreservation::Exact,
+        );
+        // A new claim has no original thread generation to retire.
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        assert!(matches!(
+            controller.apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true),
+            Err(ProcessControlError::AccessDenied(_))
+        ));
+        assert!(!controller
+            .platform
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "probe"));
+        controller
+            .apply_policy_claim(&mut ThreadInventory::default(), policy, true)
+            .unwrap();
+        controller.platform.events.lock().unwrap().clear();
+
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        let denied = controller.release_all_policy();
+        assert!(matches!(
+            denied.failures[0].error,
+            ProcessControlError::AccessDenied(_)
+        ));
+        assert!(controller.has_managed_state());
+        assert_eq!(controller.pending_releases.len(), 1);
+
+        controller.platform.process.threads.remove(&100);
+        controller.platform.other_threads.insert(73, vec![100]);
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        let released = controller.release_all_policy();
+        assert!(released.failures.is_empty());
+        assert_eq!(released.restored_threads, 0);
+        assert!(!controller.has_managed_state());
+        assert_eq!(
+            *controller.platform.events.lock().unwrap(),
+            ["probe", "probe", "relinquish:42:7:100:1000"]
+        );
     }
 
     #[test]

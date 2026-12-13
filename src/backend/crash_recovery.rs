@@ -9,7 +9,7 @@ use std::{
     ptr::null_mut,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc, Mutex, MutexGuard, OnceLock, PoisonError,
+        Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -56,10 +56,12 @@ use crate::{
 };
 
 mod journal;
+mod transport;
 use journal::{
     append_pending_intents, compact_or_push, unwind_power_plan_guid, unwind_process_value,
     unwind_thread_priority, RecoveryKey,
 };
+use transport::RecoveryTransport;
 
 const WATCHDOG_ARGUMENT: &str = "--winderust-recovery-watchdog";
 const WATCHDOG_HANDOFF_MUTEX: &str = r"Local\Winderust.RecoveryHandoff";
@@ -1145,6 +1147,20 @@ fn recover_process_key(
     Ok(())
 }
 
+fn recovery_thread_open_failure(
+    thread_id: u32,
+    error: u32,
+    confirmed_stale: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    match error {
+        ERROR_INVALID_PARAMETER => Ok(()),
+        windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED if confirmed_stale() => Ok(()),
+        _ => Err(format!(
+            "OpenThread({thread_id}) failed with error {error}."
+        )),
+    }
+}
+
 fn recover_thread_key(
     key: RecoveryKey<'_>,
     process: &ProcessIdentity,
@@ -1167,12 +1183,13 @@ fn recover_thread_key(
         )
     };
     if handle.is_null() {
-        return match last_error() {
-            ERROR_INVALID_PARAMETER => Ok(()),
-            error => Err(format!(
-                "OpenThread({thread_id}) failed with error {error}."
-            )),
-        };
+        return recovery_thread_open_failure(thread_id, last_error(), || {
+            crate::platform::windows::thread_priority::denied_thread_is_stale(
+                process.id,
+                thread_id,
+                expected_creation_time,
+            )
+        });
     }
     let thread = WinHandle::new(handle);
     if thread_creation_time(thread.raw())? != expected_creation_time {
@@ -1686,140 +1703,6 @@ fn spawn_watchdog() -> Result<(Child, ChildStdin, BufReader<ChildStdout>), Strin
         .take()
         .ok_or_else(|| "The recovery watchdog stdout pipe is unavailable.".to_owned())?;
     Ok((child, stdin, BufReader::new(stdout)))
-}
-
-#[derive(Debug)]
-enum RecoveryTransportError {
-    Rejected(String),
-    Uncertain(String),
-}
-
-type RecoveryRequest = (
-    RecoveryCommand,
-    mpsc::SyncSender<Result<(), RecoveryTransportError>>,
-);
-
-#[derive(Debug)]
-struct RecoveryTransport {
-    requests: mpsc::Sender<RecoveryRequest>,
-    failed: Option<String>,
-    // Only the installed runtime publishes failures. Isolated helpers own
-    // independent transports and must never pause the application.
-    blocked: Option<&'static AtomicBool>,
-    timeout: Duration,
-}
-
-impl RecoveryTransport {
-    fn start(
-        mut stdin: impl Write + Send + 'static,
-        mut stdout: impl BufRead + Send + 'static,
-        timeout: Duration,
-    ) -> Result<Self, String> {
-        let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
-        std::thread::Builder::new()
-            .name("recovery-transport".into())
-            .spawn(move || {
-                let mut buffers = RecoveryBuffers::default();
-                for (command, response) in incoming {
-                    let result = buffers.send_command(&mut stdin, &mut stdout, &command);
-                    let _ = response.send(result);
-                }
-                // Keep the pipes open after an uncertain reply until the runtime ends.
-                // Closing stdin earlier could start recovery while controllers still own changes.
-            })
-            .map_err(|error| format!("Failed to start recovery transport: {error}"))?;
-        Ok(Self {
-            requests,
-            failed: None,
-            blocked: None,
-            timeout,
-        })
-    }
-
-    fn block(&mut self, reason: impl FnOnce() -> String) -> &String {
-        self.failed.get_or_insert_with(|| {
-            if let Some(blocked) = self.blocked {
-                blocked.store(true, Ordering::Relaxed);
-            }
-            reason()
-        })
-    }
-
-    fn send(&mut self, command: RecoveryCommand) -> Result<(), String> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        let (response, received) = mpsc::sync_channel(1);
-        let result = if self.requests.send((command, response)).is_err() {
-            Err(RecoveryTransportError::Uncertain(
-                "Recovery transport stopped.".into(),
-            ))
-        } else {
-            match received.recv_timeout(self.timeout) {
-                Ok(result) => result,
-                Err(error) => Err(RecoveryTransportError::Uncertain(format!(
-                    "Recovery watchdog acknowledgement unavailable: {error}"
-                ))),
-            }
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(RecoveryTransportError::Rejected(error)) => Err(error),
-            Err(RecoveryTransportError::Uncertain(error)) => {
-                let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
-                self.block(|| error.clone());
-                super::diagnostics::error("recovery.transport.uncertain", &error);
-                Err(error)
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct RecoveryBuffers {
-    frame: Vec<u8>,
-    reply: String,
-}
-
-impl RecoveryBuffers {
-    fn send_command(
-        &mut self,
-        stdin: &mut impl Write,
-        stdout: &mut impl BufRead,
-        command: &RecoveryCommand,
-    ) -> Result<(), RecoveryTransportError> {
-        // Finish serialization before touching the pipe. One frame still requires one acknowledgement.
-        self.frame.clear();
-        serde_json::to_writer(&mut self.frame, command).map_err(|error| {
-            RecoveryTransportError::Rejected(format!(
-                "Failed to serialize crash recovery state: {error}"
-            ))
-        })?;
-        self.frame.push(b'\n');
-        stdin
-            .write_all(&self.frame)
-            .and_then(|()| stdin.flush())
-            .map_err(|error| {
-                RecoveryTransportError::Uncertain(format!(
-                    "Failed to update the recovery watchdog: {error}"
-                ))
-            })?;
-        self.reply.clear();
-        stdout.read_line(&mut self.reply).map_err(|error| {
-            RecoveryTransportError::Uncertain(format!(
-                "Failed to read the recovery watchdog response: {error}"
-            ))
-        })?;
-        match self.reply.trim_end() {
-            "ok" => Ok(()),
-            response if response.starts_with("error:") => {
-                Err(RecoveryTransportError::Rejected(response[6..].to_owned()))
-            }
-            response => Err(RecoveryTransportError::Uncertain(format!(
-                "Invalid recovery watchdog response: {response}"
-            ))),
-        }
-    }
 }
 
 fn nt_success(status: i32, operation: &str) -> Result<(), String> {

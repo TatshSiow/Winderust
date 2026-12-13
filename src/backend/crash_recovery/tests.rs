@@ -1,5 +1,7 @@
+use super::transport::{RecoveryBuffers, RecoveryRequest, RecoveryTransportError};
 use super::*;
 use crate::platform::windows::{job, process_termination, thread_suspension};
+use std::sync::mpsc;
 use std::{
     io::Cursor,
     os::windows::io::AsRawHandle,
@@ -96,6 +98,12 @@ fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
     assert!(is_watchdog_process(target.id));
     assert!(!is_watchdog_process(0));
     assert!(!is_watchdog_process(std::process::id()));
+    let current = std::process::id();
+    let skip = crate::features::priority_control::skip_priority_target;
+    assert!(skip(target.id, current));
+    assert!(skip(current, current));
+    assert!(skip(0, current));
+    assert!(!skip(current.wrapping_add(1), current));
     for acquire in [
         process::open_process_for_set_information,
         process::open_process_for_thread_control,
@@ -327,12 +335,7 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
             entry: Some(pending_entry.clone()),
         };
         let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
-        runtime.transport = RecoveryTransport {
-            requests,
-            failed: None,
-            blocked: None,
-            timeout: Duration::from_secs(1),
-        };
+        runtime.transport = RecoveryTransport::with_test_channel(requests, Duration::from_secs(1));
         let helper_baseline = baseline.clone();
         let helper = std::thread::spawn(move || {
             let mut entries = vec![helper_baseline];
@@ -410,12 +413,8 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
     runtime.entries.push(baseline.clone());
     let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
     static BLOCKED: AtomicBool = AtomicBool::new(false);
-    runtime.transport = RecoveryTransport {
-        requests,
-        failed: None,
-        blocked: Some(&BLOCKED),
-        timeout: Duration::from_secs(1),
-    };
+    runtime.transport = RecoveryTransport::with_test_channel(requests, Duration::from_secs(1));
+    runtime.transport.blocked = Some(&BLOCKED);
     let helper_transition = transition.clone();
     let helper = std::thread::spawn(move || {
         let (command, response) = incoming.recv().unwrap();
@@ -449,7 +448,8 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
             },
         })
         .unwrap_err();
-    assert_eq!(later_error, commit_error);
+    assert_eq!(later_error, MUTATION_RECOVERY_BLOCKED);
+    assert_eq!(runtime.transport.failed.as_ref(), Some(&commit_error));
     assert_eq!(
         unwind_power_plan_guid("second", &runtime.entries, runtime.entries.len()),
         "original"
@@ -1283,6 +1283,43 @@ fn forget_thread_suspension_preserves_reused_thread_and_thread_priority() {
 }
 
 #[test]
+fn timeout_reports_the_first_command_once_and_coalesces_later_cleanup() {
+    // A live receiver that never picks up the request models queue starvation
+    // without depending on thread scheduling or touching a process.
+    let (requests, queued) = mpsc::channel();
+    let mut transport = RecoveryTransport::with_test_channel(requests, Duration::ZERO);
+    let error = transport
+        .send(RecoveryCommand::Begin {
+            id: 17,
+            entry: RecoveryEntry::SuspendedJob {
+                process: identity(),
+                name: "private job name".into(),
+            },
+        })
+        .unwrap_err();
+    assert!(error.contains("Begin intent 17"));
+    assert!(error.contains("queued for transport"));
+    assert!(!error.contains("private job name"));
+    assert!(!error.contains(&identity().executable_path));
+    for thread_id in 1..=300 {
+        let reason = transport
+            .send(RecoveryCommand::ForgetThreadPriority {
+                process_id: 10,
+                process_creation_time: 5,
+                thread_id,
+                thread_creation_time: 9,
+            })
+            .unwrap_err();
+        let failure = crate::control::process::ProcessControlError::Recovery(reason);
+        assert!(failure.is_mutation_recovery_blocked());
+    }
+    assert_eq!(transport.failed.as_deref(), Some(error.as_str()));
+    let (_, late_reply) = queued.try_recv().unwrap();
+    assert!(late_reply.send(Ok(())).is_err());
+    assert!(matches!(queued.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}
+
+#[test]
 fn live_nonreplying_watchdog_cannot_block_transport_or_shutdown() {
     let mut child = DisposableChild {
         child: Command::new("powershell.exe")
@@ -1309,7 +1346,13 @@ fn live_nonreplying_watchdog_cannot_block_transport_or_shutdown() {
     let command = RecoveryCommand::Cancel { id: 1 };
     let error = transport.send(command.clone()).unwrap_err();
     assert!(error.contains("outcome is unknown"));
-    assert_eq!(transport.send(command).unwrap_err(), error);
+    assert!(error.contains("Cancel intent 1"));
+    assert!(error.contains("Reply limit: 50 ms"));
+    assert_eq!(
+        transport.send(command).unwrap_err(),
+        MUTATION_RECOVERY_BLOCKED
+    );
+    assert_eq!(transport.failed.as_ref(), Some(&error));
     assert!(child.child.try_wait().unwrap().is_none());
     drop(transport);
     assert!(wait_for_watchdog(&mut child.child, Duration::from_millis(50)).is_err());
@@ -1885,6 +1928,17 @@ fn memory_priority_recovery_restores_an_explicit_process() -> Result<(), String>
         ));
     }
     Ok(())
+}
+
+#[test]
+fn thread_priority_recovery_requires_positive_evidence_after_open_denial() {
+    assert_eq!(
+        recovery_thread_open_failure(73, ERROR_ACCESS_DENIED, || false),
+        Err("OpenThread(73) failed with error 5.".into())
+    );
+    assert!(recovery_thread_open_failure(73, ERROR_ACCESS_DENIED, || true).is_ok());
+    assert!(recovery_thread_open_failure(73, ERROR_INVALID_PARAMETER, || unreachable!()).is_ok());
+    assert!(recovery_thread_open_failure(73, 8, || unreachable!()).is_err());
 }
 
 #[test]

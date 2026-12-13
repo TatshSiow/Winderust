@@ -762,8 +762,7 @@ fn should_skip_process(
     current_session_id: u32,
     allow_cross_session_process_control: bool,
 ) -> bool {
-    process_id == 0
-        || process_id == current_process_id
+    super::skip_priority_target(process_id, current_process_id)
         || (!allow_cross_session_process_control
             && process_session_id(process_id) != Some(current_session_id))
 }

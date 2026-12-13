@@ -149,8 +149,9 @@ remain available in Git history rather than in the active documentation set.
   order and power-plan policy state. `runner/resource_thresholds.rs` coordinates
   Resource Thresholds actions within a pass. Wake decisions live in `wake.rs`,
   status publication in `status.rs` and refresh timing in `requirements.rs`.
-- `src/backend/crash_recovery.rs` owns the watchdog connection, acknowledgements
-  and native restoration. `src/backend/crash_recovery/journal.rs` groups entries
+- `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
+  `src/backend/crash_recovery/transport.rs` handles ordered pipe requests, replies,
+  timeout diagnostics and connection blocking. `src/backend/crash_recovery/journal.rs` groups entries
   by target and property, compacts committed changes and determines the baseline
   to restore. Pending intents stay separate until replay.
 - `src/foreground/process_list.rs` owns live Process List observations and the

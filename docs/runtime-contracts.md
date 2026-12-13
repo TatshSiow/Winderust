@@ -283,6 +283,12 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - Watchdog pipe I/O runs on one dedicated transport thread. Recovery callers wait at most two seconds for a reply; uncertain delivery/acknowledgment disables further commands on that connection, while an ordinary explicit rejection preserves protocol synchronization. Generic Commit failures also block the connection: they must not permit a later mutation to overtake an unresolved transition. Power-plan Commit retries retain the exact intent ID and require acknowledgment before reuse. Keep the connection and helper journal alive until runtime shutdown so a late reply cannot trigger premature recovery or acknowledge another command. Shutdown waits at most five seconds and reports unconfirmed recovery without killing the helper. A stalled I/O thread is not joined; parent process exit closes its remaining pipe handles. This bounds caller/shutdown waits, not recovery completion by a hung helper.
 
+- If a reply times out, diagnostics record the operation, numeric identifier when
+  available, last observed transport stage and reply deadline. The stage helps
+  locate waits but is never evidence that a mutation succeeded. A late result
+  cannot unblock the connection. Subsequent requests share one blocked reason
+  so shutdown reports can count them without repeating the initial error for
+  every target.
 - Process-property controllers retain a verified target and its restoration
   baseline when Commit acknowledgment fails. Rolling back to an intermediate
   value could hide the original baseline behind an already compacted journal
@@ -294,6 +300,11 @@ Read the relevant section before changing feature policy, ownership, restoration
   target. Keep earlier recovery records until exact-identity cleanup succeeds.
   An access denial, ambiguous exit code or failed liveness check alone cannot
   establish exit.
+- If Windows denies reopening a managed thread during restoration, a query-only
+  check can establish exit, a different owner or a different creation time.
+  When the query fails, only a complete fresh thread snapshot that positively
+  identifies a different owner can retire the old thread. Missing rows and
+  uncertain identity leave the denial and pending restoration intact.
 - When rollback remains uncertain, diagnostics retain the first intent ID,
   property, PID, thread ID where applicable, and both failure reasons. While a
   recovery block is visible in the Action Log, keep one representative row
@@ -1302,8 +1313,14 @@ Read the relevant section before changing feature policy, ownership, restoration
   baseline writes in Action Log even when the feature is disabled. The current
   restoration error clears after cleanup while any unrelated application or
   observation error remains visible.
-  GPU Priority treats a temporarily unavailable GPU scheduling context as
-  pending and retries without auto-excluding the process. Memory Priority
+  Automatic Priority Control and Adaptive Engine skip Winderust and its live
+  helpers before building claims. The independent handle acquisition check
+  still protects them. Dynamic Priority Boost preserves the denial reason.
+  GPU Priority retries unavailable targets without auto-excluding them.
+  Skip summaries count distinct process instances by PID and creation time,
+  once per reporting window. A successful sibling with the same executable
+  cannot clear another instance's skip. An observed denial takes precedence
+  over unavailability within the same window. Memory Priority
   restoration counts and Action Log entries describe verified baseline writes.
 
 ## Sleep Prevention

@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::priority_control::skip_priority_target;
 
 pub(super) fn percent_tenths(usage: f32) -> u16 {
     (usage.clamp(0.0, 100.0) * 10.0).round() as u16
@@ -22,8 +23,7 @@ pub(crate) fn focus_process_priority_eligible(
 ) -> bool {
     let process_name = process_name.trim();
     !process_name.is_empty()
-        && process_id != 0
-        && process_id != current_process_id
+        && !skip_priority_target(process_id, current_process_id)
         && !process_guard.excludes(process_name)
         && process_session_id(process_id) == Some(current_session_id)
 }
@@ -36,8 +36,7 @@ pub(super) fn should_skip_process(
     focus_protected: bool,
     excluded_process_id: Option<u32>,
 ) -> bool {
-    process_id == 0
-        || process_id == current_process_id
+    skip_priority_target(process_id, current_process_id)
         || excluded_process_id == Some(process_id)
         || process_guard.excludes(process_name)
         || focus_protected

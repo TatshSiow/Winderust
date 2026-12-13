@@ -7,7 +7,7 @@ use std::{
 use crate::config::ActionLogMode;
 
 pub const DEFAULT_ACTION_LOG_CAPACITY: usize = 512;
-pub(crate) const MUTATION_RECOVERY_BLOCKED: &str = "Mutation recovery is unresolved; further recovery commands are blocked and the acknowledged intent remains pending for helper recovery.";
+pub(crate) const MUTATION_RECOVERY_BLOCKED: &str = "Recovery is blocked for this session. Any outstanding intent remains pending for helper recovery.";
 const SKIPPED_ENTRY_DEDUPLICATION_WINDOW: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
