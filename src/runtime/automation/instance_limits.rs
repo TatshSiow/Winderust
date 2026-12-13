@@ -444,19 +444,17 @@ mod tests {
             now,
             INSTANCE_LIMITS_REFRESH_INTERVAL,
         );
+        let mut plan = RefreshSchedule::default();
+        plan.set(
+            RefreshDomain::InstanceLimits,
+            true,
+            INSTANCE_LIMITS_REFRESH_INTERVAL,
+        );
         for (tray, adaptive) in [(false, false), (true, false), (true, true)] {
             let automation_interval =
                 automation_refresh_interval(tray, adaptive, HIDDEN_AUTOMATION_REFRESH_INTERVAL);
             assert_eq!(
-                scheduler.minimum_wait(
-                    Some(automation_interval),
-                    now,
-                    [(
-                        true,
-                        RefreshDomain::InstanceLimits,
-                        INSTANCE_LIMITS_REFRESH_INTERVAL
-                    )]
-                ),
+                plan.minimum_wait(&scheduler, Some(automation_interval), now),
                 Some(Duration::from_secs(1))
             );
         }

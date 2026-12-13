@@ -155,11 +155,20 @@ remain available in Git history rather than in the active documentation set.
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
-- `src/runtime/automation.rs` owns `RuntimeHandle`, event sources and the worker
-  scheduling loop. `automation/priority_plan.rs` decides which Priority Control
-  features need a pass or power-source recheck. The scheduler keeps a separate
-  deadline for each feature. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
-  order and power-plan policy state. `runner/power_plan_control.rs` gathers rule
+- `src/runtime/automation.rs` owns `RuntimeHandle`, event sources, dispatch order
+  and the final generation checks before sleep and exit. Within `automation/`,
+  `wake_schedule.rs` classifies queued commands and applies event invalidations.
+  `source_policy.rs` and `priority_plan.rs` handle power-source uncertainty and
+  fallback checks. `refresh_plan.rs` selects the features and intervals for a pass.
+  It checks pending work again after dispatch so one-time events can finish
+  without leaving an idle polling loop.
+- `src/runtime/scheduler.rs` keeps a deadline for each feature in `RefreshScheduler`.
+  The pass-local `RefreshSchedule` shares interval caps between dispatch and sleep.
+  The earliest active deadline, shortest interval cap and Power Plan Control
+  delay all bound the wait. The worker checks exit eligibility only when no
+  scheduled work keeps it alive.
+- `src/runtime/automation/runner.rs` owns `RuntimeCore` and power-plan policy
+  state. `runner/power_plan_control.rs` gathers rule
   inputs, calls the decision engine once and reconciles the result through the
   shared controller. It confirms By CPU Load holds on unchanged plans and
   prepares Action Log details only for switches and failures.
@@ -169,8 +178,9 @@ remain available in Git history rather than in the active documentation set.
   their results. Controllers stay on `RuntimeCore` so automatic updates,
   manual actions, Adaptive Engine, and shutdown share the same owners.
   `runner/resource_thresholds.rs` coordinates Resource Thresholds actions
-  within a pass. Wake decisions live in `wake.rs`,
-  status publication in `status.rs` and refresh timing in `requirements.rs`.
+  within a pass. `wake.rs` handles the shared wait and input hooks,
+  `status.rs` publishes status and `requirements.rs` defines feature
+  requirements and refresh intervals.
 - `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
   `src/backend/crash_recovery/transport.rs` handles ordered pipe requests, replies,
   timeout diagnostics and connection blocking. `src/backend/crash_recovery/journal.rs` groups entries

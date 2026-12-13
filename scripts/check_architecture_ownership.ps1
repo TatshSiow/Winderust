@@ -703,8 +703,15 @@ if ($settingsCoordinatorSource -notmatch '(?m)^#\[cfg\(test\)\]\r?\nmod tests;\r
     throw 'Settings coordinator fixtures must remain in a cfg(test) module.'
 }
 
-$runtimeObservationConsumers = @(
+$automationScheduling = @(
     'src/runtime/automation.rs',
+    'src/runtime/automation/priority_plan.rs',
+    'src/runtime/automation/refresh_plan.rs',
+    'src/runtime/automation/requirements.rs',
+    'src/runtime/automation/source_policy.rs',
+    'src/runtime/automation/wake_schedule.rs'
+)
+$runtimeObservationConsumers = $automationScheduling + @(
     'src/runtime/automation/runner.rs',
     'src/runtime/automation/runner',
     'src/features'
@@ -717,12 +724,12 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'outer automation deadlines are owned by RefreshScheduler' `
     -Pattern 'let\s+mut\s+next_' `
-    -Paths @('src/runtime/automation.rs')
+    -Paths $automationScheduling
 
 Assert-SourceMatchCount `
     -Boundary 'one pass-local CycleObservations instance is created by the worker loop' `
     -Pattern 'CycleObservations::default\(\)' `
-    -Paths @('src/runtime/automation.rs') `
+    -Paths $automationScheduling `
     -ExpectedCount 1
 
 # The front end owns UI state and subscriptions. RuntimeHandle owns automation access.

@@ -1120,14 +1120,52 @@ fn process_control_queue_preserves_cross_property_fifo_order() {
 
 #[test]
 fn managed_process_state_keeps_an_otherwise_idle_worker_alive() {
-    assert!(!automation_worker_can_exit(None, false, true));
-    assert!(automation_worker_can_exit(None, false, false));
+    assert!(!automation_worker_can_exit(None, || false, || true));
+    assert!(automation_worker_can_exit(None, || false, || false));
     assert!(!automation_worker_can_exit(
-        Some(Duration::from_secs(1)),
-        false,
-        false,
+        None,
+        || true,
+        || panic!("already required")
     ));
-    assert!(!automation_worker_can_exit(None, true, false));
+}
+
+#[test]
+fn a_scheduled_wake_skips_exit_only_scans_even_when_due_now() {
+    for delay in [Duration::ZERO, Duration::from_secs(1)] {
+        assert!(!automation_worker_can_exit(
+            Some(delay),
+            || panic!("scheduled pass rescanned settings for exit"),
+            || panic!("scheduled pass queried managed process state for exit"),
+        ));
+    }
+}
+
+#[test]
+fn sleep_adjusts_only_the_deadlines_captured_before_publication() {
+    let elapsed = Duration::from_secs(3);
+    let retry = Duration::from_millis(400);
+    assert_eq!(remaining_worker_wait(None, elapsed, None, false), None);
+    assert_eq!(
+        remaining_worker_wait(None, elapsed, None, true),
+        Some(POWER_SOURCE_RECHECK_INTERVAL)
+    );
+    assert_eq!(
+        remaining_worker_wait(None, elapsed, Some(retry), true),
+        Some(retry)
+    );
+    assert_eq!(
+        remaining_worker_wait(
+            Some(elapsed + Duration::from_millis(10)),
+            elapsed,
+            Some(retry),
+            true
+        ),
+        Some(Duration::from_millis(10)),
+    );
+    assert_eq!(
+        remaining_worker_wait(Some(Duration::from_secs(1)), elapsed, Some(retry), false),
+        Some(Duration::ZERO),
+    );
 }
 
 #[test]
@@ -1150,6 +1188,10 @@ fn worker_exit_commit_yields_to_a_concurrent_request_generation() {
         generation
     };
 
+    assert!(!worker_exit_is_still_idle(
+        &automation.shared,
+        original_generation
+    ));
     assert!(!commit_worker_exit(&automation.shared, original_generation));
     assert!(lock_unpoisoned(&automation.shared.state).worker_accepting_work);
     let current_generation = lock_unpoisoned(&automation.shared.state).change_generation;
@@ -3416,7 +3458,7 @@ fn adaptive_engine_process_requires_adaptive_engine() {
 fn automation_feature_execution_order_is_characterized() {
     assert_source_call_order(
         include_str!("../automation.rs"),
-        "if priority.efficiency_mode.refresh_required",
+        "if schedule.is_due(&scheduler, RefreshDomain::EfficiencyMode, now)",
         "runner.publish_action_log_if_changed(&shared);",
         &[
             "runner.run_efficiency_mode_update(",
@@ -3656,20 +3698,13 @@ fn unrelated_wakes_preserve_periodic_power_plan_checks() {
             now,
             Duration::from_millis(250),
         );
-        assert!(
-            scheduler
-                .minimum_wait(
-                    wait,
-                    now,
-                    [(
-                        true,
-                        RefreshDomain::ControllerActivity,
-                        Duration::from_millis(250)
-                    )]
-                )
-                .unwrap()
-                <= Duration::from_millis(250)
+        let mut plan = RefreshSchedule::default();
+        plan.set(
+            RefreshDomain::ControllerActivity,
+            true,
+            Duration::from_millis(250),
         );
+        assert!(plan.minimum_wait(&scheduler, wait, now).unwrap() <= Duration::from_millis(250));
     }
     assert_eq!(checks, [0, 1000, 2000, 3000]);
     let now = start + Duration::from_millis(3100);
