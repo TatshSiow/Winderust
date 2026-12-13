@@ -3457,18 +3457,29 @@ fn adaptive_engine_process_requires_adaptive_engine() {
 #[test]
 fn automation_feature_execution_order_is_characterized() {
     assert_source_call_order(
-        include_str!("../automation.rs"),
-        "if schedule.is_due(&scheduler, RefreshDomain::EfficiencyMode, now)",
-        "runner.publish_action_log_if_changed(&shared);",
+        include_str!("priority_dispatch.rs"),
+        "fn before_adaptive(",
+        "schedule.schedule_next(scheduler, RefreshDomain::MemoryPriority, now)",
         &[
             "runner.run_efficiency_mode_update(",
             "runner.run_process_priority_update(",
-            "runner.run_adaptive_engine_process_update(",
+            "fn after_adaptive(",
             "runner.run_io_priority_update(",
             "runner.run_thread_priority_update(",
             "runner.run_dynamic_priority_boost_update(",
             "runner.run_gpu_priority_update(",
             "runner.run_memory_priority_update(",
+        ],
+    );
+    assert_source_call_order(
+        include_str!("../automation.rs"),
+        "let priority = PriorityDispatch {",
+        "runner.publish_action_log_if_changed(&shared);",
+        &[
+            "priority.before_adaptive(",
+            "runner.run_adaptive_engine_process_update(",
+            "sample_bottleneck(",
+            "priority.after_adaptive(",
             "runner.run_process_control_commands(",
             "runner.run_app_suspension_update(",
             "runner.run_cpu_sets_soft_update(",

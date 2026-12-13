@@ -705,6 +705,7 @@ if ($settingsCoordinatorSource -notmatch '(?m)^#\[cfg\(test\)\]\r?\nmod tests;\r
 
 $automationScheduling = @(
     'src/runtime/automation.rs',
+    'src/runtime/automation/priority_dispatch.rs',
     'src/runtime/automation/priority_plan.rs',
     'src/runtime/automation/refresh_plan.rs',
     'src/runtime/automation/requirements.rs',

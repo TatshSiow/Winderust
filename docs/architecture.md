@@ -159,7 +159,11 @@ remain available in Git history rather than in the active documentation set.
   and the final generation checks before sleep and exit. Within `automation/`,
   `wake_schedule.rs` classifies queued commands and applies event invalidations.
   `source_policy.rs` and `priority_plan.rs` handle power-source uncertainty and
-  fallback checks. `refresh_plan.rs` selects the features and intervals for a pass.
+  fallback checks. `priority_dispatch.rs` runs Efficiency Mode and Process
+  Priority before Adaptive Engine, then the remaining Priority Control updates
+  after Bottleneck Classifier and before manual commands. Both stages use the
+  same observations and pass timestamp.
+  `refresh_plan.rs` selects the features and intervals for a pass.
   It checks pending work again after dispatch so one-time events can finish
   without leaving an idle polling loop.
 - `src/runtime/scheduler.rs` keeps a deadline for each feature in `RefreshScheduler`.

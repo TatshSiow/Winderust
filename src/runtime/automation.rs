@@ -101,6 +101,7 @@ use crate::{
 mod instance_balancing;
 mod instance_limits;
 mod keep_running;
+mod priority_dispatch;
 mod priority_plan;
 mod refresh_plan;
 mod requirements;
@@ -111,6 +112,7 @@ mod wake;
 mod wake_schedule;
 
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
+use priority_dispatch::PriorityDispatch;
 use priority_plan::PriorityPlan;
 use refresh_plan::{PassInputs, RefreshPlan};
 use requirements::*;
@@ -1633,7 +1635,6 @@ fn run_background_automation(
         );
         let schedule = &plan.schedule;
         let source = &plan.source;
-        let priority = &plan.priority;
         let alternate_cpu_allocation_profile = source
             .cpu_allocation_wait
             .map(|_| configured_settings.battery_profile());
@@ -1669,24 +1670,13 @@ fn run_background_automation(
             );
         }
 
-        if schedule.is_due(&scheduler, RefreshDomain::EfficiencyMode, now) {
-            let efficiency_mode_status = runner.run_efficiency_mode_update(
-                settings,
-                priority.efficiency_mode.waiting_for_source,
-                &mut observations,
-            );
-            update_efficiency_mode_status(&shared, efficiency_mode_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::EfficiencyMode, now);
-        }
-        if schedule.is_due(&scheduler, RefreshDomain::ProcessPriority, now) {
-            let process_priority_status = runner.run_process_priority_update(
-                settings,
-                priority.process_priority.waiting_for_source,
-                &mut observations,
-            );
-            update_process_priority_status(&shared, process_priority_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::ProcessPriority, now);
-        }
+        let priority = PriorityDispatch {
+            settings,
+            shared: &shared,
+            plan: &plan,
+            now,
+        };
+        priority.before_adaptive(&mut runner, &mut scheduler, &mut observations);
         let by_running_app_due = schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);
         // Leave Adaptive due while By Running App refreshes the exclusion after manual controls.
         let adaptive_exclusion_refresh_pending = settings_changed
@@ -1743,51 +1733,7 @@ fn run_background_automation(
             update_bottleneck_classifier_status(&shared, status);
             schedule.schedule_next(&mut scheduler, RefreshDomain::BottleneckClassifier, now);
         }
-        if schedule.is_due(&scheduler, RefreshDomain::IoPriority, now) {
-            let io_priority_status = runner.run_io_priority_update(
-                settings,
-                priority.io_priority.waiting_for_source,
-                &mut observations,
-            );
-            update_io_priority_status(&shared, io_priority_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::IoPriority, now);
-        }
-        if schedule.is_due(&scheduler, RefreshDomain::ThreadPriority, now) {
-            let thread_priority_status = runner.run_thread_priority_update(
-                settings,
-                priority.thread_priority.waiting_for_source,
-                &mut observations,
-            );
-            update_thread_priority_status(&shared, thread_priority_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::ThreadPriority, now);
-        }
-        if schedule.is_due(&scheduler, RefreshDomain::DynamicPriorityBoost, now) {
-            let dynamic_priority_boost_status = runner.run_dynamic_priority_boost_update(
-                settings,
-                priority.dynamic_priority_boost.waiting_for_source,
-                &mut observations,
-            );
-            update_dynamic_priority_boost_status(&shared, dynamic_priority_boost_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::DynamicPriorityBoost, now);
-        }
-        if schedule.is_due(&scheduler, RefreshDomain::GpuPriority, now) {
-            let gpu_priority_status = runner.run_gpu_priority_update(
-                settings,
-                priority.gpu_priority.waiting_for_source,
-                &mut observations,
-            );
-            update_gpu_priority_status(&shared, gpu_priority_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::GpuPriority, now);
-        }
-        if schedule.is_due(&scheduler, RefreshDomain::MemoryPriority, now) {
-            let memory_priority_status = runner.run_memory_priority_update(
-                settings,
-                priority.memory_priority.waiting_for_source,
-                &mut observations,
-            );
-            update_memory_priority_status(&shared, memory_priority_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::MemoryPriority, now);
-        }
+        priority.after_adaptive(&mut runner, &mut scheduler, &mut observations);
         let command_statuses = if process_control_commands.is_empty() {
             ProcessControlCommandStatuses::default()
         } else {
