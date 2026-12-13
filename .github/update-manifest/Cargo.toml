@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 license = "GPL-3.0-only"
 
+# A sparse checkout contains the root Cargo.toml without the Windows app sources.
+[workspace]
+
 [dependencies]
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
