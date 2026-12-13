@@ -64,6 +64,7 @@ function Assert-SourceMatchCount {
 }
 
 $frontEnd = @('src/ui.rs', 'src/ui')
+$workspacePaths = @('src/ui/workspace.rs', 'src/ui/workspace')
 $processList = @('src/ui/process_list.rs', 'src/ui/process_list')
 
 Assert-NoUnexpectedWriter `
@@ -136,7 +137,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Process Priority or Efficiency Mode restoration' `
     -Pattern 'process_priority::apply_once|efficiency_mode::apply_efficiency_mode_once|process_quick_action_restore|process_efficiency_mode_overrides' `
-    -Paths (@('src/ui/workspace.rs') + $processList)
+    -Paths ($workspacePaths + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single Memory Priority production adapter call' `
@@ -766,7 +767,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Dashboard keeps native sampling handles on its worker' `
     -Pattern '\b(?:CpuUsageMonitor|DiskUsageMonitor|IoUsageMonitor|NetworkUsageMonitor)\b|unsafe impl Send' `
-    -Paths @('src/ui/dashboard.rs', 'src/ui/workspace.rs')
+    -Paths (@('src/ui/dashboard.rs') + $workspacePaths)
 
 Assert-SourceMatchCount `
     -Boundary 'one telemetry worker creates the native Dashboard sampler' `
@@ -797,22 +798,21 @@ foreach ($fieldType in @('SettingsEditor', 'Page', 'RuntimeStatusSnapshot', 'pro
 Assert-NoSourceMatch `
     -Boundary 'Workspace does not mirror Process List or Dashboard state' `
     -Pattern '^\s*(?:process_resource_samples|process_resource_usage|hide_inaccessible|expanded_groups|selected_process_id|process_details|cpu_usage|cpu_usage_history|memory_usage|memory_usage_history|io_usage|io_usage_history|network_usage|network_usage_history)\s*:' `
-    -Paths @('src/ui/workspace.rs')
+    -Paths $workspacePaths
 
 Assert-NoSourceMatch `
     -Boundary 'Workspace does not mirror update responses or individual runtime feature snapshots' `
     -Pattern '^\s*(?:pending_check|release|update_failed|startup_checked|efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
-    -Paths @('src/ui/workspace.rs')
+    -Paths $workspacePaths
 
 Assert-NoSourceMatch `
     -Boundary 'front-end process and power controls do not bypass shared runtime and controllers' `
     -Pattern 'SetPriorityClass|SetThreadPriority|SetProcessInformation|SetProcessAffinityMask|SetProcessDefaultCpuSets|SetInformationJobObject|SuspendThread|ResumeThread|TerminateProcess|PowerSetActiveScheme|PowerWrite(?:AC|DC)ValueIndex|unsafe' `
     -Paths (@(
-        'src/ui/workspace.rs',
         'src/ui/watchdog.rs', 'src/ui/watchdog', 'src/ui/cpu_pages.rs', 'src/ui/cpu_pages',
         'src/ui/priority_pages.rs', 'src/ui/power_pages.rs', 'src/ui/power_pages',
         'src/ui/advanced_controls.rs', 'src/ui/advanced_power_plan.rs'
-    ) + $processList)
+    ) + $workspacePaths + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single RuntimeHandle lifecycle facade' `

@@ -106,19 +106,21 @@ use crate::{
 mod instance_balancing;
 mod instance_limits;
 mod keep_running;
+mod priority_plan;
 mod requirements;
 mod runner;
 mod status;
 mod wake;
 
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
+use priority_plan::PriorityPlan;
 use requirements::*;
 use runner::*;
 use status::*;
 use wake::*;
 
 const CPU_USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const ECO_QOS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const PRIORITY_CONTROL_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const APP_SUSPENSION_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const APP_SUSPENSION_FOREGROUND_RELEASE_INTERVAL: Duration = Duration::from_millis(500);
 const APP_SUSPENSION_SHELL_USER_INTENT_INTERVAL: Duration = Duration::from_millis(750);
@@ -131,12 +133,6 @@ const PERFORMANCE_MODE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const ADAPTIVE_POWER_PLAN_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 const BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const ADAPTIVE_IO_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const PROCESS_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const THREAD_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const PRIORITY_BOOST_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const IO_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const GPU_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const MEMORY_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const POWER_SOURCE_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_TRIM_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MEMORY_TRIM_FOLLOW_UP_INTERVAL: Duration = Duration::from_secs(3);
@@ -1568,10 +1564,10 @@ fn run_background_automation(
         let mut observations = CycleObservations::default();
         let hidden_to_tray = tray_hidden();
         let adaptive_engine_enabled = settings.adaptive_engine.enabled;
-        let efficiency_mode_refresh_interval = automation_refresh_interval(
+        let priority_refresh_interval = automation_refresh_interval(
             hidden_to_tray,
             adaptive_engine_enabled,
-            ECO_QOS_REFRESH_INTERVAL,
+            PRIORITY_CONTROL_REFRESH_INTERVAL,
         );
         let app_suspension_refresh_interval = automation_refresh_interval(
             hidden_to_tray,
@@ -1603,36 +1599,6 @@ fn run_background_automation(
         } else {
             adaptive_engine_process_refresh_interval(settings)
         };
-        let process_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            PROCESS_PRIORITY_REFRESH_INTERVAL,
-        );
-        let thread_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            THREAD_PRIORITY_REFRESH_INTERVAL,
-        );
-        let dynamic_priority_boost_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            PRIORITY_BOOST_REFRESH_INTERVAL,
-        );
-        let io_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            IO_PRIORITY_REFRESH_INTERVAL,
-        );
-        let gpu_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            GPU_PRIORITY_REFRESH_INTERVAL,
-        );
-        let memory_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            MEMORY_PRIORITY_REFRESH_INTERVAL,
-        );
         let memory_trim_refresh_interval = automation_refresh_interval(
             hidden_to_tray,
             adaptive_engine_enabled,
@@ -1761,14 +1727,6 @@ fn run_background_automation(
             explicit_cpu_allocation_allowed && cpu_sets_soft_required(settings);
         let processor_affinity_hard_active =
             explicit_cpu_allocation_allowed && processor_affinity_hard_required(settings);
-        let efficiency_mode_policy_varies = (plugged_in.is_none() || !windows_event_watcher_active)
-            && efficiency_mode_policy_varies_by_source(&configured_settings);
-        let efficiency_mode_waits_for_source =
-            plugged_in.is_none() && efficiency_mode_policy_varies;
-        let efficiency_mode_active = !recovery_blocked
-            && !efficiency_mode_waits_for_source
-            && feature_refresh_required(settings, settings.efficiency_mode.enabled);
-        let efficiency_mode_refresh_required = settings_changed || efficiency_mode_active;
         let app_suspension_refresh_required = settings_changed
             || app_suspension_required(&configured_settings)
             || app_suspension_command_requested
@@ -1799,84 +1757,26 @@ fn run_background_automation(
             || settings_changed
             || feature_refresh_required(settings, adaptive_power_plan_required(settings))
             || runner.adaptive_power_plan_managed();
-        let process_priority_schedule = priority_source_schedule(
+        let priority = PriorityPlan::new(
             &configured_settings,
             settings,
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
             recovery_blocked,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
         );
-        let thread_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            recovery_blocked,
-            |profile| (&profile.thread_priority, profile.thread_priority.enabled),
-        );
-        let dynamic_priority_boost_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            recovery_blocked,
-            |profile| {
-                (
-                    &profile.dynamic_priority_boost,
-                    profile.dynamic_priority_boost.enabled,
-                )
-            },
-        );
-        let io_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            recovery_blocked,
-            |profile| (&profile.io_priority, profile.io_priority.enabled),
-        );
-        let gpu_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            recovery_blocked,
-            |profile| (&profile.gpu_priority, profile.gpu_priority.enabled),
-        );
-        let memory_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            recovery_blocked,
-            |profile| (&profile.memory_priority, profile.memory_priority.enabled),
-        );
-        let priority_or_efficiency_active = efficiency_mode_active
-            || process_priority_schedule.active
-            || thread_priority_schedule.active
-            || dynamic_priority_boost_schedule.active
-            || io_priority_schedule.active
-            || gpu_priority_schedule.active
-            || memory_priority_schedule.active;
         if settings_changed || newly_blocked {
             use RefreshDomain::*;
             fast_tuning_discovery = [
-                (EfficiencyMode, efficiency_mode_active),
+                (EfficiencyMode, priority.efficiency_mode.active),
                 (CpuSetsSoft, cpu_sets_soft_active),
                 (ProcessorAffinityHard, processor_affinity_hard_active),
-                (ProcessPriority, process_priority_schedule.active),
-                (ThreadPriority, thread_priority_schedule.active),
-                (DynamicPriorityBoost, dynamic_priority_boost_schedule.active),
-                (IoPriority, io_priority_schedule.active),
-                (GpuPriority, gpu_priority_schedule.active),
-                (MemoryPriority, memory_priority_schedule.active),
+                (ProcessPriority, priority.process_priority.active),
+                (ThreadPriority, priority.thread_priority.active),
+                (DynamicPriorityBoost, priority.dynamic_priority_boost.active),
+                (IoPriority, priority.io_priority.active),
+                (GpuPriority, priority.gpu_priority.active),
+                (MemoryPriority, priority.memory_priority.active),
             ]
             .into_iter()
             .any(|(domain, active)| active && has_actionable_process_rule(settings, domain));
@@ -1891,7 +1791,7 @@ fn run_background_automation(
             cpu_limiter_active,
             memory_trim_active,
             cpu_sets_soft_active || processor_affinity_hard_active,
-            priority_or_efficiency_active,
+            priority.any_active(),
             adaptive_engine_process_active,
         );
         let resource_thresholds_refresh_required = settings_changed
@@ -1976,33 +1876,34 @@ fn run_background_automation(
             );
         }
 
-        if efficiency_mode_refresh_required && scheduler.is_due(RefreshDomain::EfficiencyMode, now)
+        if priority.efficiency_mode.refresh_required
+            && scheduler.is_due(RefreshDomain::EfficiencyMode, now)
         {
             let efficiency_mode_status = runner.run_efficiency_mode_update(
                 settings,
-                efficiency_mode_waits_for_source,
+                priority.efficiency_mode.waiting_for_source,
                 &mut observations,
             );
             update_efficiency_mode_status(&shared, efficiency_mode_status);
             scheduler.schedule_after(
                 RefreshDomain::EfficiencyMode,
                 now,
-                efficiency_mode_refresh_interval,
+                priority_refresh_interval,
             );
         }
-        if process_priority_schedule.refresh_required
+        if priority.process_priority.refresh_required
             && scheduler.is_due(RefreshDomain::ProcessPriority, now)
         {
             let process_priority_status = runner.run_process_priority_update(
                 settings,
-                process_priority_schedule.waiting_for_source,
+                priority.process_priority.waiting_for_source,
                 &mut observations,
             );
             update_process_priority_status(&shared, process_priority_status);
             scheduler.schedule_after(
                 RefreshDomain::ProcessPriority,
                 now,
-                process_priority_refresh_interval,
+                priority_refresh_interval,
             );
         }
         let by_running_app_due =
@@ -2073,74 +1974,70 @@ fn run_background_automation(
                 BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL,
             );
         }
-        if io_priority_schedule.refresh_required && scheduler.is_due(RefreshDomain::IoPriority, now)
+        if priority.io_priority.refresh_required && scheduler.is_due(RefreshDomain::IoPriority, now)
         {
             let io_priority_status = runner.run_io_priority_update(
                 settings,
-                io_priority_schedule.waiting_for_source,
+                priority.io_priority.waiting_for_source,
                 &mut observations,
             );
             update_io_priority_status(&shared, io_priority_status);
-            scheduler.schedule_after(RefreshDomain::IoPriority, now, io_priority_refresh_interval);
+            scheduler.schedule_after(RefreshDomain::IoPriority, now, priority_refresh_interval);
         }
-        if thread_priority_schedule.refresh_required
+        if priority.thread_priority.refresh_required
             && scheduler.is_due(RefreshDomain::ThreadPriority, now)
         {
             let thread_priority_status = runner.run_thread_priority_update(
                 settings,
-                thread_priority_schedule.waiting_for_source,
+                priority.thread_priority.waiting_for_source,
                 &mut observations,
             );
             update_thread_priority_status(&shared, thread_priority_status);
             scheduler.schedule_after(
                 RefreshDomain::ThreadPriority,
                 now,
-                thread_priority_refresh_interval,
+                priority_refresh_interval,
             );
         }
-        if dynamic_priority_boost_schedule.refresh_required
+        if priority.dynamic_priority_boost.refresh_required
             && scheduler.is_due(RefreshDomain::DynamicPriorityBoost, now)
         {
             let dynamic_priority_boost_status = runner.run_dynamic_priority_boost_update(
                 settings,
-                dynamic_priority_boost_schedule.waiting_for_source,
+                priority.dynamic_priority_boost.waiting_for_source,
                 &mut observations,
             );
             update_dynamic_priority_boost_status(&shared, dynamic_priority_boost_status);
             scheduler.schedule_after(
                 RefreshDomain::DynamicPriorityBoost,
                 now,
-                dynamic_priority_boost_refresh_interval,
+                priority_refresh_interval,
             );
         }
-        if gpu_priority_schedule.refresh_required
+        if priority.gpu_priority.refresh_required
             && scheduler.is_due(RefreshDomain::GpuPriority, now)
         {
             let gpu_priority_status = runner.run_gpu_priority_update(
                 settings,
-                gpu_priority_schedule.waiting_for_source,
+                priority.gpu_priority.waiting_for_source,
                 &mut observations,
             );
             update_gpu_priority_status(&shared, gpu_priority_status);
-            scheduler.schedule_after(
-                RefreshDomain::GpuPriority,
-                now,
-                gpu_priority_refresh_interval,
-            );
+            scheduler.schedule_after(RefreshDomain::GpuPriority, now, priority_refresh_interval);
         }
-        if memory_priority_schedule.refresh_required
+        if priority.memory_priority.refresh_required
             && scheduler.is_due(RefreshDomain::MemoryPriority, now)
         {
             let memory_priority_status = runner.run_memory_priority_update(
                 settings,
-                memory_priority_schedule.waiting_for_source,
+                priority.memory_priority.waiting_for_source,
                 &mut observations,
             );
             update_memory_priority_status(&shared, memory_priority_status);
             scheduler.schedule_after(
                 RefreshDomain::MemoryPriority,
                 now,
-                memory_priority_refresh_interval,
+                priority_refresh_interval,
             );
         }
         let command_statuses = if process_control_commands.is_empty() {
@@ -2605,9 +2502,9 @@ fn run_background_automation(
                     INSTANCE_BALANCING_REFRESH_INTERVAL,
                 ),
                 (
-                    efficiency_mode_refresh_required,
+                    priority.efficiency_mode.refresh_required,
                     RefreshDomain::EfficiencyMode,
-                    efficiency_mode_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
                     app_suspension_refresh_required,
@@ -2655,34 +2552,34 @@ fn run_background_automation(
                     adaptive_power_plan_refresh_interval,
                 ),
                 (
-                    process_priority_schedule.refresh_required,
+                    priority.process_priority.refresh_required,
                     RefreshDomain::ProcessPriority,
-                    process_priority_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
-                    thread_priority_schedule.refresh_required,
+                    priority.thread_priority.refresh_required,
                     RefreshDomain::ThreadPriority,
-                    thread_priority_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
-                    dynamic_priority_boost_schedule.refresh_required,
+                    priority.dynamic_priority_boost.refresh_required,
                     RefreshDomain::DynamicPriorityBoost,
-                    dynamic_priority_boost_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
-                    io_priority_schedule.refresh_required,
+                    priority.io_priority.refresh_required,
                     RefreshDomain::IoPriority,
-                    io_priority_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
-                    gpu_priority_schedule.refresh_required,
+                    priority.gpu_priority.refresh_required,
                     RefreshDomain::GpuPriority,
-                    gpu_priority_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
-                    memory_priority_schedule.refresh_required,
+                    priority.memory_priority.refresh_required,
                     RefreshDomain::MemoryPriority,
-                    memory_priority_refresh_interval,
+                    priority_refresh_interval,
                 ),
                 (
                     memory_trim_refresh_required,
@@ -2765,20 +2662,13 @@ fn run_background_automation(
                 && !cpu_sets_soft_active
                 && !processor_affinity_hard_active
                 && cpu_allocation_source_difference(&configured_settings).is_some())
-            || process_priority_schedule.source_recheck
-            || thread_priority_schedule.source_recheck
-            || dynamic_priority_boost_schedule.source_recheck
-            || io_priority_schedule.source_recheck
-            || gpu_priority_schedule.source_recheck
-            || memory_priority_schedule.source_recheck
-            || efficiency_mode_waits_for_source
+            || priority.source_recheck()
             || timer_resolution_waits_for_source
             || (!timer_resolution_active
                 && !windows_event_watcher_active
                 && timer_resolution_enablement_varies_by_source(&configured_settings))
             || (!windows_event_watcher_active
-                && ((!efficiency_mode_active && efficiency_mode_policy_varies)
-                    || adaptive_enablement_varies_by_source(&configured_settings)
+                && (adaptive_enablement_varies_by_source(&configured_settings)
                     || cpu_limiter_policy_varies
                     || (!power_plan_checks_required
                         && ordinary_power_plan_policy_varies_by_source(&configured_settings))))

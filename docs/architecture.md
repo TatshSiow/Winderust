@@ -121,8 +121,9 @@ remain available in Git history rather than in the active documentation set.
 ## Source map
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
-- `src/ui/workspace.rs`: CPUI composition, page dispatch, settings
-  publication, and teardown. `src/ui/lifecycle.rs` owns native window and
+- `src/ui/workspace.rs` owns CPUI composition, page dispatch and settings
+  publication. `src/ui/workspace/exit.rs` handles Exit confirmation, runs cleanup
+  on a worker and keeps the result across redraws. `src/ui/lifecycle.rs` owns native window and
   tray integration. Page editors, telemetry presentation, and the Process List
   live in sibling modules. Runtime work goes through typed commands and services.
 - `src/ui/power_pages.rs` and `src/ui/cpu_pages.rs` route their workspace pages
@@ -133,6 +134,9 @@ remain available in Git history rather than in the active documentation set.
 - `src/ui/preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
 - `src/application/process_rules.rs`: shared rule-construction helpers.
+- `src/application/shutdown.rs` coordinates explicit Exit and cleanup when the
+  workspace returns. It drains the runtime before finishing recovery, attempts
+  both steps even if the first fails and reports both errors.
 - `src/application/navigation.rs` owns pages, section grouping, labels, search,
   and history. Its `feature_toggles!` list maps each switchable page to one
   settings field. Navigation, tray switches, and keyboard shortcuts use the
@@ -147,7 +151,9 @@ remain available in Git history rather than in the active documentation set.
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
 - `src/runtime/automation.rs` owns `RuntimeHandle`, event sources and the worker
-  scheduling loop. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
+  scheduling loop. `automation/priority_plan.rs` decides which Priority Control
+  features need a pass or power-source recheck. The scheduler keeps a separate
+  deadline for each feature. `src/runtime/automation/runner.rs` owns `RuntimeCore`, execution
   order and power-plan policy state. `runner/priority_control.rs` groups the
   seven automatic Priority Control managers and their update entry points.
   `runner/priority_control/release.rs` coordinates pending releases and reports

@@ -1624,21 +1624,98 @@ fn explicit_cpu_allocation_rules_exclude_only_active_usable_rules() {
 }
 
 #[test]
+fn priority_plan_keeps_each_domain_independent_across_source_changes() {
+    fn enablement(settings: &mut Settings) -> [&mut bool; 7] {
+        [
+            &mut settings.efficiency_mode.enabled,
+            &mut settings.process_priority.enabled,
+            &mut settings.thread_priority.enabled,
+            &mut settings.dynamic_priority_boost.enabled,
+            &mut settings.io_priority.enabled,
+            &mut settings.gpu_priority.enabled,
+            &mut settings.memory_priority.enabled,
+        ]
+    }
+    for selected in 0..7 {
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.efficiency_mode.background_efficiency_mode = true;
+        *enablement(settings.battery_profile_mut())[selected] = true;
+        let plan = |source, watcher, changed, blocked| {
+            PriorityPlan::new(
+                &settings,
+                active_power_source_settings(&settings, source),
+                source,
+                watcher,
+                changed,
+                blocked,
+            )
+        };
+        let ac = plan(Some(true), false, false, false);
+        assert!(!ac.any_active() && ac.source_recheck());
+        assert!(!plan(Some(true), true, false, false).source_recheck());
+
+        let battery = plan(Some(false), false, false, false);
+        assert!(battery.any_active() && !battery.source_recheck());
+        let paused = plan(Some(false), false, false, true);
+        assert!(!paused.any_active() && paused.source_recheck());
+        let unknown = plan(None, true, true, false);
+        assert!(!unknown.any_active() && unknown.source_recheck());
+        let schedules = |plan: PriorityPlan| {
+            [
+                plan.efficiency_mode,
+                plan.process_priority,
+                plan.thread_priority,
+                plan.dynamic_priority_boost,
+                plan.io_priority,
+                plan.gpu_priority,
+                plan.memory_priority,
+            ]
+        };
+        for (index, (active, waiting)) in schedules(battery)
+            .into_iter()
+            .zip(schedules(unknown))
+            .enumerate()
+        {
+            assert_eq!(active.active, index == selected);
+            assert_eq!(active.refresh_required, index == selected);
+            assert_eq!(waiting.waiting_for_source, index == selected);
+            assert!(
+                waiting.refresh_required,
+                "a transition must withdraw obsolete claims"
+            );
+        }
+    }
+}
+
+#[test]
+fn priority_plan_ignores_inactive_efficiency_mode_tiers_on_an_unknown_source() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    let battery = &mut settings.battery_profile_mut().efficiency_mode;
+    battery.enabled = true;
+    battery.background_efficiency_mode = false;
+    let plan = PriorityPlan::new(&settings, &settings, None, false, false, false);
+    assert!(!plan.any_active() && !plan.source_recheck());
+    assert!(!plan.efficiency_mode.waiting_for_source);
+}
+
+#[test]
 fn blocked_recovery_pauses_priority_scans_but_keeps_withdrawals_and_source_checks() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.process_priority.enabled = true;
     settings.battery_profile_mut().process_priority.enabled = false;
     let schedule = |source, watcher, changed, blocked| {
-        priority_source_schedule(
+        PriorityPlan::new(
             &settings,
             active_power_source_settings(&settings, source),
             source,
             watcher,
             changed,
             blocked,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
         )
+        .process_priority
     };
     let healthy = schedule(Some(true), false, false, false);
     assert!(healthy.active && healthy.refresh_required && !healthy.source_recheck);
@@ -1672,15 +1749,15 @@ fn priority_source_schedule_preserves_verified_and_common_policy_cadence() {
     settings.general.enabled = true;
     settings.battery_profile_mut().process_priority.enabled = true;
     let schedule = |settings: &Settings, source, watcher, changed| {
-        priority_source_schedule(
+        PriorityPlan::new(
             settings,
             active_power_source_settings(settings, source),
             source,
             watcher,
             changed,
             false,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
         )
+        .process_priority
     };
     assert!(!schedule(&settings, Some(true), true, false).source_recheck);
     assert!(schedule(&settings, Some(true), false, false).source_recheck);
@@ -2040,15 +2117,8 @@ fn explicit_priority_discovery_rechecks_on_source_recovery() {
             changed
         );
         let effective = active_power_source_settings(&configured, source);
-        let schedule = priority_source_schedule(
-            &configured,
-            effective,
-            source,
-            true,
-            changed,
-            false,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
-        );
+        let schedule = PriorityPlan::new(&configured, effective, source, true, changed, false)
+            .process_priority;
         let fast = schedule.active
             && has_actionable_process_rule(effective, RefreshDomain::ProcessPriority);
         assert_eq!(
@@ -3345,7 +3415,7 @@ fn adaptive_engine_process_requires_adaptive_engine() {
 fn automation_feature_execution_order_is_characterized() {
     assert_source_call_order(
         include_str!("../automation.rs"),
-        "if efficiency_mode_refresh_required",
+        "if priority.efficiency_mode.refresh_required",
         "runner.publish_action_log_if_changed(&shared);",
         &[
             "runner.run_efficiency_mode_update(",

@@ -8,7 +8,10 @@ use windows_sys::Win32::System::Threading::{
 
 use super::*;
 use crate::{
-    application::settings::{RuntimeSettingsSnapshot, SettingsRevision},
+    application::{
+        settings::{RuntimeSettingsSnapshot, SettingsRevision},
+        shutdown::shutdown_runtime_and_recovery,
+    },
     config::{ProcessPrioritySetting, Settings},
     foreground::{
         process_runs_as_service_account_from_handle, process_session_id, ProcessActionTarget,

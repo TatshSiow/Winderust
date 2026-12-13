@@ -172,7 +172,7 @@ fn main() {
         backend::diagnostics::error("ui.workspace.failed", error);
     }
     if let Err(error) =
-        crash_recovery::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
+        application::shutdown::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
     {
         backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
     }

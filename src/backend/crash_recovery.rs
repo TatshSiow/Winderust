@@ -9,7 +9,7 @@ use std::{
     ptr::null_mut,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Mutex, MutexGuard, OnceLock, PoisonError,
+        Mutex, MutexGuard, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -656,24 +656,6 @@ impl RecoveryClient {
             .take();
         self.active = false;
         runtime.map_or(Ok(()), finish_recovery_runtime)
-    }
-}
-
-pub(crate) fn shutdown_runtime_and_recovery(
-    runtime: &crate::runtime::automation::RuntimeHandle,
-    recovery: Option<&Mutex<RecoveryClient>>,
-) -> Result<(), String> {
-    let runtime = runtime.shutdown();
-    // Try the helper even when local cleanup failed. Its journal covers only managed changes.
-    let helper = recovery.map_or(Ok(()), |recovery| {
-        recovery
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .finish()
-    });
-    match (runtime, helper) {
-        (Err(runtime), Err(helper)) => Err(format!("{runtime} {helper}")),
-        (runtime, helper) => runtime.and(helper),
     }
 }
 
