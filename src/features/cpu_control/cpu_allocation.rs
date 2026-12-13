@@ -17,6 +17,7 @@ use crate::{
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_executable_path, process_failure_key,
         process_list::{catalog_process_executable_path, unicode_case_match},
@@ -685,7 +686,11 @@ impl CpuAllocationManager {
                     if zone_role.is_some() {
                         zone_failure = ZoneAllocationFailure::Degraded;
                     }
-                    self.record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
                         "Apply",
                         target.process_id,
@@ -984,6 +989,7 @@ impl CpuAllocationManager {
             .suppressed
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);

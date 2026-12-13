@@ -11,6 +11,7 @@ use crate::{
             ThreadPriorityReleaseSummary,
         },
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_failure_key, process_list::catalog_process_executable_path,
         process_session_id, ProtectedProcesses,
@@ -282,8 +283,11 @@ impl ThreadPriorityManager {
                     );
                 }
                 Err(error) => {
-                    self.failure_suppression
-                        .record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
                         "Apply",
                         process_id,

@@ -1659,6 +1659,16 @@ fn run_background_automation(
                     .is_some_and(WindowsEventWatcher::is_running),
         );
         let settings_changed = runner.note_settings(&configured_settings, wake_events, plugged_in);
+        let newly_blocked =
+            !runner.recovery_blocked() && crate::crash_recovery::recovery_commands_blocked();
+        if newly_blocked {
+            runner.pause_priority_updates(event_now);
+            update_worker_error(
+                &shared,
+                Some(t!("status.priority_recovery_blocked").into_owned()),
+            );
+        }
+        let recovery_blocked = runner.recovery_blocked();
         if settings_changed {
             scheduler.invalidate(SchedulerEvent::SettingsChanged, event_now);
         }
@@ -1755,7 +1765,8 @@ fn run_background_automation(
             && efficiency_mode_policy_varies_by_source(&configured_settings);
         let efficiency_mode_waits_for_source =
             plugged_in.is_none() && efficiency_mode_policy_varies;
-        let efficiency_mode_active = !efficiency_mode_waits_for_source
+        let efficiency_mode_active = !recovery_blocked
+            && !efficiency_mode_waits_for_source
             && feature_refresh_required(settings, settings.efficiency_mode.enabled);
         let efficiency_mode_refresh_required = settings_changed || efficiency_mode_active;
         let app_suspension_refresh_required = settings_changed
@@ -1794,6 +1805,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| (&profile.process_priority, profile.process_priority.enabled),
         );
         let thread_priority_schedule = priority_source_schedule(
@@ -1802,6 +1814,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| (&profile.thread_priority, profile.thread_priority.enabled),
         );
         let dynamic_priority_boost_schedule = priority_source_schedule(
@@ -1810,6 +1823,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| {
                 (
                     &profile.dynamic_priority_boost,
@@ -1823,6 +1837,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| (&profile.io_priority, profile.io_priority.enabled),
         );
         let gpu_priority_schedule = priority_source_schedule(
@@ -1831,6 +1846,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| (&profile.gpu_priority, profile.gpu_priority.enabled),
         );
         let memory_priority_schedule = priority_source_schedule(
@@ -1839,6 +1855,7 @@ fn run_background_automation(
             plugged_in,
             windows_event_watcher_active,
             settings_changed,
+            recovery_blocked,
             |profile| (&profile.memory_priority, profile.memory_priority.enabled),
         );
         let priority_or_efficiency_active = efficiency_mode_active
@@ -1848,7 +1865,7 @@ fn run_background_automation(
             || io_priority_schedule.active
             || gpu_priority_schedule.active
             || memory_priority_schedule.active;
-        if settings_changed {
+        if settings_changed || newly_blocked {
             use RefreshDomain::*;
             fast_tuning_discovery = [
                 (EfficiencyMode, efficiency_mode_active),

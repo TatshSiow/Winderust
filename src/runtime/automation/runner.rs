@@ -131,6 +131,9 @@ impl ObservedSettings {
 pub(super) struct RuntimeCore {
     adaptive_processor_power_error: Option<AdaptiveProcessorPowerError>,
     shutdown_started: bool,
+    // A failed recovery connection stays blocked until shutdown. Only a verified
+    // Process Priority release can make progress after the helper exits.
+    blocked_recovery_recheck: Option<Instant>,
     last_settings: Option<ObservedSettings>,
     power_plan_controller: PowerPlanController,
     power_plan_rule_context: Option<PowerPlanRuleContext>,
@@ -1878,7 +1881,28 @@ impl RuntimeCore {
         }
     }
 
+    pub(super) fn recovery_blocked(&self) -> bool {
+        self.blocked_recovery_recheck.is_some()
+    }
+
+    pub(super) fn pause_priority_updates(&mut self, now: Instant) {
+        self.blocked_recovery_recheck = Some(now);
+    }
+
     pub(super) fn retry_control_releases(
+        &mut self,
+        shared: &SharedAutomationState,
+        now: Instant,
+    ) -> Option<String> {
+        let error = self.retry_priority_releases(shared, now);
+        if let Err(error) = self.power_plan_controller.retry_pending_cleanup(now) {
+            self.adaptive_processor_power_error =
+                Some(AdaptiveProcessorPowerError::CleanupRetry(error));
+        }
+        error
+    }
+
+    fn retry_priority_releases(
         &mut self,
         shared: &SharedAutomationState,
         now: Instant,
@@ -1893,9 +1917,24 @@ impl RuntimeCore {
         let process_failure = |property, process_name, process_id, error| {
             format!("{property} restoration failed for {process_name} ({process_id}): {error}")
         };
-        let retries = self
-            .priority_efficiency_controller
-            .retry_pending_releases(now);
+        let retries = if let Some(next) = self.blocked_recovery_recheck.as_mut() {
+            if now < *next
+                || !self
+                    .priority_efficiency_controller
+                    .has_pending_priority_release()
+            {
+                return None;
+            }
+            *next = now + Duration::from_secs(1);
+            if !crate::crash_recovery::recovery_helper_has_exited() {
+                return None;
+            }
+            self.priority_efficiency_controller
+                .retry_priority_after_helper_exit(now)
+        } else {
+            self.priority_efficiency_controller
+                .retry_pending_releases(now)
+        };
         if retries.process_priority_restored.is_some()
             || self
                 .process_priority_manager
@@ -1947,6 +1986,9 @@ impl RuntimeCore {
                 )
             })
             .collect::<Vec<_>>();
+        if self.recovery_blocked() {
+            return (!errors.is_empty()).then(|| errors.join("; "));
+        }
         if self.thread_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
             let summary = self.thread_priority_controller.retry_pending_releases(now);
             let status = current_feature_status(shared, |features| &features.thread_priority);
@@ -2056,14 +2098,18 @@ impl RuntimeCore {
                 ),
             );
         }
-        if let Err(error) = self.power_plan_controller.retry_pending_cleanup(now) {
-            self.adaptive_processor_power_error =
-                Some(AdaptiveProcessorPowerError::CleanupRetry(error));
-        }
         (!errors.is_empty()).then(|| errors.join("; "))
     }
 
     pub(super) fn control_release_retry_delay(&self, now: Instant) -> Option<Duration> {
+        let cleanup = self.power_plan_controller.cleanup_retry_delay(now);
+        if let Some(next) = self.blocked_recovery_recheck {
+            let recheck = self
+                .priority_efficiency_controller
+                .has_pending_priority_release()
+                .then(|| next.saturating_duration_since(now));
+            return cleanup.into_iter().chain(recheck).min();
+        }
         [
             self.priority_efficiency_controller.release_retry_delay(now),
             self.thread_priority_controller.release_retry_delay(now),
@@ -2072,7 +2118,7 @@ impl RuntimeCore {
             self.memory_priority_controller.release_retry_delay(now),
             self.dynamic_priority_boost_controller
                 .release_retry_delay(now),
-            self.power_plan_controller.cleanup_retry_delay(now),
+            cleanup,
         ]
         .into_iter()
         .flatten()

@@ -205,7 +205,7 @@ struct FakeIntent {
     events: Arc<Mutex<Vec<String>>>,
 }
 
-impl MemoryPriorityRecoveryIntent for FakeIntent {
+impl ProcessRecoveryIntent for FakeIntent {
     fn commit(self) -> Result<(), String> {
         self.events.lock().unwrap().push("commit".to_owned());
         if self.fail {
@@ -215,7 +215,7 @@ impl MemoryPriorityRecoveryIntent for FakeIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.events
             .lock()
             .unwrap()
@@ -816,6 +816,11 @@ fn shutdown_cleans_up_exit_during_restoration() {
     controller.platform.exit_on_apply = true;
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+    assert_eq!(
+        *controller.platform.recovery_events.lock().unwrap(),
+        ["commit"]
+    );
+    assert_eq!(controller.platform.relinquished, vec![(7, 1)]);
 }
 
 #[test]

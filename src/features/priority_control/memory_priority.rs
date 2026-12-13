@@ -13,6 +13,7 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_count_label, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
@@ -352,7 +353,11 @@ impl MemoryPriorityManager {
                     );
                 }
                 Err(error) => {
-                    self.record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
                         "Apply",
                         target.process_id,
@@ -556,7 +561,11 @@ impl MemoryPriorityManager {
             reason,
         );
         for failure in summary.failures {
-            self.record_process_failure(&failure.executable_path);
+            record_process_mutation_failure(
+                &mut self.failure_suppression,
+                &failure.executable_path,
+                &failure.error,
+            );
             match failure.error {
                 ProcessControlError::AccessDenied(message) => action_log.record(
                     action_log_feature,
@@ -644,6 +653,7 @@ impl MemoryPriorityManager {
         )
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);

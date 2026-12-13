@@ -14,6 +14,7 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_count_label, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
@@ -318,8 +319,11 @@ impl GpuPriorityManager {
                 }
                 Err(error) => {
                     self.clear_process_pending_context(&executable_path);
-                    self.failure_suppression
-                        .record_process_failure(&executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &executable_path,
+                        &error,
+                    );
                     self.non_release_failures.record(
                         "Apply",
                         process_id,
@@ -451,8 +455,11 @@ impl GpuPriorityManager {
             if let (true, Some(executable_path)) =
                 (report_failures, failure.executable_path.to_str())
             {
-                self.failure_suppression
-                    .record_process_failure(executable_path);
+                record_process_mutation_failure(
+                    &mut self.failure_suppression,
+                    executable_path,
+                    &failure.error,
+                );
             }
             let skip_reason = match &failure.error {
                 ProcessControlError::AccessDenied(_) => Some("Windows denied access"),

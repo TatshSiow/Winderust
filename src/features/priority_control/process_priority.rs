@@ -14,6 +14,7 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_builtin_process_excluded, is_foreground_process, is_process_guard_override_path,
         process_executable_path, process_failure_key,
@@ -315,8 +316,11 @@ impl ProcessPriorityManager {
                     );
                 }
                 Err(error) => {
-                    self.failure_suppression
-                        .record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     self.non_release_failures.record(
                         target.process_id,
                         &target.process_name,
@@ -473,8 +477,11 @@ impl ProcessPriorityManager {
             if !matches!(failure.error, ProcessControlError::AccessDenied(_))
                 || !is_process_guard_override_path(Path::new(&failure.executable_path))
             {
-                self.failure_suppression
-                    .record_process_failure(&failure.executable_path);
+                record_process_mutation_failure(
+                    &mut self.failure_suppression,
+                    &failure.executable_path,
+                    &failure.error,
+                );
             }
             action_log.record(
                 ActionLogFeature::ProcessPriority,

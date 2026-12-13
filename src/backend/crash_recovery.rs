@@ -8,7 +8,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     ptr::null_mut,
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
@@ -44,6 +44,7 @@ use windows_sys::{
 };
 
 use crate::{
+    action_log::MUTATION_RECOVERY_BLOCKED,
     foreground::same_executable_path,
     platform::windows::{
         process::image_path_from_handle,
@@ -67,6 +68,7 @@ const PROCESS_IO_PRIORITY: u32 = 33;
 const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
 
 static RUNTIME: Mutex<Option<RecoveryRuntime>> = Mutex::new(None);
+static RECOVERY_COMMANDS_BLOCKED: AtomicBool = AtomicBool::new(false);
 // Read without RUNTIME: controllers may already hold a recovery intent's mutex.
 static WATCHDOG_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -271,7 +273,7 @@ impl RecoveryIntent {
         pending
     }
 
-    pub(crate) fn retain_pending(mut self) -> Result<(), String> {
+    pub(crate) fn retain_pending(mut self, reason: &str) -> Result<(), String> {
         // Disable Drop's Cancel even when internal state is unexpectedly missing.
         let entry = self.entry.take();
         let Some(runtime) = self.runtime.as_mut() else {
@@ -284,12 +286,14 @@ impl RecoveryIntent {
         let runtime = runtime
             .as_mut()
             .ok_or_else(|| "Crash recovery stopped before pending retention.".to_owned())?;
-        retain_pending_recovery(runtime);
-        if entry.is_none() {
-            return Err(
-                "Recovery intent was already completed before pending retention.".to_owned(),
-            );
-        }
+        let Some(entry) = entry else {
+            let error = "Recovery intent was already completed before pending retention.";
+            runtime.transport.block(|| error.to_owned());
+            return Err(error.to_owned());
+        };
+        retain_pending_recovery(runtime, self.id, &entry, reason, |message| {
+            super::diagnostics::error("recovery.mutation.unresolved", message);
+        });
         Ok(())
     }
 
@@ -328,7 +332,7 @@ fn commit_recovery_entry(
         // The applied transition must stay recoverable whether Commit reached the
         // helper or left its exact Begin pending. Generic callers do not retain
         // that ID, so even an explicit rejection must prevent later mutations.
-        let error = runtime.transport.failed.get_or_insert_with(|| {
+        let error = runtime.transport.block(|| {
             format!("{error} Recovery commit is unconfirmed; further recovery commands are blocked and outstanding recovery ownership is retained.")
         });
         return Err(error.clone());
@@ -336,9 +340,21 @@ fn commit_recovery_entry(
     Ok(())
 }
 
-fn retain_pending_recovery(runtime: &mut RecoveryRuntime) {
-    runtime.transport.failed.get_or_insert_with(|| {
-        "Mutation recovery is unresolved; further recovery commands are blocked and the acknowledged intent remains pending for helper recovery.".to_owned()
+fn retain_pending_recovery(
+    runtime: &mut RecoveryRuntime,
+    id: u64,
+    entry: &RecoveryEntry,
+    reason: &str,
+    report: impl FnOnce(String),
+) {
+    runtime.transport.block(|| {
+        // Keep the first failure even if later blocked requests fill the Action Log.
+        // Do not serialize the journal entry, which includes executable paths.
+        report(format!(
+            "Intent {id}, {}. {reason}",
+            entry.diagnostic_target()
+        ));
+        MUTATION_RECOVERY_BLOCKED.to_owned()
     });
 }
 
@@ -355,6 +371,38 @@ impl Drop for RecoveryIntent {
 }
 
 impl RecoveryEntry {
+    fn diagnostic_target(&self) -> String {
+        match self {
+            Self::Process {
+                identity, expected, ..
+            } => {
+                let property = match expected {
+                    ProcessValue::PriorityClass(_) => "Process Priority",
+                    ProcessValue::PowerThrottling { .. } => "Efficiency Mode",
+                    ProcessValue::Affinity(_) => "Processor Affinity (Hard)",
+                    ProcessValue::CpuSets(_) => "CPU Sets (Soft)",
+                    ProcessValue::DynamicPriorityBoostDisabled(_) => "Dynamic Priority Boost",
+                    ProcessValue::IoPriority(_) => "I/O Priority",
+                    ProcessValue::GpuPriority(_) => "GPU Priority",
+                    ProcessValue::MemoryPriority(_) => "Memory Priority",
+                };
+                format!("{property}, PID {}", identity.id)
+            }
+            Self::ThreadPriority {
+                process, thread_id, ..
+            } => {
+                format!("Thread Priority, PID {}, TID {thread_id}", process.id)
+            }
+            Self::ThreadSuspension {
+                process, thread_id, ..
+            } => {
+                format!("Thread suspension, PID {}, TID {thread_id}", process.id)
+            }
+            Self::SuspendedJob { process, .. } => format!("Suspended job, PID {}", process.id),
+            Self::PowerPlan { .. } => "Power Plan Control".to_owned(),
+        }
+    }
+
     fn job_name_and_access(&self) -> Option<(&str, u32)> {
         match self {
             Self::SuspendedJob { name, .. } => Some((name, JOB_OBJECT_SET_ATTRIBUTES)),
@@ -664,22 +712,29 @@ impl Drop for RecoveryClient {
 fn initialize_inner() -> Result<(), String> {
     let (child, stdin, stdout) = spawn_watchdog()?;
     let watchdog_id = child.id();
-    let runtime = RecoveryRuntime {
+    let mut runtime = RecoveryRuntime {
         child,
         transport: RecoveryTransport::start(stdin, stdout, Duration::from_secs(2))?,
         entries: Vec::new(),
         next_intent_id: 1,
     };
-    RUNTIME
+    let mut current = RUNTIME
         .lock()
-        .map_err(|_| "Crash recovery state is poisoned.".to_owned())?
-        .replace(runtime);
+        .map_err(|_| "Crash recovery state is poisoned.".to_owned())?;
+    RECOVERY_COMMANDS_BLOCKED.store(false, Ordering::Relaxed);
+    runtime.transport.blocked = Some(&RECOVERY_COMMANDS_BLOCKED);
+    current.replace(runtime);
     WATCHDOG_PROCESS_ID.store(watchdog_id, Ordering::Relaxed);
     Ok(())
 }
 
 pub(crate) fn startup_error() -> Option<String> {
     STARTUP_ERROR.get().cloned()
+}
+
+/// Scheduling must not wait on a busy journal. The transport enforces the block.
+pub(crate) fn recovery_commands_blocked() -> bool {
+    RECOVERY_COMMANDS_BLOCKED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn recovery_helper_has_exited() -> bool {
@@ -1648,6 +1703,9 @@ type RecoveryRequest = (
 struct RecoveryTransport {
     requests: mpsc::Sender<RecoveryRequest>,
     failed: Option<String>,
+    // Only the installed runtime publishes failures. Isolated helpers own
+    // independent transports and must never pause the application.
+    blocked: Option<&'static AtomicBool>,
     timeout: Duration,
 }
 
@@ -1673,7 +1731,17 @@ impl RecoveryTransport {
         Ok(Self {
             requests,
             failed: None,
+            blocked: None,
             timeout,
+        })
+    }
+
+    fn block(&mut self, reason: impl FnOnce() -> String) -> &String {
+        self.failed.get_or_insert_with(|| {
+            if let Some(blocked) = self.blocked {
+                blocked.store(true, Ordering::Relaxed);
+            }
+            reason()
         })
     }
 
@@ -1699,7 +1767,7 @@ impl RecoveryTransport {
             Err(RecoveryTransportError::Rejected(error)) => Err(error),
             Err(RecoveryTransportError::Uncertain(error)) => {
                 let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
-                self.failed = Some(error.clone());
+                self.block(|| error.clone());
                 super::diagnostics::error("recovery.transport.uncertain", &error);
                 Err(error)
             }

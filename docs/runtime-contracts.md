@@ -243,7 +243,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - Thread Priority, I/O Priority, GPU Priority, Memory Priority, and Dynamic
   Priority Boost retain exact identities for failed automatic releases and retry
-  once per second independently of feature enablement. Repeated release requests
+  once per second while the recovery journal accepts commands, independently
+  of feature enablement. Repeated release requests
   preserve the earliest pending deadline. Cancel cleanup only when that exact
   target accepts replacement ownership or completes restoration/relinquishment;
   failed or uncertain replacements retain unresolved cleanup. Memory Priority
@@ -278,6 +279,28 @@ Read the relevant section before changing feature policy, ownership, restoration
   entry. Uncertain compensation keeps its acknowledged Begin pending and blocks
   further journal commands until helper recovery; it must not become a committed
   edge while its actual outcome is unknown.
+- A confirmed process or thread exit during a journaled write, readback, or
+  rollback cancels only that change's Begin. Stop writing to the departed
+  target. Keep earlier recovery records until exact-identity cleanup succeeds.
+  An access denial, ambiguous exit code or failed liveness check alone cannot
+  establish exit.
+- When rollback remains uncertain, diagnostics retain the first intent ID,
+  property, PID, thread ID where applicable, and both failure reasons. While a
+  recovery block is visible in the Action Log, keep one representative row
+  per feature and count every failed attempt in its summary. Keep distinct
+  failures such as access denials visible. Shutdown reports group identical
+  blocks per controller and still attempt each cleanup.
+- Once recovery commands are blocked, pause periodic Priority Control scans
+  and ordinary priority release retries. Settings and power-source changes
+  can still withdraw claims. A blocked journal must not cause automatic app
+  exclusions. Independent power-plan cleanup keeps its own deadline. Check
+  for helper exit at most once a second while a verified Process Priority
+  baseline with no competing claim awaits release. Only after confirmed
+  helper exit may this retry restore the baseline, subject to the same
+  identity and expected-value checks. An observed external priority change
+  revokes local retry authority even if forgetting the journal entry fails.
+  A helper that never receives the request to forget still has its prior
+  journal and checks the expected value independently during recovery.
 
 - Quiet Memory Priority retries record verified baseline restorations in the
   initiating feature's Action Log when exactly one owner requested reconciliation
@@ -286,7 +309,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 - A delayed failure that belongs only to static Memory Priority updates that
   feature's current status, preserving other diagnostics. Shared and Adaptive
   Engine release errors retain their existing worker error reporting.
-- Failed Process Priority and Efficiency policy releases remain queued independently of active claims. The runtime retries reconciliation once per second while pending, including with feature/master toggles disabled. Each retry resolves current claims and uses existing identity and restoration checks; it must not blindly restore over a new owner.
+- Failed Process Priority and Efficiency policy releases remain queued independently of active claims. While the journal accepts commands, the runtime retries reconciliation once per second while pending, including with feature/master toggles disabled. Each retry resolves current claims and uses existing identity and restoration checks.
 
 - Runtime restoration is a product safety barrier: every reversible runtime
   change owned by Winderust must capture its pre-Winderust value and restore it

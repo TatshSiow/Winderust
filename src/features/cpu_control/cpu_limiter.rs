@@ -15,11 +15,11 @@ use crate::{
     },
     control::{
         cpu_limiter::{
-            CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget,
+            CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget, CpuLimiterTargetError,
             CpuLimiterTargetObservation,
         },
-        process::ProcessTargetKey,
-        suspension::SuspensionTarget,
+        process::{ProcessControlError, ProcessTargetKey},
+        suspension::{SuspensionError, SuspensionTarget},
     },
     foreground::{
         is_foreground_process, process_failure_key,
@@ -282,13 +282,7 @@ impl CpuLimiterManager {
                         .to_string_lossy()
                         .into_owned();
                     let process_name = failure.suspension_target.process.name.clone();
-                    if failure.error.is_access_denied() {
-                        self.failure_suppression
-                            .suppress_process_failure(&executable_path);
-                    } else if failure.error.should_report() {
-                        self.failure_suppression
-                            .record_process_failure(&executable_path);
-                    }
+                    self.track_target_failure(&executable_path, &failure.error);
                     if failure.error.should_report() {
                         failed_apps.insert(executable_path.clone());
                         failed_processes += 1;
@@ -467,6 +461,28 @@ impl CpuLimiterManager {
 
     pub(crate) fn release_pending(&self) -> bool {
         self.release_pending
+    }
+
+    fn track_target_failure(&mut self, executable_path: &str, error: &CpuLimiterTargetError) {
+        fn attributable_to_target(error: &CpuLimiterTargetError) -> bool {
+            match error {
+                CpuLimiterTargetError::Job(SuspensionError::Recovery(_))
+                | CpuLimiterTargetError::Process(ProcessControlError::Recovery(_))
+                | CpuLimiterTargetError::Recovery(_) => false,
+                CpuLimiterTargetError::Rollback { cause, rollback } => {
+                    attributable_to_target(cause) || attributable_to_target(rollback)
+                }
+                _ => error.should_report(),
+            }
+        }
+
+        if error.is_access_denied() {
+            self.failure_suppression
+                .suppress_process_failure(executable_path);
+        } else if attributable_to_target(error) {
+            self.failure_suppression
+                .record_process_failure(executable_path);
+        }
     }
 
     fn is_suppressed(
@@ -806,6 +822,40 @@ mod tests {
             background_allowed_cpu_time_percent: 50,
             affinity_limit: None,
         }
+    }
+
+    #[test]
+    fn recovery_failures_are_reportable_without_suppressing_cpu_limiter_targets() {
+        use crate::action_log::MUTATION_RECOVERY_BLOCKED;
+
+        let mut manager = CpuLimiterManager::default();
+        let path = r"C:\Apps\encoder.exe";
+        let job =
+            CpuLimiterTargetError::Job(SuspensionError::Recovery(MUTATION_RECOVERY_BLOCKED.into()));
+        let thread = CpuLimiterTargetError::Recovery(MUTATION_RECOVERY_BLOCKED.into());
+        let cleanup = CpuLimiterTargetError::Rollback {
+            cause: Box::new(job.clone()),
+            rollback: Box::new(thread.clone()),
+        };
+        for error in [job, thread, cleanup] {
+            assert!(error.should_report());
+            manager.track_target_failure(path, &error);
+        }
+        assert!(manager.failure_suppression.is_empty());
+
+        let mixed = CpuLimiterTargetError::Rollback {
+            cause: Box::new(CpuLimiterTargetError::Recovery("commit failed".into())),
+            rollback: Box::new(SuspensionError::Failed("thaw failed".into()).into()),
+        };
+        manager.track_target_failure(path, &mixed);
+        assert!(!manager.failure_suppression.is_empty());
+        manager.track_target_failure(path, &SuspensionError::AccessDenied.into());
+        assert!(
+            manager
+                .failure_suppression
+                .process_suppression(path)
+                .suppressed
+        );
     }
 
     #[test]

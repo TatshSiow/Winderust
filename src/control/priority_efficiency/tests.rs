@@ -39,6 +39,7 @@ enum FakeEvent {
 #[derive(Default)]
 struct FakePlatform {
     exit_on_apply: bool,
+    exit_on_priority_apply: bool,
     deny_open: bool,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
@@ -63,7 +64,7 @@ struct FakeIntent {
     retained: Rc<Cell<usize>>,
 }
 
-impl PriorityEfficiencyRecoveryIntent for FakeIntent {
+impl ProcessRecoveryIntent for FakeIntent {
     fn commit(self) -> Result<(), String> {
         if self.fail {
             Err("injected commit failure".to_owned())
@@ -72,7 +73,7 @@ impl PriorityEfficiencyRecoveryIntent for FakeIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.retained.set(self.retained.get() + 1);
         Ok(())
     }
@@ -176,6 +177,10 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         process: &Self::Process,
         priority: u32,
     ) -> Result<(), ProcessControlError> {
+        if std::mem::take(&mut self.exit_on_priority_apply) {
+            self.processes.remove(process);
+            return Err(ProcessControlError::ProcessExited);
+        }
         if std::mem::take(&mut self.exit_on_apply) {
             self.processes.remove(process);
             self.deny_open = true;
@@ -1224,6 +1229,33 @@ fn unavailable_power_state_does_not_block_an_independent_priority_claim() {
 }
 
 #[test]
+fn compound_exit_cancels_priority_without_another_power_write_and_retries_cleanup() {
+    let mut platform = platform_with(7, 1, NORMAL_PRIORITY_CLASS);
+    platform.exit_on_priority_apply = true;
+    platform.power_commit_failures = VecDeque::from([false, false]);
+    let mut controller = PriorityEfficiencyController::with_platform(platform);
+
+    assert_eq!(
+        controller.apply_efficiency_claim(efficiency_claim(7, 1), true),
+        Err(ProcessControlError::ProcessExited)
+    );
+    assert_eq!(controller.platform.retained_intents.get(), 0);
+    assert_eq!(controller.platform.power_commit_failures.len(), 1);
+    assert!(controller.managed_priorities.is_empty());
+
+    controller.platform.fail_power_relinquish = true;
+    assert!(controller.shutdown().is_err());
+    assert!(controller.managed_power.contains_key(&identity(7, 1)));
+    controller.platform.fail_power_relinquish = false;
+    controller.shutdown().unwrap();
+    assert!(!controller.has_managed_state());
+    assert_eq!(
+        controller.platform.events.last(),
+        Some(&FakeEvent::RelinquishPower(7, 1))
+    );
+}
+
+#[test]
 fn compound_priority_failure_rolls_power_back_and_leaves_no_owner() {
     let mut platform = platform_with(7, 1, NORMAL_PRIORITY_CLASS);
     platform.fail_next_priority_apply = true;
@@ -1611,6 +1643,7 @@ fn shutdown_keeps_confirmed_exit_when_reopening_is_denied() {
     controller.platform.exit_on_apply = true;
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+    assert_eq!(controller.platform.retained_intents.get(), 0);
 }
 
 #[test]
@@ -2073,6 +2106,155 @@ fn verify_live_adaptive_restraint_power(
     }
     Ok(())
 }
+#[test]
+fn helper_exit_retry_only_releases_verified_priority_when_due_and_leaves_power_pending() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_efficiency_claim(efficiency_claim(7, 1), true)
+        .unwrap();
+    let expected_power = controller.platform.processes[&7].power;
+    controller.platform.fail_next_priority_begin = true;
+    controller.platform.fail_next_power_begin = true;
+    let failed = controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode);
+    assert_eq!(failed.failures.len(), 2);
+    assert!(controller.has_pending_priority_release());
+
+    controller.platform.events.clear();
+    controller.platform.recovery_helper_exited = true;
+    controller.platform.fail_next_priority_begin = true;
+    let due = controller.release_retry_at.unwrap();
+    assert!(controller
+        .retry_priority_after_helper_exit(due - Duration::from_millis(1))
+        .efficiency_mode
+        .is_none());
+    assert!(controller.platform.events.is_empty());
+
+    let retries = controller.retry_priority_after_helper_exit(due);
+    assert_eq!(retries.efficiency_mode.unwrap().restored_processes, 0);
+    assert_eq!(
+        controller.platform.events,
+        [FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS)]
+    );
+    assert_eq!(controller.platform.processes[&7].power, expected_power);
+    assert!(!controller.has_pending_priority_release());
+    assert_eq!(controller.efficiency_mode_release_failures().count(), 1);
+}
+
+#[test]
+fn helper_exit_retry_skips_unverified_priority_and_replacement_claims() {
+    for replacement in [false, true] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        if replacement {
+            controller
+                .apply_priority_claim(restraint_claim(7, 1), true)
+                .unwrap();
+        }
+        controller
+            .apply_priority_claim(
+                priority_claim(
+                    7,
+                    1,
+                    ControlOwner::ProcessPriority,
+                    PriorityClassValue::AboveNormal,
+                ),
+                true,
+            )
+            .unwrap();
+        controller.platform.fail_next_priority_begin = true;
+        let release = controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+        assert_eq!(release.failures.len(), 1);
+        if !replacement {
+            controller
+                .managed_priorities
+                .get_mut(&identity(7, 1))
+                .unwrap()
+                .verified = false;
+        }
+        controller.platform.events.clear();
+        controller.platform.recovery_helper_exited = true;
+        let due = controller.release_retry_at.unwrap();
+        let retries = controller.retry_priority_after_helper_exit(due);
+        assert_eq!(retries.process_priority_restored, None);
+        assert!(controller.platform.events.is_empty());
+        assert!(!controller.has_pending_priority_release());
+        assert_eq!(controller.process_priority_release_failures().count(), 1);
+        assert_eq!(
+            controller.release_retry_delay(due),
+            Some(Duration::from_secs(1))
+        );
+    }
+}
+
+#[test]
+fn failed_forget_after_external_priority_change_never_reauthorizes_a_write() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_priority_claim(
+            priority_claim(
+                7,
+                1,
+                ControlOwner::ProcessPriority,
+                PriorityClassValue::AboveNormal,
+            ),
+            true,
+        )
+        .unwrap();
+    controller.platform.events.clear();
+    controller.platform.processes.get_mut(&7).unwrap().priority = BELOW_NORMAL_PRIORITY_CLASS;
+    controller.platform.fail_priority_relinquish = true;
+    let release = controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+    assert_eq!(release.failures.len(), 1);
+    assert!(!controller.has_pending_priority_release());
+
+    controller.platform.processes.get_mut(&7).unwrap().priority = ABOVE_NORMAL_PRIORITY_CLASS;
+    controller.platform.recovery_helper_exited = true;
+    controller.platform.fail_next_priority_begin = true;
+    let due = controller.release_retry_at.unwrap();
+    let retries = controller.retry_priority_after_helper_exit(due);
+    assert_eq!(retries.process_priority_restored, None);
+    controller.shutdown().unwrap();
+    assert!(controller.platform.events.is_empty());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        ABOVE_NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn exited_priority_target_retires_after_confirmed_helper_exit_even_if_forget_fails() {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_priority_claim(
+            priority_claim(
+                7,
+                1,
+                ControlOwner::ProcessPriority,
+                PriorityClassValue::AboveNormal,
+            ),
+            true,
+        )
+        .unwrap();
+    controller.platform.events.clear();
+    controller.platform.processes.get_mut(&7).unwrap().identity = identity(7, 2);
+    controller.platform.fail_priority_relinquish = true;
+    let release = controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+    assert_eq!(release.failures.len(), 1);
+    assert!(controller.has_pending_priority_release());
+
+    controller.platform.recovery_helper_exited = true;
+    let due = controller.release_retry_at.unwrap();
+    let retries = controller.retry_priority_after_helper_exit(due);
+    assert_eq!(retries.process_priority_restored, Some(0));
+    assert!(controller.platform.events.is_empty());
+    assert!(!controller.has_pending_priority_release());
+    assert!(!controller.has_managed_state());
+    assert_eq!(controller.release_retry_delay(due), None);
+}
+
 #[test]
 fn failed_policy_releases_retry_without_claims_or_another_policy_update() {
     let mut controller =

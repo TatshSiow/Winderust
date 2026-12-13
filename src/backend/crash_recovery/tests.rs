@@ -330,6 +330,7 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
         runtime.transport = RecoveryTransport {
             requests,
             failed: None,
+            blocked: None,
             timeout: Duration::from_secs(1),
         };
         let helper_baseline = baseline.clone();
@@ -408,9 +409,11 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
     };
     runtime.entries.push(baseline.clone());
     let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
+    static BLOCKED: AtomicBool = AtomicBool::new(false);
     runtime.transport = RecoveryTransport {
         requests,
         failed: None,
+        blocked: Some(&BLOCKED),
         timeout: Duration::from_secs(1),
     };
     let helper_transition = transition.clone();
@@ -434,6 +437,7 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
         );
     });
     let commit_error = commit_recovery_entry(&mut runtime, 42, transition).unwrap_err();
+    assert!(BLOCKED.load(Ordering::Relaxed));
     assert!(commit_error.contains("further recovery commands are blocked"));
     let later_error = runtime
         .transport
@@ -470,7 +474,21 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         expected: ProcessValue::PriorityClass(3),
     };
     runtime.entries.push(baseline.clone());
-    retain_pending_recovery(&mut runtime);
+    let mut diagnostics = Vec::new();
+    let cause = "Verification failed. Compensation failed: access denied.";
+    static BLOCKED: AtomicBool = AtomicBool::new(false);
+    runtime.transport.blocked = Some(&BLOCKED);
+    retain_pending_recovery(&mut runtime, 42, &uncertain, cause, |msg| {
+        diagnostics.push(msg)
+    });
+    assert!(BLOCKED.load(Ordering::Relaxed));
+    retain_pending_recovery(&mut runtime, 43, &baseline, "later failure", |msg| {
+        diagnostics.push(msg)
+    });
+    assert_eq!(
+        diagnostics,
+        [format!("Intent 42, Process Priority, PID 7. {cause}")]
+    );
     assert_eq!(runtime.entries.as_slice(), std::slice::from_ref(&baseline));
     assert!(runtime
         .transport
@@ -504,6 +522,18 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         ProcessValue::PriorityClass(4)
     );
     finish_recovery_runtime(runtime)
+}
+
+#[test]
+fn mutation_diagnostics_identify_the_thread_without_the_executable_path() {
+    let entry = RecoveryEntry::ThreadPriority {
+        process: identity(),
+        thread_id: 92,
+        thread_creation_time: 12,
+        original: 0,
+        expected: 1,
+    };
+    assert_eq!(entry.diagnostic_target(), "Thread Priority, PID 7, TID 92");
 }
 
 #[test]

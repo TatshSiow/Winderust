@@ -1623,6 +1623,49 @@ fn explicit_cpu_allocation_rules_exclude_only_active_usable_rules() {
 }
 
 #[test]
+fn blocked_recovery_pauses_priority_scans_but_keeps_withdrawals_and_source_checks() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.process_priority.enabled = true;
+    settings.battery_profile_mut().process_priority.enabled = false;
+    let schedule = |source, watcher, changed, blocked| {
+        priority_source_schedule(
+            &settings,
+            active_power_source_settings(&settings, source),
+            source,
+            watcher,
+            changed,
+            blocked,
+            |profile| (&profile.process_priority, profile.process_priority.enabled),
+        )
+    };
+    let healthy = schedule(Some(true), false, false, false);
+    assert!(healthy.active && healthy.refresh_required && !healthy.source_recheck);
+    let paused = schedule(Some(true), false, false, true);
+    assert!(!paused.active && !paused.refresh_required && paused.source_recheck);
+    let watched = schedule(Some(true), true, false, true);
+    assert!(!watched.active && !watched.refresh_required && !watched.source_recheck);
+    let withdraw = schedule(Some(false), true, true, true);
+    assert!(!withdraw.active && withdraw.refresh_required);
+    let unknown = schedule(None, true, false, true);
+    assert!(unknown.waiting_for_source && unknown.source_recheck && !unknown.refresh_required);
+}
+
+#[test]
+fn blocked_recovery_does_not_wake_an_idle_worker_for_helper_checks() {
+    let mut runner = RuntimeCore::default();
+    let now = Instant::now();
+    assert!(!runner.recovery_blocked());
+    runner.pause_priority_updates(now);
+    assert!(runner.recovery_blocked());
+    let shared = shared_automation_state(Settings::default());
+    for time in [now, now + Duration::from_secs(2)] {
+        assert_eq!(runner.control_release_retry_delay(time), None);
+        assert_eq!(runner.retry_control_releases(&shared, time), None);
+    }
+}
+
+#[test]
 fn priority_source_schedule_preserves_verified_and_common_policy_cadence() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
@@ -1634,6 +1677,7 @@ fn priority_source_schedule_preserves_verified_and_common_policy_cadence() {
             source,
             watcher,
             changed,
+            false,
             |profile| (&profile.process_priority, profile.process_priority.enabled),
         )
     };
@@ -1995,10 +2039,15 @@ fn explicit_priority_discovery_rechecks_on_source_recovery() {
             changed
         );
         let effective = active_power_source_settings(&configured, source);
-        let schedule =
-            priority_source_schedule(&configured, effective, source, true, changed, |profile| {
-                (&profile.process_priority, profile.process_priority.enabled)
-            });
+        let schedule = priority_source_schedule(
+            &configured,
+            effective,
+            source,
+            true,
+            changed,
+            false,
+            |profile| (&profile.process_priority, profile.process_priority.enabled),
+        );
         let fast = schedule.active
             && has_actionable_process_rule(effective, RefreshDomain::ProcessPriority);
         assert_eq!(

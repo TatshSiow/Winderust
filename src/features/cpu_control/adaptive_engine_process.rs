@@ -33,6 +33,7 @@ use crate::{
         LogicalProcessorKind,
     },
     cpu_topology::{CpuSelection, CpuTopology},
+    features::record_process_mutation_failure,
     foreground::{
         process_count_label, process_failure_key,
         process_list::{
@@ -1722,7 +1723,11 @@ impl AdaptiveEngineProcessManager {
             );
         }
         for failure in summary.failures {
-            self.record_process_failure(&failure.executable_path);
+            record_process_mutation_failure(
+                &mut self.failure_suppression,
+                &failure.executable_path,
+                &failure.error,
+            );
             failures.record_control_error(
                 &format!("Restore {}", failure.property),
                 failure.process_id,
@@ -1782,6 +1787,7 @@ impl AdaptiveEngineProcessManager {
         )
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);
@@ -1810,7 +1816,11 @@ impl AdaptiveEngineProcessManager {
                 true
             }
             error => {
-                self.record_process_failure(&executable_path);
+                record_process_mutation_failure(
+                    &mut self.failure_suppression,
+                    &executable_path,
+                    &error,
+                );
                 failures.record_control_error(
                     "Apply CPU Pressure Restraint",
                     target.id,

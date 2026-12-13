@@ -13,6 +13,7 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
@@ -291,7 +292,11 @@ impl EfficiencyModeManager {
                     );
                 }
                 Err(error) => {
-                    self.record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
                         "Apply",
                         target.process_id,
@@ -417,7 +422,11 @@ impl EfficiencyModeManager {
         reason_key: &str,
     ) {
         for failure in &summary.failures {
-            self.record_process_failure(&failure.executable_path);
+            record_process_mutation_failure(
+                &mut self.failure_suppression,
+                &failure.executable_path,
+                &failure.error,
+            );
         }
         Self::record_release_summary(summary, action_log, reason_key);
     }
@@ -443,12 +452,17 @@ impl EfficiencyModeManager {
             );
         }
         for failure in summary.failures {
+            let reason = if failure.error.is_mutation_recovery_blocked() {
+                failure.error.to_string()
+            } else {
+                format!("Restore {} failed. {}", failure.property, failure.error)
+            };
             action_log.record(
                 ActionLogFeature::EfficiencyMode,
                 Some(failure.process_id),
                 failure.process_name,
                 ActionLogResult::Failed,
-                format!("Restore {} failed. {}", failure.property, failure.error),
+                reason,
             );
         }
     }
@@ -489,6 +503,7 @@ impl EfficiencyModeManager {
             .suppressed
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);
@@ -586,9 +601,58 @@ fn efficiency_mode_enabled_for(
 mod tests {
     use super::*;
     use crate::{
-        config::ProcessRuleMode, foreground::is_builtin_process_excluded,
+        action_log::MUTATION_RECOVERY_BLOCKED, config::ProcessRuleMode,
+        control::priority_efficiency::PriorityEfficiencyReleaseFailure,
+        foreground::is_builtin_process_excluded,
         rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     };
+
+    #[test]
+    fn release_log_coalesces_the_recovery_block_and_keeps_primary_failures() {
+        let blocked = ProcessControlError::Recovery(MUTATION_RECOVERY_BLOCKED.to_owned());
+        let failures = [
+            (42, "Process Priority", blocked.clone()),
+            (43, "Power Throttling", blocked),
+            (
+                43,
+                "Power Throttling",
+                ProcessControlError::AccessDenied("Access is denied.".to_owned()),
+            ),
+        ]
+        .into_iter()
+        .map(
+            |(process_id, property, error)| PriorityEfficiencyReleaseFailure {
+                process_id,
+                process_name: "app.exe".to_owned(),
+                executable_path: r"C:\Apps\app.exe".to_owned(),
+                property,
+                error,
+            },
+        )
+        .collect();
+        let mut log = ActionLog::default();
+        EfficiencyModeManager::record_release_summary(
+            PriorityEfficiencyReleaseSummary {
+                restored_processes: 0,
+                failures,
+            },
+            &mut log,
+            "efficiency_mode.release_reason_feature_disabled",
+        );
+
+        let entries = log.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].reason, MUTATION_RECOVERY_BLOCKED);
+        assert_eq!(entries[0].process_id, Some(42));
+        assert_eq!(
+            entries[1].reason,
+            "Restore Power Throttling failed. Access is denied."
+        );
+        assert_eq!(
+            log.summaries()[&ActionLogFeature::EfficiencyMode].failed_actions,
+            3
+        );
+    }
 
     #[test]
     fn efficiency_mode_skips_audio_when_disabled_idle_or_suppressed() {

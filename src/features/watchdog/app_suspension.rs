@@ -1075,25 +1075,19 @@ impl AppSuspensionManager {
                     );
                     break;
                 }
-                Err(error @ (SuspensionError::Failed(_) | SuspensionError::RetryPending(_))) => {
+                Err(
+                    error @ (SuspensionError::Failed(_)
+                    | SuspensionError::Recovery(_)
+                    | SuspensionError::RetryPending(_)),
+                ) => {
                     if let Some(requested_path) = manual_freeze_path {
                         self.record_manual_freeze_result(requested_path, Err(error.to_string()));
                     }
                     if error.should_report() {
-                        let error = error.to_string();
                         failed_actions += 1;
-                        self.failure_suppression
-                            .record_process_failure(&process.key());
-                        action_log.record(
-                            ActionLogFeature::AppSuspension,
-                            Some(process_id),
-                            process_name,
-                            ActionLogResult::Failed,
-                            error.clone(),
-                        );
-                        if last_error.is_none() {
-                            last_error = Some(error);
-                        }
+                        let message =
+                            self.record_freeze_failure(process_id, process, error, action_log);
+                        last_error.get_or_insert(message);
                     }
                 }
             }
@@ -1967,6 +1961,28 @@ impl AppSuspensionManager {
         result.map(|_outcome: SuspensionFreezeOutcome| ())
     }
 
+    fn record_freeze_failure(
+        &mut self,
+        process_id: u32,
+        process: TargetProcess,
+        error: SuspensionError,
+        action_log: &mut ActionLog,
+    ) -> String {
+        if !matches!(error, SuspensionError::Recovery(_)) {
+            self.failure_suppression
+                .record_process_failure(&process.key());
+        }
+        let message = error.to_string();
+        action_log.record(
+            ActionLogFeature::AppSuspension,
+            Some(process_id),
+            process.process_name,
+            ActionLogResult::Failed,
+            message.clone(),
+        );
+        message
+    }
+
     fn snapshot(
         &self,
         enabled: bool,
@@ -2812,6 +2828,38 @@ mod tests {
         settings.suspendable_apps[0].window_policy = None;
         let equivalent = update(&mut manager, &mut controller, &settings, &mut log, None);
         assert_eq!(equivalent.background_grace_apps, [path]);
+    }
+
+    #[test]
+    fn blocked_suspension_is_reported_without_auto_excluding_the_app() {
+        use crate::action_log::MUTATION_RECOVERY_BLOCKED;
+
+        let mut manager = AppSuspensionManager::default();
+        let mut log = ActionLog::new(8);
+        let path = r"C:\Apps\app.exe";
+        for _ in 0..crate::rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD {
+            assert_eq!(
+                manager.record_freeze_failure(
+                    42,
+                    target_process("app.exe", path),
+                    SuspensionError::Recovery(MUTATION_RECOVERY_BLOCKED.into()),
+                    &mut log,
+                ),
+                MUTATION_RECOVERY_BLOCKED
+            );
+        }
+        assert!(manager.failure_suppression.is_empty());
+        let entries = log.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].reason, MUTATION_RECOVERY_BLOCKED);
+        manager.record_freeze_failure(
+            42,
+            target_process("app.exe", path),
+            SuspensionError::Failed("freeze failed".into()),
+            &mut log,
+        );
+        assert!(!manager.failure_suppression.is_empty());
+        assert_eq!(log.entries()[1].reason, "freeze failed");
     }
 
     #[test]

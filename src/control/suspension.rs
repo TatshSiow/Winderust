@@ -32,6 +32,8 @@ pub(crate) enum SuspensionError {
     #[error("{0}")]
     RetryPending(String),
     #[error("{0}")]
+    Recovery(String),
+    #[error("{0}")]
     Failed(String),
 }
 
@@ -313,7 +315,7 @@ where
                 self.platform.set_frozen(&managed.handle, true)
             };
             if let Err(error) = apply_result {
-                return Err(self.retain_failure(&key, error.to_string(), false));
+                return Err(self.retain_failure(&key, error, false));
             }
             let managed = self
                 .managed
@@ -404,7 +406,7 @@ where
                                 release_after_cleanup: true,
                             };
                             schedule_retry(managed, message.clone());
-                            return Err(SuspensionError::Failed(message));
+                            return Err(SuspensionError::Recovery(message));
                         }
                         self.managed.remove(&key);
                         Err(commit_error)
@@ -768,7 +770,7 @@ where
             self.platform.set_frozen(&managed.handle, false)
         };
         if let Err(error) = thaw_result {
-            return Err(self.retain_failure(key, error.to_string(), was_retry));
+            return Err(self.retain_failure(key, error, was_retry));
         }
         {
             let managed = self
@@ -831,7 +833,7 @@ where
             self.platform.set_frozen(&managed.handle, false)
         };
         if let Err(error) = thaw_result {
-            return Err(self.retain_failure(key, error.to_string(), was_retry));
+            return Err(self.retain_failure(key, error, was_retry));
         }
         {
             let managed = self
@@ -864,7 +866,7 @@ where
             self.platform.forget(&managed.handle)
         };
         if let Err(error) = forget_result {
-            return Err(self.retain_failure(key, error.to_string(), was_retry));
+            return Err(self.retain_failure(key, error, was_retry));
         }
         let release_after_cleanup = self.managed.get(key).is_some_and(|managed| {
             matches!(
@@ -902,14 +904,17 @@ where
     fn retain_failure(
         &mut self,
         key: &ProcessTargetKey,
-        message: String,
+        error: SuspensionError,
         was_retry: bool,
     ) -> SuspensionError {
+        let message = error.to_string();
         if let Some(managed) = self.managed.get_mut(key) {
             schedule_retry(managed, message.clone());
         }
         if was_retry {
             SuspensionError::RetryPending(message)
+        } else if matches!(error, SuspensionError::Recovery(_)) {
+            error
         } else {
             SuspensionError::Failed(message)
         }
@@ -1060,7 +1065,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
             .as_ref()
             .ok_or(SuspensionError::ProcessExited)?;
         crash_recovery::record_suspended_job(job_name, process_handle.raw())
-            .map_err(SuspensionError::Failed)
+            .map_err(SuspensionError::Recovery)
     }
 
     fn set_frozen(&mut self, handle: &Self::Handle, frozen: bool) -> Result<(), SuspensionError> {
@@ -1074,7 +1079,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
     }
 
     fn commit_freeze(&mut self, intent: Self::Intent) -> Result<(), SuspensionError> {
-        intent.commit().map_err(SuspensionError::Failed)
+        intent.commit().map_err(SuspensionError::Recovery)
     }
 
     fn forget(&mut self, handle: &Self::Handle) -> Result<(), SuspensionError> {
@@ -1084,7 +1089,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
             #[cfg(not(test))]
             return Err(SuspensionError::ProcessExited);
         };
-        crash_recovery::forget_suspended_job(job_name).map_err(SuspensionError::Failed)
+        crash_recovery::forget_suspended_job(job_name).map_err(SuspensionError::Recovery)
     }
 }
 
@@ -1138,6 +1143,7 @@ fn map_process_control_error(error: ProcessControlError) -> SuspensionError {
     match error {
         ProcessControlError::AccessDenied(_) => SuspensionError::AccessDenied,
         ProcessControlError::ProcessExited => SuspensionError::ProcessExited,
+        ProcessControlError::Recovery(message) => SuspensionError::Recovery(message),
         ProcessControlError::Unavailable(_) | ProcessControlError::Failed(_) => {
             SuspensionError::Failed(error.to_string())
         }
@@ -1292,12 +1298,14 @@ mod tests {
     #[test]
     fn failed_recovery_begin_releases_a_new_thawed_job() {
         let (mut controller, state) = controller();
+        let blocked =
+            SuspensionError::Recovery(crate::action_log::MUTATION_RECOVERY_BLOCKED.into());
         state
             .borrow_mut()
             .begin_results
-            .push_back(Err(SuspensionError::Failed("begin failed".to_owned())));
+            .push_back(Err(blocked.clone()));
 
-        assert!(controller.freeze(&target(7), true).is_err());
+        assert_eq!(controller.freeze(&target(7), true), Err(blocked));
         assert!(!controller.contains_process(42));
         assert!(state.borrow().freeze_calls.is_empty());
     }
@@ -1330,13 +1338,37 @@ mod tests {
     }
 
     #[test]
+    fn failed_journal_commit_and_forget_preserve_recovery_error_and_cleanup_ownership() {
+        let (mut controller, state) = controller();
+        {
+            let mut state = state.borrow_mut();
+            state
+                .commit_results
+                .push_back(Err(SuspensionError::Recovery("commit failed".into())));
+            state
+                .forget_results
+                .push_back(Err(SuspensionError::Recovery("forget failed".into())));
+        }
+        let error = controller.freeze(&target(7), true).unwrap_err();
+        assert!(matches!(error, SuspensionError::Recovery(_)));
+        assert!(error.to_string().contains("commit failed"));
+        assert!(error.to_string().contains("forget failed"));
+        assert!(controller.contains_process(42));
+        assert!(!controller.is_frozen_process(42));
+        controller.shutdown().unwrap();
+        assert_eq!(state.borrow().freeze_calls, [true, false]);
+        assert_eq!(state.borrow().forget_calls, 2);
+        assert!(!controller.contains_process(42));
+    }
+
+    #[test]
     fn failed_commit_compensation_retries_a_later_cleanup_failure_without_thawing_twice() {
         let (mut controller, state) = controller();
         {
             let mut state = state.borrow_mut();
             state
                 .commit_results
-                .push_back(Err(SuspensionError::Failed("commit failed".to_owned())));
+                .push_back(Err(SuspensionError::Recovery("commit failed".to_owned())));
             state.freeze_results.push_back(Ok(()));
             state
                 .freeze_results
@@ -1346,7 +1378,10 @@ mod tests {
                 .push_back(Err(SuspensionError::Failed("forget failed".to_owned())));
         }
 
-        assert!(controller.freeze(&target(7), true).is_err());
+        assert!(matches!(
+            controller.freeze(&target(7), true),
+            Err(SuspensionError::Failed(_))
+        ));
         assert!(controller.contains_process(42));
         assert!(controller.is_frozen_process(42));
         assert_eq!(state.borrow().freeze_calls, vec![true, false]);
@@ -1487,9 +1522,12 @@ mod tests {
         state
             .borrow_mut()
             .forget_results
-            .push_back(Err(SuspensionError::Failed("forget failed".to_owned())));
+            .push_back(Err(SuspensionError::Recovery("forget failed".to_owned())));
 
-        assert!(controller.release_process(42, true).is_err());
+        assert!(matches!(
+            controller.release_process(42, true),
+            Err(SuspensionError::Recovery(_))
+        ));
         assert!(!controller.is_frozen_process(42));
         let calls_after_failure = state.borrow().freeze_calls.clone();
 

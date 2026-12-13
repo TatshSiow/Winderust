@@ -5,6 +5,8 @@ use std::{
 };
 
 use crate::{
+    action_log::MUTATION_RECOVERY_BLOCKED,
+    backend::crash_recovery::RecoveryIntent,
     config::ProcessGuardSettings,
     foreground::{
         ensure_process_action_target_access_on_handle, executable_path_key, process_session_id,
@@ -217,28 +219,160 @@ pub(crate) enum ProcessControlError {
     ProcessExited,
     #[error("{0}")]
     Unavailable(String),
+    /// A journal failure must never count against the target application's rules.
+    #[error("{0}")]
+    Recovery(String),
     #[error("{0}")]
     Failed(String),
 }
 
-// Keep confirmed exits typed so callers can relinquish the exact recovery record.
-pub(super) fn transition_failure_error(
-    primary_error: ProcessControlError,
-    compensation_error: ProcessControlError,
-    recovery_error: Option<String>,
+impl ProcessControlError {
+    pub(crate) fn is_mutation_recovery_blocked(&self) -> bool {
+        matches!(self, Self::Recovery(reason) if reason == MUTATION_RECOVERY_BLOCKED)
+    }
+
+    pub(super) fn with_rollback_error(self, context: &str, rollback: Self) -> Self {
+        let message = format!("{self} {context}: {rollback}");
+        if matches!(self, Self::Recovery(_)) || matches!(rollback, Self::Recovery(_)) {
+            Self::Recovery(message)
+        } else {
+            Self::Failed(message)
+        }
+    }
+}
+
+/// Keep the first blocked target in release order without repeating the same
+/// session-wide journal error for every process or thread in a shutdown report.
+#[derive(Default)]
+pub(super) struct ShutdownFailures {
+    message: String,
+    blocked_end: Option<usize>,
+    additional_blocked: usize,
+}
+
+impl ShutdownFailures {
+    pub(super) fn record(&mut self, target: std::fmt::Arguments<'_>, error: &ProcessControlError) {
+        let blocked = error.is_mutation_recovery_blocked();
+        if blocked && self.blocked_end.is_some() {
+            self.additional_blocked += 1;
+            return;
+        }
+        if !self.message.is_empty() {
+            self.message.push_str("; ");
+        }
+        self.message.push_str(&format!("{target}: {error}"));
+        if blocked {
+            self.blocked_end = Some(self.message.len());
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        if self.message.is_empty() {
+            return Ok(());
+        }
+        if let Some(end) = self.blocked_end.filter(|_| self.additional_blocked > 0) {
+            let attempts = if self.additional_blocked == 1 {
+                "attempt"
+            } else {
+                "attempts"
+            };
+            self.message.insert_str(
+                end,
+                &format!(
+                    " ({} additional cleanup {attempts} blocked)",
+                    self.additional_blocked
+                ),
+            );
+        }
+        Err(self.message)
+    }
+}
+
+pub(crate) trait ProcessRecoveryIntent {
+    fn commit(self) -> Result<(), String>;
+    fn retain_pending(self, reason: &str) -> Result<(), String>;
+}
+
+impl ProcessRecoveryIntent for RecoveryIntent {
+    fn commit(self) -> Result<(), String> {
+        RecoveryIntent::commit(self)
+    }
+
+    fn retain_pending(self, reason: &str) -> Result<(), String> {
+        RecoveryIntent::retain_pending(self, reason)
+    }
+}
+
+pub(super) struct TransitionFailure {
+    pub(super) error: ProcessControlError,
+    pub(super) uncertain: bool,
+    pub(super) expected_preserved: bool,
+}
+
+impl TransitionFailure {
+    pub(super) fn resolved(error: ProcessControlError) -> Self {
+        Self {
+            error,
+            uncertain: false,
+            expected_preserved: false,
+        }
+    }
+}
+
+pub(super) fn apply_journaled_change<P>(
+    platform: &mut P,
+    intent: impl ProcessRecoveryIntent,
+    apply_and_verify: impl FnOnce(&mut P) -> Result<(), ProcessControlError>,
+    restore_and_verify: impl FnOnce(&mut P) -> Result<(), ProcessControlError>,
+) -> Result<(), TransitionFailure> {
+    let primary = match apply_and_verify(platform) {
+        // Commit may already have compacted an earlier baseline. Keep the verified
+        // target so the helper can unwind either the pending or committed edge.
+        Ok(()) => {
+            return intent.commit().map_err(|error| TransitionFailure {
+                error: ProcessControlError::Recovery(format!(
+                    "Crash recovery commit failed: {error}"
+                )),
+                uncertain: true,
+                expected_preserved: true,
+            })
+        }
+        Err(error) => error,
+    };
+
+    // Drop cancels this Begin on a confirmed exit or a verified rollback. Never
+    // write again after exit, and leave prior records to exact-identity cleanup.
+    if primary == ProcessControlError::ProcessExited {
+        return Err(TransitionFailure::resolved(primary));
+    }
+    let compensation = match restore_and_verify(platform) {
+        Ok(()) => return Err(TransitionFailure::resolved(primary)),
+        Err(error @ ProcessControlError::ProcessExited) => {
+            return Err(TransitionFailure::resolved(error))
+        }
+        Err(error) => error,
+    };
+    let mut message = format!("{primary} Compensation failed: {compensation}.");
+    if let Err(error) = intent.retain_pending(&message) {
+        message.push_str(&format!(" Recovery journal update failed: {error}."));
+    }
+    Err(TransitionFailure {
+        error: ProcessControlError::Recovery(message),
+        uncertain: true,
+        expected_preserved: false,
+    })
+}
+
+pub(super) fn retained_process_error(
+    process: &WinHandle,
+    error: ProcessControlError,
 ) -> ProcessControlError {
-    if primary_error == ProcessControlError::ProcessExited
-        || compensation_error == ProcessControlError::ProcessExited
-    {
-        return ProcessControlError::ProcessExited;
+    // A retained-handle API failure alone never proves exit. Check the same
+    // process object before deciding whether compensation is still needed.
+    if error == ProcessControlError::ProcessExited {
+        return error;
     }
-    let mut message = format!("{primary_error} Compensation failed: {compensation_error}.");
-    if let Some(recovery_error) = recovery_error {
-        message.push_str(&format!(
-            " Recovery journal update failed: {recovery_error}."
-        ));
-    }
-    ProcessControlError::Failed(message)
+    classify_identity_failure(error, windows_process::exit_confirmed(process))
 }
 
 impl From<ProcessOperationError> for ProcessControlError {
@@ -510,24 +644,29 @@ fn open_process_error(process_id: u32, error: ProcessOpenError) -> ProcessContro
 #[cfg(test)]
 mod tests {
     #[test]
-    fn transition_errors_preserve_exits_and_report_other_failures() {
-        use super::{transition_failure_error, ProcessControlError};
-        let denied = ProcessControlError::AccessDenied("access denied".into());
-        for (primary, compensation) in [
-            (ProcessControlError::ProcessExited, denied.clone()),
-            (denied.clone(), ProcessControlError::ProcessExited),
-        ] {
-            assert_eq!(
-                transition_failure_error(primary, compensation, Some("journal failed".into())),
-                ProcessControlError::ProcessExited
-            );
+    fn uncertain_rollback_retains_both_causes_and_reports_journal_failure() {
+        struct Intent;
+        impl ProcessRecoveryIntent for Intent {
+            fn commit(self) -> Result<(), String> {
+                panic!("unverified transition must not commit")
+            }
+
+            fn retain_pending(self, reason: &str) -> Result<(), String> {
+                assert_eq!(reason, "access denied Compensation failed: restore failed.");
+                Err("journal failed".into())
+            }
         }
-        let error = transition_failure_error(
-            denied,
-            ProcessControlError::Failed("restore failed".into()),
-            Some("journal failed".into()),
-        );
-        assert_eq!(error, ProcessControlError::Failed("access denied Compensation failed: restore failed. Recovery journal update failed: journal failed.".into()));
+
+        let failure = apply_journaled_change(
+            &mut (),
+            Intent,
+            |_| Err(ProcessControlError::AccessDenied("access denied".into())),
+            |_| Err(ProcessControlError::Failed("restore failed".into())),
+        )
+        .unwrap_err();
+        assert!(failure.uncertain);
+        assert!(!failure.expected_preserved);
+        assert_eq!(failure.error, ProcessControlError::Recovery("access denied Compensation failed: restore failed. Recovery journal update failed: journal failed.".into()));
     }
 
     use super::*;
@@ -599,10 +738,16 @@ mod tests {
             open_process_for_observation(&target, false).map_err(|error| error.to_string())?;
         assert_eq!(windows_process::exit_confirmed(&retained), Ok(false));
         assert_eq!(windows_process::poll_exit(&observed), Ok(false));
+        let denied = ProcessControlError::AccessDenied("setter denied".into());
+        assert_eq!(retained_process_error(&retained, denied.clone()), denied);
         child.0.kill().map_err(|error| error.to_string())?;
         child.0.wait().map_err(|error| error.to_string())?;
         assert_eq!(windows_process::exit_confirmed(&retained), Ok(true));
         assert_eq!(windows_process::poll_exit(&observed), Ok(true));
+        assert_eq!(
+            retained_process_error(&retained, denied),
+            ProcessControlError::ProcessExited
+        );
         assert!(matches!(
             open_process_for_set_information(&target, false),
             Err(ProcessControlError::ProcessExited)

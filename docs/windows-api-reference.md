@@ -436,6 +436,16 @@ the acknowledged Begin as pending and block journal reuse until helper recovery;
 committing it could conceal an earlier baseline when Windows already restored
 the previous value but its readback failed.
 
+`src/control/process.rs::apply_journaled_change` cancels the current intent if
+the exact target exits during mutation, verification, or compensation.
+`retained_process_error` uses `src/platform/windows/process.rs::exit_confirmed`
+on the same handle. A successful [GetExitCodeProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess)
+query must return a value other than `STILL_ACTIVE` (259) to confirm exit.
+`src/platform/windows/thread_priority.rs::ensure_active` checks the retained
+thread with a zero-timeout [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject).
+Only `WAIT_OBJECT_0` confirms termination on that handle. Query failures and
+access denials preserve uncertainty and the existing recovery safeguards.
+
 Power-plan journal replay in the same module rechecks the live GUID immediately
 before restoring and verifies the resulting baseline. Startup and helper stale
 Adaptive cleanup in `src/power/powercfg.rs` rechecks activation after matching the

@@ -15,8 +15,9 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    retained_process_error, ControlOwner, ProcessControlError, ProcessControlTarget,
+    ProcessIdentity, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,24 +83,9 @@ struct ManagedIoPriority {
     apply_sequence: u64,
 }
 
-pub(crate) trait IoPriorityRecoveryIntent {
-    fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
-}
-
-impl IoPriorityRecoveryIntent for RecoveryIntent {
-    fn commit(self) -> Result<(), String> {
-        RecoveryIntent::commit(self)
-    }
-
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
-    }
-}
-
 pub(crate) trait IoPriorityPlatform {
     type Process;
-    type RecoveryIntent: IoPriorityRecoveryIntent;
+    type RecoveryIntent: ProcessRecoveryIntent;
 
     fn open(
         &mut self,
@@ -133,7 +119,8 @@ impl IoPriorityPlatform for WindowsIoPriorityPlatform {
     }
 
     fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
-        windows_io_priority::query(process).map_err(io_priority_error)
+        windows_io_priority::query(process)
+            .map_err(|error| retained_process_error(process, io_priority_error(error)))
     }
 
     fn begin_change(
@@ -147,16 +134,17 @@ impl IoPriorityPlatform for WindowsIoPriorityPlatform {
             ProcessValue::IoPriority(original),
             ProcessValue::IoPriority(expected),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError> {
-        windows_io_priority::set(process, priority).map_err(io_priority_error)
+        windows_io_priority::set(process, priority)
+            .map_err(|error| retained_process_error(process, io_priority_error(error)))
     }
 
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         forget_io_priority_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -575,21 +563,14 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
             .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
             .collect::<Vec<_>>();
         let summary = self.release_identities(identities, None);
-        if summary.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(summary
-                .failures
-                .into_iter()
-                .map(|failure| {
-                    format!(
-                        "{} ({}): {}",
-                        failure.process_name, failure.process_id, failure.error
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "))
+        let mut failures = ShutdownFailures::default();
+        for failure in summary.failures {
+            failures.record(
+                format_args!("{} ({})", failure.process_name, failure.process_id),
+                &failure.error,
+            );
         }
+        failures.finish()
     }
 
     fn release_identities(
@@ -695,7 +676,7 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                         if let Some(managed) = self.managed.get_mut(identity) {
                             managed.expected = baseline;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -738,12 +719,6 @@ impl<P: IoPriorityPlatform> Drop for IoPriorityController<P> {
     }
 }
 
-struct TransitionFailure {
-    error: ProcessControlError,
-    uncertain: bool,
-    expected_preserved: bool,
-}
-
 fn apply_transition<P: IoPriorityPlatform>(
     platform: &mut P,
     process: &P::Process,
@@ -752,71 +727,23 @@ fn apply_transition<P: IoPriorityPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
-        .map_err(|error| TransitionFailure {
-            error,
-            uncertain: false,
-            expected_preserved: false,
-        })?;
-    if let Err(error) = platform.apply(process, expected) {
-        return Err(compensate_with_intent(
-            platform, process, original, intent, error,
-        ));
-    }
-    match platform.query(process) {
-        Ok(actual) if actual == expected => {}
-        Ok(actual) => {
-            return Err(compensate_with_intent(
-                platform,
-                process,
-                original,
-                intent,
-                ProcessControlError::Failed(format!(
+        .map_err(TransitionFailure::resolved)?;
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply(process, expected)?;
+            let actual = platform.query(process)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
                     "I/O Priority verification returned {actual}, expected {expected}."
-                )),
-            ));
-        }
-        Err(error) => {
-            return Err(compensate_with_intent(
-                platform, process, original, intent, error,
-            ));
-        }
-    }
-
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // The helper may have compacted this transition into an earlier baseline.
-        // Keep the verified target so both pending and committed journals can unwind it.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
-}
-
-fn compensate_with_intent<P: IoPriorityPlatform>(
-    platform: &mut P,
-    process: &P::Process,
-    original: u32,
-    intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify(platform, process, original) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
+                )))
             }
-        }
-    }
+        },
+        |platform| restore_and_verify(platform, process, original),
+    )
 }
 
 fn restore_and_verify<P: IoPriorityPlatform>(
@@ -926,7 +853,7 @@ mod tests {
         events: Arc<Mutex<Vec<String>>>,
     }
 
-    impl IoPriorityRecoveryIntent for FakeRecoveryIntent {
+    impl ProcessRecoveryIntent for FakeRecoveryIntent {
         fn commit(self) -> Result<(), String> {
             self.events.lock().unwrap().push("commit".to_owned());
             if self.fail {
@@ -936,7 +863,7 @@ mod tests {
             }
         }
 
-        fn retain_pending(self) -> Result<(), String> {
+        fn retain_pending(self, _reason: &str) -> Result<(), String> {
             self.events
                 .lock()
                 .unwrap()
@@ -1771,6 +1698,13 @@ mod tests {
         controller.platform.fail_next(FakeFailure::ApplyExited);
         assert!(controller.shutdown().is_ok());
         assert!(!controller.has_managed_state());
+        assert!(!controller
+            .platform
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "retain_pending"));
     }
 
     #[test]

@@ -250,6 +250,7 @@ accent:
 status:
   readings_unavailable: "無法取得 Windows 監測資料。請重新啟動 Winderust 再試一次。"
   diagnostic_log_unavailable: "Winderust 無法寫入診斷記錄。"
+  priority_recovery_blocked: "已暫停自動更新優先順序。請從系統匣選單選擇「結束」，讓 Winderust 嘗試還原變更。"
   single_instance_failed: "Winderust 無法確認是否已在執行中。%{error}"
   restore_listener_failed: "Winderust 無法在再次啟動時還原視窗。%{error}"
   workspace_start_failed: "Winderust 無法開啟視窗。%{error}"

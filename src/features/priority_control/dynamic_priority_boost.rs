@@ -14,6 +14,7 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
         is_foreground_process, process_count_label, process_executable_path, process_failure_key,
         process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
@@ -283,8 +284,11 @@ impl DynamicPriorityBoostManager {
                     );
                 }
                 Err(err) => {
-                    self.failure_suppression
-                        .record_process_failure(&executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &executable_path,
+                        &err,
+                    );
                     self.non_release_failures.record(
                         "Apply",
                         process_id,
@@ -402,8 +406,11 @@ impl DynamicPriorityBoostManager {
     ) -> DynamicPriorityBoostFailures {
         for failure in &summary.failures {
             if let Some(executable_path) = failure.executable_path.to_str() {
-                self.failure_suppression
-                    .record_process_failure(executable_path);
+                record_process_mutation_failure(
+                    &mut self.failure_suppression,
+                    executable_path,
+                    &failure.error,
+                );
             }
         }
         Self::record_release_summary(summary, action_log, reason, true)

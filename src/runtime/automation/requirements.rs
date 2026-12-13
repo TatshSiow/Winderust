@@ -132,6 +132,7 @@ pub(super) fn priority_source_schedule<T: Eq>(
     plugged_in: Option<bool>,
     windows_event_watcher_active: bool,
     settings_changed: bool,
+    recovery_blocked: bool,
     policy: impl Fn(&Settings) -> (&T, bool),
 ) -> PrioritySourceSchedule {
     let active_policy = |settings| {
@@ -140,7 +141,7 @@ pub(super) fn priority_source_schedule<T: Eq>(
     };
     let current = active_policy(settings);
     let source_recheck = (plugged_in.is_none()
-        || (!windows_event_watcher_active && current.is_none()))
+        || (!windows_event_watcher_active && (current.is_none() || recovery_blocked)))
         && configured.on_battery.as_deref().is_some_and(|battery| {
             let other = if plugged_in == Some(false) {
                 configured
@@ -150,7 +151,9 @@ pub(super) fn priority_source_schedule<T: Eq>(
             current != active_policy(other)
         });
     let waiting_for_source = plugged_in.is_none() && source_recheck;
-    let active = current.is_some() && !waiting_for_source;
+    // A settings/source transition still needs a pass to withdraw obsolete claims.
+    // Periodic scans cannot begin another change on a blocked journal.
+    let active = current.is_some() && !waiting_for_source && !recovery_blocked;
     PrioritySourceSchedule {
         active,
         refresh_required: settings_changed || active,
