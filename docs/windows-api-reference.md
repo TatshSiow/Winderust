@@ -774,6 +774,23 @@ Implementation entry points:
 - `src/control/io_priority.rs`: sole I/O Priority process identity, raw baseline, owner, transaction, verification, compensation, journal relinquishment, and clean-release authority.
 - `src/platform/windows/io_priority.rs`: sole live NT declaration, numeric information class, query/set, and NTSTATUS-classification adapter; crash recovery retains its independent replay-only mirror.
 - `src/features/priority_control/gpu_priority.rs`: GPU Priority policy, tiering, rules, preservation, suppression, pending-context handling, status, and Action Log.
+  `gpu_priority/skip_log.rs` retains the controller's operation and observed
+  NTSTATUS on a temporary skip. A query or set returning `0xC000000D` is
+  normally retried. That status alone does not establish why the request was invalid.
+  Identity errors retain their Win32 operation and error code.
+- `src/platform/windows/gpu_priority.rs` checks
+  [GetProcessMitigationPolicy](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessmitigationpolicy)
+  with `ProcessSystemCallDisablePolicy` only after an unmanaged automatic
+  initial query reports `STATUS_INVALID_PARAMETER`. The original process
+  handle keeps its existing rights. `src/platform/windows/process.rs` opens a
+  separate query-only handle with `PROCESS_QUERY_INFORMATION` using
+  [OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess).
+  The probe compares [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+  creation times and checks for exit. Only the enforced
+  [DisallowWin32kSystemCalls flag](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_system_call_disable_policy)
+  qualifies. Audit-only, mismatched, exited or inconclusive observations never
+  qualify. The association with this GPU query status is empirical. Windows
+  does not document the status as proof of this restriction.
 - `src/control/gpu_priority.rs`: sole GPU Priority process identity, raw baseline, owner, transaction, verification, compensation, journal relinquishment, and clean-release authority.
 - `src/platform/windows/gpu_priority.rs`: sole live D3DKMT query/set and NTSTATUS-classification adapter; crash recovery retains its independent replay-only mirror.
 - `src/features/priority_control/memory_priority.rs`: Memory Priority target policy, tiering, rules, preservation, suppression, status, and Action Log attribution.

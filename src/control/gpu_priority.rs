@@ -35,11 +35,29 @@ pub(crate) struct GpuPriorityClaim {
     pub(crate) preservation: GpuPriorityPreservation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GpuPriorityApplyOutcome {
     Applied,
     Unchanged,
     Preserved,
+    Win32kRestricted(String),
+}
+
+/// Keep the adapter's invalid-parameter classification separate from all
+/// other unavailable observations until we know the purpose of this read.
+#[derive(Debug)]
+pub(crate) enum GpuPriorityQueryError {
+    InvalidParameter(String),
+    Other(ProcessControlError),
+}
+
+impl From<GpuPriorityQueryError> for ProcessControlError {
+    fn from(error: GpuPriorityQueryError) -> Self {
+        match error {
+            GpuPriorityQueryError::InvalidParameter(message) => Self::Unavailable(message),
+            GpuPriorityQueryError::Other(error) => error,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -72,7 +90,8 @@ pub(crate) trait GpuPriorityPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError>;
-    fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError>;
+    fn query(&mut self, process: &Self::Process) -> Result<u32, GpuPriorityQueryError>;
+    fn win32k_restricted(&mut self, identity: &ProcessIdentity) -> Option<bool>;
     fn begin_change(
         &mut self,
         process: &Self::Process,
@@ -98,9 +117,21 @@ impl GpuPriorityPlatform for WindowsGpuPriorityPlatform {
         open_process_for_set_information(target, allow_cross_session_process_control)
     }
 
-    fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
-        windows_gpu_priority::query(process)
-            .map_err(|error| retained_process_error(process, gpu_error(error)))
+    fn query(&mut self, process: &Self::Process) -> Result<u32, GpuPriorityQueryError> {
+        windows_gpu_priority::query(process).map_err(|error| {
+            let retained = retained_process_error(process, gpu_error("query", error));
+            match (error, retained) {
+                (
+                    GpuPriorityError::ContextUnavailable(_),
+                    ProcessControlError::Unavailable(message),
+                ) => GpuPriorityQueryError::InvalidParameter(message),
+                (_, error) => GpuPriorityQueryError::Other(error),
+            }
+        })
+    }
+
+    fn win32k_restricted(&mut self, identity: &ProcessIdentity) -> Option<bool> {
+        windows_gpu_priority::win32k_restricted(identity.id, identity.creation_time)
     }
 
     fn begin_change(
@@ -119,7 +150,7 @@ impl GpuPriorityPlatform for WindowsGpuPriorityPlatform {
 
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError> {
         windows_gpu_priority::set(process, priority)
-            .map_err(|error| retained_process_error(process, gpu_error(error)))
+            .map_err(|error| retained_process_error(process, gpu_error("set", error)))
     }
 
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
@@ -255,11 +286,18 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         let mut managed = self.managed.remove(&identity);
         let current = match self.platform.query(&process) {
             Ok(current) => current,
+            Err(GpuPriorityQueryError::InvalidParameter(message))
+                if managed.is_none()
+                    && claim.owner.is_automatic()
+                    && self.platform.win32k_restricted(&identity) == Some(true) =>
+            {
+                return Ok(GpuPriorityApplyOutcome::Win32kRestricted(message));
+            }
             Err(error) => {
                 if let Some(managed) = managed {
                     self.managed.insert(identity, managed);
                 }
-                return Err(error);
+                return Err(error.into());
             }
         };
         if managed
@@ -517,6 +555,10 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
     pub(crate) fn has_managed_state(&self) -> bool {
         !self.managed.is_empty()
     }
+
+    pub(crate) fn managed_process_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.managed.keys().map(|identity| identity.id)
+    }
 }
 
 impl<P: GpuPriorityPlatform> Drop for GpuPriorityController<P> {
@@ -619,17 +661,17 @@ pub(crate) fn current_process_gpu_priority(
         .map_err(|error| error.to_string())?;
     let raw = platform
         .query(&process)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ProcessControlError::from(error).to_string())?;
     gpu_priority_from_raw(raw)
         .ok_or_else(|| format!("Windows returned unsupported GPU priority value {raw}."))
 }
 
-fn gpu_error(error: GpuPriorityError) -> ProcessControlError {
+fn gpu_error(operation: &str, error: GpuPriorityError) -> ProcessControlError {
     match error {
         GpuPriorityError::ProcessExited => ProcessControlError::ProcessExited,
-        GpuPriorityError::ContextUnavailable => ProcessControlError::Unavailable(
-            "GPU scheduling priority is not available yet for this process.".to_owned(),
-        ),
+        GpuPriorityError::ContextUnavailable(status) => ProcessControlError::Unavailable(format!(
+            "GPU priority {operation} returned NTSTATUS 0x{status:08X}."
+        )),
         GpuPriorityError::InvalidReturnedPriority(priority) => ProcessControlError::Failed(
             format!("Windows returned invalid GPU priority {priority}."),
         ),

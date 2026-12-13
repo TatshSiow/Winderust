@@ -83,6 +83,7 @@ pub type ActionLogSummaries = BTreeMap<ActionLogFeature, ActionLogFeatureSummary
 pub enum ActionLogResult {
     Applied,
     Restored,
+    SkippedInfo,
     Skipped,
     Failed,
 }
@@ -109,10 +110,14 @@ impl ActionLogLevel {
 impl ActionLogResult {
     pub fn level(self) -> ActionLogLevel {
         match self {
-            Self::Applied | Self::Restored => ActionLogLevel::Information,
+            Self::Applied | Self::Restored | Self::SkippedInfo => ActionLogLevel::Information,
             Self::Skipped => ActionLogLevel::Warning,
             Self::Failed => ActionLogLevel::Error,
         }
+    }
+
+    fn is_skipped(self) -> bool {
+        matches!(self, Self::SkippedInfo | Self::Skipped)
     }
 }
 
@@ -125,6 +130,8 @@ pub struct ActionLog {
     revision: u64,
     capacity: usize,
     mode: ActionLogMode,
+    skip_capture_generation: u64,
+    info_skip_capture_generation: u64,
     summaries: ActionLogSummaries,
 }
 
@@ -139,12 +146,39 @@ impl ActionLog {
             revision: 0,
             capacity: capacity.max(1),
             mode: ActionLogMode::Full,
+            skip_capture_generation: 0,
+            info_skip_capture_generation: 0,
             summaries: BTreeMap::new(),
         }
     }
 
     pub fn set_mode(&mut self, mode: ActionLogMode) {
+        if self.mode.should_record(ActionLogResult::Skipped)
+            && !mode.should_record(ActionLogResult::Skipped)
+        {
+            self.skip_capture_generation = self.skip_capture_generation.wrapping_add(1);
+        }
+        if self.mode.should_record(ActionLogResult::SkippedInfo)
+            && !mode.should_record(ActionLogResult::SkippedInfo)
+        {
+            self.info_skip_capture_generation = self.info_skip_capture_generation.wrapping_add(1);
+        }
         self.mode = mode;
+    }
+
+    /// Delayed warnings may only be emitted within the same uninterrupted
+    /// capture period, even if no feature scan ran while recording was off.
+    pub(crate) fn skip_capture_generation(&self) -> Option<u64> {
+        self.mode
+            .should_record(ActionLogResult::Skipped)
+            .then_some(self.skip_capture_generation)
+    }
+
+    /// Delayed informational skips remain valid only across uninterrupted capture.
+    pub(crate) fn info_skip_capture_generation(&self) -> Option<u64> {
+        self.mode
+            .should_record(ActionLogResult::SkippedInfo)
+            .then_some(self.info_skip_capture_generation)
     }
 
     pub fn begin_batch(&mut self) {
@@ -160,13 +194,14 @@ impl ActionLog {
         reason: impl Into<String>,
     ) {
         let should_record = self.mode.should_record(result);
-        if result == ActionLogResult::Skipped && !should_record {
+        let is_skipped = result.is_skipped();
+        if is_skipped && !should_record {
             return;
         }
         let process_name = process_name.into();
         let reason = reason.into();
         let now = Instant::now();
-        if result == ActionLogResult::Skipped {
+        if is_skipped {
             let cutoff = now.checked_sub(SKIPPED_ENTRY_DEDUPLICATION_WINDOW);
             if self
                 .entries
@@ -207,7 +242,7 @@ impl ActionLog {
                 summary.failed_actions = summary.failed_actions.saturating_add(1);
                 summary.last_failed = Some(entry.clone());
             }
-            ActionLogResult::Skipped => {}
+            ActionLogResult::SkippedInfo | ActionLogResult::Skipped => {}
         }
         if should_record {
             self.retain_entry(now, entry);
@@ -264,6 +299,8 @@ impl ActionLog {
     }
 
     pub fn clear(&mut self) {
+        self.skip_capture_generation = self.skip_capture_generation.wrapping_add(1);
+        self.info_skip_capture_generation = self.info_skip_capture_generation.wrapping_add(1);
         self.entries = VecDeque::new();
         self.entries_snapshot = None;
         self.retained_recovery_blocks.clear();
@@ -317,6 +354,11 @@ mod tests {
                 [true, false, false, false],
             ),
             (
+                ActionLogResult::SkippedInfo,
+                ActionLogLevel::Information,
+                [true, false, false, false],
+            ),
+            (
                 ActionLogResult::Skipped,
                 ActionLogLevel::Warning,
                 [true, true, false, false],
@@ -344,23 +386,50 @@ mod tests {
             }
         }
 
-        for mode in ActionLogMode::ALL {
-            let conversions = std::cell::Cell::new(0);
-            let mut log = ActionLog::new(1);
-            log.set_mode(mode);
-            log.record(
-                ActionLogFeature::ProcessPriority,
-                Some(1),
-                Payload(&conversions),
-                ActionLogResult::Skipped,
-                Payload(&conversions),
-            );
-            let visible = matches!(mode, ActionLogMode::Full | ActionLogMode::Warning);
-            assert_eq!(conversions.get(), if visible { 2 } else { 0 }, "{mode:?}");
-            assert_eq!(log.entries().len(), usize::from(visible));
-            assert_eq!(log.revision(), u64::from(visible));
-            assert!(log.summaries().is_empty());
+        for result in [ActionLogResult::SkippedInfo, ActionLogResult::Skipped] {
+            for mode in ActionLogMode::ALL {
+                let conversions = std::cell::Cell::new(0);
+                let mut log = ActionLog::new(1);
+                log.set_mode(mode);
+                log.record(
+                    ActionLogFeature::GpuPriority,
+                    Some(1),
+                    Payload(&conversions),
+                    result,
+                    Payload(&conversions),
+                );
+                let visible = mode == ActionLogMode::Full
+                    || (mode == ActionLogMode::Warning && result == ActionLogResult::Skipped);
+                assert_eq!(
+                    conversions.get(),
+                    if visible { 2 } else { 0 },
+                    "{mode:?} {result:?}"
+                );
+                assert_eq!(log.entries().len(), usize::from(visible));
+                assert_eq!(log.revision(), u64::from(visible));
+                assert!(log.summaries().is_empty());
+            }
         }
+    }
+
+    #[test]
+    fn info_skip_capture_invalidation_preserves_warning_capture() {
+        let mut log = ActionLog::new(2);
+        let info = log.info_skip_capture_generation().unwrap();
+        let warning = log.skip_capture_generation().unwrap();
+
+        log.set_mode(ActionLogMode::Warning);
+        assert_eq!(log.info_skip_capture_generation(), None);
+        assert_eq!(log.skip_capture_generation(), Some(warning));
+
+        log.set_mode(ActionLogMode::Full);
+        let resumed_info = log.info_skip_capture_generation().unwrap();
+        assert_ne!(resumed_info, info);
+        assert_eq!(log.skip_capture_generation(), Some(warning));
+
+        log.clear();
+        assert_ne!(log.info_skip_capture_generation().unwrap(), resumed_info);
+        assert_ne!(log.skip_capture_generation().unwrap(), warning);
     }
 
     #[test]
@@ -670,17 +739,19 @@ mod tests {
     fn action_log_coalesces_repeated_skipped_entries() {
         let mut log = ActionLog::new(8);
 
-        for _ in 0..3 {
-            log.record(
-                ActionLogFeature::ProcessPriority,
-                Some(42),
-                "service.exe",
-                ActionLogResult::Skipped,
-                "Access denied.",
-            );
+        for result in [ActionLogResult::SkippedInfo, ActionLogResult::Skipped] {
+            for _ in 0..3 {
+                log.record(
+                    ActionLogFeature::GpuPriority,
+                    Some(42),
+                    "service.exe",
+                    result,
+                    "Unavailable.",
+                );
+            }
         }
         log.record(
-            ActionLogFeature::ProcessPriority,
+            ActionLogFeature::GpuPriority,
             Some(42),
             "service.exe",
             ActionLogResult::Skipped,
@@ -688,9 +759,11 @@ mod tests {
         );
 
         let entries = log.entries();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].reason, "Access denied.");
-        assert_eq!(entries[1].reason, "Stopped retrying.");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].result, ActionLogResult::SkippedInfo);
+        assert_eq!(entries[1].result, ActionLogResult::Skipped);
+        assert_eq!(entries[0].reason, entries[1].reason);
+        assert_eq!(entries[2].reason, "Stopped retrying.");
     }
 
     #[test]

@@ -1317,10 +1317,30 @@ Read the relevant section before changing feature policy, ownership, restoration
   helpers before building claims. The independent handle acquisition check
   still protects them. Dynamic Priority Boost preserves the denial reason.
   GPU Priority retries unavailable targets without auto-excluding them.
+  When an initial automatic GPU priority query returns `STATUS_INVALID_PARAMETER`
+  on an unmanaged process, the controller checks the Windows restriction on
+  graphics system calls. Only a confirmed restriction on that same process
+  instance produces an INFO skip. An unreadable, audit-only or absent restriction
+  leaves the original warning and retry behavior in place. The check never
+  replaces manual actions, verification, rollback, or restoration.
+  Confirmed skips avoid further automatic GPU queries for that PID and creation
+  time, including across temporary changes in eligibility. A completed scan
+  retires missing and replaced instances. Disabling the policy resets the cache.
+  Existing ownership for that PID always takes precedence. Other processes
+  sharing the same executable remain eligible. Skips never count as successful
+  changes or failures in the Action Log.
   Skip summaries count distinct process instances by PID and creation time,
   once per reporting window. A successful sibling with the same executable
   cannot clear another instance's skip. An observed denial takes precedence
-  over unavailability within the same window. Memory Priority
+  over unavailability within the same window. INFO and WARN have independent
+  30-second summary windows. A single target uses the
+  Action Log process name and PID columns. A group lists executable names
+  and PIDs in the reason. Details include the process start time in UTC,
+  the reported cause and any whole seconds between observation and reporting.
+  The first 32 instances retain details. Larger groups show the omitted count.
+  The CSV export uses the same rows. Full executable paths stay out of these
+  summaries. Clearing the Action Log or disabling capture for a level invalidates
+  its queued details without changing live retry or suppression state. Memory Priority
   restoration counts and Action Log entries describe verified baseline writes.
 
 ## Sleep Prevention

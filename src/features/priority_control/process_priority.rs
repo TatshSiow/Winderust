@@ -147,14 +147,15 @@ impl ProcessPriorityManager {
         );
         let service_ids = observations.service_process_ids();
         let mut targets = Vec::new();
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
         for process in processes.iter() {
             let guarded = is_builtin_process_excluded(&process.name);
-            if super::skip_priority_target(process.id, current_process_id)
-                || process.is_critical != Some(false)
-                || (!process.can_set_information && !guarded)
-                || process_guard.excludes(&process.name)
-                || (!allow_cross_session_process_control
-                    && process_session_id(process.id) != Some(current_session_id))
+            if !target_filter
+                .allows_with_live_session(process, process.can_set_information || guarded)
             {
                 continue;
             }

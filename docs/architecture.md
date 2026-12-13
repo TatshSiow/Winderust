@@ -160,6 +160,14 @@ remain available in Git history rather than in the active documentation set.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
+- `src/features/priority_control.rs` shares automatic target eligibility across all
+  seven Priority Control features. Thread Priority uses the observed session and
+  checks access per thread. Process Priority keeps its guarded path check.
+  Each controller revalidates identity and permissions before making changes.
+  `src/features/priority_control/gpu_priority/restrictions.rs` tracks confirmed
+  restrictions using the existing process inventory. No process handles are cached.
+  `src/features/priority_control/gpu_priority/skip_log.rs` collects GPU Priority
+  skip details and reports informational skips separately from warnings.
 - `src/control/process.rs`: exact process-instance identity and shared
   process-control safety boundary. `src/control/dynamic_priority_boost.rs`,
   `src/control/thread_priority.rs`, `src/control/io_priority.rs`, and
@@ -171,8 +179,9 @@ remain available in Git history rather than in the active documentation set.
   Memory Priority's raw class conversion and query/set calls are isolated in
   `src/platform/windows/memory_priority.rs`; its controller preserves unknown raw baselines and
   owns the recovery transaction.
-  GPU Priority's D3DKMT calls and NTSTATUS classification are isolated in
-  `src/platform/windows/gpu_priority.rs`; its controller owns policy-independent state and recovery.
+  GPU Priority's D3DKMT calls, NTSTATUS classification and read-only graphics
+  restriction probe are isolated in `src/platform/windows/gpu_priority.rs`.
+  The controller owns live state and recovery.
   I/O Priority's NT declarations, information class, calls, and status classification are isolated
   in `src/platform/windows/io_priority.rs`; its controller preserves unknown raw baselines.
   Thread Priority's enumeration, raw thread handle operations, identity reads, and priority

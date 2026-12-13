@@ -877,8 +877,9 @@ supplies feedback.
   Current Power Plan shows the active Windows plan. Recent Activity shows the
   latest action and a View Log button. Use Process List Settings for filters,
   grouping, columns, and units.
-- Action Log uses compact INFO (Applied/Restored), WARN (Skipped), and ERROR
-  (Failed) levels. Keep Level and Result separate. Level filters, capture
+- Action Log uses compact INFO (Applied, Restored, or a confirmed graphics
+  restriction), WARN (other skips), and ERROR (Failed) levels. Both kinds
+  of skip display Skipped as the result. Level filters, capture
   thresholds, and the CSV level field share the same mapping and short labels
   in both languages.
 - In the focused Log table, Left and Right reveal offscreen columns. Page Up,

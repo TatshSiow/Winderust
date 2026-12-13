@@ -163,17 +163,13 @@ impl MemoryPriorityManager {
         );
         let service_process_ids = observations.service_process_ids();
         let mut targets = Vec::new();
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
         for process in processes.iter() {
-            if process.is_critical != Some(false)
-                || !process.can_set_information
-                || process_guard.excludes(&process.name)
-                || should_skip_process(
-                    process.id,
-                    current_process_id,
-                    current_session_id,
-                    allow_cross_session_process_control,
-                )
-            {
+            if !target_filter.allows_set_information(process) {
                 continue;
             }
 
@@ -754,17 +750,6 @@ fn memory_priority_preservation(
         }
         _ => MemoryPriorityPreservation::Exact,
     }
-}
-
-fn should_skip_process(
-    process_id: u32,
-    current_process_id: u32,
-    current_session_id: u32,
-    allow_cross_session_process_control: bool,
-) -> bool {
-    super::skip_priority_target(process_id, current_process_id)
-        || (!allow_cross_session_process_control
-            && process_session_id(process_id) != Some(current_session_id))
 }
 
 fn memory_priority_apply_summary_message(count: usize) -> String {

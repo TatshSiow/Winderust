@@ -89,7 +89,7 @@ pub(crate) fn action_log_result_label(result: ActionLogResult) -> String {
     t!(match result {
         ActionLogResult::Applied => "action_log.applied",
         ActionLogResult::Restored => "action_log.restored",
-        ActionLogResult::Skipped => "action_log.skipped",
+        ActionLogResult::SkippedInfo | ActionLogResult::Skipped => "action_log.skipped",
         ActionLogResult::Failed => "action_log.failed",
     })
     .to_string()
@@ -108,7 +108,7 @@ fn action_log_result_text(result: ActionLogResult) -> &'static str {
     match result {
         ActionLogResult::Applied => "Applied",
         ActionLogResult::Restored => "Restored",
-        ActionLogResult::Skipped => "Skipped",
+        ActionLogResult::SkippedInfo | ActionLogResult::Skipped => "Skipped",
         ActionLogResult::Failed => "Failed",
     }
 }
@@ -173,7 +173,7 @@ fn action_log_action_label(result: ActionLogResult) -> &'static str {
     match result {
         ActionLogResult::Applied => "Apply",
         ActionLogResult::Restored => "Restore",
-        ActionLogResult::Skipped => "Skip",
+        ActionLogResult::SkippedInfo | ActionLogResult::Skipped => "Skip",
         ActionLogResult::Failed => "Fail",
     }
 }
@@ -271,6 +271,54 @@ pub(crate) fn log_label(v: ActionLogMode) -> String {
 mod tests {
     use super::*;
     use crate::platform::windows::local_clock::test_zone;
+
+    #[test]
+    fn informational_skips_filter_and_export_at_info_level() {
+        use crate::action_log::ActionLog;
+
+        let mut log = ActionLog::new(4);
+        log.begin_batch();
+        for (pid, result) in [
+            (1, ActionLogResult::SkippedInfo),
+            (2, ActionLogResult::Skipped),
+            (3, ActionLogResult::SkippedInfo),
+        ] {
+            log.record(
+                ActionLogFeature::GpuPriority,
+                Some(pid),
+                "app.exe",
+                result,
+                "GPU priority unavailable.",
+            );
+        }
+        let entries = log.entries();
+        let results = |levels: &[ActionLogLevel]| {
+            action_log_filtered_entries(&entries, levels, &FEATURES, "")
+                .map(|entry| entry.sequence)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(results(&[ActionLogLevel::Information]), [3, 1]);
+        assert_eq!(results(&[ActionLogLevel::Warning]), [2]);
+
+        let groups = group_entries(entries.iter().rev());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[0].first.result, ActionLogResult::SkippedInfo);
+        assert_eq!(groups[1].first.result, ActionLogResult::Skipped);
+
+        let csv = action_log_entries_to_csv(&entries);
+        let records: Vec<_> = csv::Reader::from_reader(csv.as_bytes())
+            .records()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(records.len(), 3);
+        for (record, level) in records.iter().zip(["INFO", "WARN", "INFO"]) {
+            assert_eq!(
+                [&record[5], &record[6], &record[7]],
+                [level, "Skip", "Skipped"]
+            );
+        }
+    }
 
     #[test]
     fn log_filters_preserve_group_order_and_separate_missing_or_repeated_pids() {

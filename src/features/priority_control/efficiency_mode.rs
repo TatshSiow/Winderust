@@ -153,16 +153,15 @@ impl EfficiencyModeManager {
             &visible_processes,
         );
         let service_process_ids = observations.service_process_ids();
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
         let targets = processes
             .iter()
             .filter_map(|process| {
-                if super::skip_priority_target(process.id, current_process_id)
-                    || process.is_critical != Some(false)
-                    || !process.can_set_information
-                    || process_guard.excludes(&process.name)
-                    || (!allow_cross_session_process_control
-                        && process_session_id(process.id) != Some(current_session_id))
-                {
+                if !target_filter.allows_set_information(process) {
                     return None;
                 }
                 let executable_path = process_executable_path(process)?;

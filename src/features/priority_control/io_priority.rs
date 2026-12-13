@@ -141,14 +141,13 @@ impl IoPriorityManager {
         );
         let service_process_ids = observations.service_process_ids();
         let mut target_processes = BTreeMap::new();
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
         for process in processes.iter() {
-            if super::skip_priority_target(process.id, current_process_id)
-                || process.is_critical != Some(false)
-                || !process.can_set_information
-                || (!allow_cross_session_process_control
-                    && process_session_id(process.id) != Some(current_session_id))
-                || process_guard.excludes(&process.name)
-            {
+            if !target_filter.allows_set_information(process) {
                 continue;
             }
 

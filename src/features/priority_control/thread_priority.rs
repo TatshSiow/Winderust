@@ -147,12 +147,10 @@ impl ThreadPriorityManager {
         );
         let service_ids = observations.service_process_ids();
         let mut targets = BTreeMap::<ProcessTargetKey, AutomaticTarget>::new();
+        let target_filter =
+            super::PriorityTargetFilter::new(current_process_id, current_session_id, process_guard);
         for process in processes.iter() {
-            if super::skip_priority_target(process.id, current_process_id)
-                || process.is_critical != Some(false)
-                || current_session_id.is_some_and(|session| process.session_id != Some(session))
-                || process_guard.excludes(&process.name)
-            {
+            if !target_filter.allows_thread_control(process) {
                 continue;
             }
             let (Some(executable_path), Some(creation_time)) =
