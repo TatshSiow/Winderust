@@ -76,6 +76,7 @@ enum Shutdown {
         action: ExitAction,
         notice_at: Instant,
     },
+    Confirmed,
     Unconfirmed,
 }
 
@@ -195,8 +196,8 @@ impl App for Workspace {
             if let Shutdown::Restoring { done, .. } = shutdown {
                 match done.try_recv() {
                     Ok(Ok(())) => {
-                        ui.quit();
-                        return;
+                        // CPUI can render again before honoring the quit request.
+                        self.shutdown = Some(Shutdown::Confirmed);
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Ok(Err(error)) => {
@@ -211,6 +212,10 @@ impl App for Workspace {
                         self.shutdown = Some(Shutdown::Unconfirmed);
                     }
                 }
+            }
+            if matches!(self.shutdown, Some(Shutdown::Confirmed)) {
+                ui.quit();
+                return;
             }
             self.exit_dialog(ui);
             return;
@@ -1585,6 +1590,7 @@ impl Workspace {
                 };
                 (Some(*action), Some(message))
             }
+            Some(Shutdown::Confirmed) => return,
             Some(Shutdown::Unconfirmed) => (None, Some("exit_prompt.unconfirmed")),
             None => (None, None),
         };
@@ -2810,6 +2816,76 @@ mod tests {
             assert!(shows_message(&context, &t!("exit_prompt.unconfirmed")));
             assert!(!button(&context, &t!("tray.exit")).1.is_disabled());
         }
+    }
+
+    #[test]
+    fn successful_cleanup_keeps_requesting_exit_across_render_passes() {
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let (finished, done) = mpsc::channel();
+        workspace.shutdown = Some(Shutdown::Restoring {
+            done,
+            action: ExitAction::Exit,
+            notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+        });
+        finished.send(Ok(())).unwrap();
+        drop(finished);
+
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        for _ in 0..2 {
+            surface.invalidate();
+            assert!(context.frame(&mut surface, &mut workspace).quit);
+            assert!(matches!(workspace.shutdown, Some(Shutdown::Confirmed)));
+        }
+    }
+
+    #[test]
+    fn shutdown_worker_disconnect_without_result_requires_explicit_exit() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let (finished, done) = mpsc::channel();
+        workspace.shutdown = Some(Shutdown::Restoring {
+            done,
+            action: ExitAction::Exit,
+            notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+        });
+        drop(finished);
+
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        assert!(!context.frame(&mut surface, &mut workspace).quit);
+        assert!(matches!(workspace.shutdown, Some(Shutdown::Unconfirmed)));
+
+        let nodes = context.accessibility().nodes;
+        let message = t!("exit_prompt.unconfirmed");
+        assert!(nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(&message) || node.value() == Some(&message)));
+        let exit = t!("tray.exit");
+        let (target_node, _) = nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(&exit) && !node.is_disabled()
+            })
+            .expect("Exit button for unconfirmed cleanup");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+        assert!(context.frame(&mut surface, &mut workspace).quit);
     }
 
     #[test]

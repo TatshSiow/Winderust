@@ -230,8 +230,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   watcher or hook that misses its startup or stop deadline is treated as
   unavailable. The next reconciliation retires that instance before starting
   a replacement. The Exit confirmation reports a delay after five seconds and
-  reports unconfirmed cleanup if the worker returns an error. Recovery stays
-  available while the runtime drains.
+  reports unconfirmed cleanup if the worker returns an error or disconnects
+  before reporting a result. Once the dialog receives success, later render
+  passes keep requesting exit without polling the completed worker again.
+  Recovery stays available while the runtime drains.
 - A panic in the automation owner, a poisoned intake state, or failed cleanup
   during worker retirement stops automation for the session. Intake rejects new
   commands and discards pending commands. A replacement worker cannot adopt
