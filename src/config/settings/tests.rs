@@ -733,14 +733,19 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         settings.window_policy_for(excluded),
         settings.window_policy()
     );
-    assert!(!settings.network_wake_enabled_for(excluded));
-    assert!(!settings.audio_wake_enabled_for(excluded));
-    assert_eq!(settings.network_wake_thresholds_for(excluded), None);
+    assert!(settings.matching_suspendable_app(excluded).is_none());
     assert!(settings.suspendable_app_enabled_for(matched));
     assert_eq!(settings.window_policy_for(matched), custom);
-    assert!(settings.network_wake_enabled_for(matched));
-    assert!(settings.audio_wake_enabled_for(matched));
-    assert_eq!(settings.network_wake_thresholds_for(matched), Some((1, 0)));
+    let matched_rule = settings.matching_suspendable_app(matched).unwrap();
+    assert!(matched_rule.network_wake_enabled);
+    assert!(matched_rule.audio_wake_enabled);
+    assert_eq!(
+        (
+            matched_rule.network_download_threshold_bytes,
+            matched_rule.network_upload_threshold_bytes,
+        ),
+        (1, 0)
+    );
 
     settings.suspendable_apps[1].enabled = true;
     assert!(settings.suspendable_app_enabled_for(excluded));

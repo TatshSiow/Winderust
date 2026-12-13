@@ -3137,31 +3137,6 @@ impl AppSuspensionSettings {
     pub fn suspendable_app_enabled_for(&self, path: &str) -> bool {
         self.matching_suspendable_app(path).is_some()
     }
-
-    pub fn network_wake_enabled_for(&self, path: &str) -> bool {
-        self.network_wake_enabled
-            && self
-                .matching_suspendable_app(path)
-                .is_some_and(|rule| rule.network_wake_enabled)
-    }
-
-    pub fn audio_wake_enabled_for(&self, path: &str) -> bool {
-        self.audio_wake_enabled
-            && self
-                .matching_suspendable_app(path)
-                .is_some_and(|rule| rule.audio_wake_enabled)
-    }
-
-    pub fn network_wake_thresholds_for(&self, path: &str) -> Option<(u64, u64)> {
-        self.network_wake_enabled.then_some(())?;
-        let rule = self
-            .matching_suspendable_app(path)
-            .filter(|rule| rule.network_wake_enabled)?;
-        Some((
-            rule.network_download_threshold_bytes,
-            rule.network_upload_threshold_bytes,
-        ))
-    }
 }
 
 impl EfficiencyModeSettings {

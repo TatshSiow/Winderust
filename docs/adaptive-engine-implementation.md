@@ -220,6 +220,12 @@ migration or copying from the limiter is performed.
   qualification interval on resumption. The placement policies keep their own
   eligibility.
 - Each policy ranks its own eligible candidates within the configured limit.
+  Both policies add five percentage points to the CPU score for an existing
+  selection and break ties by lower process ID. Independent placement
+  filters candidates before applying the cap. CPU Pressure Restraint checks
+  each ranked target with the controller so a rejected target leaves a slot
+  for the next app. Processor placement only applies its cap in the shared
+  CPU allocation coordinator.
   Priority restoration follows the app's minimum hold and recovery settings
   during continued aggregate pressure. A higher-ranked candidate can take an
   occupied slot. Loss of aggregate pressure, a protected role, or unavailable

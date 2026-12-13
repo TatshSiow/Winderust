@@ -1037,9 +1037,6 @@ impl AdaptiveEngineProcessManager {
             let independent_limit = cpu_allocation_selection
                 .as_ref()
                 .filter(|_| !limit_during_restraint);
-            let zone_threshold = zone_selections
-                .as_ref()
-                .map(|_| settings.background_app_cpu_threshold_percent);
             if dynamic_resource_zones_apply && zone_masks.is_none() {
                 zones.status = ZoneStatus::Unavailable;
                 zones.reason = "zone_unavailable";
@@ -1130,8 +1127,7 @@ impl AdaptiveEngineProcessManager {
                     .qualifies(settings, sample.sampled_at, usage)
                 {
                     let selected = state.pressure_restraint.selected_since.is_some();
-                    let score =
-                        u32::from(usage) + u32::from(selected) * SELECTION_STICKINESS_TENTHS;
+                    let score = candidate_score(usage, selected);
                     restraint_candidates.push((
                         score,
                         sample.sampled_at,
@@ -1148,74 +1144,22 @@ impl AdaptiveEngineProcessManager {
             self.tracked_processes
                 .retain(|process_id, _| actionable_process_ids.contains(process_id));
 
-            let selected_candidates = select_adaptive_engine_process_candidates(
+            let placement = plan_background_placement(
+                settings,
                 adaptive_engine_process_candidates,
-                settings.maximum_restrained_apps,
-                independent_limit.is_some(),
-                zone_threshold,
+                &restrainable_processes,
+                &mut self.tracked_processes,
+                independent_limit,
+                zone_selections.as_ref().map(|(_, background)| background),
             );
-            let selected_ids = selected_candidates
-                .iter()
-                .map(|candidate| candidate.process_id)
-                .collect::<BTreeSet<_>>();
-            for (process_id, process) in &mut self.tracked_processes {
-                // Keep the cooldown clock without using a placement slot.
-                if process.active_since.is_some()
-                    && process.below_since.is_none()
-                    && !selected_ids.contains(process_id)
-                {
-                    process.selected = false;
-                }
-            }
-
-            for candidate in selected_candidates {
-                let Some((process, _)) = restrainable_processes.get(&candidate.process_id) else {
-                    continue;
-                };
-                let Some(executable_path) = cached_executable_path(process, &mut executable_paths)
-                else {
-                    continue;
-                };
-                let Some(creation_time) = process.creation_time else {
-                    continue;
-                };
-                if let Some(process) = self.tracked_processes.get_mut(&candidate.process_id) {
-                    process.selected = true;
-                }
-                if let Some(selection) = independent_limit.filter(|_| {
-                    candidate.decision == AdaptiveEngineProcessDecision::LimitProcessors
-                }) {
-                    cpu_allocation_targets.push(CpuAllocationTarget {
-                        process_id: candidate.process_id,
-                        process_name: process.name.clone(),
-                        executable_path: executable_path.to_owned(),
-                        mode: cpu_allocation_method(settings),
-                        selection: selection.clone(),
-                        creation_time,
-                    });
-                }
-                if let Some((foreground, background)) = zone_selections.as_ref().filter(|_| {
-                    fresh_background_competition(
-                        candidate.usage_tenths,
-                        settings.background_app_cpu_threshold_percent,
-                    )
-                }) {
-                    zones.foreground_processors = foreground.processors().len() as u32;
-                    zones.background_processors = background.processors().len() as u32;
-                    zone_background_targets.push(CpuAllocationTarget {
-                        process_id: candidate.process_id,
-                        process_name: process.name.clone(),
-                        executable_path: executable_path.to_owned(),
-                        mode: CpuAllocationMode::SoftCpuSets,
-                        selection: background.clone(),
-                        creation_time,
-                    });
-                }
-            }
-            if let Some((foreground_selection, _)) = zone_selections
+            cpu_allocation_targets = placement.limits;
+            zone_background_targets = placement.zones;
+            if let Some((foreground_selection, background_selection)) = zone_selections
                 .as_ref()
                 .filter(|_| !zone_background_targets.is_empty())
             {
+                zones.foreground_processors = foreground_selection.processors().len() as u32;
+                zones.background_processors = background_selection.processors().len() as u32;
                 let processes_by_id = processes
                     .iter()
                     .map(|process| (process.id, process))
@@ -1279,8 +1223,6 @@ impl AdaptiveEngineProcessManager {
             self.cpu_allocation_selection = [None; 2];
         }
 
-        restraint_candidates
-            .sort_unstable_by_key(|(score, _, target)| (Reverse(*score), target.id));
         let qualified_episodes = restraint_candidates
             .iter()
             .filter(|_| !placement_only)
@@ -1297,7 +1239,6 @@ impl AdaptiveEngineProcessManager {
             );
         }
         let mut skipped_processes = 0;
-        let mut selected_candidates = Vec::new();
         let target_limit = usize::from(settings.maximum_restrained_apps.max(1));
         let priority_action = match settings.restraint_priority {
             AdaptiveRestraintPriority::BelowNormal => Some((
@@ -1310,48 +1251,53 @@ impl AdaptiveEngineProcessManager {
             )),
             AdaptiveRestraintPriority::ProcessorPlacementOnly => None,
         };
-        for (_, sampled_at, target) in restraint_candidates {
-            if !placement_only && selected_candidates.len() == target_limit {
-                break;
-            }
-            let executable_path = target.executable_path.to_string_lossy();
-            if placement_only
-                && (restraint_allocation_selection.is_none()
-                    || cpu_allocation::contains_process(
-                        explicit_cpu_allocation_rules,
-                        &executable_path,
-                    ))
-            {
-                continue;
-            }
-            if self.is_executable_path_suppressed(
-                target.id,
-                &target.name,
-                &executable_path,
-                action_log,
-                &mut auto_excluded_processes,
-            ) {
-                skipped_processes += 1;
-                continue;
-            }
-            match priority_efficiency_controller.can_apply_adaptive_restraint(
-                &target,
-                allow_cross_session_process_control,
-                priority_action.map(|(class, _)| class),
-                settings.protect_non_normal_priority,
-            ) {
-                Ok(true) => selected_candidates.push((sampled_at, target)),
-                Ok(false) => self.clear_process_failure(&executable_path),
-                Err(error) => {
-                    skipped_processes += usize::from(self.record_restraint_failure(
-                        &target,
-                        error,
-                        action_log,
-                        &mut failures,
-                    ));
+        let mut selected_candidates = select_restraint_candidates(
+            restraint_candidates,
+            (!placement_only).then_some(target_limit),
+            |target| {
+                let executable_path = target.executable_path.to_string_lossy();
+                if placement_only
+                    && (restraint_allocation_selection.is_none()
+                        || cpu_allocation::contains_process(
+                            explicit_cpu_allocation_rules,
+                            &executable_path,
+                        ))
+                {
+                    return false;
                 }
-            }
-        }
+                if self.is_executable_path_suppressed(
+                    target.id,
+                    &target.name,
+                    &executable_path,
+                    action_log,
+                    &mut auto_excluded_processes,
+                ) {
+                    skipped_processes += 1;
+                    return false;
+                }
+                match priority_efficiency_controller.can_apply_adaptive_restraint(
+                    target,
+                    allow_cross_session_process_control,
+                    priority_action.map(|(class, _)| class),
+                    settings.protect_non_normal_priority,
+                ) {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        self.clear_process_failure(&executable_path);
+                        false
+                    }
+                    Err(error) => {
+                        skipped_processes += usize::from(self.record_restraint_failure(
+                            target,
+                            error,
+                            action_log,
+                            &mut failures,
+                        ));
+                        false
+                    }
+                }
+            },
+        );
         let active_targets = selected_candidates
             .iter()
             .map(|(_, target)| target.key())

@@ -1116,7 +1116,8 @@ Winderust App Suspension is manual Win32 Job Object freezing. It is not the same
 
 Implementation paths:
 
-- `src/features/watchdog/app_suspension.rs`: rule, grace, wake, suppression, snapshot, and Action Log policy.
+- `src/features/watchdog/app_suspension.rs` coordinates suspension, grace periods, suppression, snapshots and the Action Log.
+- `src/features/watchdog/app_suspension/targets.rs` matches process identities, rules and window observations.
 - `src/control/suspension.rs`: shared exact-process assignment, owner-phase arbitration, Job Object freeze/thaw transaction, retry, and clean-release boundary.
 - `src/platform/windows/job.rs`: shared named Job Object creation, assignment, membership, and accounting primitives.
 - `src/platform/windows/suspension.rs`: sole normal freeze/thaw writer and freeze-information layout boundary.

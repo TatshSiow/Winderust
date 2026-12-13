@@ -248,6 +248,11 @@ remain available in Git history rather than in the active documentation set.
 - `src/control/timer_resolution.rs`: sole WinMM capability/query and process-lifetime request
   boundary. It owns the active period, exact begin/end pairing, switching, explicit shutdown, and
   Drop backstop; foreground matching and Action Log policy stay in the Timer Resolution feature.
+- `src/features/watchdog/app_suspension/targets.rs` matches verified process
+  observations to rules and applies the focus and window policy. The chosen
+  rule supplies the wake settings for that pass. `wake_activity.rs` samples
+  audio and network activity. `app_suspension.rs` coordinates grace periods,
+  temporary resumes, suspension requests and reporting.
 - `src/control/suspension.rs`: shared App Suspension and CPU Limiter process/job handle,
   freeze/thaw transaction, retry, owner-phase arbitration, and clean-release boundary. Automatic rules,
   App-page Suspend, and Process List Suspend/Resume share its typed RuntimeCore
@@ -277,9 +282,10 @@ remain available in Git history rather than in the active documentation set.
   pressure, selection, and tuning only.
   Adaptive Engine process sampling and identity helpers live in
   `adaptive_engine_process/process_control.rs`; its Process Priority, Power Throttling,
-  and Memory Priority mutations route through typed controllers. Pure workload
-  decisions and core-selection calculations live in `adaptive_engine_process/policy.rs`;
-  stateful policy lifecycle remains in `adaptive_engine_process.rs`.
+  and Memory Priority mutations route through typed controllers.
+  `adaptive_engine_process/policy.rs` ranks eligible apps, plans background
+  placement and calculates core selections. `adaptive_engine_process.rs`
+  owns sampling cadence, restraint episodes, controller checks and release order.
 
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.

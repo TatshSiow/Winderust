@@ -66,6 +66,7 @@ function Assert-SourceMatchCount {
 $frontEnd = @('src/ui.rs', 'src/ui')
 $workspacePaths = @('src/ui/workspace.rs', 'src/ui/workspace')
 $processList = @('src/ui/process_list.rs', 'src/ui/process_list')
+$adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'process priority class' `
@@ -129,10 +130,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Adaptive Engine priority or Power Throttling owner' `
     -Pattern 'struct AdjustedProcess|struct BoostedProcess|previous_priority|applied_priority|restore_adjusted|restore_boosted|GetPriorityClass|SetPriorityClass|GetProcessInformation|SetProcessInformation|record_process_change|ProcessValue::PriorityClass|ProcessValue::power_throttling' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Process Priority or Efficiency Mode restoration' `
@@ -163,10 +161,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a Memory Priority writer' `
     -Pattern 'MEMORY_PRIORITY_INFORMATION|ProcessMemoryPriorityClass|ProcessValue::MemoryPriority' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-SourceMatchCount `
     -Boundary 'single Memory Trim production adapter call' `
@@ -257,10 +252,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Dynamic Priority Boost Adaptive Engine capability' `
     -Pattern 'previous_dynamic_priority_boost_disabled|applied_dynamic_priority_boost_disabled|disable_dynamic_priority_boost|GetProcessPriorityBoost|SetProcessPriorityBoost' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'I/O priority' `
@@ -291,10 +283,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own an I/O Priority writer' `
     -Pattern 'previous_io_priority|applied_io_priority|set_io_priority|NtSetInformationProcess' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'GPU scheduling priority' `
@@ -325,10 +314,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a GPU Priority writer' `
     -Pattern 'previous_gpu_priority|applied_gpu_priority|set_gpu_priority|D3DKMTSetProcessSchedulingPriorityClass' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Processor Affinity (Hard)' `
@@ -375,12 +361,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy CPU allocation feature mutation or restore owner' `
     -Pattern 'SetProcessAffinityMask|SetProcessDefaultCpuSets|record_(?:affinity|cpu_sets)_change|previous_(?:affinity|cpu_sets)|applied_(?:affinity|cpu_sets)|adjusted_process_ids|struct AffinityAdjustment|struct AdjustedProcess' `
-    -Paths @(
-        'src/features/cpu_control/cpu_allocation.rs',
-        'src/features/cpu_control/cpu_limiter.rs',
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths (@('src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_limiter.rs') + $adaptiveEngine)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Job Object information' `
@@ -465,6 +446,7 @@ Assert-NoSourceMatch `
     -Pattern 'SetInformationJobObject|ProcessFreezer|record_suspended_job|forget_suspended_job|app_suspension_(?:freeze_requests|process_requests)' `
     -Paths (@(
         'src/features/watchdog/app_suspension.rs',
+        'src/features/watchdog/app_suspension',
         'src/ui/watchdog/suspension.rs',
         'src/runtime/automation.rs',
         'src/runtime/automation/status.rs'

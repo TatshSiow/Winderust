@@ -377,6 +377,152 @@ fn adaptive_engine_process_selects_highest_scored_candidates() {
 }
 
 #[test]
+fn background_placement_ranking_matches_full_order_at_each_cap() {
+    for scores in [
+        vec![700; 64],
+        (0..64).collect(),
+        (0..64).rev().collect(),
+        (0..64).map(|id| (id * 19) % 7).collect(),
+        // A sorted prefix alone is insufficient when the last row outranks it.
+        [vec![200; 63], vec![900]].concat(),
+    ] {
+        let mut expected = (0..scores.len()).collect::<Vec<_>>();
+        expected.sort_by_key(|&id| (Reverse(scores[id]), id));
+        for cap in [0, 1, 4, 8, 31, 32, 33, 64, 80] {
+            let candidates = scores
+                .iter()
+                .enumerate()
+                .map(|(id, &score)| AdaptiveEngineProcessCandidate {
+                    process_id: id as u32,
+                    decision: AdaptiveEngineProcessDecision::LimitProcessors,
+                    score,
+                    usage_tenths: Some(score as u16),
+                })
+                .collect();
+            let selected = select_adaptive_engine_process_candidates(candidates, cap, true, None);
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|c| c.process_id as usize)
+                    .collect::<Vec<_>>(),
+                expected[..usize::from(cap.max(1)).min(expected.len())],
+                "cap {cap}, scores {scores:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn background_placement_uses_current_sample_identity_and_preserves_cooldown() {
+    let mut samples = AdaptiveCpuObservations::new(AdaptiveEngineProcessSettings {
+        limit_background_processors_enabled: true,
+        background_app_cpu_threshold_percent: 70,
+        ..Default::default()
+    });
+    assert!(samples.sample(0, 0).is_none());
+    let candidate = samples.sample(1, 10_000_000).unwrap();
+    let process = ProcessInfo {
+        id: 42,
+        name: "worker.exe".into(),
+        creation_time: Some(samples.creation_time),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        image_path: None,
+    };
+    let limit = crate::cpu_topology::test_selection(0b11);
+    let zone = crate::cpu_topology::test_selection(0b01);
+    let tracked = &mut samples.manager.tracked_processes;
+    let mut cooling = tracked[&42].clone();
+    cooling.selected = true;
+    cooling.below_since = Some(samples.started_at);
+    tracked.insert(43, cooling);
+    let plan = |process: &ProcessInfo, tracked: &mut BTreeMap<_, _>, candidate| {
+        plan_background_placement(
+            &samples.settings,
+            vec![candidate],
+            &BTreeMap::from([(process.id, (process, samples.tier))]),
+            tracked,
+            Some(&limit),
+            Some(&zone),
+        )
+    };
+    let placement = plan(&process, tracked, candidate);
+    assert_eq!(placement.limits.len(), 1);
+    assert_eq!(placement.zones.len(), 1);
+    assert_eq!(placement.limits[0].selection, limit);
+    assert_eq!(placement.zones[0].selection, zone);
+    for target in [&placement.limits[0], &placement.zones[0]] {
+        assert_eq!(target.process_id, 42);
+        assert_eq!(target.creation_time, samples.creation_time);
+        assert_eq!(target.executable_path, samples.path);
+    }
+    assert!(tracked[&42].selected);
+    let reused = ProcessInfo {
+        creation_time: Some(samples.creation_time + 1),
+        ..process
+    };
+    let candidate = adaptive_engine_process_candidate(
+        42,
+        &tracked[&42],
+        AdaptiveEngineProcessDecision::LimitProcessors,
+    );
+    let stale = plan(&reused, tracked, candidate);
+    assert!(stale.limits.is_empty() && stale.zones.is_empty());
+    assert!(!tracked[&42].selected);
+    assert!(tracked[&43].selected);
+    assert_eq!(tracked[&43].below_since, Some(samples.started_at));
+}
+
+#[test]
+fn restraint_limit_counts_accepted_targets_and_preserves_exact_samples() {
+    let now = Instant::now();
+    let candidates = || {
+        [
+            (1, 700, true),
+            (2, 800, false),
+            (3, 750, false),
+            (4, 710, false),
+        ]
+        .into_iter()
+        .map(|(id, usage, selected)| {
+            (
+                candidate_score(usage, selected),
+                now + Duration::from_millis(u64::from(id)),
+                ProcessControlTarget::automatic(
+                    id,
+                    "worker.exe".into(),
+                    PathBuf::from(r"C:\Apps\worker.exe"),
+                    100 + u64::from(id),
+                ),
+            )
+        })
+        .collect()
+    };
+    let mut visited = Vec::new();
+    let selected = select_restraint_candidates(candidates(), Some(1), |target| {
+        visited.push(target.id);
+        target.id != 2
+    });
+    assert_eq!(visited, [2, 1]);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].0, now + Duration::from_millis(1));
+    assert_eq!(selected[0].1.id, 1);
+    assert_eq!(selected[0].1.creation_time, 101);
+    let placement = select_restraint_candidates(candidates(), None, |_| true);
+    assert_eq!(
+        placement
+            .iter()
+            .map(|(_, target)| target.id)
+            .collect::<Vec<_>>(),
+        [2, 1, 3, 4],
+    );
+}
+
+#[test]
 fn independent_placement_cap_skips_candidates_that_would_take_no_action() {
     for (limiter_available, decision) in [
         (true, AdaptiveEngineProcessDecision::LowerPriority),
