@@ -16,7 +16,7 @@ use crate::{
     },
     features::record_process_mutation_failure,
     foreground::{
-        is_builtin_process_excluded, is_process_guard_override_path,
+        is_process_guard_override_path,
         process_list::{
             catalog_process_executable_path, normalize_path_slashes,
             verified_process_executable_path,
@@ -262,10 +262,13 @@ impl ProcessPriorityManager {
             process_guard,
         );
         for (index, process) in processes.iter().enumerate() {
-            let guarded = is_builtin_process_excluded(&process.name);
-            if !target_filter
-                .allows_with_live_session(process, process.can_set_information || guarded)
-            {
+            let builtin_name = classifier.builtin_name(index, process);
+            let guarded = builtin_name.is_some();
+            if !target_filter.allows_with_live_session(
+                process,
+                process.can_set_information || guarded,
+                || builtin_name,
+            ) {
                 continue;
             }
             let (Some(executable_path), Some(creation_time)) = (

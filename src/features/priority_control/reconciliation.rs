@@ -136,7 +136,10 @@ impl<'a> PriorityScan<'a> {
         for (index, process) in self.processes.iter().enumerate() {
             // Restrictions follow live instances even while a rule excludes them.
             let restricted = observe_restriction(process);
-            if !self.filter.allows_set_information(process) {
+            if !self
+                .filter
+                .allows_set_information(process, || classifier.builtin_name(index, process))
+            {
                 continue;
             }
             let (Some(creation_time), Some(path)) = (process.creation_time, verified_path(process))

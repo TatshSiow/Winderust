@@ -115,11 +115,12 @@ pub(crate) fn builtin_process_name(process: &str) -> Option<&'static str> {
     let name = Path::new(process)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(process);
+        .unwrap_or(process)
+        .trim();
     BUILT_IN_PROCESS_EXCLUSIONS
         .iter()
         .copied()
-        .find(|builtin| same_process_name(builtin, name))
+        .find(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn is_process_guard_override_path(path: &Path) -> bool {
@@ -1069,6 +1070,43 @@ impl ProtectedProcesses {
         &self.process_ids
     }
 
+    /// Indices belong to this snapshot. A different owner of the same raw path
+    /// does not change path membership.
+    pub(crate) fn added_window_paths(&self, previous: &Self) -> (Vec<usize>, bool) {
+        let paths = self.executable_paths.iter().map(|p| p.as_os_str());
+        let old = previous.executable_paths.iter().map(|p| p.as_os_str());
+        if paths.clone().eq(old.clone()) {
+            return (Vec::new(), false);
+        }
+        let old: BTreeSet<_> = old.collect();
+        let mut current = BTreeSet::new();
+        let mut added = Vec::new();
+        for (index, path) in paths.enumerate() {
+            if current.insert(path) && !old.contains(path) {
+                added.push(index);
+            }
+        }
+        (added, !old.is_subset(&current))
+    }
+
+    /// Return path membership and whether it can be carried to the next pass.
+    pub(crate) fn window_path_match(&self, path: &Path, subset: Option<&[usize]>) -> (bool, bool) {
+        let mut stable = true;
+        let check = |candidate: &PathBuf| {
+            let (same, reusable) = executable_path_match(candidate, path);
+            stable &= reusable;
+            same.then_some(reusable)
+        };
+        let matched = match subset {
+            Some(indices) => indices
+                .iter()
+                .map(|&i| &self.executable_paths[i])
+                .find_map(check),
+            None => self.executable_paths.iter().find_map(check),
+        };
+        (matched.is_some(), matched.unwrap_or(stable))
+    }
+
     /// A name match only permits a path lookup; it never establishes membership.
     pub(crate) fn may_contain(&self, process: &ProcessInfo) -> bool {
         self.process_ids.contains(&process.id)
@@ -1118,24 +1156,33 @@ pub(crate) fn power_profile_executable_path_key(path: &str) -> Cow<'_, str> {
 
 // Native executable paths preserve literal filename whitespace.
 pub fn same_executable_path(left: &Path, right: &Path) -> bool {
+    executable_path_match(left, right).0
+}
+
+fn executable_path_match(left: &Path, right: &Path) -> (bool, bool) {
     if left.as_os_str() == right.as_os_str() {
-        return true;
+        return (true, true);
     }
     // A lossy display string cannot establish identity between different native paths.
     let Some((left_text, right_text)) = left.to_str().zip(right.to_str()) else {
-        return false;
+        return (false, true);
     };
     let left_key = normalize_path_slashes(left_text);
     let right_key = normalize_path_slashes(right_text);
     if left_key == right_key {
-        return true;
+        return (true, true);
     }
     let ascii_case_match = left_key.eq_ignore_ascii_case(&right_key);
-    if !ascii_case_match && !unicode_case_match(&left_key, &right_key) {
-        return false;
+    if !ascii_case_match {
+        match try_unicode_case_match(&left_key, &right_key) {
+            Some(true) => {}
+            Some(false) => return (false, true),
+            None => return (false, false),
+        }
     }
 
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+    // Either result can change when Windows resolves a case alias differently.
+    let same = match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => {
             left.as_os_str() == right.as_os_str()
                 || left
@@ -1147,19 +1194,24 @@ pub fn same_executable_path(left: &Path, right: &Path) -> bool {
         }
         (Err(_), Err(_)) => ascii_case_match,
         _ => false,
-    }
+    };
+    (same, false)
 }
 
 // Ordinal equality makes Unicode spellings candidates for full path verification.
 pub(crate) fn unicode_case_match(left: &str, right: &str) -> bool {
+    try_unicode_case_match(left, right) == Some(true)
+}
+
+fn try_unicode_case_match(left: &str, right: &str) -> Option<bool> {
     if left.is_ascii() && right.is_ascii() {
-        return false;
+        return Some(false);
     }
     let mut left_buffer = [0; 128];
     let mut right_buffer = [0; 128];
     let left = utf16_for_ordinal(left, &mut left_buffer);
     let right = utf16_for_ordinal(right, &mut right_buffer);
-    crate::platform::windows::ordinal_equal(&left, &right).unwrap_or(false)
+    crate::platform::windows::ordinal_equal(&left, &right).ok()
 }
 
 fn utf16_for_ordinal<'a>(text: &str, buffer: &'a mut [u16]) -> Cow<'a, [u16]> {

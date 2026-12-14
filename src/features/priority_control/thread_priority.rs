@@ -176,7 +176,9 @@ impl ThreadPriorityManager {
         let target_filter =
             super::PriorityTargetFilter::new(current_process_id, current_session_id, process_guard);
         for (index, process) in processes.iter().enumerate() {
-            if !target_filter.allows_thread_control(process) {
+            if !target_filter
+                .allows_thread_control(process, || classifier.builtin_name(index, process))
+            {
                 continue;
             }
             let (Some(executable_path), Some(creation_time)) =

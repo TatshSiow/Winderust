@@ -245,7 +245,11 @@ impl ProcessGuardSettings {
 
     pub(crate) fn excludes(&self, process: &str) -> bool {
         crate::foreground::builtin_process_name(process)
-            .is_some_and(|name| !self.disabled_executables.contains(name))
+            .is_some_and(|name| self.excludes_builtin_name(name))
+    }
+
+    pub(crate) fn excludes_builtin_name(&self, name: &'static str) -> bool {
+        !self.disabled_executables.contains(name)
     }
 
     pub(crate) fn is_enabled(&self, process: &str) -> bool {

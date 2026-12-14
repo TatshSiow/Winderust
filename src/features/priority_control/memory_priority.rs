@@ -171,7 +171,9 @@ impl MemoryPriorityManager {
             process_guard,
         );
         for (index, process) in processes.iter().enumerate() {
-            if !target_filter.allows_set_information(process) {
+            if !target_filter
+                .allows_set_information(process, || classifier.builtin_name(index, process))
+            {
                 continue;
             }
 

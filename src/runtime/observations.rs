@@ -3,7 +3,7 @@ use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::Instant,
 };
 
@@ -11,6 +11,7 @@ use crate::{
     audio_activity::active_audio_process_ids,
     config::PriorityChildProtectionSettings,
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
+    features::priority_control::PriorityEligibility,
     foreground::{
         active_window::{process_from_id, ForegroundProcess},
         foreground_process_id, is_foreground_process,
@@ -24,10 +25,8 @@ use crate::{
 
 pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
 
-struct PriorityVisibility {
-    visible: Arc<ProtectedProcesses>,
-    matches: Box<[Option<bool>]>,
-}
+mod priority_windows;
+use priority_windows::PriorityWindows;
 
 struct PriorityFocus {
     process_id: u32,
@@ -166,7 +165,8 @@ pub(crate) struct CycleObservations {
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     priority_focus: Option<PriorityFocus>,
-    priority_visibility: Option<PriorityVisibility>,
+    priority_windows: PriorityWindows,
+    pub(crate) priority_eligibility: PriorityEligibility,
     reuse_priority_checks: bool,
     priority_check_reused: bool,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
@@ -232,7 +232,8 @@ impl CycleObservations {
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
             priority_focus: None,
-            priority_visibility: None,
+            priority_windows: PriorityWindows::default(),
+            priority_eligibility: PriorityEligibility::default(),
             reuse_priority_checks: false,
             priority_check_reused: false,
             top_level_window_process_ids: Observation::NotRequested,
@@ -305,6 +306,12 @@ impl CycleObservations {
         *cache.matches[index].get_or_insert_with(check)
     }
 
+    pub(crate) fn is_priority_catalog_row(&self, index: usize, process: &ProcessInfo) -> bool {
+        self.process_paths_enriched
+            && matches!(&self.processes, Observation::Available(catalog)
+                if catalog.get(index).is_some_and(|row| std::ptr::eq(row, process)))
+    }
+
     fn same_catalog_row(
         catalog: &[ProcessInfo],
         index: usize,
@@ -315,56 +322,6 @@ impl CycleObservations {
             .get(index)
             .is_some_and(|row| std::ptr::eq(row, process))
             && process.image_path.as_deref().map(Path::as_os_str) == Some(path.as_os_str())
-    }
-
-    /// Only the fully enriched catalog is stable for the rest of this pass.
-    /// Earlier snapshots must neither populate nor reuse its visible path set.
-    pub(crate) fn priority_visible_processes(
-        &mut self,
-        processes: &Arc<[ProcessInfo]>,
-        enabled: bool,
-    ) -> Result<Arc<ProtectedProcesses>, String> {
-        if !enabled {
-            static DISABLED: LazyLock<Arc<ProtectedProcesses>> = LazyLock::new(Arc::default);
-            return Ok(Arc::clone(&DISABLED));
-        }
-        let shared_catalog = self.process_paths_enriched
-            && matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes));
-        if let Some(cache) = self.priority_visibility.as_ref().filter(|_| shared_catalog) {
-            return Ok(Arc::clone(&cache.visible));
-        }
-        let owners = self.visible_window_process_ids()?;
-        let visible = Arc::new(ProtectedProcesses::capture(processes, false, None, owners));
-        if shared_catalog {
-            self.priority_visibility = Some(PriorityVisibility {
-                visible: Arc::clone(&visible),
-                matches: vec![None; processes.len()].into_boxed_slice(),
-            });
-        }
-        Ok(visible)
-    }
-
-    /// Share the path comparison only for this pass's exact window snapshot and
-    /// catalog row. Paths recovered on demand can differ between reads.
-    pub(crate) fn priority_visible_match(
-        &mut self,
-        visible: &ProtectedProcesses,
-        index: usize,
-        process: &ProcessInfo,
-        path: &Path,
-    ) -> bool {
-        let check = || visible.contains(process.id, path);
-        let (Some(cache), Observation::Available(catalog)) =
-            (&mut self.priority_visibility, &self.processes)
-        else {
-            return check();
-        };
-        if !std::ptr::eq(cache.visible.as_ref(), visible)
-            || !Self::same_catalog_row(catalog, index, process, path)
-        {
-            return check();
-        }
-        *cache.matches[index].get_or_insert_with(check)
     }
 
     pub(crate) fn priority_child_protection(
@@ -458,7 +415,7 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_visible_windows(mut self, process_ids: BTreeSet<u32>) -> Self {
         self.visible_window_process_ids = Observation::Available(Arc::new(process_ids));
-        self.priority_visibility = None;
+        self.priority_windows = PriorityWindows::default();
         self.priority_visible_children = None;
         self
     }
@@ -1713,10 +1670,7 @@ mod tests {
         let path = sibling.image_path.as_deref().unwrap();
         let other = Path::new(r"C:\Other\test.exe");
         assert!(observations.priority_visible_match(&visible, 1, sibling, path));
-        assert_eq!(
-            &*observations.priority_visibility.as_ref().unwrap().matches,
-            &[None, Some(true)]
-        );
+        assert_eq!(observations.priority_windows.cached(1), Some(true));
         assert!(!observations.priority_visible_match(&visible, 1, sibling, other));
         assert!(!observations.priority_visible_match(
             &visible,

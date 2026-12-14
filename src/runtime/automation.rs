@@ -1499,6 +1499,7 @@ fn run_background_automation(
     let _exit_guard = AutomationWorkerExitGuard { shared: &shared };
     let mut runner = RuntimeCore::for_worker(&shared)?;
     let mut scheduler = RefreshScheduler::new(Instant::now());
+    let mut priority_visibility = None;
     let mut fast_tuning_discovery = false;
     let mut temporary_sleep_watcher: Option<WindowsEventWatcher> = None;
     let mut cpu_allocation_reconciliation_retry_interval =
@@ -1731,8 +1732,15 @@ fn run_background_automation(
 
         // Focus and settings changes make all active priority policies due together.
         // Leave the foreground suspension release ahead of window enumeration.
-        if (wake_events.foreground_changed || settings_changed) && plan.priority.any_active() {
-            observations.capture_priority_windows(plan.priority.needs_visible_windows(settings));
+        if wake_events.foreground_changed || settings_changed {
+            let previous = priority_visibility.take();
+            if plan.priority.any_active() {
+                observations
+                    .capture_priority_windows(plan.priority.needs_visible_windows(settings));
+                if focus_only && observations.priority_observations_known() {
+                    observations.begin_priority_visibility(previous);
+                }
+            }
         }
         let priority = PriorityDispatch {
             settings,
@@ -1799,6 +1807,9 @@ fn run_background_automation(
             schedule.schedule_next(&mut scheduler, RefreshDomain::BottleneckClassifier, now);
         }
         priority.after_adaptive(&mut runner, &mut scheduler, &mut observations);
+        if let Some(visible) = observations.take_priority_visibility() {
+            priority_visibility = Some(visible);
+        }
         let command_statuses = if process_control_commands.is_empty() {
             ProcessControlCommandStatuses::default()
         } else {

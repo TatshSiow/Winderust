@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use crate::{
     config::PriorityChildProtectionSettings,
-    foreground::{ProcessInfo, ProtectedProcesses},
+    foreground::{builtin_process_name, ProcessInfo, ProtectedProcesses},
     runtime::observations::{CycleObservations, PriorityChildProcesses},
 };
 
@@ -47,6 +47,20 @@ impl<'a> PriorityClassifier<'a> {
         }
     }
 
+    pub fn builtin_name(&mut self, index: usize, process: &ProcessInfo) -> Option<&'static str> {
+        let lookup = || builtin_process_name(&process.name);
+        if self.observations.is_priority_catalog_row(index, process) {
+            *self
+                .observations
+                .priority_eligibility
+                .row(index)
+                .builtin_name
+                .get_or_insert_with(lookup)
+        } else {
+            lookup()
+        }
+    }
+
     /// Protected children only yield in the background. Unknown service
     /// membership disables defaults while leaving explicit path rules available.
     pub fn classify(
@@ -71,10 +85,19 @@ impl<'a> PriorityClassifier<'a> {
         if tier == PriorityProcessTier::Background && self.children.contains(process.id) {
             return None;
         }
-        let allow_default = self
-            .services
-            .as_deref()
-            .is_some_and(|ids| process.is_interactive_non_service(ids));
+        let allow_default = self.services.as_deref().is_some_and(|ids| {
+            let check = || process.is_interactive_non_service(ids);
+            if self.observations.is_priority_catalog_row(index, process) {
+                *self
+                    .observations
+                    .priority_eligibility
+                    .row(index)
+                    .allow_default
+                    .get_or_insert_with(check)
+            } else {
+                check()
+            }
+        });
         Some((tier, allow_default))
     }
 }

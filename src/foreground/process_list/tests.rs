@@ -85,6 +85,11 @@ fn executable_properties_rejects_unavailable_paths() {
 
 #[test]
 fn shared_process_exclusions_preserve_the_previous_lists() {
+    for &builtin in BUILT_IN_PROCESS_EXCLUSIONS {
+        assert_eq!(builtin, builtin.trim());
+        let padded = format!("  {}\t", builtin.to_ascii_uppercase());
+        assert_eq!(builtin_process_name(&padded), Some(builtin));
+    }
     for process in [
         "lsass.exe",
         r"C:\Windows\System32\SearchHost.exe",
@@ -291,6 +296,64 @@ fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
 
     let unprotected = ProtectedProcesses::capture(&processes, false, Some(42), BTreeSet::new());
     assert!(!unprotected.contains(42, Path::new(r"C:\Apps\Foreground\app.exe")));
+}
+
+#[test]
+fn visible_path_changes_ignore_order_and_duplicate_owners_but_keep_raw_spelling() {
+    let windows = |paths: &[&str]| ProtectedProcesses {
+        executable_paths: paths.iter().map(PathBuf::from).collect(),
+        ..Default::default()
+    };
+    let a = r"C:\Apps\a.exe";
+    let b = r"C:\Apps\b.exe";
+    let old = windows(&[a, b, a]);
+    assert_eq!(old.added_window_paths(&old), (vec![], false));
+    assert_eq!(windows(&[b, a]).added_window_paths(&old), (vec![], false));
+    assert_eq!(windows(&[a]).added_window_paths(&old), (vec![], true));
+
+    let c = r"C:\Apps\c.exe";
+    let next = windows(&[b, c, c, a]);
+    let (added, removed) = next.added_window_paths(&old);
+    assert!(!removed);
+    assert_eq!(added, [1]);
+    assert_eq!(
+        next.window_path_match(Path::new(a), Some(&added)),
+        (false, true)
+    );
+    assert_eq!(
+        next.window_path_match(Path::new(c), Some(&added)),
+        (true, true)
+    );
+    let respelled = windows(&["C:/Apps/a.exe", r"C:\Apps\B.exe"]);
+    assert_eq!(respelled.added_window_paths(&old), (vec![0, 1], true));
+}
+
+#[test]
+fn visible_path_matches_recheck_filesystem_dependent_comparisons() {
+    // The invalid directory keeps canonicalization failures deterministic.
+    let mut windows = ProtectedProcesses {
+        executable_paths: vec![r"C:\<missing>\ä.exe".into(), r"C:\<missing>\b.exe".into()],
+        ..Default::default()
+    };
+    for (path, expected, stable) in [
+        (r"C:\<missing>\ä.exe", true, true),
+        ("C:/<missing>/b.exe", true, true),
+        (r"C:\Other\b.exe", false, true),
+        (r"C:\<missing>\b.exe ", false, true),
+        (r"C:\<missing>\B.exe", true, false),
+        (r"C:\<missing>\Ä.exe", false, false),
+    ] {
+        let path = Path::new(path);
+        assert_eq!(windows.contains(1, path), expected);
+        assert_eq!(windows.window_path_match(path, None), (expected, stable));
+    }
+    let exact = Path::new(r"C:\<missing>\B.exe");
+    windows.executable_paths.push(exact.into());
+    // The first positive ends the search even when a later match would be stable.
+    assert_eq!(windows.window_path_match(exact, None), (true, false));
+    let exact = Path::new(r"C:\<missing>\Ä.exe");
+    windows.executable_paths.push(exact.into());
+    assert_eq!(windows.window_path_match(exact, None), (true, true));
 }
 
 #[test]

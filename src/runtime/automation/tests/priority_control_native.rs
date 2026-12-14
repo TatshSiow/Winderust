@@ -221,6 +221,7 @@ fn window_changes_preserve_background_ownership_and_match_full_checks() -> Resul
         let base = Instant::now() + Duration::from_secs(60);
         let mut scheduler = RefreshScheduler::new(base);
         let mut external = DynamicPriorityBoostController::default();
+        let mut visibility = None;
         for (step, (ms, focus)) in [
             (0, 0),
             (100, 1),
@@ -254,14 +255,19 @@ fn window_changes_preserve_background_ownership_and_match_full_checks() -> Resul
             let start_cycles = cycles()?;
             let start = Instant::now();
             pass.capture_priority_windows(plan.priority.needs_visible_windows(&settings));
+            let focus_only = incremental && ms != 0 && ms != 1100;
+            if focus_only {
+                pass.begin_priority_visibility(visibility.take());
+            }
             PriorityDispatch {
                 settings: &settings,
                 shared: &shared,
                 plan: &plan,
                 now,
-                focus_only: incremental && ms != 0 && ms != 1100,
+                focus_only,
             }
             .after_adaptive(&mut runner, &mut scheduler, &mut pass);
+            visibility = pass.take_priority_visibility();
             let elapsed_ns = start.elapsed().as_nanos();
             let cpu_cycles = cycles()? - start_cycles;
             println!(

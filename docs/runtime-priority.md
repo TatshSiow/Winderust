@@ -86,8 +86,15 @@
 
 - On a settings or focus change, active Priority Control features share one foreground observation. They collect
   visible-window owners once if any active feature needs them. Matching the focused executable can include several
-  processes. The match is shared only within the same process snapshot. Each feature still applies its own
-  detection switches, child protection, exclusions and custom rules.
+  processes. Within a single process snapshot the features also share built-in Process Guard name lookups and
+  service eligibility. Each feature still checks its own access, session, detection switches, child protection,
+  exclusions and custom rules.
+- Visible Window Detection keeps one previous process snapshot and its path matches in memory. A focus-only
+  pass captures the current owners and checks direct ownership first. A stable non-owner match survives while
+  no previously visible executable path has disappeared. A previous non-match only needs comparison against
+  newly visible paths. Reuse requires the same catalog position, process ID, known creation time and exact path.
+  A different row, a path recovered on demand or a case alias that required filesystem verification gets a
+  fresh comparison. Foreground and child groups still come from the current observations.
 - The first pass checks all eligible targets. On subsequent focus-only passes, Dynamic Priority Boost, I/O Priority
   and GPU Priority can reuse a verified decision for the same process ID, creation time, executable path and
   effective policy, including preservation. A tier change triggers policy selection. The complete target list

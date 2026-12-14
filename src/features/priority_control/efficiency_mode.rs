@@ -198,7 +198,9 @@ impl EfficiencyModeManager {
             .iter()
             .enumerate()
             .filter_map(|(index, process)| {
-                if !target_filter.allows_set_information(process) {
+                if !target_filter
+                    .allows_set_information(process, || classifier.builtin_name(index, process))
+                {
                     return None;
                 }
                 let executable_path = verified_process_executable_path(process)?;
