@@ -155,6 +155,13 @@ alone on an interactive Windows desktop. It checks that the visible-process
 prefilter preserves membership and prints observation and path-grouping timings.
 These component timings are not ST/MT throughput results.
 
+To measure Process List refreshes with GPU Usage and GPU Memory enabled, run
+`cargo test --locked --bin winderust profile_live_process_list_refresh -- --ignored --nocapture`.
+Run alone with the same open applications for each build. Separate the first
+refresh, which primes the counters, from the next 24. Compare timings alongside
+the process, resource sample and distinct GPU PID counts. A missing GPU reading
+can reduce work, so check coverage before interpreting differences.
+
 For optimized timings, add `--release` before the test name. Run the command
 in several fresh processes. Record the first `bottleneck` sample separately
 from later samples. To investigate a slow first sample, time GPU Engine query

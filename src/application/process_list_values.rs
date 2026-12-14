@@ -265,6 +265,37 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "profiles live Process List reads with both GPU columns enabled"]
+    fn profile_live_process_list_refresh() {
+        let mut sampler = LiveSampler::default();
+        for round in 0..=24 {
+            let start = std::time::Instant::now();
+            let snapshot = sampler.sample(true, true).expect("Process List refresh");
+            let elapsed = start.elapsed();
+            let population = snapshot.population;
+            let usage = &population.gpu_usage;
+            let memory = &population.gpu_memory;
+            assert!(population.samples.contains_key(&std::process::id()));
+            assert!(usage
+                .keys()
+                .chain(memory.keys())
+                .all(|pid| population.samples.contains_key(pid)));
+            let gpu_pids = usage.len()
+                + memory
+                    .keys()
+                    .filter(|&pid| !usage.contains_key(pid))
+                    .count();
+            println!(
+                "refresh={round} us={} processes={} samples={} cpu={} gpu_pids={gpu_pids}",
+                elapsed.as_micros(),
+                population.processes.len(),
+                population.samples.len(),
+                snapshot.cpu.len()
+            );
+        }
+    }
+
+    #[test]
     fn guarded_audio_process_exposes_only_an_identified_readback_target() {
         let mut process = ProcessInfo {
             id: 42,
