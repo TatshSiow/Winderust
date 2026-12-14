@@ -8,8 +8,8 @@ use cpui::{IconName, Tone, Ui, Waker};
 use rust_i18n::t;
 
 use super::{
-    channel_label, notifications, open_link, readout, row_switch, setting_row, settings_card,
-    settings_heading, SettingsEditor,
+    channel_label, notifications, open_link, readout, setting_row, settings_card, settings_heading,
+    toggle, SettingsEditor,
 };
 use crate::{
     backend::{
@@ -146,10 +146,12 @@ impl Updates {
             readout(ui, "about.current_version", env!("CARGO_PKG_VERSION"));
             ui.separator();
             let mut startup = settings.global().general.check_for_updates;
-            let startup_label = t!("about.automatic_check_for_updates_on_startup");
-            if setting_row(ui, &startup_label, None, |ui| {
-                row_switch(ui, &mut startup, &startup_label)
-            }) {
+            if toggle(
+                ui,
+                &mut startup,
+                "about.automatic_check_for_updates_on_startup",
+                None,
+            ) {
                 settings.edit_global(|draft| draft.general.check_for_updates = startup);
             }
         });

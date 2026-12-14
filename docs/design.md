@@ -69,8 +69,9 @@ In compact windows, use Select controls for workspace, page, editor view, and po
 
 - Match rule names and targets case-insensitively. Show No matching rules for filtered results. With no rules,
   clear and disable Search, show No rules yet and keep Add rule enabled.
-- Start in evaluation order. Column sorts affect presentation only. Preserve position and focus across quick edits
-  until another header click or changed search membership. Only move actions reorder evaluation.
+- Start in evaluation order. Only move actions reorder evaluation. Keep rows and focus stable during quick edits
+  until a header click or a change in search matches. When switching power profiles, reapply the current search
+  and column sort to the new profile's rules.
 - Give dense columns minimum widths. Process List, Action Log, rules and Interrupt Timing share horizontal
   scrolling. Left/Right reveal columns, Up/Down select rows. Focused controls and menus take precedence.
 - Float Save and toasts without changing viewport, range or scroll position. Clear the horizontal scrollbar. Stack
@@ -97,7 +98,7 @@ In compact windows, use Select controls for workspace, page, editor view, and po
 
 - Reuse CPUI controls and shared rows. Name main toggle cards after features, settings after actions. Use
   checkboxes for activation and multiple selection. Keep settings editable with features off. Disable invalid
-  operations and read-only presets.
+  operations and read-only presets. Expose visible switch help as its accessibility description.
 - Keep primary settings visible. Collapse optional groups by default. Destination cards use right chevrons and
   optional accent Enabled or neutral Disabled badges. Expanders point down when closed and up when open.
 - Allow 40px minimum content plus 16px insets (72px standard card). Match destination heights. Grow rows for
@@ -174,7 +175,7 @@ shading supplies feedback.
 - Return focus when dialog fade-out starts. Keep Search motion short and title bar clear. Dismiss Search and
   context menus immediately, releasing workspace input.
 - Slide toasts above Save. After Save or Discard disable actions immediately, fade downward for 125 ms, then return
-  toasts to their inset. Hide the card immediately for Search or modals.
+  toasts to their inset. Hide the card immediately for Search or modals. Keep dialog footer actions clear of toasts.
 - Keep layout changes immediate. Measure before animating large surfaces. Group expander repaints. Use CPUI scroll
   offsets. Virtualize Process List and Log independently of animation. Avoid idle redraws and preserve tray
   automation.

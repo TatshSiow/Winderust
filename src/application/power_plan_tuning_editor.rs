@@ -20,6 +20,31 @@ pub(crate) fn tuning_plans(plans: &[PowerPlan]) -> impl Iterator<Item = &PowerPl
     plans.iter().filter(|plan| !plan.managed_adaptive)
 }
 
+fn find_plan<'a>(plans: &'a [PowerPlan], target: Option<&str>) -> Option<&'a PowerPlan> {
+    let guid = target?;
+    tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(guid))
+}
+
+pub(crate) enum PlanRefresh {
+    Unavailable,
+    Empty,
+    Read {
+        guid: String,
+        personality: Option<PowerPlanPersonality>,
+        readback: Result<AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningError>,
+    },
+}
+
+impl PlanRefresh {
+    fn read(service: &AdvancedPowerPlanTuningService, plan: &PowerPlan) -> Self {
+        Self::Read {
+            guid: plan.guid.clone(),
+            personality: service.read_personality(&plan.guid).ok(),
+            readback: service.read_values(&plan.guid),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Editor {
     service: AdvancedPowerPlanTuningService,
@@ -366,30 +391,17 @@ impl Editor {
         if self.dirty || self.has_invalid_inputs() {
             return;
         }
-        let selected = self.selected_plan(plans);
-        if selected.is_none() {
-            let plan = tuning_plans(plans)
-                .find(|p| p.active)
-                .or_else(|| tuning_plans(plans).next());
-            self.select_plan(plan);
-        } else if self.values.is_none() {
-            self.read_selected_plan(selected, false);
+        if self.selected_plan(plans).is_none() || self.values.is_none() {
+            self.refresh(plans);
         }
     }
 
     pub(crate) fn selected_plan<'a>(&self, plans: &'a [PowerPlan]) -> Option<&'a PowerPlan> {
-        let guid = self.target.as_deref()?;
-        tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-    }
-
-    fn select_plan(&mut self, plan: Option<&PowerPlan>) {
-        self.target = plan.map(|plan| plan.guid.clone());
-        self.personality = None;
-        self.selected_presets = [None, None];
-        self.read_selected_plan(plan, false);
+        find_plan(plans, self.target.as_deref())
     }
 
     pub(crate) fn discard_values(&mut self, plans: &[PowerPlan]) {
+        self.discard_editor();
         self.unverified_apply = None;
         self.pending_activation = None;
         self.dirty = false;
@@ -398,43 +410,73 @@ impl Editor {
     }
 
     pub(crate) fn refresh(&mut self, plans: &[PowerPlan]) {
-        let selected = self.selected_plan(plans);
-        let has_pending_values = self.dirty
-            || self.has_invalid_inputs()
-            || self.review.is_some()
-            || self.unverified_apply.is_some();
-        if selected.is_some() {
-            self.read_selected_plan(selected, has_pending_values);
-        } else if self.unverified_apply.is_some()
-            || self.pending_activation.is_some()
-            || (has_pending_values
-                && self.target.as_deref().is_some_and(|guid| {
-                    !plans
-                        .iter()
-                        .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
-                }))
-        {
-            self.set_failure(t!("common.selected_plan_unavailable").into_owned());
-        } else {
-            self.dirty = false;
-            self.invalid_percentages = Default::default();
-            self.ensure_plan(plans);
+        self.accept_refresh(self.plan_reader()(plans));
+    }
+
+    pub(crate) fn plan_reader(&self) -> impl FnOnce(&[PowerPlan]) -> PlanRefresh + Send + 'static {
+        let service = self.service.clone();
+        let target = self.target.clone();
+        let pending_write = self.unverified_apply.is_some() || self.pending_activation.is_some();
+        let pending_edit = self.dirty || self.has_invalid_inputs() || self.review.is_some();
+        move |plans| {
+            if let Some(plan) = find_plan(plans, target.as_deref()) {
+                return PlanRefresh::read(&service, plan);
+            }
+            if pending_write
+                || (pending_edit
+                    && target.as_deref().is_some_and(|guid| {
+                        !plans
+                            .iter()
+                            .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
+                    }))
+            {
+                return PlanRefresh::Unavailable;
+            }
+            tuning_plans(plans)
+                .find(|plan| plan.active)
+                .or_else(|| tuning_plans(plans).next())
+                .map_or(PlanRefresh::Empty, |plan| PlanRefresh::read(&service, plan))
         }
     }
 
-    fn read_selected_plan(&mut self, plan: Option<&PowerPlan>, retain_draft_on_error: bool) {
-        let Some(plan) = plan else {
-            self.cancel_apply_review();
-            self.set_readback(None);
-            self.status = t!("processor_power.no_active_plan").to_string().into();
-            return;
+    pub(crate) fn accept_refresh(&mut self, result: PlanRefresh) {
+        let (guid, personality, readback) = match result {
+            PlanRefresh::Unavailable => {
+                self.set_failure(t!("common.selected_plan_unavailable").into_owned());
+                return;
+            }
+            PlanRefresh::Empty => {
+                self.target = None;
+                self.personality = None;
+                self.selected_presets = [None, None];
+                self.cancel_apply_review();
+                self.set_readback(None);
+                self.dirty = false;
+                self.status = t!("processor_power.no_active_plan").to_string().into();
+                return;
+            }
+            PlanRefresh::Read {
+                guid,
+                personality,
+                readback,
+            } => (guid, personality, readback),
         };
-        let guid = &plan.guid;
-        let personality = self.service.read_personality(guid).ok();
-        let readback = self.service.read_values(guid);
-        if let (true, Err(error)) = (retain_draft_on_error, &readback) {
-            self.set_failure(tuning_error_message(error));
-            return;
+        if self
+            .target
+            .as_deref()
+            .is_none_or(|old| !old.eq_ignore_ascii_case(&guid))
+        {
+            self.target = Some(guid);
+            self.selected_presets = [None, None];
+        } else if let Err(error) = &readback {
+            if self.dirty
+                || self.has_invalid_inputs()
+                || self.review.is_some()
+                || self.unverified_apply.is_some()
+            {
+                self.set_failure(tuning_error_message(error));
+                return;
+            }
         }
 
         self.cancel_apply_review();
@@ -833,10 +875,8 @@ impl Editor {
         }
         if self.dirty || self.has_invalid_inputs() {
             self.set_failure(t!("processor_power.save_before_changing_plan").into_owned());
-        } else if let Some(plan) =
-            tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        {
-            self.select_plan(Some(plan));
+        } else if let Some(plan) = find_plan(plans, Some(guid)) {
+            self.accept_refresh(PlanRefresh::read(&self.service, plan));
         }
     }
 

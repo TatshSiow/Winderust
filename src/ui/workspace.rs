@@ -249,6 +249,10 @@ impl App for Workspace {
 
 impl Workspace {
     fn workspace(&mut self, ui: &mut Ui<'_>) {
+        if !self.navigation_available(ui) {
+            // A dialog can raise the toast stack above its footer during layout.
+            notifications::position(ui, Some(0.0), false);
+        }
         let title_height = ui.theme().control_height_lg;
         let window_width = ui.window_size().0;
         let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
@@ -903,6 +907,9 @@ impl Workspace {
             .scrollbar_gutter()
             .gap(12)
             .children(|ui| {
+                if self.page.supports_power_source_profiles() {
+                    super::table::sync_rule_profile(ui, self.settings.selected_power_source());
+                }
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
                         ui,
@@ -1119,6 +1126,9 @@ impl Workspace {
         }
         self.history.visit(page);
         if self.page != page {
+            if self.page == Page::AdvancedPowerPlanTuning {
+                self.advanced_power_plan.cancel_refresh();
+            }
             self.settings_pages.cancel_shortcut_capture();
             self.page = page;
         }
@@ -1289,7 +1299,9 @@ impl Workspace {
             Motion::new(if available { 0.125 } else { 0.0 }).cubic_bezier(0.4, 0.0, 1.0, 1.0);
         let save_reveal = reveal_progress_with_exit(ui, "unsaved-settings-notice", unsaved, exit);
         if !unsaved && save_reveal == 0.0 {
-            notifications::position(ui, Some(0.0), available);
+            if available {
+                notifications::position(ui, Some(0.0), true);
+            }
             return;
         }
         let inline = notifications::inline_actions(ui);
@@ -1476,6 +1488,9 @@ impl Workspace {
     }
 
     fn file_results(&mut self, ui: &mut Ui<'_>) {
+        if ui.input().file_dialog_unavailable.is_some() {
+            notifications::error(ui, t!("status.file_dialog_unavailable"));
+        }
         if let Some([path]) = ui.file_dialog_result(SETTINGS_IMPORT) {
             let saved_shortcuts =
                 lifecycle::system_wide_shortcuts(self.settings.persisted()).collect();
@@ -1962,6 +1977,45 @@ mod tests {
                 node.role() == Role::Label && node.value() == Some(update_label.as_ref())
             }));
         }
+    }
+
+    #[test]
+    fn file_dialog_failure_notifies_while_cancellation_is_silent() {
+        struct Export(Workspace, Option<action_log::Action>);
+
+        impl App for Export {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.file_results(ui);
+                self.0.handle_log_action(ui, self.1.take());
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            saved.general.language = language;
+            let mut settings = SettingsEditor::with_memory_storage(saved);
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let workspace = Workspace::new(settings, runtime, Vec::new(), None);
+            let mut test = Harness::new(Export(workspace, None));
+            test.ctx.set_locale(crate::ui::locale(language));
+
+            for unavailable in [false, true] {
+                test.app.1 = Some(action_log::Action::Export(Arc::default()));
+                let (id, _) = test.frame().file_dialog.expect("Action Log export");
+                assert!(test.app.0.log_export.is_some());
+                if unavailable {
+                    test.ctx.input.file_dialog_unavailable = Some(id);
+                } else {
+                    test.ctx.input.file_dialog = Some((id, Vec::new()));
+                }
+                test.frame();
+                assert!(test.app.0.log_export.is_none());
+                assert_eq!(test.all(Role::Status).len(), usize::from(unavailable));
+            }
+            let error = t!("status.file_dialog_unavailable");
+            assert!(test.find(Role::Status, &error).is_some());
+        });
     }
 
     #[test]

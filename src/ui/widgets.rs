@@ -52,7 +52,14 @@ pub(super) fn stateful_dialog<'a, R>(
 }
 
 pub(super) fn dialog_footer<'a, R>(ui: &mut Ui<'a>, content: impl FnOnce(&mut Ui<'a>) -> R) -> R {
-    ui.row().w_fill().gap(8).justify_end().children(content)
+    let (result, footer) = ui
+        .row()
+        .w_fill()
+        .gap(8)
+        .justify_end()
+        .children_with_response(content);
+    super::notifications::avoid_footer(ui, footer.rect());
+    result
 }
 
 pub(super) fn confirmation_footer(
@@ -317,8 +324,18 @@ pub(super) fn with_switch_theme<'a, R>(ui: &mut Ui<'a>, draw: impl FnOnce(&mut U
     }
 }
 
-pub(super) fn row_switch(ui: &mut Ui<'_>, value: &mut bool, label: &str) -> bool {
-    with_switch_theme(ui, |ui| ui.switch(value, "").aria_label(label).changed())
+pub(super) fn row_switch(
+    ui: &mut Ui<'_>,
+    value: &mut bool,
+    label: &str,
+    help: Option<&str>,
+) -> bool {
+    with_switch_theme(ui, |ui| {
+        ui.switch(value, "")
+            .aria_label(label)
+            .when_some(help, |switch, help| switch.aria_description(help))
+            .changed()
+    })
 }
 
 pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
@@ -327,9 +344,7 @@ pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: 
         .hover(|style| style.bg(theme.muted))
         .active(|style| style.bg(theme.muted.mix(theme.foreground, 0.06)))
         .children_with_response(|ui| {
-            setting_row(ui, label, help, |ui| {
-                row_switch(ui, value, label);
-            });
+            setting_row(ui, label, help, |ui| row_switch(ui, value, label, help));
         });
     if card.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
@@ -339,12 +354,12 @@ pub(super) fn toggle_card(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: 
     }
 }
 
-pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) {
+pub(super) fn toggle(ui: &mut Ui<'_>, value: &mut bool, label: &str, help: Option<&str>) -> bool {
     let help = help.map(|key| t!(key));
     let title = t!(label);
     setting_row(ui, &title, help.as_deref(), |ui| {
-        row_switch(ui, value, &title);
-    });
+        row_switch(ui, value, &title, help.as_deref())
+    })
 }
 
 pub(super) fn preset_select<V: Clone + PartialEq>(
@@ -969,7 +984,12 @@ mod tests {
         impl cpui::App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().p(8).children(|ui| {
-                    toggle_card(ui, &mut self.0, "Enable feature", None);
+                    toggle_card(
+                        ui,
+                        &mut self.0,
+                        &t!("settings.master_switch"),
+                        Some(&t!("settings.master_switch_help")),
+                    );
                 });
             }
         }
@@ -982,7 +1002,11 @@ mod tests {
             Fixture(false),
         );
         let switch = card.only(Role::Switch);
-        assert_eq!(switch.name(), Some("Enable feature"));
+        assert_eq!(switch.name(), Some(t!("settings.master_switch").as_ref()));
+        assert_eq!(
+            switch.node.description(),
+            Some(t!("settings.master_switch_help").as_ref())
+        );
         assert!(switch.node.bounds().is_some());
         let center = switch.center();
         card.click_at((14.0, center.1));

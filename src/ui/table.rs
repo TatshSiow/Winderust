@@ -14,7 +14,10 @@ use cpui::{
 use rust_i18n::t;
 
 use super::{icons::executable_icon, job::Job, widgets::dialog_footer};
-use crate::{backend::diagnostics, config::ExecutableSelector};
+use crate::{
+    backend::diagnostics,
+    config::{ExecutableSelector, PowerSourceProfile},
+};
 
 pub(super) fn rule_checkbox_column(label: &str, width: i32) -> TableColumn<'_> {
     TableColumn::new(label)
@@ -357,7 +360,7 @@ impl TableRows {
         if sort != self.sort {
             ui.local_mut("table-sort", || None::<Sort>, |current| *current = sort);
             if self.editing_rules {
-                ui.local_mut("rule-order", || None::<RuleOrder>, |order| *order = None);
+                clear_rule_order(ui);
             }
             ui.request_repaint();
         }
@@ -386,9 +389,24 @@ impl TableSortKey {
     }
 }
 
+fn clear_rule_order(ui: &mut Ui<'_>) {
+    ui.local_mut("rule-order", || None::<RuleOrder>, |order| *order = None);
+}
+
+pub(super) fn sync_rule_profile(ui: &mut Ui<'_>, profile: PowerSourceProfile) {
+    let previous = ui.local_mut(
+        "rule-profile",
+        || profile,
+        |last| std::mem::replace(last, profile),
+    );
+    if previous != profile {
+        clear_rule_order(ui);
+    }
+}
+
 pub(super) fn clear_rule_sort(ui: &mut Ui<'_>) {
     ui.local_mut("table-sort", || None::<Sort>, |sort| *sort = None);
-    ui.local_mut("rule-order", || None::<RuleOrder>, |order| *order = None);
+    clear_rule_order(ui);
     ui.request_repaint();
 }
 
@@ -769,20 +787,24 @@ mod tests {
 
     #[test]
     fn sorting_filtered_rules_keeps_ties_and_edits_the_source_record() {
-        struct Rules([(&'static str, bool); 4]);
+        struct Rules {
+            apps: [(&'static str, bool); 4],
+            profile: PowerSourceProfile,
+        }
 
         impl App for Rules {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().children(|ui| {
+                    sync_rule_profile(ui, self.profile);
                     let (rows, _) =
-                        rule_toolbar(ui, &self.0, |query, (name, _)| query.matches(name));
-                    let rows = rows.sorted(ui, |index, _| TableSortKey::text(self.0[index].0));
+                        rule_toolbar(ui, &self.apps, |query, (name, _)| query.matches(name));
+                    let rows = rows.sorted(ui, |index, _| TableSortKey::text(self.apps[index].0));
                     let columns = [
                         TableColumn::new("Application").sortable(),
                         TableColumn::new("Enabled").w(128),
                     ];
                     rule_table(ui, &columns, rows, 40, |row, index| {
-                        let (name, enabled) = &mut self.0[index];
+                        let (name, enabled) = &mut self.apps[index];
                         row.text(*name);
                         row.cell(|ui| ui.checkbox(enabled, *name).changed());
                     });
@@ -795,12 +817,10 @@ mod tests {
                 .size(480, 320)
                 .theme(Theme::dark())
                 .fonts(cpui::FontSet::default()),
-            Rules([
-                ("Z app", false),
-                ("A app", false),
-                ("a APP", false),
-                ("hide", false),
-            ]),
+            Rules {
+                apps: ["Z app", "A app", "a APP", "hide"].map(|name| (name, false)),
+                profile: PowerSourceProfile::PluggedIn,
+            },
         );
         let search = test.get(Role::TextInput, &t!("common.search_rules"));
         assert!(test.ctx.accessibility_action(ActionRequest {
@@ -834,14 +854,23 @@ mod tests {
         }));
         test.frame();
         assert_eq!(
-            test.app.0.map(|(_, enabled)| enabled),
+            test.app.apps.map(|(_, enabled)| enabled),
             [false, false, true, false]
         );
 
-        for order in ["descending", "unsorted"] {
-            click_header(&mut test);
-            assert_eq!(visible_names(&test), ["Z app", "A app", "a APP"], "{order}");
-        }
+        test.app.apps[1].0 = "Y app";
+        test.frame();
+        assert_eq!(visible_names(&test), ["Y app", "a APP", "Z app"]);
+
+        test.app.profile = PowerSourceProfile::OnBattery;
+        test.app.apps = ["M app", "Z app", "B app", "hide"].map(|name| (name, false));
+        test.frame();
+        assert_eq!(visible_names(&test), ["B app", "M app", "Z app"]);
+
+        click_header(&mut test);
+        assert_eq!(visible_names(&test), ["Z app", "M app", "B app"]);
+        click_header(&mut test);
+        assert_eq!(visible_names(&test), ["M app", "Z app", "B app"]);
     }
 
     #[test]

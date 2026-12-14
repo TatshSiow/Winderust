@@ -5,7 +5,7 @@ use super::table::{
     app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column, rule_enabled,
     rule_remove, rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
-use super::widgets::{row_switch, setting_row, settings_card, settings_section, toggle_card};
+use super::widgets::{setting_row, settings_card, settings_section, toggle, toggle_card};
 use crate::application::efficiency_mode;
 use crate::application::navigation::{feature_page_enabled, feature_toggle, Page};
 use crate::application::priority_control::{Kind, Tier, Value};
@@ -126,7 +126,7 @@ impl Editor {
             priority_section(ui, tier, |ui| {
                 if let Some(detection_key) = tier.detection_key() {
                     let mut detected = kind.detection(settings, tier);
-                    if priority_switch(ui, detection_key, &mut detected) {
+                    if toggle(ui, &mut detected, detection_key, None) {
                         kind.set_detection(settings, tier, detected);
                     }
                     ui.separator();
@@ -142,15 +142,19 @@ impl Editor {
                         Tier::VisibleWindow => "common.preserve_visible_window_priority",
                         Tier::Background => "common.preserve_background_priority",
                     };
-                    if priority_switch(ui, key, &mut preserve) {
+                    if toggle(ui, &mut preserve, key, None) {
                         kind.set_preserve(settings, tier, preserve);
                     }
                 }
                 if let Some(protection) = tier.child_protection() {
                     ui.separator();
                     let mut current = protection.enabled(kind.child_protection(settings));
-                    if priority_switch(ui, "priority_control.protect_child_processes", &mut current)
-                    {
+                    if toggle(
+                        ui,
+                        &mut current,
+                        "priority_control.protect_child_processes",
+                        None,
+                    ) {
                         protection.set(kind.child_protection_mut(settings), current);
                     }
                 }
@@ -239,7 +243,7 @@ impl Editor {
                     Tier::Background => (true, current.background_efficiency_mode),
                 };
                 if let Some(key) = tier.detection_key() {
-                    if priority_switch(ui, key, &mut detection) {
+                    if toggle(ui, &mut detection, key, None) {
                         let mode = &mut settings.efficiency_mode;
                         match tier {
                             Tier::Focus => mode.foreground_detection_enabled = detection,
@@ -268,10 +272,11 @@ impl Editor {
                     ui.separator();
                     let mut protected =
                         protection.enabled(settings.efficiency_mode.child_protection);
-                    if priority_switch(
+                    if toggle(
                         ui,
-                        "priority_control.protect_child_processes",
                         &mut protected,
+                        "priority_control.protect_child_processes",
+                        None,
                     ) {
                         protection.set(&mut settings.efficiency_mode.child_protection, protected);
                     }
@@ -454,11 +459,6 @@ fn setting_select<V: Clone + PartialEq, L: std::fmt::Display>(
     setting_row(ui, label, None, |ui| {
         ui.select(value, choices).w(204).aria_label(label).changed()
     })
-}
-
-fn priority_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
-    let label = t!(key);
-    setting_row(ui, &label, None, |ui| row_switch(ui, value, &label))
 }
 
 #[cfg(test)]

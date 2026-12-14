@@ -11,9 +11,8 @@ use super::inputs::{restrict, restrict_unsigned, stepper, InputFormat};
 use super::notifications;
 use super::table::{table_search, viewport_table, TableSortKey};
 use super::widgets::{
-    confirmation_footer, row_switch, setting_row, settings_card, settings_heading,
-    settings_section, stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure,
-    CARD_RADIUS,
+    confirmation_footer, setting_row, settings_card, settings_heading, settings_section,
+    stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure, CARD_RADIUS,
 };
 
 use crate::{
@@ -1292,7 +1291,7 @@ fn contrast_theme_keeps_the_unchecked_switch_thumb_visible() {
 
     impl cpui::App for Switch {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            row_switch(ui, &mut self.0, "Enabled");
+            super::widgets::row_switch(ui, &mut self.0, "Enabled", None);
         }
     }
 

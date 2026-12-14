@@ -38,8 +38,8 @@ use super::{
         table_fill_width, TableSortKey,
     },
     widgets::{
-        row_switch, rule_editor_buttons, setting_row, settings_card, settings_heading,
-        settings_section, stateful_dialog,
+        rule_editor_buttons, setting_row, settings_card, settings_heading, settings_section,
+        stateful_dialog, toggle,
     },
 };
 
@@ -372,22 +372,18 @@ impl Editor {
                     .global()
                     .general
                     .pause_power_plan_switching_while_plugged_in;
-                let label = t!("power_plan_control.pause_plugged");
-                if setting_row(ui, &label, None, |ui| row_switch(ui, &mut pause, &label)) {
+                if toggle(ui, &mut pause, "power_plan_control.pause_plugged", None) {
                     settings.edit_global(|settings| {
                         settings.general.pause_power_plan_switching_while_plugged_in = pause
                     });
                 }
                 ui.separator();
                 let mut restore = settings.global().general.restore_previous_power_plan;
-                let label = t!("power_plan_control.automatic_power_plan_restoration");
-                if setting_row(
+                if toggle(
                     ui,
-                    &label,
-                    Some(&t!(
-                        "power_plan_control.automatic_power_plan_restoration_help"
-                    )),
-                    |ui| row_switch(ui, &mut restore, &label),
+                    &mut restore,
+                    "power_plan_control.automatic_power_plan_restoration",
+                    Some("power_plan_control.automatic_power_plan_restoration_help"),
                 ) {
                     settings.edit_global(|settings| {
                         settings.general.restore_previous_power_plan = restore

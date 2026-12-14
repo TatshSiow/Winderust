@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpui::{Tone, Ui};
 use rust_i18n::t;
@@ -23,6 +23,7 @@ use crate::{
 
 use super::{
     inputs::{percentage_input, slider_stepper},
+    job::{refresh_due, Job},
     notifications,
     table::{preset_table, PresetAction},
     widgets::{
@@ -75,7 +76,8 @@ pub(super) struct Editor {
     preset_tab: PresetTab,
     model: tuning::Editor,
     plans: Vec<PowerPlan>,
-    next_refresh: Option<Instant>,
+    pending_refresh: Job<(Vec<PowerPlan>, Option<tuning::PlanRefresh>)>,
+    next_refresh: Option<Duration>,
     read_error: notifications::Observed,
     mode: Option<EffectivePowerModeMonitor>,
     closing_review: Option<ClosingReview>,
@@ -107,7 +109,7 @@ impl Editor {
         Self {
             model,
             plans,
-            next_refresh: Some(Instant::now() + REFRESH_INTERVAL),
+            next_refresh: Some(REFRESH_INTERVAL),
             ..Self::default()
         }
     }
@@ -130,17 +132,7 @@ impl Editor {
 
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let invalid = self.invalid_profiles();
-        if self.next_refresh.is_none() {
-            self.mode = EffectivePowerModeMonitor::new().ok();
-        }
-        let now = Instant::now();
-        if self.next_refresh.is_none_or(|deadline| now >= deadline) {
-            self.refresh(ui);
-            self.next_refresh = Some(now + REFRESH_INTERVAL);
-        }
-        if let Some(deadline) = self.next_refresh {
-            ui.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
-        }
+        self.refresh(ui);
         if self.presets_selected() {
             self.presets(ui, settings);
         } else {
@@ -177,6 +169,9 @@ impl Editor {
     }
 
     pub(super) fn review_save(&mut self, ui: &mut Ui<'_>) -> Result<bool, String> {
+        if self.model.dirty {
+            self.cancel_refresh();
+        }
         self.model.review_apply(&self.plans, ApplyOrigin::Save)?;
         if self.model.review_origin() == Some(ApplyOrigin::Save) {
             self.closing_review = None;
@@ -195,6 +190,7 @@ impl Editor {
     }
 
     pub(super) fn apply_review(&mut self) -> Result<(), String> {
+        self.cancel_refresh();
         self.model
             .confirm_apply(&self.plans)
             .then_some(())
@@ -224,17 +220,59 @@ impl Editor {
         if !self.has_pending_changes() {
             return;
         }
-        self.model.discard_editor();
+        self.cancel_refresh();
         self.model.discard_values(&self.plans);
         self.report_model_error(ui);
     }
 
+    pub(super) fn cancel_refresh(&mut self) {
+        // An older read can be stale even when Apply or Discard kept the same plan.
+        if self.pending_refresh.pending() {
+            self.pending_refresh = Job::default();
+            self.next_refresh = Some(Duration::ZERO);
+        }
+    }
+
     fn refresh(&mut self, ui: &mut Ui<'_>) {
-        let error = match power::list_plans() {
-            Ok(plans) => {
+        // Keep the first read queued while an existing preset is open.
+        if self.model.values.is_none() && self.model.preset_open() {
+            return;
+        }
+        if let Some(result) = self.pending_refresh.take() {
+            self.record_refresh(ui, result);
+        }
+        let deadline = *self.next_refresh.get_or_insert_with(|| {
+            self.mode = EffectivePowerModeMonitor::new().ok();
+            Duration::ZERO
+        });
+        if !refresh_due(ui, deadline) || self.pending_refresh.pending() {
+            return;
+        }
+        let read = self
+            .model
+            .can_refresh_values()
+            .then(|| self.model.plan_reader());
+        if let Err(error) = self.pending_refresh.start(ui, move || {
+            let plans = power::list_plans()?;
+            let values = read.map(|read| read(&plans));
+            Ok((plans, values))
+        }) {
+            self.record_refresh(ui, Err(error));
+        }
+        self.next_refresh = Some(ui.elapsed() + REFRESH_INTERVAL);
+        ui.request_repaint_after(REFRESH_INTERVAL);
+    }
+
+    fn record_refresh(
+        &mut self,
+        ui: &mut Ui<'_>,
+        result: Result<(Vec<PowerPlan>, Option<tuning::PlanRefresh>), String>,
+    ) {
+        let error = match result {
+            Ok((plans, values)) => {
                 self.plans = plans;
-                if self.model.can_refresh_values() {
-                    self.model.refresh(&self.plans);
+                if let Some(values) = values.filter(|_| self.model.can_refresh_values()) {
+                    self.model.accept_refresh(values);
                     if self.model.write_verified() {
                         notifications::report(ui, &self.model.status(), Tone::Success);
                     }
@@ -286,6 +324,10 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) {
+        if self.plans.is_empty() && self.pending_refresh.pending() {
+            ui.text(t!("common.loading")).muted();
+            return;
+        }
         let (selection, restore) = self.target_plan(ui);
         if let (Some(values), Some(readback)) = (self.model.values, self.model.readback) {
             let options: Vec<_> = BUILT_INS
@@ -412,8 +454,10 @@ impl Editor {
             }
         }
         if let Some(guid) = selection {
+            self.cancel_refresh();
             self.model.change_plan(&self.plans, &guid);
         } else if restore {
+            self.cancel_refresh();
             self.model.request_restore(&self.plans);
         } else {
             return;
@@ -430,7 +474,8 @@ impl Editor {
             .iter()
             .map(|preset| preset.name.as_str())
             .collect();
-        let Some(action) = preset_table(ui, &built_in, &custom, true) else {
+        let can_add = self.model.values.is_some() || !self.pending_refresh.pending();
+        let Some(action) = preset_table(ui, &built_in, &custom, can_add) else {
             return;
         };
         let target = match action {
@@ -534,7 +579,7 @@ impl Editor {
             if !restoring {
                 return true;
             }
-            if self.model.confirm_apply(&self.plans) {
+            if self.apply_review().is_ok() {
                 notifications::report(ui, &self.model.status(), Tone::Success);
             } else {
                 self.report_model_error(ui);
@@ -942,6 +987,54 @@ mod tests {
     }
 
     #[test]
+    fn refresh_enables_preset_creation_then_preserves_new_edits() {
+        struct Fixture(Editor, SettingsEditor);
+        impl cpui::App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.view(ui, &mut self.1);
+            }
+        }
+
+        let mut editor = Editor::with_pending_fixture();
+        let mut plans = std::mem::take(&mut editor.plans);
+        editor.model.discard_values(&[]);
+        editor.tab = Tab::Presets;
+        let (send, receive) = std::sync::mpsc::channel();
+        editor.pending_refresh = Job::from_receiver(receive);
+        let settings = SettingsEditor::with_settings(crate::config::Settings::default());
+        let mut test = cpui_test::Harness::new(Fixture(editor, settings));
+        let add = t!("common.add_preset");
+        assert!(test
+            .get(cpui::accesskit::Role::Button, &add)
+            .node
+            .is_disabled());
+        let initial = test.app.0.model.plan_reader()(&plans);
+        assert!(send.send(Ok((plans.clone(), Some(initial)))).is_ok());
+        test.frame();
+        assert!(!test
+            .get(cpui::accesskit::Role::Button, &add)
+            .node
+            .is_disabled());
+
+        let read = test.app.0.model.plan_reader();
+        plans[0].name = "Renamed".into();
+        let (send, receive) = std::sync::mpsc::channel();
+        test.app.0.pending_refresh = Job::from_receiver(receive);
+        test.app
+            .0
+            .model
+            .edit_percentage(Source::Ac, Field::Maximum, "70".into());
+        let draft = test.app.0.model.values;
+        let values = read(&plans);
+        assert!(send.send(Ok((plans, Some(values)))).is_ok());
+        test.frame();
+        assert_eq!(test.app.0.plans[0].name, "Renamed");
+        assert_eq!(test.app.0.model.values, draft);
+        assert!(test.app.0.model.dirty);
+        assert!(!test.app.0.pending_refresh.pending());
+    }
+
+    #[test]
     fn review_keeps_apply_in_place_when_target_becomes_unavailable() {
         struct Fixture(Editor, bool);
 
@@ -951,6 +1044,7 @@ mod tests {
                     self.1 = true;
                     assert!(self.0.review_save(ui).expect("open tuning review"));
                 }
+                self.0.refresh(ui);
                 self.0.review_dialog(ui, &RuntimeStatusSnapshot::default());
             }
         }
@@ -981,7 +1075,9 @@ mod tests {
         context.frame(&mut surface, &mut fixture);
         let (bounds, disabled) = apply(&context);
         assert!(!disabled && bounds.y1 <= 454.0);
-        fixture.0.plans.clear();
+        let (send, receive) = std::sync::mpsc::channel();
+        fixture.0.pending_refresh = Job::from_receiver(receive);
+        assert!(send.send(Ok((Vec::new(), None))).is_ok());
         surface.invalidate();
         context.frame(&mut surface, &mut fixture);
         assert_eq!(apply(&context), (bounds, true));

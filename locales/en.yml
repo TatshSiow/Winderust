@@ -250,6 +250,7 @@ accent:
 status:
   readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."
   diagnostic_log_unavailable: "Winderust couldn't write its diagnostic log."
+  file_dialog_unavailable: "Windows couldn't open the file dialog. Try again."
   priority_recovery_blocked: "Automatic priority updates are paused. Choose Exit from the tray menu to let Winderust attempt recovery."
   single_instance_failed: "Winderust could not check whether it is already running. %{error}"
   restore_listener_failed: "Winderust could not enable window restoration from a second launch. %{error}"

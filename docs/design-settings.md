@@ -91,9 +91,9 @@ headers/bodies. Require explicit enablement and conservative defaults for Window
   first eligible match on enable cards. Process List edits individual path rules.
 - Place Preview matches beside Add rule. By Focus tracks input focus and previews typed paths against draft rules,
   listing winner and plan before remaining eligible matches.
-- By Running App refreshes while open. Show per-rule coverage, same-name copies outside paths and unavailable
-  details. Identify the winning card by number, name and plan. Show lower matches' plans. Power Plan Control
-  chooses the active plan.
+- By Running App refreshes while open. Show the winner's number, name and plan first in a virtualized list.
+  Include each rule's matches, same-name copies outside paths, unavailable details and lower matches' plans.
+  Keep Done outside the list. Power Plan Control chooses the active plan.
 - By Time keeps equal-height Schedule and Power plan tabs. Group Repeat on weekdays and editable 24-hour Start/End
   segments. Allow typing or stepping. Block incomplete times and mark overnight intervals Ends the next day.
 - By CPU Load groups condition, sustained time, Target plan and optional Else plan in Setup. Switching stability
@@ -149,7 +149,8 @@ and Background.
 - Save reviews target, differing active plan, power mode override warning and changes by source. Cancel retains
   drafts. Keep unavailable targets in review with reason and confirmation disabled until verified. Reread after
   every Apply including partial failure.
-- Refresh catalog and clean values while open. Rebase drafts on external changes and require renewed review. Offer
+- Refresh the catalog and clean values in the background while open. Ignore late reads after edits, plan changes,
+  Apply or Discard. Rebase drafts on external changes and require renewed review. Offer
   Restore previous tuning values beside eligible targets only with clean editor and current-session confirmation.
   These writes are independent of Adaptive Engine.
 

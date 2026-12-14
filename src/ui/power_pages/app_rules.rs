@@ -156,9 +156,7 @@ impl Editor {
                     ui.text_input(&mut self.focus_preview.input)
                         .aria_label(&label)
                         .placeholder(&label);
-                }
-                ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
-                    if focus {
+                    ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                         self.focus_preview.view(
                             ui,
                             &settings.by_focus,
@@ -166,7 +164,9 @@ impl Editor {
                             &self.plans,
                             open,
                         );
-                    } else {
+                    });
+                } else {
+                    ui.column().w_fill().h(body_height).children(|ui| {
                         if open && self.running_preview.is_none() && !self.preview_start_failed {
                             match RunningPreview::start(
                                 settings.by_running_app.clone(),
@@ -188,8 +188,8 @@ impl Editor {
                         } else {
                             ui.text(t!("common.unavailable")).muted();
                         }
-                    }
-                });
+                    });
+                }
                 dialog_footer(ui, |ui| ui.button(t!("common.done")).primary().clicked())
             });
         if done == Some(true) {
@@ -372,95 +372,104 @@ impl RunningPreview {
                 }
             }
         }
-        match &self.last {
+        let preview = match &self.last {
             None => {
                 ui.text(t!("by_running_app.preview_loading")).muted();
+                return;
             }
             Some(Err(_)) => {
                 ui.text(t!("common.unavailable")).muted();
+                return;
             }
-            Some(Ok(preview)) => {
-                if let Some((index, rule)) = preview
-                    .winner
-                    .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
-                {
-                    winner(
-                        ui,
-                        &rule_label(index, rule_name(rule)),
-                        rule.configured_plan(),
-                        plans,
-                    );
-                } else {
-                    ui.text(t!("power_plan_control.preview_no_winner")).muted();
+            Some(Ok(preview)) => preview,
+        };
+        let count = self.settings.rules.len().min(preview.rules.len());
+        ui.list(count + 1)
+            .estimated_row_height(100)
+            .h_fill()
+            .scrollbar_gutter()
+            .show(|ui, row| {
+                if row == 0 {
+                    if let Some((index, rule)) = preview
+                        .winner
+                        .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
+                    {
+                        winner(
+                            ui,
+                            &rule_label(index, rule_name(rule)),
+                            rule.configured_plan(),
+                            plans,
+                        );
+                    } else {
+                        ui.text(t!("power_plan_control.preview_no_winner")).muted();
+                    }
+                    return;
                 }
-                for (index, (rule, rows)) in
-                    self.settings.rules.iter().zip(&preview.rules).enumerate()
-                {
-                    ui.card().children(|ui| {
-                        settings_heading(ui, &rule_label(index, rule_name(rule)));
-                        if !rule.enabled {
-                            ui.text(t!("common.disabled")).muted();
-                        } else if rule.configured_plan().is_none() {
-                            ui.text(t!("by_running_app.preview_no_plan")).muted();
-                        } else if preview.winner.is_some_and(|winner| winner < index)
-                            && rows
-                                .iter()
-                                .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
-                        {
-                            ui.text(t!(
-                                "by_running_app.preview_lower_priority",
-                                plan = plan_name(plans, rule.configured_plan())
-                            ))
-                            .muted();
+                let index = row - 1;
+                let rule = &self.settings.rules[index];
+                let rows = &preview.rules[index];
+                ui.card().mt(8).children(|ui| {
+                    settings_heading(ui, &rule_label(index, rule_name(rule)));
+                    if !rule.enabled {
+                        ui.text(t!("common.disabled")).muted();
+                    } else if rule.configured_plan().is_none() {
+                        ui.text(t!("by_running_app.preview_no_plan")).muted();
+                    } else if preview.winner.is_some_and(|winner| winner < index)
+                        && rows
+                            .iter()
+                            .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
+                    {
+                        ui.text(t!(
+                            "by_running_app.preview_lower_priority",
+                            plan = plan_name(plans, rule.configured_plan())
+                        ))
+                        .muted();
+                    }
+                    if rows.is_empty() {
+                        ui.text(t!("by_running_app.preview_no_matches")).muted();
+                    }
+                    for (kind, label) in [
+                        (
+                            ByRunningAppPreviewMatch::Match,
+                            "by_running_app.preview_matches",
+                        ),
+                        (
+                            ByRunningAppPreviewMatch::SameNameDifferentPath,
+                            "by_running_app.preview_same_name",
+                        ),
+                        (
+                            ByRunningAppPreviewMatch::Unavailable,
+                            "by_running_app.preview_unavailable",
+                        ),
+                    ] {
+                        let mut rows = rows.iter().filter(|entry| entry.kind == kind).peekable();
+                        if rows.peek().is_none() {
+                            continue;
                         }
-                        if rows.is_empty() {
-                            ui.text(t!("by_running_app.preview_no_matches")).muted();
-                        }
-                        for (kind, label) in [
-                            (
-                                ByRunningAppPreviewMatch::Match,
-                                "by_running_app.preview_matches",
-                            ),
-                            (
-                                ByRunningAppPreviewMatch::SameNameDifferentPath,
-                                "by_running_app.preview_same_name",
-                            ),
-                            (
-                                ByRunningAppPreviewMatch::Unavailable,
-                                "by_running_app.preview_unavailable",
-                            ),
-                        ] {
-                            let mut rows =
-                                rows.iter().filter(|entry| entry.kind == kind).peekable();
-                            if rows.peek().is_none() {
-                                continue;
-                            }
-                            ui.text(t!(label)).muted();
-                            for entry in rows {
-                                let name = entry
-                                    .path
-                                    .as_deref()
-                                    .unwrap_or_else(|| Path::new(rule.selector.value()))
-                                    .file_name()
-                                    .and_then(|value| value.to_str())
-                                    .unwrap_or_else(|| rule.selector.value());
-                                ui.row().items_center().gap(8).children(|ui| {
-                                    ui.icon(IconName::Monitor);
-                                    ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
-                                    ui.text(name).truncate().tooltip(name);
-                                });
-                                if let Some(path) = &entry.path {
-                                    ui.text(path.display()).truncate().tooltip(path.display());
-                                } else {
-                                    ui.text(t!("by_running_app.preview_path_unavailable"))
-                                        .muted();
-                                }
+                        ui.text(t!(label)).muted();
+                        for entry in rows {
+                            let name = entry
+                                .path
+                                .as_deref()
+                                .unwrap_or_else(|| Path::new(rule.selector.value()))
+                                .file_name()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or_else(|| rule.selector.value());
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.icon(IconName::Monitor);
+                                ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
+                                ui.text(name).truncate().tooltip(name);
+                            });
+                            if let Some(path) = &entry.path {
+                                ui.text(path.display()).truncate().tooltip(path.display());
+                            } else {
+                                ui.text(t!("by_running_app.preview_path_unavailable"))
+                                    .muted();
                             }
                         }
-                    });
-                }
-            }
-        }
+                    }
+                });
+            });
     }
 }
 

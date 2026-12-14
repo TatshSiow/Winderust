@@ -36,7 +36,7 @@ use crate::ui::{
     },
     widgets::{
         confirmation_footer, dialog_footer, preset_select, row_switch, setting_row, settings_card,
-        settings_heading, stateful_dialog, CardDisclosure, CARD_RADIUS,
+        settings_heading, stateful_dialog, toggle, CardDisclosure, CARD_RADIUS,
     },
 };
 
@@ -61,11 +61,13 @@ impl Editor {
                 let numbers = &mut self.adaptive_numbers[source];
                 let mut tuning = settings_card(ui).children(|ui| {
                     let mut enabled = settings.adaptive_engine.enabled;
-                    let label = t!("adaptive_engine.enable");
                     let (_, row) = ui.column().w_fill().children_with_response(|ui| {
-                        setting_row(ui, &label, Some(&t!("adaptive_engine.enable_help")), |ui| {
-                            row_switch(ui, &mut enabled, &label);
-                        });
+                        toggle(
+                            ui,
+                            &mut enabled,
+                            "adaptive_engine.enable",
+                            Some("adaptive_engine.enable_help"),
+                        );
                     });
                     if row.hovered() {
                         ui.set_cursor(CursorIcon::Pointer);
@@ -448,7 +450,7 @@ fn adaptive_presets(
                 ui.column().w_fill().disabled(true).children(|ui| {
                     let mut values =
                         comparable_adaptive_engine_process_tuning(&preset.adaptive_engine_process);
-                    super::super::widgets::toggle(
+                    toggle(
                         ui,
                         &mut values.exclude_service_hosts,
                         "adaptive_engine_process.exclude_service_hosts",
@@ -930,7 +932,7 @@ fn tuning_section(
                 setting_row(ui, &label, help, |ui| {
                     ui.row().gap(8).items_center().children(|ui| {
                         let toggled = match control {
-                            SectionControl::Toggle(value) => row_switch(ui, value, &label),
+                            SectionControl::Toggle(value) => row_switch(ui, value, &label, help),
                             SectionControl::Status(key) => {
                                 ui.text(t!(key)).muted();
                                 false
@@ -968,7 +970,7 @@ fn tuning_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
     let help_key = format!("{key}_help");
     let help = t!(help_key.as_str());
     let help = (help != help_key).then_some(help.as_ref());
-    setting_row(ui, &label, help, |ui| row_switch(ui, value, &label))
+    setting_row(ui, &label, help, |ui| row_switch(ui, value, &label, help))
 }
 
 fn adaptive_processors(

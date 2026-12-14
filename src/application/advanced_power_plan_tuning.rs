@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::power::{
     apply_processor_power_values_staged, powercfg::validate_tuning_plan,
     powercfg::ProcessorPowerApplyStage, read_plan_personality, read_processor_power_values,
@@ -98,22 +100,22 @@ impl AdvancedPowerPlanTuningStore for WindowsAdvancedPowerPlanTuningStore {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct AdvancedPowerPlanTuningService {
-    store: Box<dyn AdvancedPowerPlanTuningStore>,
+    store: Arc<dyn AdvancedPowerPlanTuningStore>,
 }
 
 impl Default for AdvancedPowerPlanTuningService {
     fn default() -> Self {
-        Self {
-            store: Box::<WindowsAdvancedPowerPlanTuningStore>::default(),
-        }
+        Self::with_store(WindowsAdvancedPowerPlanTuningStore)
     }
 }
 
 impl AdvancedPowerPlanTuningService {
-    #[cfg(test)]
-    fn with_store(store: Box<dyn AdvancedPowerPlanTuningStore>) -> Self {
-        Self { store }
+    fn with_store(store: impl AdvancedPowerPlanTuningStore + 'static) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
     }
 
     pub(crate) fn read_values(

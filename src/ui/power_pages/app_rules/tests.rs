@@ -48,6 +48,7 @@ fn running_preview_requests_only_when_open_and_due() {
 
 #[test]
 fn rule_preview_keeps_dialog_and_done_button_in_place() {
+    use crate::features::power_plan_control::by_running_app::ByRunningAppPreviewRow;
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
     struct Preview(Editor, SettingsEditor, bool);
@@ -61,10 +62,14 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
 
     let path = r"C:\Apps\worker.exe";
     let mut settings = Settings::default();
-    settings
-        .by_running_app
-        .rules
-        .push(process_rules::new_by_running_app_rule(path, None));
+    settings.by_running_app.rules = (0..64)
+        .map(|i| {
+            process_rules::new_by_running_app_rule(
+                format!(r"C:\Apps\worker{i}.exe"),
+                Some("plan".into()),
+            )
+        })
+        .collect();
     let title = t!("common.preview_matches");
     let done = t!("common.done");
     let bounds = |context: &Context, role: Role, label: &str| {
@@ -122,14 +127,46 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
                 app.0.running_preview.as_mut().expect("preview").last = Some(if failed {
                     Err("The rule preview is unavailable.".into())
                 } else {
+                    let mut rules: Vec<_> = (0..64).map(|_| Vec::new()).collect();
+                    rules[63].push(ByRunningAppPreviewRow {
+                        pid: 1234,
+                        path: Some(r"C:\Apps\worker63.exe".into()),
+                        kind: ByRunningAppPreviewMatch::Match,
+                    });
                     Ok(ByRunningAppPreview {
-                        rules: vec![Vec::new()],
-                        winner: None,
+                        rules,
+                        winner: Some(63),
                     })
                 });
             }
             surface.invalidate();
             context.frame(&mut surface, &mut app);
+            if !focus && !failed {
+                let tree = context.accessibility();
+                let headings = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::Heading)
+                    .count();
+                assert!(
+                    (1..10).contains(&headings),
+                    "built {headings} preview headings"
+                );
+                assert!(tree.nodes.iter().any(|(_, node)| node
+                    .value()
+                    .is_some_and(|text| text.contains("worker63.exe"))));
+                context.input.pointer = Some((280.0, 235.0));
+                context.input.scroll = 10_000.0;
+                context.frame(&mut surface, &mut app);
+                context.frame(&mut surface, &mut app);
+                let pid = t!("by_running_app.preview_pid", pid = 1234);
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.value() == Some(&pid)
+                        && node
+                            .bounds()
+                            .is_some_and(|b| b.y0 > dialog.y0 && b.y1 <= footer.y0)
+                }));
+            }
             assert_eq!(bounds(&context, Role::Dialog, &title), dialog);
             assert_eq!(bounds(&context, Role::Button, &done), footer);
         }
