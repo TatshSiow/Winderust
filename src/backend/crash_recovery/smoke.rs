@@ -374,10 +374,17 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
     } else {
         None
     };
-    if query_process_value(process.raw(), &ProcessValue::PriorityClass(0))?
-        != ProcessValue::PriorityClass(NORMAL_PRIORITY_CLASS)
-    {
-        return Err("Disposable smoke process must start at Normal priority.".to_owned());
+    let ProcessValue::PriorityClass(observed_priority) =
+        query_process_value(process.raw(), &ProcessValue::PriorityClass(0))?
+    else {
+        return Err("Smoke priority query returned a different process property.".to_owned());
+    };
+    if observed_priority != NORMAL_PRIORITY_CLASS {
+        return Err(format!(
+            "Disposable target for {scenario} (PID {}) had priority class {observed_priority:#x} \
+             before helper startup, expected Normal ({NORMAL_PRIORITY_CLASS:#x}).",
+            target.id
+        ));
     }
     let cpu_set_baseline = if scenario == CPU_SETS_SCENARIO {
         let id = cpu_set_inventory()

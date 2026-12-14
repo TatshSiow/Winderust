@@ -272,8 +272,13 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
         creation_time: creation_time(target.0.as_raw_handle().cast())?,
         executable_path: process_path(target.0.as_raw_handle().cast())?,
     };
-    if priority(&target.0)? != NORMAL_PRIORITY_CLASS {
-        return Err("Disposable target did not start at Normal priority.".to_owned());
+    let observed_priority = priority(&target.0)?;
+    if observed_priority != NORMAL_PRIORITY_CLASS {
+        return Err(format!(
+            "Disposable target for {scenario} (PID {}) had priority class {observed_priority:#x} \
+             at the initial check, expected Normal ({NORMAL_PRIORITY_CLASS:#x}).",
+            identity.id
+        ));
     }
     let original_affinity = (scenario == AFFINITY_RUNTIME_EXIT)
         .then(|| affinity(&target.0))
@@ -479,8 +484,25 @@ fn read_fixture_messages(stdout: std::process::ChildStdout) -> Receiver<Result<S
 fn next_state(messages: &Receiver<Result<String, String>>) -> Result<FixtureState, String> {
     let line = messages
         .recv_timeout(TIMEOUT)
-        .map_err(|error| format!("Fixture state deadline failed: {error}"))??;
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                format!("Fixture did not report the next state within {TIMEOUT:?}.")
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                "Fixture output closed before reporting the next state.".to_owned()
+            }
+        })??;
     serde_json::from_str(&line).map_err(|error| format!("Invalid fixture state: {error}: {line}"))
+}
+
+#[test]
+fn fixture_state_reports_closed_output() {
+    let (sender, messages) = mpsc::channel();
+    drop(sender);
+    assert_eq!(
+        next_state(&messages).unwrap_err(),
+        "Fixture output closed before reporting the next state."
+    );
 }
 
 fn wait_child(child: &mut Child) -> Result<ExitStatus, String> {

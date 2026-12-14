@@ -104,6 +104,11 @@ production protocol and replay loop for committed and pending process intents. S
 no-op in the harness. Coverage is limited to process mutations and helper exit. Fixture modes are available in
 `recovery-smoke` builds. If a running app locks the debug executable, add `--target-dir target/recovery-smoke`.
 
+Run these tests where no other process manager, including another Winderust instance, adjusts the disposable
+child. A separate build directory avoids executable locks but does not isolate process policies. If the target
+leaves Normal priority before helper startup, check for an external priority change. The recovery helper has
+not run yet.
+
 ## Priority Control checks
 
 The native handoff check applies Process Priority and Efficiency Mode to one
