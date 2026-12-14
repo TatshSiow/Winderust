@@ -1,4 +1,7 @@
-use super::{CycleObservations, RuntimeCore, Settings};
+use super::{
+    shared_automation_state, CycleObservations, PassInputs, PriorityDispatch, RefreshPlan,
+    RefreshScheduler, RuntimeCore, SchedulerEvent, Settings, WakeSchedule,
+};
 use crate::{
     control::{
         priority_efficiency::{
@@ -25,6 +28,274 @@ impl Drop for OwnedChild {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
+    let wake = WakeSchedule::new(&Default::default(), &Default::default());
+    RefreshPlan::new(
+        PassInputs {
+            configured: settings,
+            settings,
+            plugged_in: Some(true),
+            watcher_active: true,
+            hidden: false,
+            settings_changed: false,
+            newly_blocked: false,
+            instance_balancing_reset: false,
+            controller_poll_required: false,
+            wake: &wake,
+        },
+        runner,
+        &mut false,
+    )
+}
+
+#[test]
+fn shared_priority_checks_avoid_extra_wakes_without_skips_and_require_a_complete_pass() {
+    use super::RefreshDomain::*;
+    for all_enabled in [false, true] {
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.io_priority.enabled = true;
+        settings.io_priority.visible_window_detection_enabled = true;
+        settings.dynamic_priority_boost.enabled = all_enabled;
+        settings.gpu_priority.enabled = all_enabled;
+        let shared = shared_automation_state(settings.clone());
+        let mut runner = RuntimeCore::default();
+        let plan = priority_plan(&settings, &runner);
+        // The only catalog row is the test runner, always excluded from mutation.
+        let pid = std::process::id();
+        let process = ProcessInfo {
+            id: pid,
+            creation_time: Some(1),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: false,
+            name: "test.exe".into(),
+            image_path: Some(r"C:\test.exe".into()),
+        };
+        let base = Instant::now() + Duration::from_secs(60);
+        let mut scheduler = RefreshScheduler::new(base);
+        let pass = |runner: &mut RuntimeCore,
+                    scheduler: &mut RefreshScheduler,
+                    ms,
+                    focus_only,
+                    foreground| {
+            let mut observations = CycleObservations::with_adaptive_cpu_sample(
+                vec![process.clone()],
+                foreground,
+                None,
+            )
+            .with_visible_windows(Default::default());
+            PriorityDispatch {
+                settings: &settings,
+                shared: &shared,
+                plan: &plan,
+                now: base + Duration::from_millis(ms),
+                focus_only,
+            }
+            .after_adaptive(runner, scheduler, &mut observations);
+            assert!(!observations.reuse_priority_checks());
+            assert!(!observations.priority_check_reused());
+        };
+        pass(&mut runner, &mut scheduler, 0, false, Some(pid));
+        let deadline = base + Duration::from_secs(1);
+        assert_eq!(
+            runner.priority_checks.map(|c| c.reuse_until),
+            Some(deadline)
+        );
+        for ms in [100, 999] {
+            let now = base + Duration::from_millis(ms);
+            scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+            pass(&mut runner, &mut scheduler, ms, true, Some(pid));
+            assert_eq!(
+                runner.priority_checks.map(|c| c.reuse_until),
+                Some(now + Duration::from_secs(1))
+            );
+            for domain in [IoPriority, DynamicPriorityBoost, GpuPriority] {
+                if plan.schedule.required(domain) {
+                    assert_eq!(
+                        scheduler.remaining(domain, now),
+                        plan.schedule.interval(domain)
+                    );
+                }
+            }
+        }
+        scheduler.invalidate(SchedulerEvent::ForegroundChanged, deadline);
+        pass(&mut runner, &mut scheduler, 1000, true, Some(pid));
+        assert_eq!(
+            runner.priority_checks.map(|c| c.reuse_until),
+            Some(deadline + Duration::from_secs(1))
+        );
+        assert_eq!(
+            scheduler.remaining(IoPriority, deadline),
+            plan.schedule.interval(IoPriority)
+        );
+        if all_enabled {
+            scheduler.schedule_now(IoPriority, deadline);
+            pass(&mut runner, &mut scheduler, 1100, true, Some(pid));
+            assert_eq!(runner.priority_checks, None);
+            assert_eq!(
+                scheduler.remaining(GpuPriority, deadline),
+                plan.schedule.interval(GpuPriority)
+            );
+        }
+        scheduler.invalidate(SchedulerEvent::ForegroundChanged, deadline);
+        pass(&mut runner, &mut scheduler, 1200, true, None);
+        assert_eq!(runner.priority_checks, None);
+    }
+}
+
+#[test]
+#[ignore = "changes and restores Dynamic Priority Boost on suspended disposable Windows processes"]
+fn window_changes_preserve_background_ownership_and_match_full_checks() -> Result<(), String> {
+    use crate::{
+        config::ProcessDynamicPriorityBoostSetting as Boost,
+        control::dynamic_priority_boost::{
+            current_dynamic_priority_boost_state, DynamicPriorityBoostController,
+            DynamicPriorityBoostState::{Disabled, Enabled},
+        },
+    };
+    use windows_sys::Win32::System::{
+        Threading::{GetCurrentThread, CREATE_SUSPENDED},
+        WindowsProgramming::QueryThreadCycleTime,
+    };
+
+    fn cycles() -> Result<u64, String> {
+        let mut value = 0;
+        // SAFETY: The pseudo-handle refers to this thread and the output is writable.
+        if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut value) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(value)
+    }
+
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?).join("System32");
+    let mut children = Vec::new();
+    let mut targets = Vec::new();
+    for name in ["PING.EXE", "whoami.exe"]
+        .into_iter()
+        .chain(std::iter::repeat_n("hostname.exe", 8))
+    {
+        let image = system.join(name);
+        let child = OwnedChild(
+            Command::new(&image)
+                .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | NORMAL_PRIORITY_CLASS)
+                .spawn()
+                .map_err(|e| e.to_string())?,
+        );
+        targets.push(
+            capture_process_action_target(child.0.id(), &image, false)
+                .map_err(|e| e.to_string())?,
+        );
+        children.push(child);
+    }
+    let mut rows = crate::foreground::list_processes_with_paths()?;
+    rows.retain(|row| targets.iter().any(|target| target.id == row.id));
+    assert_eq!(rows.len(), targets.len());
+    let read = || {
+        targets
+            .iter()
+            .map(|target| current_dynamic_priority_boost_state(target, false))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let original = read()?;
+    let mut settings = Settings::default();
+    settings.general.allow_cross_session_process_control = false;
+    let policy = &mut settings.dynamic_priority_boost;
+    policy.enabled = true;
+    policy.foreground_detection_enabled = true;
+    policy.visible_window_detection_enabled = true;
+    policy.foreground_boost = Boost::Enabled;
+    policy.visible_window_boost = Boost::Disabled;
+    policy.background_boost = Boost::Disabled;
+    let mut reference = Vec::new();
+    for incremental in [false, true] {
+        let shared = shared_automation_state(settings.clone());
+        let mut runner = RuntimeCore::default();
+        let plan = priority_plan(&settings, &runner);
+        let base = Instant::now() + Duration::from_secs(60);
+        let mut scheduler = RefreshScheduler::new(base);
+        let mut external = DynamicPriorityBoostController::default();
+        for (step, (ms, focus)) in [
+            (0, 0),
+            (100, 1),
+            (200, 1),
+            (300, 0),
+            (400, 1),
+            (999, 1),
+            (1100, 1),
+            (1200, 0),
+            (2100, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = base + Duration::from_millis(ms);
+            if ms == 999 {
+                external
+                    .apply_process_list_action(&targets[2], Enabled, false, &Default::default())
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(read()?[2], Enabled);
+            }
+            if !incremental || ms != 1100 {
+                scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+            }
+            let mut pass = CycleObservations::with_adaptive_cpu_sample(
+                rows.clone(),
+                Some(targets[focus].id),
+                None,
+            )
+            .with_visible_windows([targets[0].id, targets[1].id].into());
+            let start_cycles = cycles()?;
+            let start = Instant::now();
+            pass.capture_priority_windows(plan.priority.needs_visible_windows(&settings));
+            PriorityDispatch {
+                settings: &settings,
+                shared: &shared,
+                plan: &plan,
+                now,
+                focus_only: incremental && ms != 0 && ms != 1100,
+            }
+            .after_adaptive(&mut runner, &mut scheduler, &mut pass);
+            let elapsed_ns = start.elapsed().as_nanos();
+            let cpu_cycles = cycles()? - start_cycles;
+            println!(
+                "incremental={incremental} ms={ms} elapsed_ns={elapsed_ns} cycles={cpu_cycles}"
+            );
+            let actual = read()?;
+            let domain = super::RefreshDomain::DynamicPriorityBoost;
+            let reused = incremental && ((1..1000).contains(&ms) || ms == 1200);
+            assert_eq!(pass.priority_check_reused(), reused);
+            let remaining = if reused {
+                let deadline = if ms == 1200 { 2200 } else { 1100 };
+                Duration::from_millis(deadline - ms)
+            } else {
+                plan.schedule.interval(domain)
+            };
+            assert_eq!(scheduler.remaining(domain, now), remaining);
+            let mut expected = vec![Disabled; targets.len()];
+            expected[focus] = Enabled;
+            if incremental && ms == 999 {
+                // The unchanged background process is deliberately left alone until verification.
+                expected[2] = Enabled;
+            } else if incremental {
+                assert_eq!(actual, reference[step]);
+            }
+            assert_eq!(actual, expected);
+            if !incremental {
+                reference.push(actual);
+            }
+        }
+        external.shutdown()?;
+        runner.shutdown()?;
+        assert_eq!(read()?, original);
+    }
+    Ok(())
 }
 
 #[test]

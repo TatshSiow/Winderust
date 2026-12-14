@@ -518,7 +518,7 @@ fn win32k_restriction_requires_an_invalid_initial_query_and_a_positive_probe() {
 }
 
 #[test]
-fn ten_gpu_policy_scans_cache_only_confirmed_win32k_restrictions() {
+fn repeated_gpu_policy_scans_reuse_clean_checks_and_preserve_skip_behavior() {
     use crate::{
         action_log::{ActionLog, ActionLogLevel, ActionLogResult},
         config::{GpuPrioritySettings, ProcessGpuPrioritySetting},
@@ -532,6 +532,7 @@ fn ten_gpu_policy_scans_cache_only_confirmed_win32k_restrictions() {
         foreground_detection_enabled: false,
         visible_window_detection_enabled: false,
         background_priority: ProcessGpuPrioritySetting::Idle,
+        preserve_background_priority: false,
         ..Default::default()
     };
     let observed = ProcessInfo {
@@ -546,37 +547,69 @@ fn ten_gpu_policy_scans_cache_only_confirmed_win32k_restrictions() {
         name: "app-42.exe".into(),
         image_path: Some(target(42, 7).executable_path),
     };
-    for (restriction, queries, result, level) in [
+    for (restriction, failure, queries, expected_events, expected_log) in [
+        (None, None, 1, &["open", "query"][..], None),
         (
             Some(true),
+            Some(FakeFailure::QueryInvalidParameter),
             1,
-            ActionLogResult::SkippedInfo,
-            ActionLogLevel::Information,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::SkippedInfo,
+                ActionLogLevel::Information,
+                "0xC000000D",
+            )),
         ),
-        (None, 10, ActionLogResult::Skipped, ActionLogLevel::Warning),
+        (
+            None,
+            Some(FakeFailure::QueryInvalidParameter),
+            10,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "0xC000000D",
+            )),
+        ),
+        (
+            None,
+            Some(FakeFailure::Unavailable),
+            10,
+            &["open", "query"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "GPU context unavailable",
+            )),
+        ),
     ] {
-        let mut platform = FakePlatform::new(2);
+        let mut platform = FakePlatform::new(gpu_priority_raw(ProcessGpuPriority::Idle));
         platform.win32k_restricted = restriction;
-        platform
-            .failures
-            .extend([FakeFailure::QueryInvalidParameter; 10]);
+        if let Some(failure) = failure {
+            platform.failures.extend([failure; 10]);
+        }
         let mut controller = GpuPriorityController::with_platform(platform);
         let mut manager = GpuPriorityManager::default();
         let mut log = ActionLog::new(32);
-        for _ in 0..10 {
-            let mut observations = CycleObservations::with_processes(vec![observed.clone()]);
+        for pass in 0..10 {
+            let mut observations = CycleObservations::with_adaptive_cpu_sample(
+                vec![observed.clone()],
+                Some(observed.id),
+                None,
+            );
+            observations.set_reuse_priority_checks(pass != 0);
             let status = manager.update(
                 &mut controller,
                 &settings,
                 &ProcessGuardSettings::default(),
                 true,
                 true,
-                None,
+                Some(observed.id),
                 &mut observations,
                 &mut log,
             );
             assert_eq!(status.scanned_processes, 1);
-            assert_eq!(status.skipped_processes, 1);
+            assert_eq!(status.skipped_processes, usize::from(failure.is_some()));
             assert_eq!(status.failed_processes, 0);
             assert_eq!(status.denied_processes, 0);
             assert_eq!(status.adjusted_processes, 0);
@@ -585,13 +618,17 @@ fn ten_gpu_policy_scans_cache_only_confirmed_win32k_restrictions() {
         }
         assert!(!controller.has_managed_state());
         let events = controller.platform.events.lock().unwrap();
-        assert_eq!(*events, ["open", "query", "probe"].repeat(queries));
+        assert_eq!(*events, expected_events.repeat(queries));
         let entries = log.entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].process_id, Some(42));
-        assert_eq!(entries[0].result, result);
-        assert_eq!(entries[0].result.level(), level);
-        assert!(entries[0].reason.contains("0xC000000D"));
+        if let Some((result, level, cause)) = expected_log {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].process_id, Some(42));
+            assert_eq!(entries[0].result, result);
+            assert_eq!(entries[0].result.level(), level);
+            assert!(entries[0].reason.contains(cause));
+        } else {
+            assert!(entries.is_empty());
+        }
     }
 }
 

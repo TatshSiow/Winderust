@@ -195,6 +195,19 @@ policies and verification reads. Run with no competing policy on the child.
 Use `live_snapshot_matches_toolhelp_for_the_calling_thread` with the same test
 flags to require that native thread discovery succeeds without fallback.
 
+To compare full and incremental Dynamic Priority Boost checks, run
+`cargo test --locked --bin winderust window_changes_preserve_background_ownership_and_match_full_checks -- --ignored --nocapture --test-threads=1`.
+The fixture supplies focus and visibility for two suspended Windows child processes
+and keeps eight more in the background. It reads all ten states after each pass
+and verifies restoration on shutdown. A separate controller changes one background
+process at 999 ms. The incremental path must correct it at 1100 ms, one second after
+the first skip, without another focus event. Compare the five notifications after
+initialization against the same five plus verification. The last two switches check
+that a full pass can replace a pending wake. Elapsed time and [thread CPU cycles](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+are measured separately around policy dispatch with a supplied catalog and
+window observations. They exclude external readback, desktop event delivery
+and other automations. Run with no competing policy on these processes.
+
 For optimized timings, add `--release` before the test name. Run the command
 in several fresh processes. Record the first `bottleneck` sample separately
 from later samples. To investigate a slow first sample, time GPU Engine query

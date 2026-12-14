@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     failures::PriorityFailures,
-    reconciliation::{PriorityDetection, PriorityScan},
+    reconciliation::{PriorityCheckCache, PriorityDetection, PriorityScan},
     PriorityProcessTier,
 };
 
@@ -40,6 +40,7 @@ pub struct DynamicPriorityBoostSnapshot {
 pub struct DynamicPriorityBoostManager {
     failure_suppression: ExecutionFailureTracker,
     non_release_failures: PriorityFailures,
+    checked: PriorityCheckCache<DynamicPriorityBoostState>,
 }
 
 impl DynamicPriorityBoostManager {
@@ -104,8 +105,13 @@ impl DynamicPriorityBoostManager {
             }
         };
 
+        let mut previous = self.checked.take_previous(
+            observations.reuse_priority_checks() && !controller.has_unconfirmed_policy_state(),
+        );
         let Some(targets) = scan.select(
             observations,
+            &previous,
+            &self.failure_suppression,
             |path, tier, allow_default| boost_policy(settings, path, tier, allow_default),
             |_| false,
         ) else {
@@ -124,9 +130,24 @@ impl DynamicPriorityBoostManager {
             action_log,
             "process is excluded or no longer matches dynamic priority boost defaults",
         );
+        let cache_results = plan.observations_complete
+            && release_failures.count == 0
+            && controller.release_retry_delay(Instant::now()).is_none()
+            && !controller.has_unconfirmed_policy_state();
+        if !cache_results {
+            previous.clear();
+        }
         let mut skipped_processes = plan.skipped_processes;
         let mut applied_processes = 0;
         for target in plan.pending {
+            if self
+                .checked
+                .reuse(&mut previous, &target, &self.failure_suppression)
+                .is_some()
+            {
+                observations.note_priority_check_reused();
+                continue;
+            }
             let process_id = target.process.id;
             let process_name = target.process.name.as_str();
             let executable_path = target.path.as_ref();
@@ -135,7 +156,11 @@ impl DynamicPriorityBoostManager {
                 owner: ControlOwner::DynamicPriorityBoost,
                 state: target.policy,
             };
-            match controller.apply_policy_claim(claim, allow_cross_session_process_control) {
+            let result = controller.apply_policy_claim(claim, allow_cross_session_process_control);
+            if cache_results && result.is_ok() {
+                self.checked.record_verified(&target, false);
+            }
+            match result {
                 Ok(DynamicPriorityBoostApplyOutcome::Applied) => {
                     applied_processes += 1;
                     self.failure_suppression
@@ -161,6 +186,12 @@ impl DynamicPriorityBoostManager {
                     );
                 }
                 Err(err) => {
+                    if !previous.is_empty()
+                        && (matches!(err, ProcessControlError::Recovery(_))
+                            || controller.has_unconfirmed_policy_state())
+                    {
+                        previous.clear();
+                    }
                     record_process_mutation_failure(
                         &mut self.failure_suppression,
                         executable_path,
@@ -176,6 +207,9 @@ impl DynamicPriorityBoostManager {
                     );
                 }
             }
+        }
+        if controller.has_unconfirmed_policy_state() {
+            self.checked.clear();
         }
         if applied_processes > 0 {
             action_log.record(
@@ -252,6 +286,7 @@ impl DynamicPriorityBoostManager {
         action_log: &mut ActionLog,
         reason: &str,
     ) -> PriorityFailures {
+        self.checked.clear();
         let summary = controller.release_all_policy();
         self.record_policy_release(summary, action_log, reason)
     }

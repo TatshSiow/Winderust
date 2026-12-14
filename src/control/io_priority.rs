@@ -518,6 +518,12 @@ impl<P: IoPriorityPlatform> IoPriorityController<P> {
                 .any(|entry| entry.owner == ControlOwner::AdaptiveEngine)
     }
 
+    pub(crate) fn has_unconfirmed_policy_state(&self) -> bool {
+        self.managed
+            .values()
+            .any(|managed| managed.ownership != ProcessPropertyOwnership::Verified)
+    }
+
     pub(crate) fn release_retry_delay(&self, now: Instant) -> Option<Duration> {
         (!self.pending_releases.is_empty()).then(|| {
             self.next_release_retry
@@ -1554,11 +1560,13 @@ mod tests {
             IoPriorityPreservation::Exact,
         );
         controller.apply_policy_claim(claim.clone(), true).unwrap();
+        assert!(!controller.has_unconfirmed_policy_state());
         controller.platform.processes.get_mut(&42).unwrap().priority = 3;
         controller.platform.fail_next(FakeFailure::Relinquish);
 
         assert!(controller.apply_policy_claim(claim, true).is_err());
         assert!(controller.has_managed_state());
+        assert!(controller.has_unconfirmed_policy_state());
     }
 
     #[test]

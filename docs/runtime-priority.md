@@ -84,6 +84,19 @@
 
 ### Detection and restoration
 
+- On a settings or focus change, active Priority Control features share one foreground observation. They collect
+  visible-window owners once if any active feature needs them. Matching the focused executable can include several
+  processes. The match is shared only within the same process snapshot. Each feature still applies its own
+  detection switches, child protection, exclusions and custom rules.
+- The first pass checks all eligible targets. On subsequent focus-only passes, Dynamic Priority Boost, I/O Priority
+  and GPU Priority can reuse a verified decision for the same process ID, creation time, executable path and
+  effective policy, including preservation. A tier change triggers policy selection. The complete target list
+  still determines which claims to release. Reuse expires one second after the full pass. The first skip
+  schedules verification one second later. Further skips cannot delay it. A full check on a subsequent switch
+  replaces the scheduled check. An external change can remain until verification.
+- Changed settings, manual actions, uncertain observations and pending releases require fresh checks. Adaptive
+  Engine I/O claims also prevent reuse for I/O Priority. Thread Priority keeps its own verification schedule.
+  Process Priority, Efficiency Mode and Memory Priority retain their existing controller checks.
 - Each Priority Control pauses when Windows cannot verify the power source and its effective enablement or saved
   enabled settings differ. It releases its automatic claims through its existing restoration path. A dormant
   profile rechecks the source when full power notifications are unavailable.

@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     failures::PriorityFailures,
-    reconciliation::{PriorityDetection, PriorityScan},
+    reconciliation::{PriorityCheckCache, PriorityDetection, PriorityScan},
     PriorityProcessTier,
 };
 
@@ -58,6 +58,7 @@ pub struct GpuPrioritySnapshot {
 pub struct GpuPriorityManager {
     failure_suppression: ExecutionFailureTracker,
     non_release_failures: PriorityFailures,
+    checked: PriorityCheckCache<(ProcessGpuPriority, GpuPriorityPreservation)>,
     restrictions: restrictions::RestrictedProcesses,
     pending_skips: BTreeMap<ProcessInstance, GpuPrioritySkip>,
     pending_apply_log_count: usize,
@@ -121,8 +122,13 @@ impl GpuPriorityManager {
         };
         self.restrictions
             .begin_scan(controller.managed_process_ids());
+        let mut previous = self.checked.take_previous(
+            observations.reuse_priority_checks() && !controller.has_unconfirmed_policy_state(),
+        );
         let Some(targets) = scan.select(
             observations,
+            &previous,
+            &self.failure_suppression,
             |path, tier, allow_default| priority_policy(settings, path, tier, allow_default),
             |process| self.restrictions.observe(process.id, process.creation_time),
         ) else {
@@ -143,10 +149,25 @@ impl GpuPriorityManager {
             action_log,
             "process is excluded or no longer matches GPU priority defaults",
         );
+        let cache_results = plan.observations_complete
+            && release_failures.count == 0
+            && controller.release_retry_delay(Instant::now()).is_none()
+            && !controller.has_unconfirmed_policy_state();
+        if !cache_results {
+            previous.clear();
+        }
         let mut skipped_processes = plan.skipped_processes;
         let mut denied_processes = 0;
         let mut applied_log_count = 0;
         for target in plan.pending {
+            if let Some(preserved) =
+                self.checked
+                    .reuse(&mut previous, &target, &self.failure_suppression)
+            {
+                skipped_processes += usize::from(preserved);
+                observations.note_priority_check_reused();
+                continue;
+            }
             let process_id = target.process.id;
             let process_name = target.process.name.as_str();
             let executable_path = target.path.as_ref();
@@ -159,6 +180,17 @@ impl GpuPriorityManager {
             let instance = (process_id, target.creation_time);
             let result = controller.apply_policy_claim(claim, allow_cross_session_process_control);
             self.observe_skip_result(instance, executable_path, &result, action_log);
+            if cache_results
+                && matches!(
+                    result,
+                    Ok(GpuPriorityApplyOutcome::Applied
+                        | GpuPriorityApplyOutcome::Unchanged
+                        | GpuPriorityApplyOutcome::Preserved)
+                )
+            {
+                self.checked
+                    .record_verified(&target, result == Ok(GpuPriorityApplyOutcome::Preserved));
+            }
             match result {
                 Ok(GpuPriorityApplyOutcome::Win32kRestricted(_)) => {
                     self.restrictions.remember(instance);
@@ -189,6 +221,12 @@ impl GpuPriorityManager {
                     skipped_processes += 1;
                 }
                 Err(error) => {
+                    if !previous.is_empty()
+                        && (matches!(error, ProcessControlError::Recovery(_))
+                            || controller.has_unconfirmed_policy_state())
+                    {
+                        previous.clear();
+                    }
                     record_process_mutation_failure(
                         &mut self.failure_suppression,
                         executable_path,
@@ -204,6 +242,9 @@ impl GpuPriorityManager {
                     );
                 }
             }
+        }
+        if controller.has_unconfirmed_policy_state() {
+            self.checked.clear();
         }
         self.record_pending_log_summaries(applied_log_count, Instant::now(), action_log);
 
@@ -300,6 +341,7 @@ impl GpuPriorityManager {
         action_log: &mut ActionLog,
         reason: &str,
     ) -> PriorityFailures {
+        self.checked.clear();
         let summary = controller.release_all_policy();
         let failures = self.record_release_summary(summary, action_log, reason, true);
         self.pending_apply_log_count = 0;

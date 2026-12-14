@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     failures::PriorityFailures,
-    reconciliation::{PriorityDetection, PriorityScan},
+    reconciliation::{PriorityCheckCache, PriorityDetection, PriorityScan},
     PriorityProcessTier,
 };
 
@@ -39,9 +39,14 @@ pub struct IoPrioritySnapshot {
 pub struct IoPriorityManager {
     failure_suppression: ExecutionFailureTracker,
     non_release_failures: PriorityFailures,
+    checked: PriorityCheckCache<(ProcessIoPriority, IoPriorityPreservation)>,
 }
 
 impl IoPriorityManager {
+    pub(crate) fn invalidate_priority_checks(&mut self) {
+        self.checked.clear();
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "the pass-local controller and observations are clearer here than an argument bundle"
@@ -99,8 +104,17 @@ impl IoPriorityManager {
             }
         };
 
+        // Adaptive Engine can acquire or release this property outside the static pass.
+        let adaptive_idle = !controller.has_adaptive_restraint_state();
+        let mut previous = self.checked.take_previous(
+            observations.reuse_priority_checks()
+                && adaptive_idle
+                && !controller.has_unconfirmed_policy_state(),
+        );
         let Some(targets) = scan.select(
             observations,
+            &previous,
+            &self.failure_suppression,
             |path, tier, allow_default| priority_policy(settings, path, tier, allow_default),
             |_| false,
         ) else {
@@ -119,9 +133,25 @@ impl IoPriorityManager {
             action_log,
             "process is excluded or no longer matches I/O priority defaults",
         );
+        let cache_results = adaptive_idle
+            && plan.observations_complete
+            && release_failures.count == 0
+            && controller.release_retry_delay(Instant::now()).is_none()
+            && !controller.has_unconfirmed_policy_state();
+        if !cache_results {
+            previous.clear();
+        }
         let mut skipped_processes = plan.skipped_processes;
         let mut applied_processes = 0;
         for target in plan.pending {
+            if let Some(preserved) =
+                self.checked
+                    .reuse(&mut previous, &target, &self.failure_suppression)
+            {
+                skipped_processes += usize::from(preserved);
+                observations.note_priority_check_reused();
+                continue;
+            }
             let process_id = target.process.id;
             let process_name = target.process.name.as_str();
             let executable_path = target.path.as_ref();
@@ -131,7 +161,19 @@ impl IoPriorityManager {
                 priority: target.policy.0,
                 preservation: target.policy.1,
             };
-            match controller.apply_policy_claim(claim, allow_cross_session_process_control) {
+            let result = controller.apply_policy_claim(claim, allow_cross_session_process_control);
+            if cache_results
+                && matches!(
+                    result,
+                    Ok(IoPriorityApplyOutcome::Applied
+                        | IoPriorityApplyOutcome::Unchanged
+                        | IoPriorityApplyOutcome::Preserved)
+                )
+            {
+                self.checked
+                    .record_verified(&target, result == Ok(IoPriorityApplyOutcome::Preserved));
+            }
+            match result {
                 Ok(IoPriorityApplyOutcome::Applied) => {
                     applied_processes += 1;
                     self.failure_suppression
@@ -163,6 +205,12 @@ impl IoPriorityManager {
                     }
                 }
                 Err(error) => {
+                    if !previous.is_empty()
+                        && (matches!(error, ProcessControlError::Recovery(_))
+                            || controller.has_unconfirmed_policy_state())
+                    {
+                        previous.clear();
+                    }
                     record_process_mutation_failure(
                         &mut self.failure_suppression,
                         executable_path,
@@ -178,6 +226,9 @@ impl IoPriorityManager {
                     );
                 }
             }
+        }
+        if controller.has_unconfirmed_policy_state() {
+            self.invalidate_priority_checks();
         }
         if applied_processes > 0 {
             action_log.record(
@@ -254,6 +305,7 @@ impl IoPriorityManager {
         action_log: &mut ActionLog,
         reason: &str,
     ) -> PriorityFailures {
+        self.invalidate_priority_checks();
         let summary = controller.release_all_policy(ControlOwner::IoPriority);
         self.record_policy_release(summary, action_log, reason)
     }

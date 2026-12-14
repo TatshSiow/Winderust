@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use crate::{
     config::PriorityChildProtectionSettings,
-    foreground::{is_foreground_process, ProcessInfo, ProtectedProcesses},
+    foreground::{ProcessInfo, ProtectedProcesses},
     runtime::observations::{CycleObservations, PriorityChildProcesses},
 };
 
@@ -55,8 +55,13 @@ impl<'a> PriorityClassifier<'a> {
         process: &ProcessInfo,
         path: &Path,
     ) -> Option<(PriorityProcessTier, bool)> {
-        let foreground =
-            is_foreground_process(process.id, path, self.foreground_id, self.foreground_path);
+        let foreground = self.observations.priority_foreground_match(
+            self.foreground_id,
+            self.foreground_path,
+            index,
+            process,
+            path,
+        );
         let visible = !foreground
             && self.visible.is_some_and(|windows| {
                 self.observations

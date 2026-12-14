@@ -1729,6 +1729,11 @@ fn run_background_automation(
             );
         }
 
+        // Focus and settings changes make all active priority policies due together.
+        // Leave the foreground suspension release ahead of window enumeration.
+        if (wake_events.foreground_changed || settings_changed) && plan.priority.any_active() {
+            observations.capture_priority_windows(plan.priority.needs_visible_windows(settings));
+        }
         let priority = PriorityDispatch {
             settings,
             shared: &shared,

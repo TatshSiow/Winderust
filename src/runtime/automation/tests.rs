@@ -1659,6 +1659,23 @@ fn explicit_cpu_allocation_rules_exclude_only_active_usable_rules() {
 }
 
 #[test]
+fn only_active_priority_controls_request_visible_windows() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.gpu_priority.visible_window_detection_enabled = true;
+    settings.io_priority.enabled = true;
+    settings.io_priority.visible_window_detection_enabled = false;
+    let needed = |settings: &Settings, blocked| {
+        PriorityPlan::new(settings, settings, Some(true), true, false, blocked)
+            .needs_visible_windows(settings)
+    };
+    assert!(!needed(&settings, false));
+    settings.gpu_priority.enabled = true;
+    assert!(needed(&settings, false));
+    assert!(!needed(&settings, true));
+}
+
+#[test]
 fn priority_plan_keeps_each_domain_independent_across_source_changes() {
     fn enablement(settings: &mut Settings) -> [&mut bool; 7] {
         [

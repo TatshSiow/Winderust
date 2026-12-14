@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -13,7 +13,10 @@ use crate::{
     config::{PriorityChildProtectionSettings, ProcessGuardSettings},
     control::process::{ProcessControlTarget, ProcessTargetKey},
     foreground::{
-        process_list::{catalog_process_executable_path, verified_process_executable_path},
+        process_list::{
+            catalog_process_executable_path, normalize_path_slashes,
+            verified_process_executable_path,
+        },
         process_session_id, ProcessInfo, ProtectedProcesses,
     },
     rules::ExecutionFailureTracker,
@@ -105,12 +108,16 @@ impl<'a> PriorityScan<'a> {
 
     /// A focus-sensitive override can still require a pause after the defaults
     /// agreed. Discard the entire selection in that case, including earlier matches.
-    pub fn select<P: PartialEq>(
+    pub fn select<P: Copy + PartialEq>(
         &self,
         observations: &mut CycleObservations,
+        previous: &PriorityCheckCache<P>,
+        failures: &ExecutionFailureTracker,
         policy: impl Fn(&str, PriorityProcessTier, bool) -> Option<P>,
         mut observe_restriction: impl FnMut(&ProcessInfo) -> bool,
     ) -> Option<PriorityTargets<'_, P>> {
+        let focus_unknown = self.detection.foreground && self.foreground_process_id.is_none();
+        let observations_complete = !focus_unknown && observations.service_process_ids().is_ok();
         let mut classifier = PriorityClassifier::new(
             observations,
             &self.processes,
@@ -120,11 +127,11 @@ impl<'a> PriorityScan<'a> {
             self.detection.visible_window,
             self.detection.child_protection,
         );
-        let focus_unknown = self.detection.foreground && self.foreground_process_id.is_none();
         let mut targets = PriorityTargets {
             scanned_processes: self.processes.len(),
             by_pid: BTreeMap::new(),
             skipped_processes: 0,
+            observations_complete,
         };
         for (index, process) in self.processes.iter().enumerate() {
             // Restrictions follow live instances even while a rule excludes them.
@@ -141,7 +148,20 @@ impl<'a> PriorityScan<'a> {
             else {
                 continue;
             };
-            let selected = policy(&path, tier, allow_default);
+            let inputs = PolicyInputs {
+                tier,
+                allow_default,
+            };
+            let previous_policy = (observations_complete && !restricted)
+                .then(|| previous.0.get(&process.id))
+                .flatten()
+                .filter(|checked| {
+                    checked.matches_identity(creation_time, &path)
+                        && checked.inputs == inputs
+                        && !path_has_failure(failures, &path)
+                })
+                .map(|checked| checked.policy);
+            let selected = previous_policy.or_else(|| policy(&path, tier, allow_default));
             if focus_unknown
                 && selected != policy(&path, PriorityProcessTier::Foreground, allow_default)
             {
@@ -159,12 +179,100 @@ impl<'a> PriorityScan<'a> {
                         creation_time,
                         path,
                         policy,
+                        inputs,
                     },
                 );
             }
         }
         Some(targets)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PolicyInputs {
+    tier: PriorityProcessTier,
+    allow_default: bool,
+}
+
+struct CheckedPriorityPolicy<P> {
+    creation_time: u64,
+    path: Box<str>,
+    inputs: PolicyInputs,
+    policy: P,
+    preserved: bool,
+}
+
+impl<P> CheckedPriorityPolicy<P> {
+    fn matches_identity(&self, creation_time: u64, path: &str) -> bool {
+        self.creation_time == creation_time && self.path.as_ref() == path
+    }
+}
+
+pub(super) struct PriorityCheckCache<P>(BTreeMap<u32, CheckedPriorityPolicy<P>>);
+
+impl<P> Default for PriorityCheckCache<P> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<P: Copy + PartialEq> PriorityCheckCache<P> {
+    pub fn take_previous(&mut self, reuse_allowed: bool) -> Self {
+        let previous = std::mem::take(self);
+        if reuse_allowed {
+            previous
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn reuse(
+        &mut self,
+        previous: &mut Self,
+        target: &PriorityTarget<'_, P>,
+        failures: &ExecutionFailureTracker,
+    ) -> Option<bool> {
+        let Entry::Occupied(entry) = previous.0.entry(target.process.id) else {
+            return None;
+        };
+        let checked = entry.get();
+        if !checked.matches_identity(target.creation_time, &target.path)
+            || checked.policy != target.policy
+            || path_has_failure(failures, &target.path)
+        {
+            return None;
+        }
+        let mut checked = entry.remove();
+        checked.inputs = target.inputs;
+        let preserved = checked.preserved;
+        self.0.insert(target.process.id, checked);
+        Some(preserved)
+    }
+
+    pub fn record_verified(&mut self, target: &PriorityTarget<'_, P>, preserved: bool) {
+        self.0.insert(
+            target.process.id,
+            CheckedPriorityPolicy {
+                creation_time: target.creation_time,
+                path: target.path.as_ref().into(),
+                inputs: target.inputs,
+                policy: target.policy,
+                preserved,
+            },
+        );
+    }
+}
+
+fn path_has_failure(failures: &ExecutionFailureTracker, path: &str) -> bool {
+    !failures.is_empty() && failures.has_key_failure(normalize_path_slashes(path).as_ref())
 }
 
 fn verified_path(process: &ProcessInfo) -> Option<Cow<'_, str>> {
@@ -179,6 +287,7 @@ pub(super) struct PriorityTarget<'a, P> {
     pub creation_time: u64,
     pub path: Cow<'a, str>,
     pub policy: P,
+    inputs: PolicyInputs,
 }
 
 impl<P> PriorityTarget<'_, P> {
@@ -197,6 +306,7 @@ pub(super) struct PriorityTargets<'a, P> {
     scanned_processes: usize,
     by_pid: BTreeMap<u32, PriorityTarget<'a, P>>,
     skipped_processes: usize,
+    observations_complete: bool,
 }
 
 impl<'a, P> PriorityTargets<'a, P> {
@@ -250,6 +360,7 @@ impl<'a, P> PriorityTargets<'a, P> {
             pending: self.by_pid.into_values(),
             skipped_processes: self.skipped_processes,
             auto_excluded_processes: excluded.into_iter().collect(),
+            observations_complete: self.observations_complete,
         }
     }
 }
@@ -260,6 +371,7 @@ pub(super) struct PriorityPlan<'a, P> {
     pub pending: std::collections::btree_map::IntoValues<u32, PriorityTarget<'a, P>>,
     pub skipped_processes: usize,
     pub auto_excluded_processes: Vec<String>,
+    pub observations_complete: bool,
 }
 
 #[cfg(test)]

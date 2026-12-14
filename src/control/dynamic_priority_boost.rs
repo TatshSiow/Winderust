@@ -403,6 +403,12 @@ impl<P: DynamicPriorityBoostPlatform> DynamicPriorityBoostController<P> {
         summary
     }
 
+    pub(crate) fn has_unconfirmed_policy_state(&self) -> bool {
+        self.managed
+            .values()
+            .any(|managed| managed.ownership != ProcessPropertyOwnership::Verified)
+    }
+
     pub(crate) fn release_retry_delay(&self, now: Instant) -> Option<Duration> {
         (!self.pending_releases.is_empty()).then(|| {
             self.next_release_retry

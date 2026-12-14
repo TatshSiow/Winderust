@@ -19,12 +19,29 @@ pub(super) struct PriorityControl {
     thread_priority: ThreadPriorityManager,
     pub(super) thread_verification_due: Option<Instant>,
     dynamic_priority_boost: DynamicPriorityBoostManager,
-    io_priority: IoPriorityManager,
+    pub(super) io_priority: IoPriorityManager,
     gpu_priority: GpuPriorityManager,
     memory_priority: MemoryPriorityManager,
 }
 
 impl RuntimeCore {
+    pub(in crate::runtime::automation) fn priority_checks_pending_release(
+        &self,
+        now: Instant,
+    ) -> bool {
+        self.io_priority_controller
+            .release_retry_delay(now)
+            .is_some()
+            || self
+                .dynamic_priority_boost_controller
+                .release_retry_delay(now)
+                .is_some()
+            || self
+                .gpu_priority_controller
+                .release_retry_delay(now)
+                .is_some()
+    }
+
     pub(in crate::runtime::automation) fn run_priority_and_efficiency_update(
         &mut self,
         settings: &Settings,

@@ -159,6 +159,7 @@ pub(super) struct RuntimeCore {
     pub(super) input_activity: InputActivityTracker,
     by_cpu_load_scheduler: ByCpuLoadScheduler,
     priority_control: priority_control::PriorityControl,
+    pub(super) priority_checks: Option<priority_dispatch::PriorityChecks>,
     pub(super) app_suspension_manager: AppSuspensionManager,
     pub(super) app_suspension_controller: Arc<Mutex<SuspensionController>>,
     last_app_suspension_shell_user_intent: Option<Instant>,
@@ -440,6 +441,14 @@ impl RuntimeCore {
             self.cpu_monitor = CpuUsageMonitor::default();
         }
         let explicitly_changed = events.settings_changed || events.suspend_resume || source_changed;
+        if changed
+            || explicitly_changed
+            || events.power_changed
+            || events.session_changed
+            || events.windows_event_watcher_change.is_some()
+        {
+            self.priority_checks = None;
+        }
         if source_changed
             || self
                 .last_settings
@@ -1048,7 +1057,13 @@ impl RuntimeCore {
             });
         let owner = ControlOwner::AdaptiveEngine;
         if track_io {
-            let episodes = verified.clone().map(|row| row.process.key()).collect();
+            let episodes: BTreeSet<_> = verified.clone().map(|row| row.process.key()).collect();
+            if !episodes.is_empty() || self.io_priority_controller.has_adaptive_restraint_state() {
+                // An entire restraint can start and end between two static I/O passes.
+                self.priority_control
+                    .io_priority
+                    .invalidate_priority_checks();
+            }
             let empty = BTreeSet::new();
             let eligible = if io_priority.is_some() {
                 &episodes
@@ -1390,6 +1405,7 @@ impl RuntimeCore {
         let mut statuses = ProcessControlCommandStatuses::default();
         if !commands.is_empty() {
             self.priority_control.thread_verification_due = None;
+            self.priority_checks = None;
         }
         for command in commands {
             // A guard may have been saved while this command waited behind other work.
@@ -1772,6 +1788,7 @@ impl RuntimeCore {
 
     pub(super) fn pause_priority_updates(&mut self, now: Instant) {
         self.blocked_recovery_recheck = Some(now);
+        self.priority_checks = None;
     }
 
     pub(super) fn retry_control_releases(
@@ -1779,6 +1796,9 @@ impl RuntimeCore {
         shared: &SharedAutomationState,
         now: Instant,
     ) -> Option<String> {
+        if self.priority_checks.is_some() && self.priority_checks_pending_release(now) {
+            self.priority_checks = None;
+        }
         let error = self.retry_priority_releases(shared, now);
         if let Err(error) = self.power_plan_controller.retry_pending_cleanup(now) {
             self.adaptive_processor_power_error =

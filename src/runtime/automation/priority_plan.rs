@@ -57,6 +57,22 @@ impl PriorityPlan {
         self.any(|schedule| schedule.active)
     }
 
+    pub(super) fn needs_visible_windows(&self, settings: &Settings) -> bool {
+        (self.efficiency_mode.active && settings.efficiency_mode.visible_window_detection_enabled)
+            || (self.process_priority.active
+                && settings.process_priority.visible_window_detection_enabled)
+            || (self.thread_priority.active
+                && settings.thread_priority.visible_window_detection_enabled)
+            || (self.dynamic_priority_boost.active
+                && settings
+                    .dynamic_priority_boost
+                    .visible_window_detection_enabled)
+            || (self.io_priority.active && settings.io_priority.visible_window_detection_enabled)
+            || (self.gpu_priority.active && settings.gpu_priority.visible_window_detection_enabled)
+            || (self.memory_priority.active
+                && settings.memory_priority.visible_window_detection_enabled)
+    }
+
     pub(super) fn source_recheck(&self) -> bool {
         self.any(|schedule| schedule.source_recheck)
     }
