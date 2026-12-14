@@ -22,7 +22,6 @@ use super::super::{
         app_rule_table, quick_edit_popover, quick_edit_trigger, rule_actions, rule_checkbox_column,
         rule_enabled, rule_target, rule_toolbar, table_fill_width, TableSortKey,
     },
-    watchdog::remove_rule,
     widgets::{
         confirmation_footer, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
         setting_row, settings_card, settings_heading, stateful_dialog, toggle_card,
@@ -121,8 +120,8 @@ impl Editor {
         let enabled = saved.general.enabled && saved_profile.cpu_limiter.enabled;
         let current_status =
             (status.source == Some(source) || status.waiting_for_power_source).then_some(status);
-        let mut rules = settings.cpu_limiter.rules.clone();
-        let (matching_rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+        let rules = &settings.cpu_limiter.rules;
+        let (matching_rows, add_rule) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let saved_rule = |rule: &CpuLimiterRule| {
@@ -134,6 +133,7 @@ impl Editor {
         };
         let mut remove = None;
         let mut edit_rule = None;
+        let mut updates = Vec::new();
         let [enable, status, app, method, focus, window, background, actions] = [
             "common.enable",
             "common.status",
@@ -173,17 +173,7 @@ impl Editor {
                 2 => TableSortKey::target(&rule.selector),
                 3 => TableSortKey::number(rule.affinity_limit.is_some()),
                 4..=6 if rule.affinity_limit.is_none() => {
-                    let (mode, limit) = [
-                        (rule.focus_mode, rule.focus_allowed_cpu_time_percent),
-                        (
-                            rule.visible_window_mode,
-                            rule.visible_window_allowed_cpu_time_percent,
-                        ),
-                        (
-                            rule.background_mode,
-                            rule.background_allowed_cpu_time_percent,
-                        ),
-                    ][column - 4];
+                    let (mode, limit) = limiter_time_tiers(rule)[column - 4];
                     let cap = if mode == ProcessRuleMode::Enabled {
                         u64::from(limit)
                     } else {
@@ -195,9 +185,10 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, matching_rows, 50, |row, index, icons| {
-            let rule = &mut rules[index];
+            let rule = &rules[index];
             let key = state_key(rule);
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            let mut checked = rule.enabled;
+            row.cell(|ui| rule_enabled(ui, &mut checked));
             row.cell(|ui| status_badge(ui, key, ""));
             row.cell(|ui| icons.target(ui, &rule.selector));
             let uses_affinity = rule.affinity_limit.is_some();
@@ -217,17 +208,20 @@ impl Editor {
                     }
                 })
                 .then_some(LimiterEditScope::Affinity);
-            let (selector, tiers) = limiter_time_tiers(rule);
-            for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(tiers) {
-                if let Some((next_mode, next_limit)) = row.cell(|ui| {
+            let mut tiers = limiter_time_tiers(rule);
+            for (key, tier) in LIMIT_LABELS.into_iter().zip(&mut tiers) {
+                if let Some(next) = row.cell(|ui| {
                     if uses_affinity {
                         ui.text("—").muted();
                         return None;
                     }
-                    cpu_time_quick_edit(ui, selector, key, source, (*mode, *limit), &modes)
+                    cpu_time_quick_edit(ui, &rule.selector, key, source, *tier, &modes)
                 }) {
-                    (*mode, *limit) = (next_mode, next_limit);
+                    *tier = next;
                 }
+            }
+            if checked != rule.enabled || tiers != limiter_time_tiers(rule) {
+                updates.push((index, checked, tiers));
             }
             let (edit, delete) = row.cell(rule_actions);
             if let Some(scope) = edit.then_some(LimiterEditScope::Rule).or(scope) {
@@ -242,7 +236,6 @@ impl Editor {
             self.limiter_edit = Some(LimiterEdit::new(rule, scope));
             ui.open_dialog(LIMITER_EDIT);
         }
-        remove_rule(&mut rules, remove);
         let guard = &settings.global().advanced.process_guard;
         if let Some(target) = self
             .path
@@ -349,16 +342,23 @@ impl Editor {
             });
             if save == Some(true) {
                 if *scope == LimiterEditScope::Add {
-                    rules.push(draft.clone());
-                } else if let Some(rule) = rules
-                    .iter_mut()
-                    .find(|rule| rule.selector.same_target(&draft.selector))
+                    settings.cpu_limiter.rules.push(draft.clone());
+                } else if let Some(index) = rules
+                    .iter()
+                    .position(|rule| rule.selector.same_target(&draft.selector))
                 {
                     match *scope {
-                        LimiterEditScope::Add | LimiterEditScope::Rule => rule.clone_from(draft),
-                        LimiterEditScope::Affinity => {
-                            rule.affinity_limit.clone_from(&draft.affinity_limit);
+                        LimiterEditScope::Rule if rules[index] != *draft => {
+                            settings.cpu_limiter.rules[index].clone_from(draft);
                         }
+                        LimiterEditScope::Affinity
+                            if rules[index].affinity_limit != draft.affinity_limit =>
+                        {
+                            settings.cpu_limiter.rules[index]
+                                .affinity_limit
+                                .clone_from(&draft.affinity_limit);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -367,8 +367,15 @@ impl Editor {
             }
         }
         self.editor_open = modal_open(ui);
-        if rules != settings.cpu_limiter.rules {
-            settings.cpu_limiter.rules = rules;
+        for (index, checked, tiers) in updates {
+            let rule = &mut settings.cpu_limiter.rules[index];
+            rule.enabled = checked;
+            for ((mode, limit), tier) in limiter_time_tiers_mut(rule).into_iter().zip(tiers) {
+                (*mode, *limit) = tier;
+            }
+        }
+        if let Some(index) = remove {
+            settings.cpu_limiter.rules.remove(index);
         }
     }
 }
@@ -379,26 +386,35 @@ const LIMIT_LABELS: [&str; 3] = [
     "cpu_limiter.background_allowed_cpu_time",
 ];
 
-type LimiterTimeTiers<'a> = [(&'a mut ProcessRuleMode, &'a mut u8); 3];
+fn limiter_time_tiers(rule: &CpuLimiterRule) -> [(ProcessRuleMode, u8); 3] {
+    [
+        (rule.focus_mode, rule.focus_allowed_cpu_time_percent),
+        (
+            rule.visible_window_mode,
+            rule.visible_window_allowed_cpu_time_percent,
+        ),
+        (
+            rule.background_mode,
+            rule.background_allowed_cpu_time_percent,
+        ),
+    ]
+}
 
-fn limiter_time_tiers(rule: &mut CpuLimiterRule) -> (&ExecutableSelector, LimiterTimeTiers<'_>) {
-    (
-        &rule.selector,
-        [
-            (
-                &mut rule.focus_mode,
-                &mut rule.focus_allowed_cpu_time_percent,
-            ),
-            (
-                &mut rule.visible_window_mode,
-                &mut rule.visible_window_allowed_cpu_time_percent,
-            ),
-            (
-                &mut rule.background_mode,
-                &mut rule.background_allowed_cpu_time_percent,
-            ),
-        ],
-    )
+fn limiter_time_tiers_mut(rule: &mut CpuLimiterRule) -> [(&mut ProcessRuleMode, &mut u8); 3] {
+    [
+        (
+            &mut rule.focus_mode,
+            &mut rule.focus_allowed_cpu_time_percent,
+        ),
+        (
+            &mut rule.visible_window_mode,
+            &mut rule.visible_window_allowed_cpu_time_percent,
+        ),
+        (
+            &mut rule.background_mode,
+            &mut rule.background_allowed_cpu_time_percent,
+        ),
+    ]
 }
 
 fn limiter_modes() -> [(ProcessRuleMode, std::borrow::Cow<'static, str>); 3] {
@@ -539,7 +555,7 @@ fn limiter_time_fields(
     ui.text(t!("cpu_limiter.cpu_time_scope_help")).muted();
     let choices = limiter_modes();
     let mut changed = false;
-    for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(limiter_time_tiers(rule).1) {
+    for (key, (mode, limit)) in LIMIT_LABELS.into_iter().zip(limiter_time_tiers_mut(rule)) {
         changed |= select(ui, key, mode, &choices);
         if *mode == ProcessRuleMode::Enabled {
             changed |= cpu_time_limit(ui, key, limit, numbers.as_deref_mut());

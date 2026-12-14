@@ -5,7 +5,7 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use cpui::{Align, IconName, TableColumn, Ui, Waker};
@@ -22,6 +22,7 @@ use crate::{
     rules::{decision_engine::matching_by_focus_rules, DecisionState},
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
+        job::refresh_due,
         notifications,
         table::{
             app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column,
@@ -70,29 +71,29 @@ impl Editor {
         }
         settings_heading(ui, &t!("common.rules"));
         let (preview, add_rule) = if focus {
-            let (rules, preview, add_rule) = app_rules(
+            app_rules(
                 ui,
-                &settings.by_focus.rules,
                 &mut self.focus_rule,
-                RuleTableStatus::new(settings, status, DecisionState::ByFocus, enabled, |s| {
-                    &s.by_focus.rules
-                }),
+                RuleTableStatus::new(
+                    settings,
+                    status,
+                    DecisionState::ByFocus,
+                    enabled,
+                    |s| &s.by_focus.rules,
+                    |s| &mut s.by_focus.rules,
+                ),
                 &self.plans,
                 |rule| AppRuleFields {
                     name: &rule.name,
-                    enabled: &mut rule.enabled,
+                    enabled: rule.enabled,
                     selector: &rule.selector,
-                    plan: &mut rule.power_plan_guid,
+                    plan: &rule.power_plan_guid,
                 },
-            );
-            if let Some(rules) = rules {
-                settings.by_focus.rules = rules;
-            }
-            (preview, add_rule)
+                |rule| (&mut rule.enabled, &mut rule.power_plan_guid),
+            )
         } else {
-            let (rules, preview, add_rule) = app_rules(
+            app_rules(
                 ui,
-                &settings.by_running_app.rules,
                 &mut self.running_rule,
                 RuleTableStatus::new(
                     settings,
@@ -100,19 +101,17 @@ impl Editor {
                     DecisionState::ByRunningApp,
                     enabled,
                     |s| &s.by_running_app.rules,
+                    |s| &mut s.by_running_app.rules,
                 ),
                 &self.plans,
                 |rule| AppRuleFields {
                     name: &rule.name,
-                    enabled: &mut rule.enabled,
+                    enabled: rule.enabled,
                     selector: &rule.selector,
-                    plan: &mut rule.power_plan_guid,
+                    plan: &rule.power_plan_guid,
                 },
-            );
-            if let Some(rules) = rules {
-                settings.by_running_app.rules = rules;
-            }
-            (preview, add_rule)
+                |rule| (&mut rule.enabled, &mut rule.power_plan_guid),
+            )
         };
         if preview {
             self.reset_preview();
@@ -313,7 +312,7 @@ pub(super) struct RunningPreview {
     request: Sender<Waker>,
     responses: Receiver<Result<ByRunningAppPreview, String>>,
     last: Option<Result<ByRunningAppPreview, String>>,
-    waiting: bool,
+    next_refresh: Option<Duration>,
 }
 
 impl RunningPreview {
@@ -325,11 +324,8 @@ impl RunningPreview {
         thread::Builder::new()
             .name("winderust-running-app-preview".into())
             .spawn(move || {
-                let mut next = Instant::now();
                 for wake in requests {
-                    thread::sleep(next.saturating_duration_since(Instant::now()));
                     let result = preview_matches(&snapshot, &guard);
-                    next = Instant::now() + Duration::from_secs(1);
                     if send.send(result).is_err() {
                         break;
                     }
@@ -341,7 +337,7 @@ impl RunningPreview {
             request,
             responses,
             last: None,
-            waiting: false,
+            next_refresh: Some(Duration::ZERO),
         })
     }
 
@@ -356,15 +352,25 @@ impl RunningPreview {
     }
 
     fn view(&mut self, ui: &mut Ui<'_>, plans: &[PowerPlan], open: bool) {
-        if let Some(result) = open.then(|| receive(&self.responses)).flatten() {
-            self.record(ui, result);
-            self.waiting = false;
-        }
-        if open && !self.waiting {
-            if self.request.send(ui.waker()).is_err() {
-                self.record(ui, Err(t!("common.unavailable").into_owned()));
+        if open {
+            if self.next_refresh.is_none() {
+                match self.responses.try_recv() {
+                    Ok(result) => {
+                        self.record(ui, result);
+                        self.next_refresh = Some(ui.elapsed() + Duration::from_secs(1));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.record(ui, Err(t!("common.unavailable").into_owned()));
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
             }
-            self.waiting = true;
+            if self.next_refresh.is_some_and(|at| refresh_due(ui, at)) {
+                self.next_refresh = None;
+                if self.request.send(ui.waker()).is_err() {
+                    self.record(ui, Err(t!("common.unavailable").into_owned()));
+                }
+            }
         }
         match &self.last {
             None => {
@@ -488,33 +494,31 @@ fn plan_name(plans: &[PowerPlan], guid: Option<&str>) -> String {
 
 struct AppRuleFields<'a> {
     name: &'a str,
-    enabled: &'a mut bool,
+    enabled: bool,
     selector: &'a ExecutableSelector,
-    plan: &'a mut Option<String>,
+    plan: &'a Option<String>,
 }
 
 fn app_rules<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
-    status: RuleTableStatus<'_>,
+    mut status: RuleTableStatus<'_, T>,
     plans: &[PowerPlan],
-    fields: impl Fn(&mut T) -> AppRuleFields<'_>,
-) -> (Option<Vec<T>>, bool, bool) {
-    let mut edited = rules.to_vec();
+    fields: impl Fn(&T) -> AppRuleFields<'_>,
+    fields_mut: impl Fn(&mut T) -> (&mut bool, &mut Option<String>),
+) -> (bool, bool) {
     let (rows, preview, add_rule) = rule_toolbar_with_action(
         ui,
-        rules,
-        |query, _| {
-            let index = query.source_index;
-            let rule = fields(&mut edited[index]);
-            query.matches(&visible_rule_name(rule.name, index))
+        status.rules(),
+        |query, rule| {
+            let rule = fields(rule);
+            query.matches(&visible_rule_name(rule.name, query.source_index))
                 || query.matches(rule.selector.value())
         },
         |ui| {
             ui.button(t!("common.preview_matches"))
                 .outline()
-                .disabled(rules.is_empty())
+                .disabled(status.rules().is_empty())
                 .clicked()
         },
     );
@@ -551,12 +555,12 @@ fn app_rules<T: Clone + PartialEq>(
         )
     };
     let rows = rows.sorted(ui, |index, column| {
-        let rule = fields(&mut edited[index]);
+        let rule = fields(&status.rules()[index]);
         match column {
-            0 => TableSortKey::number(*rule.enabled),
+            0 => TableSortKey::number(rule.enabled),
             1 => TableSortKey::text(t!(status.key(
                 index,
-                *rule.enabled,
+                rule.enabled,
                 !rule.selector.value().trim().is_empty(),
                 [rule.plan.as_deref(), None],
             ))),
@@ -568,17 +572,18 @@ fn app_rules<T: Clone + PartialEq>(
     app_rule_table(ui, &columns, rows, 52, |row, index, icons| {
         let AppRuleFields {
             name,
-            enabled,
+            enabled: was_enabled,
             selector,
             plan: selected,
-        } = fields(&mut edited[index]);
-        row.cell(|ui| rule_enabled(ui, enabled));
+        } = fields(&status.rules()[index]);
+        let mut enabled = was_enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
         let target = selector.value();
         row.cell(|ui| {
             status.badge(
                 ui,
                 index,
-                *enabled,
+                enabled,
                 !target.trim().is_empty(),
                 [selected.as_deref(), None],
             )
@@ -594,83 +599,96 @@ fn app_rules<T: Clone + PartialEq>(
                 });
             });
         });
-        if let Some(value) = row.cell(|ui| {
-            ui.key(
-                (
-                    status.source as u8,
-                    status.state as u8,
-                    index,
-                    selector,
-                    selected.as_deref(),
-                ),
-                |ui| {
-                    let reading = plan_display(selected.as_deref());
-                    let trigger = quick_edit_trigger(ui, &plan, target, &reading);
-                    quick_edit_popover(ui, &trigger, |ui| {
-                        let mut value = ui.local("plan", || selected.clone());
-                        let choices = plan_choices(plans, value.as_ref(), false);
-                        ui.field(&plan).children(|ui| {
-                            ui.select(&mut value, &choices).w_fill();
-                        });
-                        ui.local_mut(
-                            "plan",
-                            || selected.clone(),
-                            |draft| draft.clone_from(&value),
-                        );
-                        Some(value)
-                    })
-                },
-            )
-        }) {
-            *selected = value;
+        let new_plan = row
+            .cell(|ui| {
+                ui.key(
+                    (
+                        status.source as u8,
+                        status.state as u8,
+                        index,
+                        selector,
+                        selected.as_deref(),
+                    ),
+                    |ui| {
+                        let reading = plan_display(selected.as_deref());
+                        let trigger = quick_edit_trigger(ui, &plan, target, &reading);
+                        quick_edit_popover(ui, &trigger, |ui| {
+                            let mut value = ui.local("plan", || selected.clone());
+                            let choices = plan_choices(plans, value.as_ref(), false);
+                            ui.field(&plan).children(|ui| {
+                                ui.select(&mut value, &choices).w_fill();
+                            });
+                            ui.local_mut(
+                                "plan",
+                                || selected.clone(),
+                                |draft| draft.clone_from(&value),
+                            );
+                            Some(value)
+                        })
+                    },
+                )
+            })
+            .filter(|value| value != selected);
+        if enabled != was_enabled || new_plan.is_some() {
+            let (active, plan) = fields_mut(&mut status.rules_mut()[index]);
+            *active = enabled;
+            if let Some(value) = new_plan {
+                *plan = value;
+            }
         }
         row.cell(|ui| {
-            if let Some(value) = rule_table_actions(ui, index, rules.len()) {
+            if let Some(value) = rule_table_actions(ui, index, status.rules().len()) {
                 action = Some((index, value));
             }
         });
     });
-    if rules.is_empty() && draft.as_ref().is_some_and(|draft| draft.index.is_some()) {
+    if status.rules().is_empty() && draft.as_ref().is_some_and(|draft| draft.index.is_some()) {
         *draft = None;
     }
-    let source = status.source;
-    apply_rule_action(ui, &mut edited, draft, source, action);
-    rule_editor(
-        ui,
-        &mut edited,
-        draft,
-        source,
-        |ui, open, editing, rule, inputs| {
-            let AppRuleFields { selector, plan, .. } = fields(rule);
-            let height = rule_editor_body_height(ui);
-            rule_target(ui, selector);
-            let tabs = [
-                (RuleTab::Setup, t!("common.setup")),
-                (RuleTab::Preview, t!("common.preview_matches")),
-            ];
-            if editing {
-                rule_editor_tabs(
-                    ui,
-                    &mut inputs.tab,
-                    &tabs,
-                    height,
-                    |_| false,
-                    |ui, tab| {
-                        if tab == RuleTab::Preview {
-                            inputs.preview.view(ui, open, selector, height);
-                        } else {
-                            inputs.preview = Default::default();
-                            plan_field(ui, "common.power_plan", plan, plans, false, false);
-                        }
-                    },
-                );
-            } else {
-                plan_field(ui, "common.power_plan", plan, plans, false, false);
-            }
-            true
-        },
-    );
-    ((edited != rules).then_some(edited), preview, add_rule)
+    apply_rule_action(ui, &mut status, draft, action);
+    rule_editor(ui, &mut status, draft, |ui, open, editing, rule, inputs| {
+        let height = rule_editor_body_height(ui);
+        rule_target(ui, fields(rule).selector);
+        let tabs = [
+            (RuleTab::Setup, t!("common.setup")),
+            (RuleTab::Preview, t!("common.preview_matches")),
+        ];
+        if editing {
+            rule_editor_tabs(
+                ui,
+                &mut inputs.tab,
+                &tabs,
+                height,
+                |_| false,
+                |ui, tab| {
+                    if tab == RuleTab::Preview {
+                        inputs.preview.view(ui, open, fields(rule).selector, height);
+                    } else {
+                        inputs.preview = Default::default();
+                        plan_field(
+                            ui,
+                            "common.power_plan",
+                            fields_mut(rule).1,
+                            plans,
+                            false,
+                            false,
+                        );
+                    }
+                },
+            );
+        } else {
+            plan_field(
+                ui,
+                "common.power_plan",
+                fields_mut(rule).1,
+                plans,
+                false,
+                false,
+            );
+        }
+        true
+    });
+    (preview, add_rule)
 }
 
 #[cfg(test)]

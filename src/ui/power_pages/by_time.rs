@@ -32,25 +32,28 @@ impl Editor {
         if enabled != settings.by_time.enabled {
             settings.by_time.enabled = enabled;
         }
-        if let Some(rules) = schedule_rules(
+        schedule_rules(
             ui,
-            &settings.by_time.rules,
             &mut self.time_rule,
-            RuleTableStatus::new(settings, status, DecisionState::ByTime, enabled, |s| {
-                &s.by_time.rules
-            }),
+            RuleTableStatus::new(
+                settings,
+                status,
+                DecisionState::ByTime,
+                enabled,
+                |s| &s.by_time.rules,
+                |s| &mut s.by_time.rules,
+            ),
             |rule| {
                 let configured = !rule.days.is_empty() && rule.start_time != rule.end_time;
                 ScheduleRuleFields {
                     name: &rule.name,
-                    enabled: &mut rule.enabled,
+                    enabled: rule.enabled,
                     plans: [rule.power_plan_guid.as_deref().filter(|_| configured), None],
                 }
             },
+            |rule| &mut rule.enabled,
             |ui, rule, inputs| time_rule(ui, rule, &self.plans, inputs),
-        ) {
-            settings.by_time.rules = rules;
-        }
+        );
     }
 }
 

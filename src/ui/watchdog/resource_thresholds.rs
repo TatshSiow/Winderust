@@ -4,10 +4,9 @@ use rust_i18n::t;
 use crate::{
     application::SettingsEditor,
     config::{
-        ProcessGuardSettings, ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit,
-        ResourceThresholdsMetric, ResourceThresholdsResource as Resource, ResourceThresholdsRule,
-        ResourceThresholdsSelector as Selector, ResourceThresholdsSettings,
-        RESOURCE_THRESHOLDS_DURATION_RANGE,
+        ResourceThresholdsAction as Action, ResourceThresholdsMemoryUnit, ResourceThresholdsMetric,
+        ResourceThresholdsResource as Resource, ResourceThresholdsRule,
+        ResourceThresholdsSelector as Selector, RESOURCE_THRESHOLDS_DURATION_RANGE,
     },
     ui::{
         inputs::{restrict_unsigned, slider_stepper},
@@ -24,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{commit_rule, enable_card, remove_rule, NumberFields, Tab};
+use super::{commit_rule, enable_card, NumberFields, Tab};
 
 const DIALOG: &str = "cpui-resource-thresholds-rule";
 
@@ -92,22 +91,21 @@ impl Editor {
     }
 
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, tab: Tab, settings: &mut SettingsEditor) {
-        let mut draft = settings.global().resource_thresholds.clone();
         match tab {
-            Tab::Setup => self.setup(ui, &mut draft),
-            Tab::Rules => self.rules(ui, &mut draft, &settings.global().advanced.process_guard),
-        }
-        if draft != settings.global().resource_thresholds {
-            settings.edit_global(|settings| settings.resource_thresholds = draft);
+            Tab::Setup => self.setup(ui, settings),
+            Tab::Rules => self.rules(ui, settings),
         }
     }
 
-    fn setup(&mut self, ui: &mut Ui<'_>, draft: &mut ResourceThresholdsSettings) {
+    fn setup(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let current = &settings.global().resource_thresholds;
+        let mut enabled = current.enabled;
+        let mut sustained_seconds = current.sustained_seconds;
         enable_card(
             ui,
             "resource_thresholds.enable",
             Some("resource_thresholds.enable_help"),
-            &mut draft.enabled,
+            &mut enabled,
         );
         settings_section(ui, &t!("nav.settings"), |ui| {
             settings_card(ui).children(|ui| {
@@ -117,21 +115,23 @@ impl Editor {
                         "resource_thresholds.duration",
                         Some("resource_thresholds.duration_help"),
                     ),
-                    &mut draft.sustained_seconds,
+                    &mut sustained_seconds,
                     RESOURCE_THRESHOLDS_DURATION_RANGE,
                     "s",
                 );
             });
         });
+        if enabled != current.enabled || sustained_seconds != current.sustained_seconds {
+            settings.edit_global(|s| {
+                s.resource_thresholds.enabled = enabled;
+                s.resource_thresholds.sustained_seconds = sustained_seconds;
+            });
+        }
     }
 
-    fn rules(
-        &mut self,
-        ui: &mut Ui<'_>,
-        draft: &mut ResourceThresholdsSettings,
-        guard: &ProcessGuardSettings,
-    ) {
-        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+    fn rules(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+        let rules = &settings.global().resource_thresholds.rules;
+        let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let mut remove = None;
@@ -154,7 +154,7 @@ impl Editor {
         let editing_details = add || modal_open(ui) || PathField::add_rule_dialog_open(ui);
         let mut edit_rule = None;
         let rows = rows.sorted(ui, |index, column| {
-            let rule = &draft.rules[index];
+            let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
                 1 => TableSortKey::number(rule.notify),
@@ -176,11 +176,21 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &mut draft.rules[index];
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            let rule = &settings.global().resource_thresholds.rules[index];
+            let mut enabled = rule.enabled;
+            let mut notify = rule.notify;
+            row.cell(|ui| rule_enabled(ui, &mut enabled));
+            row.cell(|ui| rule_notify(ui, &mut notify));
             row.cell(|ui| icons.target(ui, &rule.selector));
+            if enabled != rule.enabled || notify != rule.notify {
+                settings.edit_global(|s| {
+                    let rule = &mut s.resource_thresholds.rules[index];
+                    rule.enabled = enabled;
+                    rule.notify = notify;
+                });
+            }
             for resource in Resource::ALL {
+                let rule = &settings.global().resource_thresholds.rules[index];
                 let monitor = rule.monitor(resource);
                 let pair = (monitor.warning.threshold, monitor.critical.threshold);
                 let metric = rule.metric(resource);
@@ -220,10 +230,12 @@ impl Editor {
                         },
                     )
                 });
-                if let Some((warning, critical)) = edited {
-                    let monitor = rule.monitor_mut(resource);
-                    monitor.warning.threshold = warning;
-                    monitor.critical.threshold = critical;
+                if let Some((warning, critical)) = edited.filter(|changed| *changed != pair) {
+                    settings.edit_global(|s| {
+                        let monitor = s.resource_thresholds.rules[index].monitor_mut(resource);
+                        monitor.warning.threshold = warning;
+                        monitor.critical.threshold = critical;
+                    });
                 }
             }
             let (edit, deleted) = row.cell(rule_actions);
@@ -235,14 +247,21 @@ impl Editor {
             }
         });
         if let Some((index, resource)) = edit_rule {
-            let mut rule = RuleDraft::new(Some(index), draft.rules[index].clone());
+            let mut rule = RuleDraft::new(
+                Some(index),
+                settings.global().resource_thresholds.rules[index].clone(),
+            );
             if let Some(resource) = resource {
                 rule.tab = RuleTab::Monitor(resource);
             }
             self.draft = Some(rule);
             ui.open_dialog(DIALOG);
         }
-        remove_rule(&mut draft.rules, remove);
+        if let Some(index) = remove {
+            settings.edit_global(|s| s.resource_thresholds.rules.remove(index));
+        }
+        let guard = &settings.global().advanced.process_guard;
+        let rules = &settings.global().resource_thresholds.rules;
 
         let new_rule = self
             .path
@@ -255,10 +274,7 @@ impl Editor {
                         super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
                     }
                     Selector::NamePattern { .. } => false,
-                } && !draft
-                    .rules
-                    .iter()
-                    .any(|rule| rule.selector.same_target(selector))
+                } && !rules.iter().any(|rule| rule.selector.same_target(selector))
             })
             .map(ResourceThresholdsRule::with_selector);
         if let Some(rule) = new_rule {
@@ -268,8 +284,10 @@ impl Editor {
 
         if let Some(editor) = &mut self.draft {
             let (rule, finished) = editor.view(ui);
-            if let Some(rule) = rule {
-                commit_rule(&mut draft.rules, editor.index, rule);
+            if let Some(rule) = rule.filter(|rule| super::rule_changed(rules, editor.index, rule)) {
+                settings.edit_global(|s| {
+                    commit_rule(&mut s.resource_thresholds.rules, editor.index, rule)
+                });
             }
             if finished {
                 self.draft = None;
@@ -635,16 +653,16 @@ mod tests {
         }));
     }
 
+    struct RulesPage(Editor, SettingsEditor);
+
+    impl App for RulesPage {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.view(ui, Tab::Rules, &mut self.1);
+        }
+    }
+
     #[test]
     fn threshold_cells_stage_valid_pairs_and_discard_unconfirmed_edits() {
-        struct RulesPage(Editor, SettingsEditor);
-
-        impl App for RulesPage {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.view(ui, Tab::Rules, &mut self.1);
-            }
-        }
-
         let other_path = r"C:\Apps\other.exe";
         let selected_path = r"C:\Apps\selected.exe";
         let mut selected = ResourceThresholdsRule::new(selected_path.into());
@@ -793,20 +811,10 @@ mod tests {
 
     #[test]
     fn adding_a_rule_stages_it_only_after_confirming_monitor_details() {
-        #[derive(Default)]
-        struct RulesPage {
-            editor: Editor,
-            settings: ResourceThresholdsSettings,
-        }
-
-        impl App for RulesPage {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.editor
-                    .rules(ui, &mut self.settings, &ProcessGuardSettings::default());
-            }
-        }
-
-        let mut app = RulesPage::default();
+        let mut app = RulesPage(
+            Editor::default(),
+            SettingsEditor::with_settings(crate::config::Settings::default()),
+        );
         let mut theme = Theme::dark();
         theme.motion = 0.0;
         let mut context = Context::new(theme);
@@ -850,7 +858,7 @@ mod tests {
             invoke(&mut context, Role::Button, &t!("common.continue"), None);
             context.frame(&mut surface, &mut app);
 
-            assert!(app.settings.rules.is_empty());
+            assert!(app.1.global().resource_thresholds.rules.is_empty());
             assert!(has_control(&context, Role::Dialog, &add));
             assert!(has_control(
                 &context,
@@ -864,7 +872,7 @@ mod tests {
             ));
             assert!(!has_control(&context, Role::Tab, &preview));
             assert_eq!(
-                app.editor
+                app.0
                     .draft
                     .as_ref()
                     .and_then(|draft| draft.rule.selector.exact_path()),
@@ -874,9 +882,15 @@ mod tests {
             invoke(&mut context, Role::Button, &t!(action), None);
             context.frame(&mut surface, &mut app);
             context.frame(&mut surface, &mut app);
-            assert!(app.editor.draft.is_none());
-            assert_eq!(app.settings.rules.len(), usize::from(staged));
-            assert_rules_view(&context, app.settings.rules.is_empty());
+            assert!(app.0.draft.is_none());
+            assert_eq!(
+                app.1.global().resource_thresholds.rules.len(),
+                usize::from(staged)
+            );
+            assert_rules_view(
+                &context,
+                app.1.global().resource_thresholds.rules.is_empty(),
+            );
         }
 
         invoke(&mut context, Role::Button, &t!("common.edit"), None);
@@ -885,8 +899,8 @@ mod tests {
         assert!(has_control(&context, Role::Tab, &preview));
         invoke(&mut context, Role::Button, &t!("common.save"), None);
         context.frame(&mut surface, &mut app);
-        assert!(app.editor.draft.is_none());
-        assert_eq!(app.settings.rules.len(), 1);
+        assert!(app.0.draft.is_none());
+        assert_eq!(app.1.global().resource_thresholds.rules.len(), 1);
     }
 
     #[test]

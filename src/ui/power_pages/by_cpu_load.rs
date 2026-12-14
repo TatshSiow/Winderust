@@ -35,16 +35,20 @@ impl Editor {
         if enabled != settings.by_cpu_load.enabled {
             settings.by_cpu_load.enabled = enabled;
         }
-        if let Some(rules) = schedule_rules(
+        schedule_rules(
             ui,
-            &settings.by_cpu_load.rules,
             &mut self.load_rule,
-            RuleTableStatus::new(settings, status, DecisionState::ByCpuLoad, enabled, |s| {
-                &s.by_cpu_load.rules
-            }),
+            RuleTableStatus::new(
+                settings,
+                status,
+                DecisionState::ByCpuLoad,
+                enabled,
+                |s| &s.by_cpu_load.rules,
+                |s| &mut s.by_cpu_load.rules,
+            ),
             |rule| ScheduleRuleFields {
                 name: &rule.name,
-                enabled: &mut rule.enabled,
+                enabled: rule.enabled,
                 plans: [
                     rule.power_plan_guid.as_deref(),
                     rule.else_power_plan_guid
@@ -52,10 +56,9 @@ impl Editor {
                         .filter(|_| rule.else_enabled),
                 ],
             },
+            |rule| &mut rule.enabled,
             |ui, rule, inputs| load_rule(ui, rule, &self.plans, inputs),
-        ) {
-            settings.by_cpu_load.rules = rules;
-        }
+        );
     }
 }
 

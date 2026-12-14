@@ -96,18 +96,6 @@ impl Value {
         }
     }
 }
-#[derive(Debug, Clone)]
-pub(crate) enum Message {
-    Enabled(bool),
-    Detection(Tier, bool),
-    ProtectChildren(ChildProtection, bool),
-    Preserve(Tier, bool),
-    Default(Tier, Value),
-    Add(ExecutableSelector),
-    RuleEnabled(usize, bool),
-    RuleValue(usize, Tier, Value),
-    Remove(usize),
-}
 impl Kind {
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -117,16 +105,6 @@ impl Kind {
             Self::Gpu => "gpu_priority",
             Self::Memory => "memory_priority",
             Self::DynamicBoost => "dynamic_priority_boost",
-        }
-    }
-    pub(crate) fn enabled(self, settings: &Settings) -> bool {
-        match self {
-            Self::Process => settings.process_priority.enabled,
-            Self::Thread => settings.thread_priority.enabled,
-            Self::Io => settings.io_priority.enabled,
-            Self::Gpu => settings.gpu_priority.enabled,
-            Self::Memory => settings.memory_priority.enabled,
-            Self::DynamicBoost => settings.dynamic_priority_boost.enabled,
         }
     }
     pub(crate) fn rules(self, settings: &Settings) -> &[ProcessExclusionRule] {
@@ -184,7 +162,10 @@ impl Kind {
             Self::DynamicBoost => settings.dynamic_priority_boost.child_protection,
         }
     }
-    fn child_protection_mut(self, settings: &mut Settings) -> &mut PriorityChildProtectionSettings {
+    pub(crate) fn child_protection_mut(
+        self,
+        settings: &mut Settings,
+    ) -> &mut PriorityChildProtectionSettings {
         match self {
             Self::Process => &mut settings.process_priority.child_protection,
             Self::Thread => &mut settings.thread_priority.child_protection,
@@ -328,150 +309,127 @@ impl Kind {
             |name| settings.advanced.process_guard.excludes(name),
         )
     }
-}
-pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message) {
-    match message {
-        Message::Enabled(value) if kind.enabled(settings) == value => {}
-        Message::Detection(tier, value) if kind.detection(settings, tier) == value => {}
-        Message::Preserve(tier, value) if kind.preserve(settings, tier) == Some(value) => {}
-        Message::ProtectChildren(protection, value) => {
-            if protection.enabled(kind.child_protection(settings)) != value {
-                protection.set(kind.child_protection_mut(settings), value);
-            }
+
+    pub(crate) fn add_rule(self, settings: &mut SettingsEditor, selector: ExecutableSelector) {
+        if self.can_add(settings, &selector) {
+            self.rules_mut(settings).push(ProcessExclusionRule {
+                selector,
+                ..Default::default()
+            });
         }
-        Message::Add(selector) => {
-            if kind.can_add(settings, &selector) {
-                kind.rules_mut(settings).push(ProcessExclusionRule {
-                    selector,
-                    ..Default::default()
-                });
-            }
+    }
+
+    pub(crate) fn set_rule_value(
+        self,
+        settings: &mut SettingsEditor,
+        index: usize,
+        tier: Tier,
+        value: Value,
+    ) {
+        let Some(original) = self.rules(settings).get(index) else {
+            return;
+        };
+        if !self
+            .choices(settings.advanced.expose_all_priority_values)
+            .contains(&value)
+        {
+            return;
         }
-        Message::Remove(index) => {
-            if index < kind.rules(settings).len() {
-                kind.rules_mut(settings).remove(index);
-            }
+        // A visible-window override can pin the value inherited from the background tier.
+        let mut rule = original.clone();
+        value.set_rule(&mut rule, tier);
+        if rule != *original {
+            self.rules_mut(settings)[index] = rule;
         }
-        Message::RuleEnabled(index, value) => {
-            if kind
-                .rules(settings)
-                .get(index)
-                .is_some_and(|rule| rule.enabled != value)
-            {
-                kind.rules_mut(settings)[index].enabled = value;
-            }
-        }
-        Message::RuleValue(index, tier, value) => {
-            if !kind
+    }
+
+    pub(crate) fn set_value(self, settings: &mut SettingsEditor, tier: Tier, value: Value) {
+        if self.value(settings, tier) == value
+            || !self
                 .choices(settings.advanced.expose_all_priority_values)
                 .contains(&value)
-            {
-                return;
+        {
+            return;
+        }
+        match value {
+            Value::Process(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.process_priority.foreground_priority,
+                    Tier::VisibleWindow => &mut settings.process_priority.visible_window_priority,
+                    Tier::Background => &mut settings.process_priority.background_priority,
+                } = value
             }
-            if let Some(original) = kind.rules(settings).get(index) {
-                let mut rule = original.clone();
-                value.set_rule(&mut rule, tier);
-                if rule != *original {
-                    kind.rules_mut(settings)[index] = rule;
-                }
+            Value::Thread(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.thread_priority.foreground_priority,
+                    Tier::VisibleWindow => &mut settings.thread_priority.visible_window_priority,
+                    Tier::Background => &mut settings.thread_priority.background_priority,
+                } = value
+            }
+            Value::Io(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.io_priority.foreground_priority,
+                    Tier::VisibleWindow => &mut settings.io_priority.visible_window_priority,
+                    Tier::Background => &mut settings.io_priority.background_priority,
+                } = value
+            }
+            Value::Gpu(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.gpu_priority.foreground_priority,
+                    Tier::VisibleWindow => &mut settings.gpu_priority.visible_window_priority,
+                    Tier::Background => &mut settings.gpu_priority.background_priority,
+                } = value
+            }
+            Value::Memory(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.memory_priority.foreground_priority,
+                    Tier::VisibleWindow => &mut settings.memory_priority.visible_window_priority,
+                    Tier::Background => &mut settings.memory_priority.background_priority,
+                } = value
+            }
+            Value::DynamicBoost(value) => {
+                *match tier {
+                    Tier::Focus => &mut settings.dynamic_priority_boost.foreground_boost,
+                    Tier::VisibleWindow => {
+                        &mut settings.dynamic_priority_boost.visible_window_boost
+                    }
+                    Tier::Background => &mut settings.dynamic_priority_boost.background_boost,
+                } = value
             }
         }
-        Message::Default(tier, value) => {
-            if kind.value(settings, tier) == value
-                || !kind
-                    .choices(settings.advanced.expose_all_priority_values)
-                    .contains(&value)
-            {
-                return;
-            }
-            match value {
-                Value::Process(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.process_priority.foreground_priority,
-                        Tier::VisibleWindow => {
-                            &mut settings.process_priority.visible_window_priority
-                        }
-                        Tier::Background => &mut settings.process_priority.background_priority,
-                    } = value
-                }
-                Value::Thread(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.thread_priority.foreground_priority,
-                        Tier::VisibleWindow => {
-                            &mut settings.thread_priority.visible_window_priority
-                        }
-                        Tier::Background => &mut settings.thread_priority.background_priority,
-                    } = value
-                }
-                Value::Io(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.io_priority.foreground_priority,
-                        Tier::VisibleWindow => &mut settings.io_priority.visible_window_priority,
-                        Tier::Background => &mut settings.io_priority.background_priority,
-                    } = value
-                }
-                Value::Gpu(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.gpu_priority.foreground_priority,
-                        Tier::VisibleWindow => &mut settings.gpu_priority.visible_window_priority,
-                        Tier::Background => &mut settings.gpu_priority.background_priority,
-                    } = value
-                }
-                Value::Memory(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.memory_priority.foreground_priority,
-                        Tier::VisibleWindow => {
-                            &mut settings.memory_priority.visible_window_priority
-                        }
-                        Tier::Background => &mut settings.memory_priority.background_priority,
-                    } = value
-                }
-                Value::DynamicBoost(value) => {
-                    *match tier {
-                        Tier::Focus => &mut settings.dynamic_priority_boost.foreground_boost,
-                        Tier::VisibleWindow => {
-                            &mut settings.dynamic_priority_boost.visible_window_boost
-                        }
-                        Tier::Background => &mut settings.dynamic_priority_boost.background_boost,
-                    } = value
-                }
-            }
-        }
-        Message::Enabled(value) => match kind {
-            Kind::Process => settings.process_priority.enabled = value,
-            Kind::Thread => settings.thread_priority.enabled = value,
-            Kind::Io => settings.io_priority.enabled = value,
-            Kind::Gpu => settings.gpu_priority.enabled = value,
-            Kind::Memory => settings.memory_priority.enabled = value,
-            Kind::DynamicBoost => settings.dynamic_priority_boost.enabled = value,
-        },
-        Message::Detection(tier, value) => match tier {
-            Tier::Focus => match kind {
-                Kind::Process => settings.process_priority.foreground_detection_enabled = value,
-                Kind::Thread => settings.thread_priority.foreground_detection_enabled = value,
-                Kind::Io => settings.io_priority.foreground_detection_enabled = value,
-                Kind::Gpu => settings.gpu_priority.foreground_detection_enabled = value,
-                Kind::Memory => settings.memory_priority.foreground_detection_enabled = value,
-                Kind::DynamicBoost => {
+    }
+
+    pub(crate) fn set_detection(self, settings: &mut Settings, tier: Tier, value: bool) {
+        match tier {
+            Tier::Focus => match self {
+                Self::Process => settings.process_priority.foreground_detection_enabled = value,
+                Self::Thread => settings.thread_priority.foreground_detection_enabled = value,
+                Self::Io => settings.io_priority.foreground_detection_enabled = value,
+                Self::Gpu => settings.gpu_priority.foreground_detection_enabled = value,
+                Self::Memory => settings.memory_priority.foreground_detection_enabled = value,
+                Self::DynamicBoost => {
                     settings.dynamic_priority_boost.foreground_detection_enabled = value
                 }
             },
-            Tier::VisibleWindow => match kind {
-                Kind::Process => settings.process_priority.visible_window_detection_enabled = value,
-                Kind::Thread => settings.thread_priority.visible_window_detection_enabled = value,
-                Kind::Io => settings.io_priority.visible_window_detection_enabled = value,
-                Kind::Gpu => settings.gpu_priority.visible_window_detection_enabled = value,
-                Kind::Memory => settings.memory_priority.visible_window_detection_enabled = value,
-                Kind::DynamicBoost => {
+            Tier::VisibleWindow => match self {
+                Self::Process => settings.process_priority.visible_window_detection_enabled = value,
+                Self::Thread => settings.thread_priority.visible_window_detection_enabled = value,
+                Self::Io => settings.io_priority.visible_window_detection_enabled = value,
+                Self::Gpu => settings.gpu_priority.visible_window_detection_enabled = value,
+                Self::Memory => settings.memory_priority.visible_window_detection_enabled = value,
+                Self::DynamicBoost => {
                     settings
                         .dynamic_priority_boost
                         .visible_window_detection_enabled = value
                 }
             },
             Tier::Background => {}
-        },
-        Message::Preserve(tier, value) => match kind {
-            Kind::Process => {
+        }
+    }
+
+    pub(crate) fn set_preserve(self, settings: &mut Settings, tier: Tier, value: bool) {
+        match self {
+            Self::Process => {
                 *match tier {
                     Tier::Focus => &mut settings.process_priority.preserve_foreground_priority,
                     Tier::VisibleWindow => {
@@ -480,7 +438,7 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                     Tier::Background => &mut settings.process_priority.preserve_background_priority,
                 } = value
             }
-            Kind::Thread => {
+            Self::Thread => {
                 *match tier {
                     Tier::Focus => &mut settings.thread_priority.preserve_foreground_priority,
                     Tier::VisibleWindow => {
@@ -489,7 +447,7 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                     Tier::Background => &mut settings.thread_priority.preserve_background_priority,
                 } = value
             }
-            Kind::Io => {
+            Self::Io => {
                 *match tier {
                     Tier::Focus => &mut settings.io_priority.preserve_foreground_priority,
                     Tier::VisibleWindow => {
@@ -498,7 +456,7 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                     Tier::Background => &mut settings.io_priority.preserve_background_priority,
                 } = value
             }
-            Kind::Gpu => {
+            Self::Gpu => {
                 *match tier {
                     Tier::Focus => &mut settings.gpu_priority.preserve_foreground_priority,
                     Tier::VisibleWindow => {
@@ -507,7 +465,7 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                     Tier::Background => &mut settings.gpu_priority.preserve_background_priority,
                 } = value
             }
-            Kind::Memory => {
+            Self::Memory => {
                 *match tier {
                     Tier::Focus => &mut settings.memory_priority.preserve_foreground_priority,
                     Tier::VisibleWindow => {
@@ -516,8 +474,8 @@ pub(crate) fn update(settings: &mut SettingsEditor, kind: Kind, message: Message
                     Tier::Background => &mut settings.memory_priority.preserve_background_priority,
                 } = value
             }
-            Kind::DynamicBoost => {}
-        },
+            Self::DynamicBoost => {}
+        }
     }
 }
 pub(crate) fn process_priority_setting_label(priority: ProcessPrioritySetting) -> String {
@@ -667,4 +625,40 @@ impl std::fmt::Display for Value {
             Self::DynamicBoost(value) => process_dynamic_priority_boost_setting_label(value),
         })
     }
+}
+
+#[test]
+fn confirming_inherited_priority_pins_only_the_selected_profile() {
+    let mut settings = Settings::default();
+    let priority = ProcessPrioritySetting::BelowNormal;
+    settings
+        .process_priority
+        .exclusions
+        .push(ProcessExclusionRule {
+            selector: r"C:\Apps\example.exe".into(),
+            process_background_priority: Some(priority),
+            ..Default::default()
+        });
+    let mut editor = SettingsEditor::with_settings(settings);
+    editor.select_power_source(PowerSourceProfile::OnBattery);
+    let kind = Kind::Process;
+    let tier = Tier::VisibleWindow;
+    kind.set_rule_value(
+        &mut editor,
+        0,
+        tier,
+        Value::Process(ProcessPrioritySetting::Realtime),
+    );
+    assert!(!editor.has_unsaved_changes());
+
+    let inherited = kind.rule_value(&kind.rules(&editor)[0], tier);
+    kind.set_rule_value(&mut editor, 0, tier, inherited);
+    assert_eq!(
+        kind.rules(&editor)[0].process_visible_window_priority,
+        Some(priority)
+    );
+    assert_eq!(
+        kind.rules(editor.global())[0].process_visible_window_priority,
+        None
+    );
 }

@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    thread,
     time::Duration,
 };
 
@@ -30,7 +29,7 @@ use crate::{
 };
 
 use super::{
-    job::Job,
+    job::{refresh_due, Job},
     widgets::{confirmation_footer, stateful_dialog, tab_bar},
 };
 
@@ -38,6 +37,7 @@ const BROWSE: &str = "cpui-rule-executable";
 const ADD_RULE_DIALOG: &str = "rule-add-target";
 const OPTION_HEIGHT: f32 = 40.0;
 const PREVIEW_ROW_HEIGHT: f32 = 44.0;
+const PREVIEW_INTERVAL: Duration = Duration::from_secs(3);
 
 fn at_launch_targets_winderust(path: &str) -> bool {
     static EXECUTABLE: std::sync::LazyLock<Option<PathBuf>> =
@@ -57,6 +57,7 @@ pub(super) struct PathField {
     selected: Option<PathBuf>,
     candidates: Option<Result<Vec<Candidate>, String>>,
     job: Job<Vec<Candidate>>,
+    next_refresh: Duration,
     invalid_unicode: bool,
     target_valid: bool,
 }
@@ -244,7 +245,11 @@ impl PathField {
         }
         let target = self.selector();
         let matching = target.as_ref().filter(|target| self.is_complete(target));
-        if open && !self.job.pending() && (self.candidates.is_none() || matching.is_some()) {
+        if open
+            && !self.job.pending()
+            && (self.candidates.is_none()
+                || matching.is_some() && refresh_due(ui, self.next_refresh))
+        {
             self.load_candidates(ui, guard.clone());
         }
         self.picker_actions(ui, open);
@@ -392,7 +397,6 @@ impl PathField {
     }
 
     fn load_candidates(&mut self, ui: &mut Ui<'_>, guard: ProcessGuardSettings) {
-        let refreshing = self.candidates.is_some();
         let exclusion = self.candidates_for == RuleCandidates::Exclusion;
         let mut icons: HashMap<_, _> = self
             .candidates
@@ -403,9 +407,6 @@ impl PathField {
             .map(|candidate| (candidate.info.image_path.clone(), candidate.icon.clone()))
             .collect();
         if let Err(error) = self.job.start(ui, move || {
-            if refreshing {
-                thread::sleep(Duration::from_secs(3));
-            }
             let mut candidates = list_process_candidates(|name| {
                 (exclusion && builtin_process_name(name).is_some()) || !guard.is_enabled(name)
             })?;
@@ -433,6 +434,7 @@ impl PathField {
             }
         }
         self.candidates = Some(result);
+        self.next_refresh = ui.elapsed() + PREVIEW_INTERVAL;
     }
 
     fn candidate_list(
@@ -561,6 +563,12 @@ impl PathField {
             .h(Sizing::FILL)
             .bordered()
             .rounded_md()
+            .row_key(|index| match &rows[index] {
+                PickerRow::Suggestion(candidate, ..) | PickerRow::Matches(candidate, _) => {
+                    (Some(&candidate.info.image_path), None)
+                }
+                PickerRow::Pid(pid) => (None, Some(*pid)),
+            })
             .show(|ui, index| {
                 let (candidate, available, group) = match &rows[index] {
                     PickerRow::Suggestion(candidate, _, available) => {
@@ -586,15 +594,13 @@ impl PathField {
                     }
                 };
                 let path = &candidate.info.image_path;
-                if ui.key(path, |ui| {
-                    option(
-                        ui,
-                        candidate,
-                        available,
-                        self.selected.as_ref() == Some(path),
-                        group,
-                    )
-                }) {
+                if option(
+                    ui,
+                    candidate,
+                    available,
+                    self.selected.as_ref() == Some(path),
+                    group,
+                ) {
                     activated = Some(index);
                 }
             });
@@ -632,6 +638,7 @@ type PreviewResult = Result<Vec<Match>, String>;
 pub(super) struct MatchPreview {
     job: Job<(ExecutableSelector, PreviewResult)>,
     result: Option<(ExecutableSelector, PreviewResult)>,
+    next_refresh: Duration,
 }
 
 impl MatchPreview {
@@ -656,9 +663,8 @@ impl MatchPreview {
             .as_ref()
             .filter(|(target, _)| target == selector)
             .map(|(_, result)| result);
-        if open && !self.job.pending() {
+        if open && !self.job.pending() && (result.is_none() || refresh_due(ui, self.next_refresh)) {
             let requested = selector.clone();
-            let refreshing = result.is_some();
             let icons =
                 result
                     .and_then(|result| result.as_ref().ok())
@@ -668,9 +674,6 @@ impl MatchPreview {
                             .collect()
                     });
             if let Err(error) = self.job.start(ui, move || {
-                if refreshing {
-                    thread::sleep(Duration::from_secs(3));
-                }
                 let result = load_matches(&requested, icons);
                 Ok((requested, result))
             }) {
@@ -734,6 +737,7 @@ impl MatchPreview {
             }
         }
         self.result = Some((target, result));
+        self.next_refresh = ui.elapsed() + PREVIEW_INTERVAL;
     }
 }
 
@@ -1067,11 +1071,11 @@ mod tests {
 
     #[test]
     fn closing_match_preview_draws_cached_results_without_polling() {
-        struct ClosingPreview(MatchPreview, ExecutableSelector);
+        struct ClosingPreview(MatchPreview, ExecutableSelector, bool);
 
         impl App for ClosingPreview {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.view(ui, false, &self.1, 200.0);
+                self.0.view(ui, self.2, &self.1, 200.0);
             }
         }
 
@@ -1089,6 +1093,7 @@ mod tests {
                 ..MatchPreview::default()
             },
             target.clone(),
+            false,
         );
         let mut context = Context::new(Theme::dark());
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preview surface");
@@ -1106,9 +1111,11 @@ mod tests {
             .iter()
             .any(|(_, node)| node.value() == Some("worker.exe")));
 
-        preview.0.result.as_mut().expect("cached preview").1 = Ok(Vec::new());
+        preview.2 = true;
         surface.invalidate();
-        context.frame(&mut surface, &mut preview);
+        let frame = context.frame(&mut surface, &mut preview);
+        assert!(frame.wake.is_some());
+        assert!(!preview.0.job.pending());
         let empty = text_node(&context, &t!("common.no_process_matches"))
             .and_then(|node| node.bounds())
             .expect("empty preview row");
@@ -1391,12 +1398,14 @@ mod tests {
             .find(|(_, node)| node.value().is_some_and(|value| value.contains(FIRST)))
             .expect("first executable group")
             .0;
+        let second = visible.iter().find(|(id, _)| *id != first).unwrap().0;
         activate_node(&mut context, first);
         context.frame(&mut surface, &mut editor);
         context.frame(&mut surface, &mut editor);
         assert!(for_pid(&context, 701));
         assert!(for_pid(&context, 702));
         assert!(!for_pid(&context, 703));
+        assert_eq!(assert_groups(&context, &[SECOND])[0].0, second);
         assert_eq!(
             picker_node(&context, Role::TextInput, &name).1.value(),
             Some("worker?.exe")

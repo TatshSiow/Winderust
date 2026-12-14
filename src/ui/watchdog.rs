@@ -32,8 +32,8 @@ use super::{
 use crate::{
     application::{navigation::Page, process_rules, SettingsEditor},
     config::{
-        ExecutableSelector, InstanceLimitsRule, KeepRunningRule, ProcessExclusionRule,
-        SleepPreventionRule,
+        ExecutableSelector, InstanceLimitsRule, KeepRunningRule, MemoryTrimSettings,
+        ProcessExclusionRule, SleepPreventionRule,
     },
     control::instance_limits::validate_path,
     features::watchdog::keep_running::KeepRunningState,
@@ -283,8 +283,12 @@ impl Editor {
         settings: &mut SettingsEditor,
         runtime: Option<&RuntimeHandle>,
     ) {
-        let mut draft = settings.global().memory_trim.clone();
         if tab == Tab::Setup {
+            let setup = || MemoryTrimSettings {
+                exclusions: Vec::new(),
+                ..settings.global().memory_trim
+            };
+            let mut draft = setup();
             settings_card(ui).children(|ui| {
                 setting_row(ui, &t!("memory_trim.manual_trim"), None, |ui| {
                     let pending = self.trim_request.pending();
@@ -365,10 +369,16 @@ impl Editor {
                     });
                 });
             });
+            if draft != setup() {
+                settings.edit_global(|settings| {
+                    draft.exclusions = std::mem::take(&mut settings.memory_trim.exclusions);
+                    settings.memory_trim = draft;
+                });
+            }
         } else {
             let field = &mut self.paths[0];
-            let guard = &settings.global().advanced.process_guard;
-            let (rows, add) = rule_toolbar(ui, &draft.exclusions, |query, rule| {
+            let exclusions = &settings.global().memory_trim.exclusions;
+            let (rows, add) = rule_toolbar(ui, exclusions, |query, rule| {
                 query.matches(rule.selector.value())
             });
             let mut remove = None;
@@ -383,7 +393,7 @@ impl Editor {
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
             let rows = rows.sorted(ui, |index, column| {
-                let rule = &draft.exclusions[index];
+                let rule = &exclusions[index];
                 match column {
                     0 => TableSortKey::number(rule.enabled),
                     1 => TableSortKey::target(&rule.selector),
@@ -391,31 +401,42 @@ impl Editor {
                 }
             });
             app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-                let rule = &mut draft.exclusions[index];
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                let rule = &settings.global().memory_trim.exclusions[index];
+                let mut enabled = rule.enabled;
+                row.cell(|ui| rule_enabled(ui, &mut enabled));
                 row.cell(|ui| icons.target(ui, &rule.selector));
+                if enabled != rule.enabled {
+                    settings.edit_global(|s| s.memory_trim.exclusions[index].enabled = enabled);
+                }
                 if row.cell(rule_remove) {
                     remove = Some(index);
                 }
             });
-            remove_rule(&mut draft.exclusions, remove);
+            if let Some(index) = remove {
+                settings.edit_global(|s| s.memory_trim.exclusions.remove(index));
+            }
+            let guard = &settings.global().advanced.process_guard;
             field.candidates_for = RuleCandidates::Exclusion;
             let selector = field.add_rule_dialog(ui, add, false, guard, |selector| {
                 process_rules::can_add_process_target(
                     selector,
-                    draft.exclusions.iter().map(|rule| &rule.selector),
+                    settings
+                        .global()
+                        .memory_trim
+                        .exclusions
+                        .iter()
+                        .map(|rule| &rule.selector),
                     |_| false,
                 )
             });
             if let Some(selector) = selector {
-                draft.exclusions.push(ProcessExclusionRule {
-                    selector,
-                    ..Default::default()
+                settings.edit_global(|s| {
+                    s.memory_trim.exclusions.push(ProcessExclusionRule {
+                        selector,
+                        ..Default::default()
+                    })
                 });
             }
-        }
-        if draft != settings.global().memory_trim {
-            settings.edit_global(|settings| settings.memory_trim = draft);
         }
     }
 
@@ -427,7 +448,6 @@ impl Editor {
         runtime: Option<&RuntimeHandle>,
         status: &RuntimeFeatureStatus,
     ) {
-        let mut draft = settings.global().sleep_prevention.clone();
         if tab == Tab::Setup {
             let live = &status.sleep_prevention;
             let help = t!("sleep_prevention.enable_help");
@@ -446,12 +466,16 @@ impl Editor {
                 Some(detail) => format!("{help}\n{detail}").into(),
                 None => help,
             };
+            let mut enabled = settings.global().sleep_prevention.enabled;
             toggle_card(
                 ui,
-                &mut draft.enabled,
+                &mut enabled,
                 &t!("sleep_prevention.enable"),
                 Some(&help),
             );
+            if enabled != settings.global().sleep_prevention.enabled {
+                settings.edit_global(|s| s.sleep_prevention.enabled = enabled);
+            }
             settings_section(ui, &t!("sleep_prevention.temporary_controls"), |ui| {
                 settings_card(ui).children(|ui| {
                     for (index, (kind, title)) in [
@@ -547,8 +571,8 @@ impl Editor {
             });
         } else {
             let field = &mut self.paths[1];
-            let guard = &settings.global().advanced.process_guard;
-            let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+            let rules = &settings.global().sleep_prevention.rules;
+            let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
                 query.matches(rule.selector.value())
             });
             let mut remove = None;
@@ -568,7 +592,7 @@ impl Editor {
                 TableColumn::new(&actions).w(82).align(Align::Center),
             ];
             let rows = rows.sorted(ui, |index, column| {
-                let rule = &draft.rules[index];
+                let rule = &rules[index];
                 match column {
                     0 => TableSortKey::number(rule.enabled),
                     1 => TableSortKey::target(&rule.selector),
@@ -577,39 +601,55 @@ impl Editor {
                 }
             });
             app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-                let rule = &mut draft.rules[index];
-                row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+                let rule = &settings.global().sleep_prevention.rules[index];
+                let mut enabled = rule.enabled;
+                let mut display_on = rule.keep_display_on;
+                row.cell(|ui| rule_enabled(ui, &mut enabled));
                 row.cell(|ui| icons.target(ui, &rule.selector));
                 row.cell(|ui| {
-                    ui.checkbox(&mut rule.keep_display_on, "")
+                    ui.checkbox(&mut display_on, "")
                         .aria_label(&display)
                         .tooltip(&display);
                 });
+                if enabled != rule.enabled || display_on != rule.keep_display_on {
+                    settings.edit_global(|s| {
+                        let rule = &mut s.sleep_prevention.rules[index];
+                        rule.enabled = enabled;
+                        rule.keep_display_on = display_on;
+                    });
+                }
                 if row.cell(rule_remove) {
                     remove = Some(index);
                 }
             });
-            remove_rule(&mut draft.rules, remove);
+            if let Some(index) = remove {
+                settings.edit_global(|s| s.sleep_prevention.rules.remove(index));
+            }
+            let guard = &settings.global().advanced.process_guard;
             let selector = field.add_rule_dialog(ui, add, false, guard, |selector| {
                 selector
                     .exact_path()
                     .is_none_or(|path| validate_path(path).is_ok())
                     && process_rules::can_add_process_target(
                         selector,
-                        draft.rules.iter().map(|rule| &rule.selector),
+                        settings
+                            .global()
+                            .sleep_prevention
+                            .rules
+                            .iter()
+                            .map(|rule| &rule.selector),
                         |target| guard.excludes(target),
                     )
             });
             if let Some(selector) = selector {
-                draft.rules.push(SleepPreventionRule {
-                    selector,
-                    enabled: true,
-                    keep_display_on: false,
+                settings.edit_global(|s| {
+                    s.sleep_prevention.rules.push(SleepPreventionRule {
+                        selector,
+                        enabled: true,
+                        keep_display_on: false,
+                    })
                 });
             }
-        }
-        if draft != settings.global().sleep_prevention {
-            settings.edit_global(|settings| settings.sleep_prevention = draft);
         }
     }
 
@@ -621,13 +661,17 @@ impl Editor {
         status: &RuntimeFeatureStatus,
     ) {
         let dialog = KEEP_RUNNING_DIALOG;
-        let mut draft = settings.global().keep_running.clone();
+        let mut enabled = settings.global().keep_running.enabled;
         enable_card(
             ui,
             "keep_running.enable",
             Some("keep_running.enable_help"),
-            &mut draft.enabled,
+            &mut enabled,
         );
+        if enabled != settings.global().keep_running.enabled {
+            settings.edit_global(|s| s.keep_running.enabled = enabled);
+        }
+        let rules = &settings.global().keep_running.rules;
         self.keep_running_error.update(
             ui,
             "keep-running-status-error",
@@ -636,7 +680,7 @@ impl Editor {
         );
         settings_heading(ui, &t!("common.rules"));
         let field = &mut self.paths[2];
-        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+        let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value()) || query.matches(rule.launch_executable())
         });
         let editing_details =
@@ -663,21 +707,23 @@ impl Editor {
             TableColumn::new(&actions).w(110).align(Align::End),
         ];
         let runtime_status = &status.keep_running;
-        let state_key = |rule: &KeepRunningRule| {
-            if !draft.enabled || !rule.enabled {
+        let status_for = |rule: &KeepRunningRule| {
+            let entry = runtime_status.rule_status(rule);
+            let state = if !enabled || !rule.enabled {
                 Some(KeepRunningState::Disabled)
             } else {
-                runtime_status.rule_status(rule).map(|status| status.state)
-            }
+                entry.map(|status| status.state)
+            };
+            (entry, state)
         };
         let rows = rows.sorted(ui, |index, column| {
-            let rule = &draft.rules[index];
+            let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
                 1 => TableSortKey::number(rule.notify),
-                2 => TableSortKey::text(t!(
-                    state_key(rule).map_or("common.unknown", KeepRunningState::label_key)
-                )),
+                2 => TableSortKey::text(t!(status_for(rule)
+                    .1
+                    .map_or("common.unknown", KeepRunningState::label_key))),
                 3 => TableSortKey::target(&rule.selector),
                 4 => TableSortKey::text(&rule.arguments),
                 _ => TableSortKey::Empty,
@@ -690,11 +736,20 @@ impl Editor {
             84
         };
         app_rule_table(ui, &columns, rows, row_height, |row, index, icons| {
-            let rule = &mut draft.rules[index];
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| rule_notify(ui, &mut rule.notify));
-            let rule_status = runtime_status.rule_status(rule);
-            let state = state_key(rule);
+            let rule = &settings.global().keep_running.rules[index];
+            let mut checked = rule.enabled;
+            let mut notify = rule.notify;
+            row.cell(|ui| rule_enabled(ui, &mut checked));
+            row.cell(|ui| rule_notify(ui, &mut notify));
+            if checked != rule.enabled || notify != rule.notify {
+                settings.edit_global(|s| {
+                    let rule = &mut s.keep_running.rules[index];
+                    rule.enabled = checked;
+                    rule.notify = notify;
+                });
+            }
+            let rule = &settings.global().keep_running.rules[index];
+            let (rule_status, state) = status_for(rule);
             row.cell(|ui| {
                 ui.column().w_fill().gap(2).children(|ui| {
                     let label = t!(state.map_or("common.unknown", KeepRunningState::label_key));
@@ -754,9 +809,6 @@ impl Editor {
                     })
                 })
             });
-            if let Some(arguments) = updated {
-                rule.arguments = arguments;
-            }
             row.cell(|ui| {
                 ui.row().w_fill().gap(4).justify_end().children(|ui| {
                     if matches!(state, Some(KeepRunningState::Paused(_))) {
@@ -801,16 +853,22 @@ impl Editor {
                     }
                 });
             });
+            if let Some(arguments) = updated.filter(|args| args != &rule.arguments) {
+                settings.edit_global(|s| s.keep_running.rules[index].arguments = arguments);
+            }
         });
         if let Some(index) = edit_rule {
             self.keep_rule = Some(KeepRunningEdit {
                 index: Some(index),
-                rule: draft.rules[index].clone(),
+                rule: settings.global().keep_running.rules[index].clone(),
                 details: RuleDetails::default(),
             });
             ui.open_dialog(dialog);
         }
-        remove_rule(&mut draft.rules, remove);
+        if let Some(index) = remove {
+            settings.edit_global(|s| s.keep_running.rules.remove(index));
+        }
+        let rules = &settings.global().keep_running.rules;
         let selector = field.add_rule_dialog(
             ui,
             add,
@@ -819,7 +877,7 @@ impl Editor {
             |selector| {
                 process_rules::can_add_process_target(
                     selector,
-                    draft.rules.iter().map(|rule| &rule.selector),
+                    rules.iter().map(|rule| &rule.selector),
                     |name| name.eq_ignore_ascii_case("winderust.exe"),
                 ) && (selector.exact_path().is_none()
                     || KeepRunningRule::with_selector(selector.clone())
@@ -884,14 +942,14 @@ impl Editor {
                     let valid = if open {
                         let path = rule.launch_executable();
                         let guarded = settings.global().advanced.process_guard.excludes(path)
-                            && !index.and_then(|index| draft.rules.get(index)).is_some_and(
-                                |previous| {
+                            && !index
+                                .and_then(|index| rules.get(index))
+                                .is_some_and(|previous| {
                                     same_executable_path(
                                         Path::new(previous.launch_executable()),
                                         Path::new(path),
                                     )
-                                },
-                            );
+                                });
                         if guarded {
                             ui.text(t!(
                                 "settings.process_guard_rule_blocked",
@@ -902,7 +960,7 @@ impl Editor {
                         rule.validate().is_ok()
                             && !guarded
                             && !file_name(path).eq_ignore_ascii_case("winderust.exe")
-                            && !draft.rules.iter().enumerate().any(|(other, candidate)| {
+                            && !rules.iter().enumerate().any(|(other, candidate)| {
                                 Some(other) != *index
                                     && same_executable_path(
                                         Path::new(candidate.launch_executable()),
@@ -919,31 +977,32 @@ impl Editor {
                 });
                 rule_editor_buttons(ui, dialog, valid, index.is_some())
             });
-            if save == Some(true) {
-                commit_rule(&mut draft.rules, *index, rule.clone());
+            if save == Some(true) && rule_changed(rules, *index, rule) {
+                settings
+                    .edit_global(|s| commit_rule(&mut s.keep_running.rules, *index, rule.clone()));
             }
             if finished {
                 self.keep_rule = None;
             }
         }
-        if draft != settings.global().keep_running {
-            settings.edit_global(|settings| settings.keep_running = draft);
-        }
     }
 
     fn instance_limits(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let dialog = INSTANCE_LIMITS_DIALOG;
-        let mut draft = settings.global().instance_limits.clone();
+        let mut enabled = settings.global().instance_limits.enabled;
         enable_card(
             ui,
             "instance_limits.enable",
             Some("instance_limits.enable_help"),
-            &mut draft.enabled,
+            &mut enabled,
         );
+        if enabled != settings.global().instance_limits.enabled {
+            settings.edit_global(|s| s.instance_limits.enabled = enabled);
+        }
+        let rules = &settings.global().instance_limits.rules;
         settings_heading(ui, &t!("common.rules"));
         let field = &mut self.paths[3];
-        let guard = &settings.global().advanced.process_guard;
-        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+        let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let editing_details =
@@ -968,7 +1027,7 @@ impl Editor {
         ];
         let mut edit_rule = None;
         let rows = rows.sorted(ui, |index, column| {
-            let rule = &draft.rules[index];
+            let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
                 1 => TableSortKey::number(rule.notify),
@@ -978,9 +1037,11 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &mut draft.rules[index];
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
-            row.cell(|ui| rule_notify(ui, &mut rule.notify));
+            let rule = &settings.global().instance_limits.rules[index];
+            let mut checked = rule.enabled;
+            let mut notify = rule.notify;
+            row.cell(|ui| rule_enabled(ui, &mut checked));
+            row.cell(|ui| rule_notify(ui, &mut notify));
             row.cell(|ui| icons.target(ui, &rule.selector));
             let updated = row.cell(|ui| {
                 ui.key((self.quick_edit_generation, &rule.selector), |ui| {
@@ -1019,8 +1080,14 @@ impl Editor {
                     })
                 })
             });
-            if let Some(maximum) = updated {
-                rule.max_instances = maximum;
+            let maximum = updated.unwrap_or(rule.max_instances);
+            if checked != rule.enabled || notify != rule.notify || maximum != rule.max_instances {
+                settings.edit_global(|s| {
+                    let rule = &mut s.instance_limits.rules[index];
+                    rule.enabled = checked;
+                    rule.notify = notify;
+                    rule.max_instances = maximum;
+                });
             }
             let (edit, deleted) = row.cell(rule_actions);
             if edit {
@@ -1033,13 +1100,17 @@ impl Editor {
         if let Some(index) = edit_rule {
             self.limits_rule = Some(InstanceLimitsEdit {
                 index: Some(index),
-                rule: draft.rules[index].clone(),
+                rule: settings.global().instance_limits.rules[index].clone(),
                 numbers: NumberFields::default(),
                 details: RuleDetails::default(),
             });
             ui.open_dialog(dialog);
         }
-        remove_rule(&mut draft.rules, remove);
+        if let Some(index) = remove {
+            settings.edit_global(|s| s.instance_limits.rules.remove(index));
+        }
+        let rules = &settings.global().instance_limits.rules;
+        let guard = &settings.global().advanced.process_guard;
         let selector = field.add_rule_dialog(ui, add, true, guard, |selector| {
             selector
                 .exact_path()
@@ -1047,8 +1118,7 @@ impl Editor {
                 && InstanceLimitsRule::with_selector(selector.clone())
                     .validate()
                     .is_ok()
-                && draft
-                    .rules
+                && rules
                     .iter()
                     .all(|rule| matches!(rule.same_target(selector), Ok(false)))
         });
@@ -1096,15 +1166,14 @@ impl Editor {
                 });
                 rule_editor_buttons(ui, dialog, valid, index.is_some())
             });
-            if save == Some(true) {
-                commit_rule(&mut draft.rules, *index, rule.clone());
+            if save == Some(true) && rule_changed(rules, *index, rule) {
+                settings.edit_global(|s| {
+                    commit_rule(&mut s.instance_limits.rules, *index, rule.clone())
+                });
             }
             if finished {
                 self.limits_rule = None;
             }
-        }
-        if draft != settings.global().instance_limits {
-            settings.edit_global(|settings| settings.instance_limits = draft);
         }
     }
 }
@@ -1171,10 +1240,8 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-pub(super) fn remove_rule<T>(rules: &mut Vec<T>, remove: Option<usize>) {
-    if let Some(index) = remove {
-        rules.remove(index);
-    }
+fn rule_changed<T: PartialEq>(rules: &[T], index: Option<usize>, rule: &T) -> bool {
+    index.is_none_or(|i| rules.get(i).is_some_and(|current| current != rule))
 }
 
 fn commit_rule<T>(rules: &mut Vec<T>, index: Option<usize>, rule: T) {

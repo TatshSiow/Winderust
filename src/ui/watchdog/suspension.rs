@@ -8,7 +8,7 @@ use crate::{
     application::SettingsEditor,
     config::{
         AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, ExecutableSelector,
-        NetworkThresholdUnit,
+        NetworkThresholdUnit, Settings,
     },
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
@@ -31,7 +31,7 @@ use super::super::{
     },
 };
 
-use super::{commit_rule, enable_card, process_rules, remove_rule, NumberFields, Tab};
+use super::{commit_rule, enable_card, process_rules, NumberFields, Tab};
 
 const RULES_WIDTH: i32 = 1120;
 const RULE_DIALOG: &str = "cpui-app-suspension-rule";
@@ -110,14 +110,14 @@ impl Editor {
         runtime: Option<&RuntimeHandle>,
         status: &RuntimeFeatureStatus,
     ) {
-        let mut draft = settings.global().app_suspension.clone();
+        let mut enabled = settings.global().app_suspension.enabled;
         let status = &status.app_suspension;
         if tab == Tab::Setup {
             enable_card(
                 ui,
                 "app_suspension.enable",
                 Some("app_suspension.enable_help"),
-                &mut draft.enabled,
+                &mut enabled,
             );
         }
         if status.unsupported {
@@ -125,12 +125,21 @@ impl Editor {
                 .tone(Tone::Warning);
         }
         if tab == Tab::Setup {
+            let setup = || AppSuspensionSettings {
+                suspendable_apps: Vec::new(),
+                ..settings.global().app_suspension
+            };
+            let mut draft = setup();
+            draft.enabled = enabled;
             self.setup(ui, &mut draft);
+            if draft != setup() {
+                settings.edit_global(|s| {
+                    draft.suspendable_apps = std::mem::take(&mut s.app_suspension.suspendable_apps);
+                    s.app_suspension = draft;
+                });
+            }
         } else {
-            self.rules(ui, &mut draft, runtime, status, settings);
-        }
-        if draft != settings.global().app_suspension {
-            settings.edit_global(|settings| settings.app_suspension = draft);
+            self.rules(ui, settings, runtime, status);
         }
     }
 
@@ -221,21 +230,19 @@ impl Editor {
     fn rules(
         &mut self,
         ui: &mut Ui<'_>,
-        draft: &mut AppSuspensionSettings,
+        settings: &mut SettingsEditor,
         runtime: Option<&RuntimeHandle>,
         status: &AppSuspensionSnapshot,
-        settings: &SettingsEditor,
     ) {
         self.path.candidates_for = RuleCandidates::AppSuspension;
-        let guard = &settings.global().advanced.process_guard;
-        let (rows, add) = rule_toolbar(ui, &draft.suspendable_apps, |query, rule| {
+        let rules = &settings.global().app_suspension.suspendable_apps;
+        let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let editing_details = add || PathField::add_rule_dialog_open(ui) || modal_open(ui);
 
         let mut remove = None;
         let mut edit_rule = None;
-        let saved = settings.persisted();
         let [enable, state, app, audio, tcp, download, upload, actions] = [
             "common.enable",
             "common.status",
@@ -263,7 +270,7 @@ impl Editor {
             TableColumn::new(&actions).w(120).align(Align::End),
         ];
         let path_field = &self.path;
-        let state = |selector: &ExecutableSelector, enabled| {
+        let state = |saved: &Settings, selector: &ExecutableSelector, enabled| {
             let exact_path = selector.exact_path();
             let frozen = selector_matches_paths(selector, &status.suspended_apps);
             let guarded = saved.advanced.process_guard.excludes(selector.value());
@@ -293,10 +300,13 @@ impl Editor {
             (key, frozen, can_suspend)
         };
         let rows = rows.sorted(ui, |index, column| {
-            let rule = &draft.suspendable_apps[index];
+            let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
-                1 => TableSortKey::text(t!(state(&rule.selector, rule.enabled).0)),
+                1 => {
+                    let (key, ..) = state(settings.persisted(), &rule.selector, rule.enabled);
+                    TableSortKey::text(t!(key))
+                }
                 2 => TableSortKey::target(&rule.selector),
                 3 => TableSortKey::number(rule.audio_wake_enabled),
                 4 => TableSortKey::number(rule.network_wake_enabled),
@@ -306,52 +316,54 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &mut draft.suspendable_apps[index];
+            let rule = &settings.global().app_suspension.suspendable_apps[index];
             let selector = &rule.selector;
             let target = selector.value();
             let exact_path = selector.exact_path();
-            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
-            let (key, frozen, can_suspend) = state(selector, rule.enabled);
+            let mut enabled = rule.enabled;
+            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut enabled)));
+            let (key, frozen, can_suspend) = state(settings.persisted(), selector, enabled);
             let state = t!(key);
             row.text(&state).truncate().tooltip(&state);
             row.cell(|ui| icons.target(ui, selector));
-            row.cell(|ui| {
-                ui.checkbox(&mut rule.audio_wake_enabled, "")
+            let mut audio_wake = rule.audio_wake_enabled;
+            let mut network_wake = rule.network_wake_enabled;
+            let mut changed = enabled != rule.enabled;
+            changed |= row.cell(|ui| {
+                ui.checkbox(&mut audio_wake, "")
                     .aria_label(&audio)
-                    .tooltip(&audio);
+                    .tooltip(&audio)
+                    .changed()
             });
-            row.cell(|ui| {
-                ui.checkbox(&mut rule.network_wake_enabled, "")
+            changed |= row.cell(|ui| {
+                ui.checkbox(&mut network_wake, "")
                     .aria_label(&tcp)
-                    .tooltip(&tcp);
+                    .tooltip(&tcp)
+                    .changed()
             });
-            for (label, bytes, unit) in [
-                (
-                    &download,
-                    &mut rule.network_download_threshold_bytes,
-                    &mut rule.network_download_threshold_unit,
-                ),
-                (
-                    &upload,
-                    &mut rule.network_upload_threshold_bytes,
-                    &mut rule.network_upload_threshold_unit,
-                ),
-            ] {
+            let mut down = (
+                rule.network_download_threshold_bytes,
+                rule.network_download_threshold_unit,
+            );
+            let mut up = (
+                rule.network_upload_threshold_bytes,
+                rule.network_upload_threshold_unit,
+            );
+            for (label, threshold) in [(&download, &mut down), (&upload, &mut up)] {
+                let (bytes, unit) = *threshold;
                 let updated = row.cell(|ui| {
                     ui.key((selector, &**label), |ui| {
-                        let summary = format!("{} {}", unit.format_threshold(*bytes), unit.label());
+                        let summary = format!("{} {}", unit.format_threshold(bytes), unit.label());
                         let trigger = quick_edit_trigger(ui, label, target, &summary);
                         if editing_details {
                             return None;
                         }
-                        quick_edit_popover(ui, &trigger, |ui| {
-                            traffic_field(ui, label, *bytes, *unit)
-                        })
+                        quick_edit_popover(ui, &trigger, |ui| traffic_field(ui, label, bytes, unit))
                     })
                 });
-                if let Some((value, display_unit)) = updated {
-                    *bytes = value;
-                    *unit = display_unit;
+                if let Some(value) = updated {
+                    changed |= value != *threshold;
+                    *threshold = value;
                 }
             }
             row.cell(|ui| {
@@ -399,16 +411,36 @@ impl Editor {
                     }
                 });
             });
+            if changed {
+                settings.edit_global(|s| {
+                    let rule = &mut s.app_suspension.suspendable_apps[index];
+                    rule.enabled = enabled;
+                    rule.audio_wake_enabled = audio_wake;
+                    rule.network_wake_enabled = network_wake;
+                    (
+                        rule.network_download_threshold_bytes,
+                        rule.network_download_threshold_unit,
+                    ) = down;
+                    (
+                        rule.network_upload_threshold_bytes,
+                        rule.network_upload_threshold_unit,
+                    ) = up;
+                });
+            }
         });
         if let Some(index) = edit_rule {
             self.draft = Some(RuleDraft::new(
                 Some(index),
-                draft.suspendable_apps[index].clone(),
+                settings.global().app_suspension.suspendable_apps[index].clone(),
             ));
             ui.open_dialog(RULE_DIALOG);
         }
-        remove_rule(&mut draft.suspendable_apps, remove);
+        if let Some(index) = remove {
+            settings.edit_global(|s| s.app_suspension.suspendable_apps.remove(index));
+        }
 
+        let guard = &settings.global().advanced.process_guard;
+        let draft = &settings.global().app_suspension;
         let added = self.path.add_rule_dialog(ui, add, true, guard, |selector| {
             process_rules::can_add_process_target(
                 selector,
@@ -427,8 +459,12 @@ impl Editor {
         }
         if let Some(editor) = &mut self.draft {
             let (saved, finished) = editor.view(ui, draft.window_policy());
-            if let Some(rule) = saved {
-                commit_rule(&mut draft.suspendable_apps, editor.index, rule);
+            if let Some(rule) = saved
+                .filter(|rule| super::rule_changed(&draft.suspendable_apps, editor.index, rule))
+            {
+                settings.edit_global(|s| {
+                    commit_rule(&mut s.app_suspension.suspendable_apps, editor.index, rule)
+                });
             }
             if finished {
                 self.draft = None;
@@ -759,7 +795,13 @@ mod tests {
 
     #[test]
     fn suspension_setup_switches_stage_independent_tier_settings() {
-        let settings = crate::config::Settings::default();
+        let mut settings = Settings::default();
+        settings
+            .app_suspension
+            .suspendable_apps
+            .push(process_rules::new_app_suspension_rule(
+                "C:/Apps/sample.exe".into(),
+            ));
         let initial = settings.app_suspension.clone();
         let mut page = Rules {
             editor: Editor::default(),
@@ -778,6 +820,7 @@ mod tests {
             invoke(&mut context, Role::Switch, &t!(action), None);
             context.frame(&mut surface, &mut page);
             let draft = &page.settings.global().app_suspension;
+            assert_eq!(draft.suspendable_apps, initial.suspendable_apps);
             assert_eq!(
                 [
                     draft.suspend_visible_window_apps,

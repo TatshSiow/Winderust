@@ -34,7 +34,6 @@ use crate::ui::{
         app_rule_table, preset_table, rule_checkbox_column, rule_enabled, rule_remove,
         rule_toolbar, table_fill_width, PresetAction, TableRows, TableSortKey,
     },
-    watchdog::remove_rule,
     widgets::{
         confirmation_footer, dialog_footer, preset_select, row_switch, setting_row, settings_card,
         settings_heading, stateful_dialog, CardDisclosure, CARD_RADIUS,
@@ -60,7 +59,7 @@ impl Editor {
             Tab::Setup => {
                 let source = profile_index(settings);
                 let numbers = &mut self.adaptive_numbers[source];
-                settings_card(ui).children(|ui| {
+                let mut tuning = settings_card(ui).children(|ui| {
                     let mut enabled = settings.adaptive_engine.enabled;
                     let label = t!("adaptive_engine.enable");
                     let (_, row) = ui.column().w_fill().children_with_response(|ui| {
@@ -81,13 +80,24 @@ impl Editor {
                         set_enabled(adaptive_profile(settings), enabled);
                     }
                     ui.separator();
-                    let choices = adaptive_choices(settings);
-                    let comparable = comparable_adaptive_engine_process_tuning(
+                    let built_in = BuiltInAdaptiveEnginePreset::ALL.map(|preset| {
+                        let mut process = AdaptiveEngineProcessSettings::default();
+                        apply_adaptive_engine_process_preset(&mut process, preset);
+                        (process, built_in_adaptive_engine_preset_label(preset))
+                    });
+                    let mut choices = built_in.iter().map(|(preset, name)| (preset, name)).chain(
+                        settings
+                            .global()
+                            .adaptive_engine_presets
+                            .iter()
+                            .map(|preset| (&preset.adaptive_engine_process, &preset.name)),
+                    );
+                    let mut tuning = comparable_adaptive_engine_process_tuning(
                         &settings.adaptive_engine_process,
                     );
-                    let selected = choices.iter().position(|(preset, _)| *preset == comparable);
+                    let selected = choices.clone().position(|(preset, _)| *preset == tuning);
                     let labels: Vec<_> = choices
-                        .iter()
+                        .clone()
                         .enumerate()
                         .map(|(index, (_, name))| (Some(index), name))
                         .collect();
@@ -102,20 +112,21 @@ impl Editor {
                             &labels,
                         )
                     });
-                    if let Some((preset, _)) = next.and_then(|index| choices.get(index)) {
+                    if let Some((preset, _)) = next.and_then(|index| choices.nth(index)) {
                         numbers.clear();
+                        tuning.copy_cpu_behaviour_from(preset);
                         adaptive_profile(settings)
                             .adaptive_engine_process
-                            .copy_cpu_behaviour_from(preset);
+                            .copy_cpu_behaviour_from(&tuning);
                     }
                     if enabled && !settings.adaptive_engine_process.has_enabled_policies() {
                         ui.separator();
                         ui.text(t!("adaptive_engine.no_cpu_policies")).muted();
                     }
+                    tuning
                 });
                 self.load_topology(ui);
                 let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
-                let mut tuning = settings.adaptive_engine_process.clone();
                 settings_heading(ui, &t!("common.advanced_settings"));
                 if adaptive_tuning(
                     ui,
@@ -125,7 +136,9 @@ impl Editor {
                     Some(&mut self.adaptive_expanded[0]),
                     Some(&mut self.adaptive_numbers[source]),
                 ) {
-                    adaptive_profile(settings).adaptive_engine_process = tuning;
+                    adaptive_profile(settings)
+                        .adaptive_engine_process
+                        .copy_cpu_behaviour_from(&tuning);
                 }
                 number_errors(ui, &self.adaptive_numbers[source]);
             }
@@ -152,7 +165,6 @@ impl Editor {
     }
 
     fn adaptive_rules(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        let mut rules = settings.adaptive_engine_process.custom_rules.clone();
         settings_card(ui).children(|ui| {
             let mut exclude = settings.adaptive_engine_process.exclude_service_hosts;
             tuning_switch(
@@ -166,10 +178,13 @@ impl Editor {
                     .exclude_service_hosts = exclude;
             }
         });
-        let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
-            query.matches(rule.selector.value())
-        });
-        exclusion_table(ui, &mut rules, rows);
+        let (rows, add_rule) = rule_toolbar(
+            ui,
+            &settings.adaptive_engine_process.custom_rules,
+            |query, rule| query.matches(rule.selector.value()),
+        );
+        exclusion_table(ui, settings, rows);
+        let rules = &settings.adaptive_engine_process.custom_rules;
         self.path.candidates_for = RuleCandidates::Exclusion;
         if let Some(selector) = self.path.add_rule_dialog(
             ui,
@@ -180,20 +195,18 @@ impl Editor {
                 can_add_process_target(target, rules.iter().map(|rule| &rule.selector), |_| false)
             },
         ) {
-            rules.push(AdaptiveEngineExclusionRule {
-                enabled: true,
-                selector,
-            });
-        }
-        if rules != settings.adaptive_engine_process.custom_rules {
             adaptive_profile(settings)
                 .adaptive_engine_process
-                .custom_rules = rules;
+                .custom_rules
+                .push(AdaptiveEngineExclusionRule {
+                    enabled: true,
+                    selector,
+                });
         }
     }
 }
 
-fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>, rows: TableRows) {
+fn exclusion_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, rows: TableRows) {
     let mut remove = None;
     let [enable, app, actions] =
         ["common.enable", "process_list.app_name", "common.actions"].map(|key| t!(key));
@@ -205,7 +218,7 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
         TableColumn::new(&actions).w(86).align(Align::Center),
     ];
     let rows = rows.sorted(ui, |index, column| {
-        let rule = &rules[index];
+        let rule = &settings.adaptive_engine_process.custom_rules[index];
         match column {
             0 => TableSortKey::number(rule.enabled),
             1 => TableSortKey::target(&rule.selector),
@@ -213,14 +226,26 @@ fn exclusion_table(ui: &mut Ui<'_>, rules: &mut Vec<AdaptiveEngineExclusionRule>
         }
     });
     app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-        let rule = &mut rules[index];
-        row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+        let rule = &settings.adaptive_engine_process.custom_rules[index];
+        let mut enabled = rule.enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
         row.cell(|ui| icons.target(ui, &rule.selector));
+        if enabled != rule.enabled {
+            adaptive_profile(settings)
+                .adaptive_engine_process
+                .custom_rules[index]
+                .enabled = enabled;
+        }
         if row.cell(rule_remove) {
             remove = Some(index);
         }
     });
-    remove_rule(rules, remove);
+    if let Some(index) = remove {
+        adaptive_profile(settings)
+            .adaptive_engine_process
+            .custom_rules
+            .remove(index);
+    }
 }
 
 fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {
@@ -230,24 +255,6 @@ fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {
         settings.battery_profile_mut();
     }
     settings
-}
-
-fn adaptive_choices(settings: &SettingsEditor) -> Vec<(AdaptiveEngineProcessSettings, String)> {
-    let mut result = Vec::new();
-    for preset in BuiltInAdaptiveEnginePreset::ALL {
-        let label = built_in_adaptive_engine_preset_label(preset);
-        let mut tuning = AdaptiveEngineProcessSettings::default();
-        apply_adaptive_engine_process_preset(&mut tuning, preset);
-        result.push((tuning, label));
-    }
-    result.extend(
-        settings
-            .global()
-            .adaptive_engine_presets
-            .iter()
-            .map(|preset| (preset.adaptive_engine_process.clone(), preset.name.clone())),
-    );
-    result
 }
 
 fn adaptive_presets(
@@ -273,7 +280,8 @@ fn adaptive_presets(
     let custom_names: Vec<_> = presets.iter().map(|preset| preset.name.as_str()).collect();
     let editing = match preset_table(ui, &names, &custom_names, true) {
         Some(PresetAction::PreviewBuiltIn(index)) => {
-            let mut process = settings.adaptive_engine_process.clone();
+            let mut process =
+                comparable_adaptive_engine_process_tuning(&settings.adaptive_engine_process);
             apply_adaptive_engine_process_preset(
                 &mut process,
                 BuiltInAdaptiveEnginePreset::ALL[index],
@@ -438,7 +446,8 @@ fn adaptive_presets(
         let (buttons, finished) = stateful_dialog(ui, PRESET_PREVIEW, &preset.name, |ui, _| {
             ui.scroll().w_fill().max_h(400).gap(8).children(|ui| {
                 ui.column().w_fill().disabled(true).children(|ui| {
-                    let mut values = preset.adaptive_engine_process.clone();
+                    let mut values =
+                        comparable_adaptive_engine_process_tuning(&preset.adaptive_engine_process);
                     super::super::widgets::toggle(
                         ui,
                         &mut values.exclude_service_hosts,
@@ -1154,6 +1163,8 @@ mod tests {
 
         let mut settings = Settings::default();
         let tuning = &mut settings.adaptive_engine_process;
+        let exclusion = AdaptiveEngineExclusionRule::exact_path(r"C:\Apps\worker.exe");
+        tuning.custom_rules.push(exclusion.clone());
         tuning.restraint_priority = AdaptiveRestraintPriority::ProcessorPlacementOnly;
         tuning.cpu_pressure_restraint_enabled = false;
         tuning.foreground_cpu_threshold_percent = Some(40);
@@ -1225,6 +1236,7 @@ mod tests {
                 expected,
             );
         }
+        assert_eq!(fixture.1.adaptive_engine_process.custom_rules, [exclusion]);
     }
 
     #[test]

@@ -476,7 +476,10 @@ enum RuleAction {
     Remove,
 }
 
-struct RuleTableStatus<'a> {
+struct RuleTableStatus<'a, T> {
+    settings: &'a mut SettingsEditor,
+    rules: fn(&Settings) -> &[T],
+    rules_mut: fn(&mut Settings) -> &mut Vec<T>,
     source: PowerSourceProfile,
     status: &'a PowerPlanStatus,
     state: DecisionState,
@@ -484,14 +487,18 @@ struct RuleTableStatus<'a> {
     selected: Option<usize>,
 }
 
-impl<'a> RuleTableStatus<'a> {
-    fn new<T: Eq>(
-        settings: &SettingsEditor,
+impl<'a, T> RuleTableStatus<'a, T> {
+    fn new(
+        settings: &'a mut SettingsEditor,
         runtime: &'a RuntimeStatusSnapshot,
         state: DecisionState,
         enabled: bool,
-        rules: impl Fn(&Settings) -> &[T],
-    ) -> Self {
+        rules: fn(&Settings) -> &[T],
+        rules_mut: fn(&mut Settings) -> &mut Vec<T>,
+    ) -> Self
+    where
+        T: Eq,
+    {
         let source = settings.selected_power_source();
         let published = runtime
             .power_plan_rule_context
@@ -508,11 +515,23 @@ impl<'a> RuleTableStatus<'a> {
             status,
             enabled: enabled && settings.global().general.enabled,
             selected: runtime_rule_index_in_draft(
-                published.map(&rules),
+                published.map(rules),
                 rules(settings),
                 status.rule_index,
             ),
+            settings,
+            rules,
+            rules_mut,
         }
+    }
+
+    fn rules(&self) -> &[T] {
+        (self.rules)(self.settings)
+    }
+
+    fn rules_mut(&mut self) -> &mut Vec<T> {
+        // Mutably borrowing SettingsEditor marks the selected profile changed.
+        (self.rules_mut)(self.settings)
     }
 
     fn key(
@@ -553,28 +572,25 @@ impl<'a> RuleTableStatus<'a> {
 
 struct ScheduleRuleFields<'a> {
     name: &'a str,
-    enabled: &'a mut bool,
+    enabled: bool,
     plans: [Option<&'a str>; 2],
 }
 
 fn schedule_rules<T: Clone + Default + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
-    status: RuleTableStatus<'_>,
-    identity: impl Fn(&mut T) -> ScheduleRuleFields<'_>,
+    mut status: RuleTableStatus<'_, T>,
+    identity: impl Fn(&T) -> ScheduleRuleFields<'_>,
+    enabled_mut: impl Fn(&mut T) -> &mut bool,
     fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> bool,
-) -> Option<Vec<T>> {
-    let source = status.source;
-    let mut edited = rules.to_vec();
+) {
     let mut action = None;
     settings_heading(ui, &t!("common.rules"));
-    let (rows, add_rule) = rule_toolbar(ui, rules, |query, _| {
-        let index = query.source_index;
-        query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
+    let (rows, add_rule) = rule_toolbar(ui, status.rules(), |query, rule| {
+        query.matches(&visible_rule_name(identity(rule).name, query.source_index))
     });
     if add_rule {
-        *draft = Some(RuleDraft::new(source, None, T::default()));
+        *draft = Some(RuleDraft::new(status.source, None, T::default()));
         ui.open_dialog(RULE_EDITOR);
     }
     let [enable, state, name, actions] = [
@@ -593,34 +609,33 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
     let rows = rows.sorted(ui, |index, column| {
-        let rule = identity(&mut edited[index]);
+        let rule = identity(&status.rules()[index]);
         match column {
-            0 => TableSortKey::number(*rule.enabled),
-            1 => TableSortKey::text(t!(status.key(index, *rule.enabled, true, rule.plans))),
+            0 => TableSortKey::number(rule.enabled),
+            1 => TableSortKey::text(t!(status.key(index, rule.enabled, true, rule.plans))),
             2 => TableSortKey::text(visible_rule_name(rule.name, index)),
             _ => TableSortKey::Empty,
         }
     });
     rule_table(ui, &columns, rows, 48, |row, index| {
-        let ScheduleRuleFields {
-            name,
-            enabled,
-            plans,
-        } = identity(&mut edited[index]);
-        row.cell(|ui| rule_enabled(ui, enabled));
-        row.cell(|ui| status.badge(ui, index, *enabled, true, plans));
-        row.cell(|ui| rule_name_label(ui, name, index));
+        let rule = identity(&status.rules()[index]);
+        let mut enabled = rule.enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
+        row.cell(|ui| status.badge(ui, index, enabled, true, rule.plans));
+        row.cell(|ui| rule_name_label(ui, rule.name, index));
+        if enabled != rule.enabled {
+            *enabled_mut(&mut status.rules_mut()[index]) = enabled;
+        }
         row.cell(|ui| {
-            if let Some(value) = rule_table_actions(ui, index, rules.len()) {
+            if let Some(value) = rule_table_actions(ui, index, status.rules().len()) {
                 action = Some((index, value));
             }
         });
     });
-    apply_rule_action(ui, &mut edited, draft, source, action);
-    rule_editor(ui, &mut edited, draft, source, |ui, _, _, rule, inputs| {
+    apply_rule_action(ui, &mut status, draft, action);
+    rule_editor(ui, &mut status, draft, |ui, _, _, rule, inputs| {
         fields(ui, rule, inputs) && !identity(rule).name.trim().is_empty()
     });
-    (edited != rules).then_some(edited)
 }
 
 fn rule_name_label(ui: &mut Ui<'_>, name: &str, index: usize) {
@@ -680,37 +695,44 @@ fn rule_table_actions(ui: &mut Ui<'_>, index: usize, count: usize) -> Option<Rul
     })
 }
 
-fn apply_rule_action<T: Clone>(
+fn apply_rule_action<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &mut Vec<T>,
+    status: &mut RuleTableStatus<'_, T>,
     draft: &mut Option<RuleDraft<T>>,
-    source: PowerSourceProfile,
     action: Option<(usize, RuleAction)>,
 ) {
     match action {
         Some((index, RuleAction::Edit)) => {
-            *draft = Some(RuleDraft::new(source, Some(index), rules[index].clone()));
+            *draft = Some(RuleDraft::new(
+                status.source,
+                Some(index),
+                status.rules()[index].clone(),
+            ));
             ui.open_dialog(RULE_EDITOR);
         }
         Some((index, RuleAction::Remove)) => {
-            rules.remove(index);
+            status.rules_mut().remove(index);
         }
         Some((index, RuleAction::Move(target))) => {
-            rules.swap(index, target);
+            if status.rules()[index] != status.rules()[target] {
+                status.rules_mut().swap(index, target);
+            }
             clear_rule_sort(ui);
         }
         None => {}
     }
 }
 
-fn rule_editor<T: Clone>(
+fn rule_editor<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &mut Vec<T>,
+    status: &mut RuleTableStatus<'_, T>,
     draft: &mut Option<RuleDraft<T>>,
-    source: PowerSourceProfile,
     fields: impl FnOnce(&mut Ui<'_>, bool, bool, &mut T, &mut RuleInputs) -> bool,
 ) {
-    if draft.as_ref().is_some_and(|draft| draft.source != source) {
+    if draft
+        .as_ref()
+        .is_some_and(|draft| draft.source != status.source)
+    {
         *draft = None;
     }
     let Some(active_draft) = draft.as_mut() else {
@@ -735,11 +757,15 @@ fn rule_editor<T: Clone>(
     });
     if save == Some(true) {
         if let Some(index) = active_draft.index {
-            if let Some(rule) = rules.get_mut(index) {
-                *rule = active_draft.rule.clone();
+            if status
+                .rules()
+                .get(index)
+                .is_some_and(|rule| rule != &active_draft.rule)
+            {
+                status.rules_mut()[index].clone_from(&active_draft.rule);
             }
         } else {
-            rules.push(active_draft.rule.clone());
+            status.rules_mut().push(active_draft.rule.clone());
         }
     }
     if finished {

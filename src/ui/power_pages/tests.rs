@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn inherited_rules_stay_shared_until_a_battery_row_changes() {
+    use cpui::App;
+    use cpui_test::{Harness, Role};
+
+    struct Schedule(Editor, SettingsEditor);
+
+    impl App for Schedule {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0
+                .by_time(ui, &mut self.1, &RuntimeStatusSnapshot::default());
+        }
+    }
+
+    let mut settings = SettingsEditor::with_settings(Settings::default());
+    settings.select_power_source(PowerSourceProfile::OnBattery);
+    let mut test = Harness::new(Schedule(Editor::default(), settings));
+    assert!(test.app.1.global().on_battery.is_none());
+
+    test.click(Role::CheckBox, &t!("common.enable"));
+    assert!(!test.app.1.by_time.rules[0].enabled);
+    assert!(test.app.1.global().by_time.rules[0].enabled);
+}
+
+#[test]
 fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
     use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, Toggled, TreeId};
     use cpui::{App, Context, Key, Offscreen, Theme};

@@ -20,7 +20,6 @@ use super::super::{
         rule_enabled, rule_target, rule_toolbar, table_fill_width, PresetAction, TableRows,
         TableSortKey,
     },
-    watchdog::remove_rule,
     widgets::{
         confirmation_footer, dialog_footer, rule_editor_body_height, rule_editor_buttons,
         rule_editor_tabs, settings_card, settings_heading, stateful_dialog, toggle_card,
@@ -93,31 +92,25 @@ impl Editor {
         self.load_topology(ui);
         let topology = self.topology.as_ref().and_then(|value| value.as_ref().ok());
         settings_heading(ui, &t!("common.rules"));
-        let presets = &settings.global().cpu_allocation_presets;
-        let mut rules = allocation_settings(settings, hard).rules.clone();
-        let (matching_rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+        let rules = &allocation_settings(settings, hard).rules;
+        let (matching_rows, add_rule) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
-        let (edit, remove) = allocation_rule_table(
-            ui,
-            &mut rules,
-            matching_rows,
-            status,
-            topology,
-            hard,
-            presets,
-        );
+        let (edit, remove) =
+            allocation_rule_table(ui, settings, matching_rows, status, topology, hard);
         let power_source = settings.selected_power_source();
         if let Some(AllocationRowEdit { index, scope }) = edit {
             self.allocation_edit = Some(AllocationEdit {
                 source: power_source,
-                rule: rules[index].clone(),
+                rule: allocation_settings(settings, hard).rules[index].clone(),
                 scope,
                 tab: 0,
             });
             ui.open_dialog(ALLOCATION_EDIT);
         }
-        remove_rule(&mut rules, remove);
+        if let Some(index) = remove {
+            allocation_settings_mut(settings, hard).rules.remove(index);
+        }
         let guard = &settings.global().advanced.process_guard;
         if let Some(selector) = self
             .path
@@ -155,26 +148,24 @@ impl Editor {
             if edit.source != power_source {
                 ui.close_dialog(ALLOCATION_EDIT);
             }
-            if allocation_rule_dialog(ui, edit, &mut rules, topology, hard, presets) {
+            if allocation_rule_dialog(ui, edit, settings, topology, hard) {
                 self.allocation_edit = None;
             }
         }
         self.editor_open = modal_open(ui);
-        if rules != allocation_settings(settings, hard).rules {
-            allocation_settings_mut(settings, hard).rules = rules;
-        }
     }
 }
 
 fn allocation_rule_table(
     ui: &mut Ui<'_>,
-    rules: &mut [CpuAllocationRule],
+    settings: &mut SettingsEditor,
     rows: TableRows,
     status: &CpuAllocationSnapshot,
     topology: Option<&CpuTopology>,
     hard: bool,
-    presets: &[CpuAllocationPreset],
 ) -> (Option<AllocationRowEdit>, Option<usize>) {
+    let rules = &allocation_settings(settings, hard).rules;
+    let presets = &settings.global().cpu_allocation_presets;
     let [enable, state, app, actions] = [
         "common.enable",
         "common.status",
@@ -244,9 +235,14 @@ fn allocation_rule_table(
     });
     let mut edit = None;
     let mut remove = None;
+    let mut toggles = Vec::new();
     app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-        let rule = &mut rules[index];
-        row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+        let rule = &rules[index];
+        let mut enabled = rule.enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
+        if enabled != rule.enabled {
+            toggles.push((index, enabled));
+        }
         row.cell(|ui| {
             if unavailable(rule) {
                 ui.text(t!("common.unavailable")).muted();
@@ -290,17 +286,20 @@ fn allocation_rule_table(
             remove = Some(index);
         }
     });
+    for (index, enabled) in toggles {
+        allocation_settings_mut(settings, hard).rules[index].enabled = enabled;
+    }
     (edit, remove)
 }
 
 fn allocation_rule_dialog(
     ui: &mut Ui<'_>,
     edit: &mut AllocationEdit,
-    rules: &mut Vec<CpuAllocationRule>,
+    settings: &mut SettingsEditor,
     topology: Option<&CpuTopology>,
     hard: bool,
-    presets: &[CpuAllocationPreset],
 ) -> bool {
+    let presets = &settings.global().cpu_allocation_presets;
     let AllocationEdit {
         rule: draft,
         scope,
@@ -364,14 +363,26 @@ fn allocation_rule_dialog(
     });
     if save == Some(true) {
         if scope == AllocationEditScope::Add {
-            rules.push(draft.clone());
-        } else if let Some(rule) = rules
-            .iter_mut()
-            .find(|rule| rule.selector.same_target(&draft.selector))
+            allocation_settings_mut(settings, hard)
+                .rules
+                .push(draft.clone());
+        } else if let Some(index) = allocation_settings(settings, hard)
+            .rules
+            .iter()
+            .position(|rule| rule.selector.same_target(&draft.selector))
         {
-            rule.focus_selection = draft.focus_selection.clone();
-            rule.visible_window_selection = draft.visible_window_selection.clone();
-            rule.background_selection = draft.background_selection.clone();
+            let rule = &allocation_settings(settings, hard).rules[index];
+            if rule.focus_selection != draft.focus_selection
+                || rule.visible_window_selection != draft.visible_window_selection
+                || rule.background_selection != draft.background_selection
+            {
+                let rule = &mut allocation_settings_mut(settings, hard).rules[index];
+                rule.focus_selection.clone_from(&draft.focus_selection);
+                rule.visible_window_selection
+                    .clone_from(&draft.visible_window_selection);
+                rule.background_selection
+                    .clone_from(&draft.background_selection);
+            }
         }
     }
     finished

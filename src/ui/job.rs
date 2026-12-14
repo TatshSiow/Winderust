@@ -1,6 +1,7 @@
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Duration,
 };
 
 use cpui::Ui;
@@ -8,6 +9,14 @@ use cpui::Ui;
 use crate::runtime::automation::RuntimeCommandError;
 
 type JobResult<T> = Result<T, String>;
+
+pub(super) fn refresh_due(ui: &mut Ui<'_>, deadline: Duration) -> bool {
+    let remaining = deadline.saturating_sub(ui.elapsed());
+    if !remaining.is_zero() {
+        ui.request_repaint_after(remaining);
+    }
+    remaining.is_zero()
+}
 
 pub(super) struct Job<T>(Option<Receiver<JobResult<T>>>);
 

@@ -22,7 +22,6 @@ use super::{
         app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column, rule_enabled,
         rule_remove, rule_toolbar, table_fill_width, TableSortKey,
     },
-    watchdog::remove_rule,
     widgets::{setting_row, settings_card, settings_heading, toggle_card},
 };
 
@@ -58,19 +57,23 @@ impl Editor {
         settings: &mut SettingsEditor,
         status: &TimerResolutionSnapshot,
     ) {
-        let mut draft = settings.timer_resolution.clone();
+        let mut enabled = settings.timer_resolution.enabled;
         let source = match settings.selected_power_source() {
             PowerSourceProfile::PluggedIn => 0,
             PowerSourceProfile::OnBattery => 1,
         };
         toggle_card(
             ui,
-            &mut draft.enabled,
+            &mut enabled,
             &t!("timer_resolution.enable"),
             Some(&t!("timer_resolution.enable_help")),
         );
+        if enabled != settings.timer_resolution.enabled {
+            settings.timer_resolution.enabled = enabled;
+        }
         settings_heading(ui, &t!("common.rules"));
-        let (rows, add) = rule_toolbar(ui, &draft.rules, |query, rule| {
+        let rules = &settings.timer_resolution.rules;
+        let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let mut remove = None;
@@ -87,7 +90,7 @@ impl Editor {
             TableColumn::new(&actions).w(80).align(Align::Center),
         ];
         let rows = rows.sorted(ui, |index, column| {
-            let rule = &draft.rules[index];
+            let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
                 1 => TableSortKey::target(&rule.selector),
@@ -96,9 +99,10 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &mut draft.rules[index];
+            let rule = &settings.timer_resolution.rules[index];
             let target = &rule.selector;
-            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut rule.enabled)));
+            let mut enabled = rule.enabled;
+            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut enabled)));
             row.cell(|ui| icons.target(ui, target));
             let selected = row.cell(|ui| {
                 ui.key((source, target, rule.desired_100ns), |ui| {
@@ -143,24 +147,28 @@ impl Editor {
                     })
                 })
             });
-            if let Some(desired) = selected {
-                rule.desired_100ns = desired;
-            }
             if row.cell(|ui| ui.key(target, rule_remove)) {
                 remove = Some(index);
             }
+            let desired = selected.unwrap_or(rule.desired_100ns);
+            if enabled != rule.enabled || desired != rule.desired_100ns {
+                let rule = &mut settings.timer_resolution.rules[index];
+                rule.enabled = enabled;
+                rule.desired_100ns = desired;
+            }
         });
-        remove_rule(&mut draft.rules, remove);
+        if let Some(index) = remove {
+            settings.timer_resolution.rules.remove(index);
+        }
         if let Some(target) = self.path.add_rule_dialog(
             ui,
             add,
             false,
             &settings.global().advanced.process_guard,
-            |target| can_add_timer_resolution_process(&draft, target),
+            |target| can_add_timer_resolution_process(&settings.timer_resolution, target),
         ) {
-            draft
-                .rules
-                .push(new_timer_resolution_rule(target, draft.desired_100ns));
+            let rule = new_timer_resolution_rule(target, settings.timer_resolution.desired_100ns);
+            settings.timer_resolution.rules.push(rule);
         }
         self.timer_error.update(
             ui,
@@ -168,9 +176,6 @@ impl Editor {
             status.last_error.as_deref(),
             Tone::Danger,
         );
-        if draft != settings.timer_resolution {
-            settings.timer_resolution = draft;
-        }
     }
 }
 
@@ -417,6 +422,7 @@ mod tests {
             .rules
             .push(new_timer_resolution_rule(PATH.into(), 10_000));
         let mut fixture = Fixture(Editor::default(), SettingsEditor::with_settings(stored));
+        fixture.1.select_power_source(PowerSourceProfile::OnBattery);
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create timer rules surface");
         let mut context = Context::new(Theme::dark());
         context.frame(&mut surface, &mut fixture);
@@ -475,9 +481,14 @@ mod tests {
         context.frame(&mut surface, &mut fixture);
         value(&context, "16");
         assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 10_000);
+        assert!(fixture.1.global().on_battery.is_none());
         interact(&mut context, Role::Button, &t!("common.done"), None);
         context.frame(&mut surface, &mut fixture);
         assert_eq!(fixture.1.timer_resolution.rules[0].desired_100ns, 160_000);
+        assert_eq!(
+            fixture.1.global().timer_resolution.rules[0].desired_100ns,
+            10_000
+        );
         assert_eq!(
             fixture.1.persisted().timer_resolution.rules[0].desired_100ns,
             10_000

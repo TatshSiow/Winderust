@@ -3,6 +3,50 @@ use crate::config::{PowerSourceProfile, Settings};
 use crate::control::power_plan::PowerPlanStatus;
 
 #[test]
+fn running_preview_requests_only_when_open_and_due() {
+    struct Preview(RunningPreview, bool);
+    impl cpui::App for Preview {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.view(ui, &[], self.1);
+        }
+    }
+
+    let (request, requests) = mpsc::channel();
+    let (send, responses) = mpsc::channel();
+    let preview = RunningPreview {
+        settings: Arc::default(),
+        request,
+        responses,
+        last: None,
+        next_refresh: Some(Duration::ZERO),
+    };
+    let mut test = cpui_test::Harness::new(Preview(preview, true));
+    assert!(requests.try_recv().is_ok());
+    test.advance(Duration::from_secs(2));
+    assert!(requests.try_recv().is_err());
+    let result = || {
+        Ok(ByRunningAppPreview {
+            rules: Vec::new(),
+            winner: None,
+        })
+    };
+    send.send(result()).unwrap();
+    let deadline = test.frame().wake.expect("next scan");
+    assert_eq!(
+        test.advance(Duration::from_millis(750)).wake,
+        Some(deadline)
+    );
+    assert!(requests.try_recv().is_err());
+    test.advance(Duration::from_millis(250));
+    assert!(requests.try_recv().is_ok());
+    send.send(result()).unwrap();
+    test.frame();
+    test.app.1 = false;
+    test.advance(Duration::from_secs(2));
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn rule_preview_keeps_dialog_and_done_button_in_place() {
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
@@ -47,7 +91,7 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
                     request,
                     responses,
                     last: None,
-                    waiting: true,
+                    next_refresh: None,
                 }),
                 ..Editor::default()
             },
