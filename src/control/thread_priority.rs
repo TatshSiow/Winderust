@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -68,7 +69,7 @@ pub(crate) struct ThreadPriorityReleaseSummary {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ThreadIdentity {
-    pub(crate) process: ProcessIdentity,
+    pub(crate) process: Arc<ProcessIdentity>,
     pub(crate) id: u32,
     pub(crate) creation_time: u64,
 }
@@ -148,7 +149,7 @@ pub(crate) trait ThreadPriorityPlatform {
     fn open_thread(
         &mut self,
         process: &Self::Process,
-        identity: &ProcessIdentity,
+        identity: &Arc<ProcessIdentity>,
         thread_id: u32,
     ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError>;
     fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool;
@@ -183,7 +184,8 @@ pub(crate) trait ThreadPriorityPlatform {
 pub(crate) struct WindowsThreadPriorityPlatform;
 
 pub(crate) struct WindowsThread {
-    identity: ThreadIdentity,
+    owner_process_id: u32,
+    creation_time: u64,
     handle: windows_thread_priority::ThreadHandle,
 }
 
@@ -192,12 +194,12 @@ impl WindowsThread {
         windows_thread_priority::ensure_active(&self.handle).map_err(map_thread_priority_error)?;
         let owner_process_id = windows_thread_priority::owner_process_id(&self.handle)
             .map_err(map_thread_priority_error)?;
-        if owner_process_id != self.identity.process.id {
+        if owner_process_id != self.owner_process_id {
             return Err(ProcessControlError::ProcessExited);
         }
         let creation_time = windows_thread_priority::creation_time(&self.handle)
             .map_err(map_thread_priority_error)?;
-        if creation_time != self.identity.creation_time {
+        if creation_time != self.creation_time {
             return Err(ProcessControlError::ProcessExited);
         }
         Ok(())
@@ -224,7 +226,7 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
     fn open_thread(
         &mut self,
         _: &Self::Process,
-        identity: &ProcessIdentity,
+        identity: &Arc<ProcessIdentity>,
         thread_id: u32,
     ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError> {
         let handle =
@@ -234,16 +236,17 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
         if owner_process_id != identity.id {
             return Err(ProcessControlError::ProcessExited);
         }
-        let thread_identity = ThreadIdentity {
-            process: identity.clone(),
-            id: thread_id,
-            creation_time: windows_thread_priority::creation_time(&handle)
-                .map_err(map_thread_priority_error)?,
-        };
+        let creation_time =
+            windows_thread_priority::creation_time(&handle).map_err(map_thread_priority_error)?;
         Ok((
-            thread_identity.clone(),
+            ThreadIdentity {
+                process: Arc::clone(identity),
+                id: thread_id,
+                creation_time,
+            },
             WindowsThread {
-                identity: thread_identity,
+                owner_process_id,
+                creation_time,
                 handle,
             },
         ))
@@ -380,7 +383,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         let mut identities = self
             .managed_threads_for_pid(process_identity.id)
             .filter(|(identity, managed)| {
-                identity.process == process_identity
+                *identity.process == process_identity
                     && managed.owner == ControlOwner::ProcessList
                     && managed.expected == expected
             })
@@ -428,7 +431,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         };
         self.relinquish_reused_process_identities(&process_identity)?;
         let thread_ids = inventory.ids(&mut self.platform, process_identity.id)?;
-
+        let process_identity = Arc::new(process_identity);
         let seen_thread_ids = thread_ids.iter().copied().collect::<BTreeSet<_>>();
         let mut outcome = ThreadPriorityApplyOutcome::default();
         let mut first_error = None;
@@ -584,7 +587,13 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
     ) -> impl Iterator<Item = (&ThreadIdentity, &ManagedThreadPriority)> {
         // Process identity sorts by PID, then creation time and normalized path.
         let first = ThreadIdentity {
-            process: ProcessIdentity::new(process_id, String::new(), PathBuf::new(), 0, None),
+            process: Arc::new(ProcessIdentity::new(
+                process_id,
+                String::new(),
+                PathBuf::new(),
+                0,
+                None,
+            )),
             id: 0,
             creation_time: 0,
         };
@@ -602,7 +611,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         }
         let stale = self
             .managed_threads_for_pid(identity.id)
-            .filter(|(thread, _)| thread.process != *identity)
+            .filter(|(thread, _)| thread.process.as_ref() != identity)
             .map(|(thread, _)| thread.clone())
             .collect::<Vec<_>>();
         self.relinquish_identities(stale)
@@ -641,7 +650,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
     fn relinquish_missing_threads(
         &mut self,
         process_handle: &P::Process,
-        process: &ProcessIdentity,
+        process: &Arc<ProcessIdentity>,
         seen_thread_ids: &BTreeSet<u32>,
     ) -> Result<(), ProcessControlError> {
         let stale = self
@@ -713,14 +722,22 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         if self.pending_releases.is_empty() {
             self.next_release_retry = None;
         }
-        let identities = self
-            .managed
-            .iter()
-            .filter(|(identity, managed)| {
-                managed.owner.is_automatic() && !active_targets.contains(&identity.process.key())
-            })
-            .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
-            .collect::<Vec<_>>();
+        // Threads for the same exact process are adjacent in the managed map.
+        let mut identities = Vec::new();
+        let mut previous = None;
+        let mut active = false;
+        for (identity, managed) in &self.managed {
+            if !managed.owner.is_automatic() {
+                continue;
+            }
+            if previous != Some(&identity.process) {
+                previous = Some(&identity.process);
+                active = active_targets.contains(&identity.process.key());
+            }
+            if !active {
+                identities.push((managed.apply_sequence, identity.clone()));
+            }
+        }
         self.pending_releases
             .extend(identities.iter().map(|(_, identity)| identity.clone()));
         let summary = self.release_identities(identities);
@@ -832,7 +849,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
     fn release_identity(&mut self, identity: &ThreadIdentity) -> Result<bool, ProcessControlError> {
         let target = identity.process.target();
         let (process_identity, process) = self.platform.open_process(&target, true)?;
-        if process_identity != identity.process {
+        if process_identity != *identity.process {
             return Err(ProcessControlError::ProcessExited);
         }
         self.release_opened(identity, &process)
@@ -1131,7 +1148,7 @@ fn map_thread_priority_error(error: ThreadPriorityError) -> ProcessControlError 
 mod tests {
     use std::{
         collections::VecDeque,
-        sync::{Arc, Mutex},
+        sync::Mutex,
         time::{Duration, Instant},
     };
 
@@ -1291,7 +1308,7 @@ mod tests {
         fn open_thread(
             &mut self,
             _: &Self::Process,
-            identity: &ProcessIdentity,
+            identity: &Arc<ProcessIdentity>,
             thread_id: u32,
         ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError> {
             if self.take_failure(FakeFailure::OpenExited) {
@@ -2202,6 +2219,51 @@ mod tests {
     }
 
     #[test]
+    fn active_threads_share_one_identity_and_release_only_the_inactive_generation() {
+        let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0, 0]));
+        controller
+            .apply_policy_claim(
+                &mut ThreadInventory::default(),
+                claim(
+                    ControlOwner::ThreadPriority,
+                    ProcessThreadPrioritySetting::BelowNormal,
+                    ThreadPriorityPreservation::Exact,
+                ),
+                true,
+            )
+            .unwrap();
+        let mut threads = controller.managed.keys();
+        let first = threads.next().unwrap();
+        assert!(Arc::ptr_eq(
+            &first.process,
+            &threads.next().unwrap().process
+        ));
+        let older = ThreadIdentity {
+            process: Arc::new(process_identity(6)),
+            ..first.clone()
+        };
+        controller.managed.insert(
+            older,
+            ManagedThreadPriority {
+                baseline: THREAD_PRIORITY_NORMAL,
+                expected: THREAD_PRIORITY_BELOW_NORMAL,
+                owner: ControlOwner::ThreadPriority,
+                apply_sequence: 0,
+                verified: true,
+            },
+        );
+        let summary = controller.release_policy_except(&BTreeSet::from([target(7).key()]));
+        assert!(summary.failures.is_empty());
+        assert_eq!(summary.restored_threads, 0);
+        assert_eq!(controller.managed.len(), 2);
+        assert!(controller
+            .managed
+            .keys()
+            .all(|id| id.process.creation_time == 7));
+        assert_eq!(controller.release_all_policy().restored_threads, 2);
+    }
+
+    #[test]
     fn reused_process_lookup_checks_all_generations_of_only_that_pid() {
         let platform = FakePlatform::new(&[]);
         let mut controller = ThreadPriorityController::with_platform(platform);
@@ -2218,7 +2280,7 @@ mod tests {
             current.session_id,
         );
         let thread = |process, id| ThreadIdentity {
-            process,
+            process: Arc::new(process),
             id,
             creation_time: 0,
         };
