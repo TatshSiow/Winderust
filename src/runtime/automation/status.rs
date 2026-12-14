@@ -68,7 +68,7 @@ pub(super) fn notify_windows_event_watcher_lost(
     }
     let mut state = shared.lock_state();
     if state.stop_requested
-        || state.pending_events.resource_thresholds_watcher_lost
+        || state.pending_events.resource_thresholds_watcher_gap
         || !feature_refresh_required(
             &state.settings,
             resource_thresholds_required(&state.settings),
@@ -76,7 +76,7 @@ pub(super) fn notify_windows_event_watcher_lost(
     {
         return;
     }
-    state.pending_events.resource_thresholds_watcher_lost = true;
+    state.pending_events.resource_thresholds_watcher_gap = true;
     state.change_generation = state.change_generation.wrapping_add(1);
     shared.changed.notify_one();
 }
@@ -107,7 +107,11 @@ pub(super) fn notify_temporary_sleep_watcher(shared: &SharedAutomationState, int
 
 pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: WindowsAutomationEvent) {
     let mut state = shared.lock_state();
-    if state.stop_requested || !windows_event_wake_required(&state.settings, event) {
+    if state.stop_requested
+        || (event == WindowsAutomationEvent::SessionNotificationsRestored
+            && state.pending_events.resource_thresholds_watcher_gap)
+        || !windows_event_wake_required(&state.settings, event)
+    {
         return;
     }
 

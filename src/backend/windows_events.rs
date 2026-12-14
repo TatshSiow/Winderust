@@ -7,6 +7,7 @@ use std::{
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use windows_sys::Win32::{
@@ -30,7 +31,7 @@ use windows_sys::Win32::{
             DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND,
             OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESTANDBY,
             PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, WINEVENT_OUTOFCONTEXT,
-            WINEVENT_SKIPOWNPROCESS, WM_DWMCOLORIZATIONCOLORCHANGED, WM_POWERBROADCAST,
+            WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_POWERBROADCAST,
             WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
             WM_WTSSESSION_CHANGE, WNDCLASSW,
         },
@@ -50,6 +51,7 @@ pub enum WindowsAutomationEvent {
     PowerChanged,
     SuspendResume,
     SessionChanged,
+    SessionNotificationsRestored,
     ClockChanged,
     AppearanceChanged,
 }
@@ -73,6 +75,9 @@ impl WindowsEventWatcherMode {
     fn accepts(self, event: WindowsAutomationEvent) -> bool {
         use WindowsAutomationEvent::{AppearanceChanged, SessionChanged, SuspendResume};
 
+        if event == WindowsAutomationEvent::SessionNotificationsRestored {
+            return self == Self::SuspendResumeWithOptionalSession;
+        }
         match self {
             Self::Full => true,
             Self::SuspendResumeAndSession | Self::SuspendResumeWithOptionalSession => {
@@ -230,9 +235,8 @@ fn event_thread(
     } else {
         PowerNotifications::default()
     };
-    let session_notifications_registered = mode.accepts(WindowsAutomationEvent::SessionChanged)
-        // SAFETY: window is the live hidden event window owned by this thread.
-        && unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
+    let mut session_notifications_registered = mode.accepts(WindowsAutomationEvent::SessionChanged)
+        && register_session_notifications(window);
     if mode == WindowsEventWatcherMode::SuspendResumeWithOptionalSession
         && !session_notifications_registered
         && power_notifications.suspend_resume != 0
@@ -256,7 +260,16 @@ fn event_thread(
         session_notifications_registered,
     ) {
         if !message_loop.is_stopping() && sender.send(Ok(())).is_ok() {
-            if let Err(error) = message_loop.run() {
+            if let Err(error) = run_event_loop(
+                mode,
+                &mut session_notifications_registered,
+                |timeout| message_loop.run_for(timeout),
+                || {
+                    !message_loop.is_stopping()
+                        && EVENT_CALLBACK.with_borrow(Option::is_some)
+                        && register_session_notifications(window)
+                },
+            ) {
                 diagnostics::error(
                     "windows.watcher.loop_failed",
                     format_args!("Windows event watcher message loop failed: {error}"),
@@ -278,6 +291,29 @@ fn event_thread(
         power_notifications,
         session_notifications_registered,
     );
+}
+
+fn run_event_loop(
+    mode: WindowsEventWatcherMode,
+    session_registered: &mut bool,
+    mut pump: impl FnMut(Option<Duration>) -> std::io::Result<bool>,
+    mut register_session: impl FnMut() -> bool,
+) -> std::io::Result<()> {
+    if mode == WindowsEventWatcherMode::SuspendResumeWithOptionalSession && !*session_registered {
+        // Remote Desktop Services can still be starting. Bound retries on permanent failures.
+        for seconds in [1, 5, 15, 30, 60] {
+            if !pump(Some(Duration::from_secs(seconds)))? {
+                return Ok(());
+            }
+            if register_session() {
+                *session_registered = true;
+                // Changes missed before registration invalidate unfinished observations.
+                notify_event(WindowsAutomationEvent::SessionNotificationsRestored);
+                break;
+            }
+        }
+    }
+    pump(None).map(|_| ())
 }
 
 fn event_sources_ready(
@@ -405,6 +441,11 @@ fn register_window_hook(event: u32) -> HWINEVENTHOOK {
     }
 }
 
+fn register_session_notifications(window: HWND) -> bool {
+    // SAFETY: window is the live hidden event window owned by this thread.
+    unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) != 0 }
+}
+
 fn register_power_notifications(window: HWND, include_power_settings: bool) -> PowerNotifications {
     let power_settings: &[_] = if include_power_settings {
         &[GUID_ACDC_POWER_SOURCE, GUID_POWERSCHEME_PERSONALITY]
@@ -441,6 +482,8 @@ unsafe extern "system" fn event_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        // Only the watcher may destroy its window, after unregistering all event sources.
+        WM_CLOSE => 0,
         WM_POWERBROADCAST => {
             match wparam as u32 {
                 PBT_POWERSETTINGCHANGE => notify_event(WindowsAutomationEvent::PowerChanged),
@@ -515,6 +558,90 @@ fn notify_event(event: WindowsAutomationEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_session_retry_invalidates_observations_once_then_waits_indefinitely() {
+        let (events, received) = mpsc::channel();
+        EVENT_CALLBACK.with_borrow_mut(|slot| {
+            *slot = Some(Arc::new(move |event| events.send(event).unwrap()));
+        });
+        let mut registered = false;
+        let mut waits = Vec::new();
+        let mut attempts = 0;
+        run_event_loop(
+            WindowsEventWatcherMode::SuspendResumeWithOptionalSession,
+            &mut registered,
+            |delay| {
+                waits.push(delay.map(|duration| duration.as_secs()));
+                Ok(delay.is_some())
+            },
+            || {
+                attempts += 1;
+                attempts == 2
+            },
+        )
+        .unwrap();
+        EVENT_CALLBACK.with(RefCell::take);
+        assert!(registered);
+        assert_eq!(attempts, 2);
+        assert_eq!(waits, [Some(1), Some(5), None]);
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [WindowsAutomationEvent::SessionNotificationsRestored]
+        );
+    }
+
+    #[test]
+    fn optional_session_retry_is_bounded_and_stops_on_quit_or_wait_failure() {
+        for (quit, fail, expected) in [(false, false, 5), (true, false, 0), (false, true, 0)] {
+            let mut registered = false;
+            let mut attempts = 0;
+            let mut waits = 0;
+            let result = run_event_loop(
+                WindowsEventWatcherMode::SuspendResumeWithOptionalSession,
+                &mut registered,
+                |delay| {
+                    waits += 1;
+                    if fail {
+                        return Err(std::io::Error::other("message wait failed"));
+                    }
+                    Ok(!quit && delay.is_some())
+                },
+                || {
+                    attempts += 1;
+                    false
+                },
+            );
+            assert_eq!(result.is_err(), fail);
+            assert!(!registered);
+            assert_eq!(attempts, expected);
+            assert_eq!(waits, expected + 1);
+        }
+    }
+
+    #[test]
+    fn active_and_unrequested_session_sources_never_arm_retries() {
+        use WindowsEventWatcherMode::*;
+        for mode in [
+            Full,
+            SuspendResumeAndSession,
+            SuspendResumeWithOptionalSession,
+            SuspendResumeOnly,
+            AppearanceOnly,
+        ] {
+            let mut registered = mode.accepts(WindowsAutomationEvent::SessionChanged);
+            run_event_loop(
+                mode,
+                &mut registered,
+                |timeout| {
+                    assert_eq!(timeout, None);
+                    Ok(false)
+                },
+                || panic!("unexpected WTS registration for {mode:?}"),
+            )
+            .unwrap();
+        }
+    }
 
     #[test]
     fn watcher_exit_marks_stopped_before_notifying_once_on_return_or_unwind() {
@@ -718,6 +845,60 @@ mod tests {
             &PowerNotifications::default(),
             false,
         ));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    #[ignore = "requires Windows current-session notifications"]
+    fn optional_session_attaches_to_the_existing_native_window_after_startup() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW};
+
+        let message_loop = MessageLoop::new().unwrap();
+        let window = create_event_window().unwrap();
+        let mode = WindowsEventWatcherMode::SuspendResumeWithOptionalSession;
+        let (events, received) = mpsc::channel();
+        EVENT_CALLBACK.with_borrow_mut(|slot| {
+            *slot = Some(Arc::new(move |event| {
+                if mode.accepts(event) {
+                    events.send(event).unwrap();
+                }
+            }));
+        });
+        // SAFETY: Request closure of only the fixture window before its delayed registration.
+        unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+        // SAFETY: This simulated suspend carries no pointers and targets only the fixture window.
+        let posted =
+            unsafe { PostMessageW(window, WM_POWERBROADCAST, PBT_APMSUSPEND as WPARAM, 0) };
+        let mut registered = false;
+        let result = run_event_loop(
+            mode,
+            &mut registered,
+            |timeout| {
+                if timeout.is_none() {
+                    message_loop.request_stop()?;
+                }
+                message_loop.run_for(timeout.map(|_| Duration::from_millis(10)))
+            },
+            || register_session_notifications(window),
+        );
+        EVENT_CALLBACK.with(RefCell::take);
+        cleanup_event_sources(
+            window,
+            null_mut(),
+            null_mut(),
+            PowerNotifications::default(),
+            registered,
+        );
+        result.unwrap();
+        assert_ne!(posted, 0);
+        assert!(registered);
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [
+                WindowsAutomationEvent::SuspendResume,
+                WindowsAutomationEvent::SessionNotificationsRestored
+            ]
+        );
     }
 
     #[cfg(not(miri))]

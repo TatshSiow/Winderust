@@ -45,6 +45,9 @@ The [feature map](features.md) links each page to its implementation and API evi
 - [Resource Thresholds session notifications](windows-automation.md#automation-event-watcher) through
   `src/backend/windows_events.rs` and `src/runtime/automation/requirements.rs` using
   [WTSRegisterSessionNotification](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification).
+  `src/platform/windows/message_loop.rs` uses [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex)
+  to keep the watcher responsive while waiting to retry registration. The watcher handles
+  [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close) to preserve its window until cleanup.
 - [Start with Windows registration ownership](windows-desktop.md#start-with-windows) through
   `src/backend/startup.rs`. The registry ownership check and removal share a transaction.
 - CPUI handles [monitor scaling](windows-desktop.md#mixed-dpi-window-geometry) for

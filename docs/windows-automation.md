@@ -43,8 +43,13 @@ requests suspend, resume and current-session notifications. It installs no
 foreground or window-creation hooks. When session registration fails, for
 example during Windows startup, `src/backend/windows_events.rs` records
 `windows.watcher.session_unavailable` and keeps suspend and resume coverage.
-The next watcher creation retries registration. Full coverage and temporary
-Sleep Prevention still require successful session registration.
+On the same thread and window, the watcher retries after successive waits of
+1, 5, 15, 30 and 60 seconds. Dispatch continues during each wait. A successful
+retry clears unfinished Resource Thresholds observations that may span a
+missed event. It leaves independently monitored temporary Sleep Prevention
+requests active. After the last failure, the watcher waits for messages or
+shutdown until it is replaced. Full coverage and temporary Sleep Prevention
+still require successful session registration at startup.
 
 Before stopping a watcher for replacement, the runtime interrupts unfinished
 Resource Thresholds observations. The exit callback also catches unexpected
@@ -57,6 +62,7 @@ loss. Pending interruptions coalesce until the worker takes its next snapshot.
 | `RegisterPowerSettingNotification` | Delivers A/C source and power-scheme personality changes to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerpowersettingnotification |
 | `RegisterSuspendResumeNotification` | Delivers suspend and resume notifications to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification |
 | `WTSRegisterSessionNotification` | Delivers current-session lock, unlock, logon, logoff, and related session changes. | https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification |
+| `WM_CLOSE` | The hidden watcher window ignores close requests. Its owner stops message dispatch, unregisters notifications and then destroys the window. | [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close) |
 | `CreateEventW`, `SetEvent`, `MsgWaitForMultipleObjectsEx`, `PeekMessageW` | `src/platform/windows/message_loop.rs` lets the watcher and input hook wait for a private stop event or Windows messages. Shutdown wakes a blocked worker independently of message queue capacity. Each worker checks the stop request while processing queued messages. The watcher publishes lost availability on exit, including on a failed native wait. | [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw), [SetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent), [MsgWaitForMultipleObjectsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex), [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew) |
 | `WaitForSingleObject` | Before replacing an event watcher or input hook, `src/platform/windows/message_loop.rs` waits up to one second for its native thread to terminate. A timed-out source is cancelled and retained for retirement before replacement. Readiness uses a separate one-second deadline. Each source cleans up its own registrations. | [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject) |
 

@@ -565,7 +565,7 @@ enum WindowsEventWatcherChange {
 struct AutomationWakeEvents {
     settings_changed: bool,
     resource_thresholds_policy_changed: bool,
-    resource_thresholds_watcher_lost: bool,
+    resource_thresholds_watcher_gap: bool,
     restore_previous_plan_disabled: bool,
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
@@ -585,7 +585,7 @@ impl AutomationWakeEvents {
     fn resource_thresholds_observations_interrupted(self) -> bool {
         self.suspend_resume
             || self.session_changed
-            || self.resource_thresholds_watcher_lost
+            || self.resource_thresholds_watcher_gap
             || self.windows_event_watcher_change == Some(WindowsEventWatcherChange::Lost)
     }
 
@@ -611,6 +611,9 @@ impl AutomationWakeEvents {
             WindowsAutomationEvent::SessionChanged => {
                 self.session_changed = true;
                 self.temporary_sleep_prevention_interrupted_at = Some(Instant::now());
+            }
+            WindowsAutomationEvent::SessionNotificationsRestored => {
+                self.resource_thresholds_watcher_gap = true;
             }
             WindowsAutomationEvent::ClockChanged => self.clock_changed = true,
             WindowsAutomationEvent::AppearanceChanged => {}

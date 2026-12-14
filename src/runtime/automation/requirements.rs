@@ -643,6 +643,7 @@ pub(super) fn windows_event_wake_required(
         WindowsAutomationEvent::PowerChanged
             | WindowsAutomationEvent::SuspendResume
             | WindowsAutomationEvent::SessionChanged
+            | WindowsAutomationEvent::SessionNotificationsRestored
     ) && feature_refresh_required(settings, resource_thresholds_required(settings))
     {
         return true;
@@ -677,6 +678,7 @@ fn windows_event_wake_required_for_profile(
         WindowsAutomationEvent::SessionChanged => {
             windows_event_watcher_required_for_profile(settings)
         }
+        WindowsAutomationEvent::SessionNotificationsRestored => false,
         WindowsAutomationEvent::ClockChanged => by_time_rules_required(settings),
     }
 }

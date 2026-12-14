@@ -78,6 +78,53 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
 }
 
 #[test]
+fn restored_session_notifications_leave_temporary_sleep_prevention_running() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    settings.resource_thresholds.enabled = true;
+    settings
+        .resource_thresholds
+        .rules
+        .push(crate::config::ResourceThresholdsRule::new(
+            r"C:\Apps\test.exe".into(),
+        ));
+    let shared = shared_automation_state(settings);
+    let mut manager = SleepPreventionManager::default();
+    let now = Instant::now();
+    manager.set_temporary(
+        TemporarySleepPrevention::KeepAwake,
+        TemporarySleepPreventionDuration::from_minutes(17),
+        now,
+    );
+    let before = shared.lock_state().change_generation;
+    notify_windows_event(
+        &shared,
+        WindowsAutomationEvent::SessionNotificationsRestored,
+    );
+    notify_windows_event(
+        &shared,
+        WindowsAutomationEvent::SessionNotificationsRestored,
+    );
+    let snapshot = automation_snapshot(&shared).unwrap();
+    assert_eq!(snapshot.change_generation, before + 1);
+    let events = snapshot.wake_events;
+    assert!(events.resource_thresholds_observations_interrupted());
+    assert!(!events.session_changed);
+    assert!(!manager.end_temporary_if_due(
+        now,
+        events.temporary_sleep_prevention_interrupted_at.is_none()
+    ));
+    notify_windows_event(&shared, WindowsAutomationEvent::SessionChanged);
+    let events = automation_snapshot(&shared).unwrap().wake_events;
+    assert!(manager.end_temporary_if_due(
+        now,
+        events.temporary_sleep_prevention_interrupted_at.is_none()
+    ));
+}
+
+#[test]
 fn sleep_prevention_rules_use_shared_settings_and_only_needed_events() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
@@ -4056,7 +4103,7 @@ fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fi
         foreground::{ProcessInfo, ProcessResourceSample},
     };
     use ResourceThresholdsMetric::{CpuPercent, MemoryPercent};
-    use WindowsAutomationEvent::{SessionChanged, SuspendResume};
+    use WindowsAutomationEvent::{SessionChanged, SessionNotificationsRestored, SuspendResume};
 
     let mut settings = Settings::default();
     settings.general.enabled = true;
@@ -4106,6 +4153,7 @@ fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fi
     for (settings, event) in [
         (&settings, Some(SuspendResume)),
         (&settings, Some(SessionChanged)),
+        (&settings, Some(SessionNotificationsRestored)),
         (&full_settings, Some(SessionChanged)),
         (&settings, None),
     ] {
