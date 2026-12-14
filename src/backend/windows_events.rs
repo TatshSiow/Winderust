@@ -64,6 +64,7 @@ thread_local! {
 pub enum WindowsEventWatcherMode {
     Full,
     SuspendResumeAndSession,
+    SuspendResumeWithOptionalSession,
     SuspendResumeOnly,
     AppearanceOnly,
 }
@@ -74,7 +75,9 @@ impl WindowsEventWatcherMode {
 
         match self {
             Self::Full => true,
-            Self::SuspendResumeAndSession => matches!(event, SessionChanged | SuspendResume),
+            Self::SuspendResumeAndSession | Self::SuspendResumeWithOptionalSession => {
+                matches!(event, SessionChanged | SuspendResume)
+            }
             Self::SuspendResumeOnly => event == SuspendResume,
             Self::AppearanceOnly => event == AppearanceChanged,
         }
@@ -230,6 +233,16 @@ fn event_thread(
     let session_notifications_registered = mode.accepts(WindowsAutomationEvent::SessionChanged)
         // SAFETY: window is the live hidden event window owned by this thread.
         && unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
+    if mode == WindowsEventWatcherMode::SuspendResumeWithOptionalSession
+        && !session_notifications_registered
+        && power_notifications.suspend_resume != 0
+    {
+        diagnostics::native_error(
+            "windows.watcher.session_unavailable",
+            "Resource Thresholds could only register for suspend and resume notifications.",
+            last_error(),
+        );
+    }
 
     if EVENT_CALLBACK.with_borrow(Option::is_none) {
         let _ = sender.send(Err(
@@ -277,6 +290,7 @@ fn event_sources_ready(
     (!mode.accepts(WindowsAutomationEvent::SuspendResume)
         || power_notifications.suspend_resume != 0)
         && (!mode.accepts(WindowsAutomationEvent::SessionChanged)
+            || mode == WindowsEventWatcherMode::SuspendResumeWithOptionalSession
             || session_notifications_registered)
         && (mode != WindowsEventWatcherMode::Full
             || (!foreground_hook.is_null()
@@ -615,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn watcher_requires_every_event_source() {
+    fn watcher_requires_every_mandatory_event_source() {
         let handle = std::ptr::dangling_mut();
         let complete_power = PowerNotifications {
             settings: Vec::new(),
@@ -629,6 +643,13 @@ mod tests {
             handle,
             &complete_power,
             true,
+        ));
+        assert!(!event_sources_ready(
+            WindowsEventWatcherMode::Full,
+            handle,
+            handle,
+            &complete_power,
+            false,
         ));
         let incomplete_power = PowerNotifications {
             settings_complete: false,
@@ -657,6 +678,15 @@ mod tests {
             &incomplete_power,
             false,
         ));
+        for registered in [true, false] {
+            assert!(event_sources_ready(
+                WindowsEventWatcherMode::SuspendResumeWithOptionalSession,
+                no_hook,
+                no_hook,
+                &incomplete_power,
+                registered,
+            ));
+        }
         assert!(event_sources_ready(
             WindowsEventWatcherMode::SuspendResumeOnly,
             no_hook,
@@ -668,13 +698,19 @@ mod tests {
             suspend_resume: 0,
             ..incomplete_power
         };
-        assert!(!event_sources_ready(
+        for mode in [
+            WindowsEventWatcherMode::SuspendResumeAndSession,
+            WindowsEventWatcherMode::SuspendResumeWithOptionalSession,
             WindowsEventWatcherMode::SuspendResumeOnly,
-            no_hook,
-            no_hook,
-            &no_suspend_resume,
-            false,
-        ));
+        ] {
+            assert!(!event_sources_ready(
+                mode,
+                no_hook,
+                no_hook,
+                &no_suspend_resume,
+                true,
+            ));
+        }
         assert!(event_sources_ready(
             WindowsEventWatcherMode::AppearanceOnly,
             no_hook,
@@ -687,6 +723,38 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn appearance_only_dispatches_native_theme_messages() {
+        let events = native_watcher_events(WindowsEventWatcherMode::AppearanceOnly);
+        assert!(!events.is_empty());
+        assert!(events
+            .iter()
+            .all(|event| *event == WindowsAutomationEvent::AppearanceChanged));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    #[ignore = "requires Windows suspend/resume and current-session notifications"]
+    fn lightweight_watchers_dispatch_native_suspend_and_session_messages() {
+        use WindowsAutomationEvent::{SessionChanged, SuspendResume};
+        use WindowsEventWatcherMode::{
+            SuspendResumeAndSession, SuspendResumeOnly, SuspendResumeWithOptionalSession,
+        };
+
+        for mode in [
+            SuspendResumeAndSession,
+            SuspendResumeWithOptionalSession,
+            SuspendResumeOnly,
+        ] {
+            let events = native_watcher_events(mode);
+            assert!(events.contains(&SuspendResume));
+            assert_eq!(events.contains(&SessionChanged), mode != SuspendResumeOnly);
+            assert!(events
+                .iter()
+                .all(|event| matches!(event, SessionChanged | SuspendResume)));
+        }
+    }
+
+    #[cfg(not(miri))]
+    fn native_watcher_events(mode: WindowsEventWatcherMode) -> Vec<WindowsAutomationEvent> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::{
             core::BOOL,
@@ -704,7 +772,7 @@ mod tests {
 
         let (events, received) = mpsc::channel();
         let mut watcher = WindowsEventWatcher::start(
-            WindowsEventWatcherMode::AppearanceOnly,
+            mode,
             Arc::new(move |event| events.send(event).unwrap()),
             Arc::new(|| {}),
         )
@@ -727,18 +795,13 @@ mod tests {
         unsafe {
             SendMessageW(window, WM_TIMECHANGE, 0, 0);
             SendMessageW(window, WM_WTSSESSION_CHANGE, 0, 0);
+            SendMessageW(window, WM_POWERBROADCAST, PBT_APMSUSPEND as WPARAM, 0);
             SendMessageW(window, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
         }
-        assert_eq!(
-            received.try_recv(),
-            Ok(WindowsAutomationEvent::AppearanceChanged)
-        );
-        assert!(received
-            .try_iter()
-            .all(|event| event == WindowsAutomationEvent::AppearanceChanged));
         watcher.stop().unwrap();
         assert!(!watcher.is_running());
         assert!(watcher.has_finished());
+        received.try_iter().collect()
     }
 
     #[cfg(not(miri))]

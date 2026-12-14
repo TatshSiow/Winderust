@@ -40,12 +40,22 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     assert!(automation_worker_required(&settings));
     assert_eq!(
         windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::SuspendResumeOnly)
+        Some(WindowsEventWatcherMode::SuspendResumeWithOptionalSession)
     );
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::SuspendResume
     ));
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::SessionChanged
+    ));
+    for event in [
+        WindowsAutomationEvent::ForegroundChanged,
+        WindowsAutomationEvent::WindowCreated,
+    ] {
+        assert!(!windows_event_wake_required(&settings, event));
+    }
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -55,13 +65,16 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     settings.resource_thresholds.rules[0].enabled = false;
     assert!(!automation_worker_required(&settings));
     assert_eq!(windows_event_watcher_mode(&settings), None);
-    assert!(!windows_event_wake_required(
-        &settings,
-        WindowsAutomationEvent::PowerChanged
-    ));
+    for event in [
+        WindowsAutomationEvent::PowerChanged,
+        WindowsAutomationEvent::SessionChanged,
+    ] {
+        assert!(!windows_event_wake_required(&settings, event));
+    }
     settings.resource_thresholds.rules[0].enabled = true;
     settings.general.enabled = false;
     assert!(!automation_worker_required(&settings));
+    assert_eq!(windows_event_watcher_mode(&settings), None);
 }
 
 #[test]
@@ -4043,6 +4056,7 @@ fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fi
         foreground::{ProcessInfo, ProcessResourceSample},
     };
     use ResourceThresholdsMetric::{CpuPercent, MemoryPercent};
+    use WindowsAutomationEvent::{SessionChanged, SuspendResume};
 
     let mut settings = Settings::default();
     settings.general.enabled = true;
@@ -4067,35 +4081,53 @@ fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fi
             image_path: Some(path.into()),
         }
     });
-    // Timer Resolution needs full coverage for power changes but does not request session wakes.
     settings.general.theme_mode = AppThemeMode::Dark;
     settings.general.accent.source = AccentColorSource::Custom;
-    settings.timer_resolution.enabled = true;
-    settings.timer_resolution.rules.push(TimerResolutionRule {
-        enabled: true,
-        selector: r"C:\Apps\editor.exe".into(),
-        desired_100ns: 10_000,
-    });
-    settings.battery_profile_mut().timer_resolution.enabled = false;
     assert_eq!(
         windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::SuspendResumeWithOptionalSession)
+    );
+    // Timer Resolution needs full coverage for power changes but does not request session wakes.
+    let mut full_settings = settings.clone();
+    full_settings.timer_resolution.enabled = true;
+    full_settings
+        .timer_resolution
+        .rules
+        .push(TimerResolutionRule {
+            enabled: true,
+            selector: r"C:\Apps\editor.exe".into(),
+            desired_100ns: 10_000,
+        });
+    full_settings.battery_profile_mut().timer_resolution.enabled = false;
+    assert_eq!(
+        windows_event_watcher_mode(&full_settings),
         Some(WindowsEventWatcherMode::Full)
     );
-    let interruptions: [fn(&SharedAutomationState); 3] = [
-        |shared| notify_windows_event(shared, WindowsAutomationEvent::SuspendResume),
-        |shared| notify_windows_event(shared, WindowsAutomationEvent::SessionChanged),
-        notify_resource_thresholds_watcher_lost,
-    ];
-    for interrupt in interruptions {
+    for (settings, event) in [
+        (&settings, Some(SuspendResume)),
+        (&settings, Some(SessionChanged)),
+        (&full_settings, Some(SessionChanged)),
+        (&settings, None),
+    ] {
         let shared = shared_automation_state(settings.clone());
+        let mode = windows_event_watcher_mode(settings).expect("event watcher is required");
+        shared.lock_state().windows_event_watcher_active = mode == WindowsEventWatcherMode::Full;
         let mut runner = RuntimeCore::default();
         let start = Instant::now();
         for second in 0..=8 {
             if second == 4 {
-                interrupt(&shared);
+                match event {
+                    Some(event) => notify_windows_event(&shared, event),
+                    None => {
+                        let before_loss = shared.lock_state().change_generation;
+                        notify_windows_event_watcher_lost(&shared, mode);
+                        notify_windows_event_watcher_lost(&shared, mode);
+                        assert_eq!(shared.lock_state().change_generation, before_loss + 1);
+                    }
+                }
                 assert!(current_resource_thresholds_settings(
                     &shared,
-                    &settings,
+                    settings,
                     None,
                     "qualifying.exe"
                 )

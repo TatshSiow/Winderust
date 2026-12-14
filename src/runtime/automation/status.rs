@@ -54,22 +54,29 @@ pub(super) fn set_windows_event_watcher_active(shared: &SharedAutomationState, a
     shared.changed.notify_one();
 }
 
-pub(super) fn notify_resource_thresholds_watcher_lost(shared: &SharedAutomationState) {
+pub(super) fn notify_windows_event_watcher_lost(
+    shared: &SharedAutomationState,
+    mode: WindowsEventWatcherMode,
+) {
+    if !matches!(
+        mode,
+        WindowsEventWatcherMode::SuspendResumeOnly
+            | WindowsEventWatcherMode::SuspendResumeWithOptionalSession
+    ) {
+        set_windows_event_watcher_active(shared, false);
+        return;
+    }
     let mut state = shared.lock_state();
     if state.stop_requested
+        || state.pending_events.resource_thresholds_watcher_lost
         || !feature_refresh_required(
             &state.settings,
             resource_thresholds_required(&state.settings),
         )
-        || state
-            .pending_events
-            .resource_thresholds_suspend_watcher_lost
     {
         return;
     }
-    state
-        .pending_events
-        .resource_thresholds_suspend_watcher_lost = true;
+    state.pending_events.resource_thresholds_watcher_lost = true;
     state.change_generation = state.change_generation.wrapping_add(1);
     shared.changed.notify_one();
 }

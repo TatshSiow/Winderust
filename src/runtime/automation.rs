@@ -565,7 +565,7 @@ enum WindowsEventWatcherChange {
 struct AutomationWakeEvents {
     settings_changed: bool,
     resource_thresholds_policy_changed: bool,
-    resource_thresholds_suspend_watcher_lost: bool,
+    resource_thresholds_watcher_lost: bool,
     restore_previous_plan_disabled: bool,
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
@@ -585,7 +585,7 @@ impl AutomationWakeEvents {
     fn resource_thresholds_observations_interrupted(self) -> bool {
         self.suspend_resume
             || self.session_changed
-            || self.resource_thresholds_suspend_watcher_lost
+            || self.resource_thresholds_watcher_lost
             || self.windows_event_watcher_change == Some(WindowsEventWatcherChange::Lost)
     }
 
@@ -1316,7 +1316,8 @@ impl RuntimeHandle {
             .as_mut()
             .filter(|watcher| Some(watcher.mode()) != mode || !watcher.is_running())
         {
-            set_windows_event_watcher_active(&self.shared, false);
+            // Stop suppresses event delivery before the watcher thread exits.
+            notify_windows_event_watcher_lost(&self.shared, retiring.mode());
             if let Err(error) = retiring.stop() {
                 update_worker_error(
                     &self.shared,
@@ -1333,12 +1334,7 @@ impl RuntimeHandle {
             match WindowsEventWatcher::start(
                 mode,
                 Arc::new(move |event| notify_windows_event(&shared, event)),
-                Arc::new(move || match mode {
-                    WindowsEventWatcherMode::SuspendResumeOnly => {
-                        notify_resource_thresholds_watcher_lost(&stopped_shared);
-                    }
-                    _ => set_windows_event_watcher_active(&stopped_shared, false),
-                }),
+                Arc::new(move || notify_windows_event_watcher_lost(&stopped_shared, mode)),
             ) {
                 Ok(started) => *watcher = Some(started),
                 Err(error) => {

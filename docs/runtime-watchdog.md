@@ -144,8 +144,9 @@
   unchanged.
 - Suspend, resume, session changes, and loss of the Windows event watcher clear unfinished sustained intervals and
   CPU baselines. The first fresh sample confirms membership before a latched response can carry forward. Resource
-  Thresholds alone uses the lightweight suspend/resume watcher. The sampling gap limit still applies when Windows
-  events are unavailable.
+  Thresholds alone requests suspend, resume and current-session notifications without global window hooks.
+  If session registration fails, suspend and resume remain active. The sampling gap limit still applies but
+  cannot detect a session change during uninterrupted sampling.
 - Before each automatic process action, the runtime checks the latest Resource Thresholds settings, automation
   enablement, and cross-session policy. A changed policy or pending shutdown, suspend/resume, or session change
   cancels that incident's response before Keep Running is paused or a restart cooldown starts. Restart repeats the
