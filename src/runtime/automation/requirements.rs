@@ -638,11 +638,12 @@ pub(super) fn windows_event_wake_required(
     {
         return true;
     }
-    if feature_refresh_required(settings, resource_thresholds_required(settings))
-        && matches!(
-            event,
-            WindowsAutomationEvent::PowerChanged | WindowsAutomationEvent::SuspendResume
-        )
+    if matches!(
+        event,
+        WindowsAutomationEvent::PowerChanged
+            | WindowsAutomationEvent::SuspendResume
+            | WindowsAutomationEvent::SessionChanged
+    ) && feature_refresh_required(settings, resource_thresholds_required(settings))
     {
         return true;
     }

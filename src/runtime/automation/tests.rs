@@ -4034,7 +4034,7 @@ fn resource_thresholds_requalify_after_policy_edits_that_restore_the_original_se
 }
 
 #[test]
-fn resource_thresholds_use_fresh_samples_after_resume_and_preserve_fired_incidents() {
+fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fired_incidents() {
     use std::collections::BTreeMap;
 
     use crate::{
@@ -4067,8 +4067,23 @@ fn resource_thresholds_use_fresh_samples_after_resume_and_preserve_fired_inciden
             image_path: Some(path.into()),
         }
     });
-    let interruptions: [fn(&SharedAutomationState); 2] = [
+    // Timer Resolution needs full coverage for power changes but does not request session wakes.
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    settings.timer_resolution.enabled = true;
+    settings.timer_resolution.rules.push(TimerResolutionRule {
+        enabled: true,
+        selector: r"C:\Apps\editor.exe".into(),
+        desired_100ns: 10_000,
+    });
+    settings.battery_profile_mut().timer_resolution.enabled = false;
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::Full)
+    );
+    let interruptions: [fn(&SharedAutomationState); 3] = [
         |shared| notify_windows_event(shared, WindowsAutomationEvent::SuspendResume),
+        |shared| notify_windows_event(shared, WindowsAutomationEvent::SessionChanged),
         notify_resource_thresholds_watcher_lost,
     ];
     for interrupt in interruptions {
