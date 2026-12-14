@@ -108,8 +108,8 @@
   GPU Priority's raw D3DKMT query/set pair and NTSTATUS classification are isolated in
   `src/platform/windows/gpu_priority.rs`; temporary missing-context handling remains unchanged. I/O Priority's
   undocumented NT declarations, numeric information class, query/set pair, and NTSTATUS classification are isolated
-  in `src/platform/windows/io_priority.rs`. Thread Priority's Toolhelp enumeration, thread open/identity reads,
-  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs`. Thread
+  in `src/platform/windows/io_priority.rs`. Thread Priority's inventory, thread open/identity reads,
+  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs` and its inventory module. Thread
   Priority identity includes the exact process instance, thread ID, and thread creation time. Do not restore
   feature-owned setters, Process List restore closures, or duplicate Adaptive Engine setters for these properties.
   When focus is unavailable, Process Priority, Thread Priority, GPU Priority, and static Memory Priority pause
@@ -159,10 +159,12 @@
 
 ## Thread Priority discovery
 
-- Automatic Thread Priority reconciliation uses one lazy PID-indexed Toolhelp inventory per pass, including cached
+- Automatic Thread Priority reconciliation uses one lazy PID-indexed thread inventory per pass, including cached
   capture/enumeration failure. Discovery failure stops the pass without process failure suppression. Process List
   mutations and priority queries capture fresh operation-local inventories. A grouped priority query shares its
   inventory across the selected processes. No inventory survives on the controller.
+  For a single PID, ownership checks search the ordered range containing all its generations.
+  Creation times and normalized paths still distinguish old and current instances.
 - Discovery is not mutation authorization: exact process/thread checks, priority readback, preservation, baselines
   and recovery remain controller-owned. Missing entries require exact exit/replacement verification before journal
   removal; live or uncertain identities remain owned. Release and shutdown never require discovery.

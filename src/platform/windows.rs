@@ -115,6 +115,7 @@ pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
 pub(crate) mod process_restart;
+mod process_snapshot;
 pub(crate) mod process_termination;
 #[cfg(feature = "runtime-benchmark")]
 pub(crate) mod runtime_benchmark;

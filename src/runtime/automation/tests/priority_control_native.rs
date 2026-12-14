@@ -28,6 +28,62 @@ impl Drop for OwnedChild {
 }
 
 #[test]
+#[ignore = "switches focus and verifies thread priorities on one suspended disposable process"]
+fn thread_priority_follows_focus_and_restores_on_exit() -> Result<(), String> {
+    use crate::{
+        config::ProcessThreadPrioritySetting::{AboveNormal, BelowNormal},
+        control::thread_priority::{current_process_thread_priority, ThreadInventory},
+    };
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    let image = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
+        .join(r"System32\PING.EXE");
+    let child = OwnedChild(
+        Command::new(&image)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | NORMAL_PRIORITY_CLASS)
+            .spawn()
+            .map_err(|error| error.to_string())?,
+    );
+    let pid = child.0.id();
+    let target = capture_process_action_target(pid, &image, false).map_err(|e| e.to_string())?;
+    let current = std::process::id();
+    let mut rows = crate::foreground::list_processes_with_paths()?;
+    rows.retain(|process| process.id == pid || process.id == current);
+    assert_eq!(rows.len(), 2);
+    let read = || current_process_thread_priority(&target, false, &mut ThreadInventory::default());
+    let original = read()?.ok_or("Expected one suspended thread")?;
+    let mut settings = Settings::default();
+    settings.general.allow_cross_session_process_control = false;
+    let policy = &mut settings.thread_priority;
+    policy.enabled = true;
+    policy.foreground_detection_enabled = true;
+    policy.visible_window_detection_enabled = false;
+    policy.child_protection.focused_app_children = false;
+    policy.foreground_priority = AboveNormal;
+    policy.background_priority = BelowNormal;
+    policy.preserve_foreground_priority = false;
+    policy.preserve_background_priority = false;
+    let mut runner = RuntimeCore::default();
+    for round in 0..8 {
+        let (focus, expected) = if round % 2 == 0 {
+            (pid, AboveNormal)
+        } else {
+            (current, BelowNormal)
+        };
+        let mut pass = CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None);
+        let start = Instant::now();
+        let result = runner.run_thread_priority_update(&settings, false, &mut pass);
+        let elapsed = start.elapsed();
+        assert_eq!(result.failed_processes, 0, "{result:?}");
+        assert_eq!(read()?, Some(expected), "{result:?}");
+        println!("switch={round} reconciliation_us={}", elapsed.as_micros());
+    }
+    runner.shutdown()?;
+    assert_eq!(read()?, Some(original));
+    Ok(())
+}
+
+#[test]
 #[ignore = "changes and restores priority and Efficiency Mode on an owned Windows process"]
 fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() -> Result<(), String>
 {

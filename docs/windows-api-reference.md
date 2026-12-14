@@ -29,6 +29,12 @@ and [Instance Limits counts](windows-watchdog.md#instance-limits),
 [SystemBasicProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systembasicprocessinformation).
 Keep the Toolhelp fallback for systems without this information class.
 
+[Thread Priority discovery](windows-priority.md#shared-thread-priority-inventory)
+uses [SystemProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
+in `src/platform/windows/thread_priority/inventory.rs`. The bounded query buffer
+in `src/platform/windows/process_snapshot.rs` is shared code. Each information
+class has independent storage and availability.
+
 - Keep each product surface mapped to its current implementation entry point.
 - Link directly to Microsoft Learn API pages when they exist; use topic pages only for behavior shared by several
   calls.

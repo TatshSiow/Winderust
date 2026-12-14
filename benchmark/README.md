@@ -181,6 +181,16 @@ loop passes, returns from the worker wait (including spurious wakes) and
 completed scans during each 5.5-second window. The fixture supplies stable
 power and watcher state and excludes the UI, tray and native event hooks.
 
+To exercise Thread Priority on focus changes, run
+`cargo test --locked --bin winderust thread_priority_follows_focus_and_restores_on_exit -- --ignored --nocapture --test-threads=1`.
+The test alternates simulated focus between the test process and one suspended
+disposable child. It measures each automatic Thread Priority pass and separately
+reads back the child's priority after every switch and after shutdown. The
+timings exclude Windows event delivery, process catalog capture, the other
+policies and verification reads. Run with no competing policy on the child.
+Use `live_snapshot_matches_toolhelp_for_the_calling_thread` with the same test
+flags to require that native thread discovery succeeds without fallback.
+
 For optimized timings, add `--release` before the test name. Run the command
 in several fresh processes. Record the first `bottleneck` sample separately
 from later samples. To investigate a slow first sample, time GPU Engine query

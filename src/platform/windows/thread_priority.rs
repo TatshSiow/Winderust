@@ -16,6 +16,8 @@ use windows_sys::Win32::{
 use super::thread_inventory::visit_threads;
 use crate::win_util::{filetime_to_u64, last_error, WinHandle};
 
+mod inventory;
+
 pub(crate) const PRIORITY_TIME_CRITICAL: i32 = THREAD_PRIORITY_TIME_CRITICAL;
 pub(crate) const PRIORITY_HIGHEST: i32 = THREAD_PRIORITY_HIGHEST;
 pub(crate) const PRIORITY_ABOVE_NORMAL: i32 = THREAD_PRIORITY_ABOVE_NORMAL;
@@ -49,6 +51,13 @@ impl ThreadHandle {
 }
 
 pub(crate) fn thread_inventory() -> Result<BTreeMap<u32, Vec<u32>>, ThreadPriorityError> {
+    if let Some(inventory) = inventory::snapshot() {
+        return Ok(inventory);
+    }
+    toolhelp_inventory()
+}
+
+fn toolhelp_inventory() -> Result<BTreeMap<u32, Vec<u32>>, ThreadPriorityError> {
     let mut inventory = BTreeMap::<u32, Vec<u32>>::new();
     visit_threads(|ids| {
         inventory

@@ -193,10 +193,19 @@ WDK boundary or supported Windows versions change.
 ## Shared Thread Priority inventory
 
 `src/platform/windows/thread_priority.rs::thread_inventory` captures all threads once and returns a complete
-PID-indexed map, rejecting partial traversal on error. `src/control/thread_priority.rs::ThreadInventory` scopes
-lazy discovery to one reconciliation or manual operation. The existing adapter still opens and validates threads
-and queries their live relative priority; snapshot base priority is not used for mutations or restoration. No new
-undocumented API.
+PID-indexed map. `src/control/thread_priority.rs::ThreadInventory` scopes lazy discovery to one
+reconciliation or manual operation. The adapter opens and validates each selected thread
+and queries its live relative priority. Snapshot base priorities never drive a write or restoration.
+
+`src/platform/windows/process_snapshot.rs` calls
+[NtQuerySystemInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systemprocessinformation)
+with `SystemProcessInformation`. The query reuses an aligned buffer on the calling thread,
+with at most three attempts and a 16 MiB limit. `src/platform/windows/thread_priority/inventory.rs`
+reads the [process and thread records](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
+using the Windows binding offsets. It bounds the thread array by the process record,
+checks that each thread names its owner and verifies that the calling thread is present.
+On an unavailable or invalid response it discards the entire result and takes a fresh Toolhelp
+inventory. Denied-handle ownership checks and CPU Limiter retain their independent Toolhelp walks.
 
 - https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot : TH32CS_SNAPTHREAD is system-wide and ignores the PID parameter.
 - https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-thread32next : ERROR_NO_MORE_FILES marks successful exhaustion.
