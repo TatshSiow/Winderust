@@ -158,9 +158,9 @@ critical/protection state, the image path, and account data using one `PROCESS_Q
 per process. The existing
 `PROCESS_SET_INFORMATION` access probe uses a separate handle while the query
 handle remains open. Windows retains the process ID until all handles close and the process object is freed. [Process IDs and handle lifetime](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-process_information) The running-app picker in `src/foreground/process_list.rs::list_process_candidates` uses the same query handle for image and service-account checks. The picker shows a live PID only when the process is non-critical and unprotected, has a known creation time, and its image path agrees with the snapshot filename. Control access determines which apps the picker offers as suggestions.
-`list_processes_with` keeps the query handle open while reading the session by
+`observe_process_metadata` keeps the query handle open while reading the session by
 PID so a returned session belongs to the same process as the handle metadata. A failed query open still allows a
-best-effort session lookup for display. Toolhelp process names and parent IDs come from the earlier snapshot.
+best-effort session lookup for display. Process names and parent IDs come from the earlier catalog snapshot.
 
 Implementation paths: process account/session capture and one-time target validation are in
 `src/foreground/process_list.rs`; rule-driven filtering is applied by the

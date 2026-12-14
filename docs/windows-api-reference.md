@@ -23,8 +23,9 @@ for [TCP collection](windows-suspension.md#app-suspension) in `src/features/watc
 and daylight saving disablement in `src/platform/windows/local_clock.rs`. Enable `Win32_System_Com` explicitly
 for [executable properties](windows-metrics.md#executable-properties) in `src/foreground/process_list.rs`.
 
-For [Process List display and foreground ancestry](windows-metrics.md#process-list-resource-usage),
-`src/foreground/process_list/basic_snapshot.rs` uses
+For [Process List display and foreground ancestry](windows-metrics.md#process-list-resource-usage)
+and [Instance Limits counts](windows-watchdog.md#instance-limits),
+`src/platform/windows/basic_snapshot.rs` uses
 [SystemBasicProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systembasicprocessinformation).
 Keep the Toolhelp fallback for systems without this information class.
 

@@ -35,7 +35,7 @@ pub(crate) fn collect_selectors(
     selectors: &[&ExecutableSelector],
     guard: &ProcessGuardSettings,
 ) -> Vec<PathCounts> {
-    collect_selector_members(selectors, guard)
+    collect(selectors, guard, native::Catalog::Counts)
         .into_iter()
         .zip(selectors)
         .map(|(observation, selector)| {
@@ -109,8 +109,17 @@ pub(crate) fn collect_selector_members(
     selectors: &[&ExecutableSelector],
     guard: &ProcessGuardSettings,
 ) -> Vec<MembershipObservation> {
+    collect(selectors, guard, native::Catalog::Placement)
+}
+
+fn collect(
+    selectors: &[&ExecutableSelector],
+    guard: &ProcessGuardSettings,
+    catalog: native::Catalog,
+) -> Vec<MembershipObservation> {
     native::collect(
         selectors,
+        catalog,
         &|name| guard.excludes(name),
         |id, path, creation_time, process| {
             if id == std::process::id() || crate::backend::is_helper_process(id) {
@@ -206,6 +215,15 @@ mod tests {
             let mut result = collect_members(&[path.into(), protected.clone()]);
             let counts: Vec<_> = result.iter().map(MembershipObservation::count).collect();
             if counts[0] == CountObservation::Complete(expected.len() as u32) {
+                let projected = collect_selectors(
+                    &[&path.into(), &protected.clone().into()],
+                    &ProcessGuardSettings::default(),
+                );
+                assert_eq!(projected[0].present[0].1, counts[0]);
+                assert!(matches!(
+                    projected[1].present[0].1,
+                    CountObservation::Incomplete { .. }
+                ));
                 assert!(
                     matches!(counts[1], CountObservation::Incomplete { .. }),
                     "Protected matching targets cannot prove absence: {counts:?}"
@@ -257,6 +275,8 @@ mod tests {
         let negative_name = Worker::start(&named_alias);
         let negative_directory = Worker::start(&other_path);
         await_members(target, &[]);
+        // Wait for a later fixture to pass the creation-time cutoff before comparing guard results.
+        let listed_worker = Worker::start(&listed);
         let first = Worker::start(&selected);
         let retained_first = await_members(target, &[first.0.id()]);
         let second = Worker::start(&selected);
@@ -287,12 +307,13 @@ mod tests {
         assert_eq!(priorities[1].present[0].1, CountObservation::Complete(1));
         assert_eq!(priorities[2].present.len(), 1);
         assert_eq!(priorities[2].present[0].1, CountObservation::Complete(2));
-        let listed_worker = Worker::start(&listed);
         let listed_rule: ExecutableSelector = listed.to_str().unwrap().into();
         let mut guard = ProcessGuardSettings::default();
         for (enabled, expected) in [(true, false), (false, true), (true, false)] {
             guard.set_enabled("audiodg.exe", enabled);
             let mut observations = collect_selector_members(&[&listed_rule], &guard);
+            let counts = collect_selectors(&[&listed_rule], &guard);
+            assert_eq!(counts[0].present[0].1, observations[0].count());
             let members = match observations.pop().unwrap() {
                 MembershipObservation::Complete(members)
                 | MembershipObservation::Incomplete { members, .. } => members,

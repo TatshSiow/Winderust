@@ -67,7 +67,9 @@
   short/reparse aliases produce Unknown. Case-distinct paths intentionally compare equivalent even on a
   case-sensitive filesystem; those directories and native UNC behavior have no controlled compatibility evidence
   yet.
-- One fresh Toolhelp catalog serves all rules. Only a complete usable executable basename may exclude a different
+- One fresh catalog serves all rules. Read-only counts use the basic process snapshot when available and fall back
+  to Toolhelp if the snapshot is invalid or incomplete. Instance Balancing keeps its own fresh Toolhelp catalog.
+  Only a complete usable executable basename may exclude a different
   name; positive counts require a retained live process handle, creation time, full image path and SID/session
   checks. Query-only access may exclude a known different path/scope, but cannot prove liveness. The collector
   returns exact PID/creation/path members with retained observation handles, rechecking liveness before returning

@@ -12,6 +12,7 @@ use std::{
 use crate::{
     cpu::ProcessCpuSample,
     platform::windows::{
+        basic_snapshot,
         process::{image_path, ProcessImagePathError},
         token_user_sid, TokenUserStorage,
     },
@@ -47,7 +48,6 @@ use windows_sys::Win32::{
     },
 };
 
-mod basic_snapshot;
 mod installed_guard_candidates;
 
 unsafe extern "system" {
@@ -811,8 +811,18 @@ pub(crate) fn observe_policy_process_metadata(process: &mut ProcessInfo, with_pa
     }
 }
 
+fn basic_process_entries() -> Option<Vec<ProcessInfo>> {
+    basic_snapshot::list_process_entries(|id, parent, name| {
+        Some(ProcessInfo::from_entry(
+            id,
+            parent,
+            process_name_from_utf16(name)?,
+        ))
+    })
+}
+
 pub(crate) fn list_process_ancestry(root: u32) -> Result<Vec<ProcessInfo>, String> {
-    let processes = match basic_snapshot::list_process_entries() {
+    let processes = match basic_process_entries() {
         Some(processes) => processes,
         None => list_process_entries()?,
     };
@@ -885,14 +895,14 @@ fn display_entries(snapshot: Option<Vec<ProcessInfo>>) -> Result<Vec<ProcessInfo
 }
 
 pub(crate) fn list_processes_for_display() -> Result<Vec<ProcessInfo>, String> {
-    let entries = display_entries(basic_snapshot::list_process_entries())?;
+    let entries = display_entries(basic_process_entries())?;
     Ok(enrich_display_processes(entries, None))
 }
 
 pub(crate) fn list_processes_with_resources(
 ) -> Result<(Vec<ProcessInfo>, BTreeMap<u32, ProcessResourceSample>), String> {
     let mut samples = BTreeMap::new();
-    let entries = display_entries(basic_snapshot::list_process_entries())?;
+    let entries = display_entries(basic_process_entries())?;
     let processes = enrich_display_processes(entries, Some(&mut samples));
     Ok((processes, samples))
 }

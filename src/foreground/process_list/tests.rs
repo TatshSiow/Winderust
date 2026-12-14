@@ -491,7 +491,7 @@ fn process_id_capture_reads_the_current_process_from_windows() {
 #[test]
 fn basic_snapshot_matches_toolhelp_for_current_process() {
     let id = std::process::id();
-    let Some(entries) = basic_snapshot::list_process_entries() else {
+    let Some(entries) = basic_process_entries() else {
         return;
     };
     let basic = process_ancestry(entries, id);

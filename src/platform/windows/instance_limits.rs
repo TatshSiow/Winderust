@@ -30,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    ordinal_equal,
+    basic_snapshot, ordinal_equal,
     process::{self, ProcessAccess, ProcessImagePathError},
     token_user_sid, TokenUserStorage,
 };
@@ -281,7 +281,29 @@ struct Row {
     name: Option<Vec<u16>>,
 }
 
-fn catalog() -> Result<Vec<Row>> {
+pub(crate) enum Catalog {
+    Counts,
+    Placement,
+}
+
+fn basic_row(id: u32, name: &[u16]) -> Row {
+    // Keep Toolhelp's idle label so broad wildcard rules see the same unqueryable PID.
+    let name = if id == 0 {
+        Some("[System Process]".encode_utf16().collect())
+    } else {
+        usable_basename(name, true).then(|| name.to_vec())
+    };
+    Row { id, name }
+}
+
+fn count_catalog(snapshot: Option<Vec<Row>>) -> Result<Vec<Row>> {
+    let current = std::process::id();
+    snapshot
+        .filter(|rows| rows.iter().any(|r| r.id == 0) && rows.iter().any(|r| r.id == current))
+        .map_or_else(toolhelp_catalog, Ok)
+}
+
+fn toolhelp_catalog() -> Result<Vec<Row>> {
     // SAFETY: the process snapshot flag is read-only; its PID argument is ignored.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
@@ -443,6 +465,7 @@ fn relevant_rules(
 /// The callback applies shared process safety checks using the same retained handle.
 pub(crate) fn collect(
     selectors: &[&ExecutableSelector],
+    catalog: Catalog,
     exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Vec<MembershipObservation> {
@@ -464,7 +487,7 @@ pub(crate) fn collect(
             }
         }
     }
-    let outcome = collect_pass(&mut rules, &mut results, exclude_name, safety);
+    let outcome = collect_pass(&mut rules, &mut results, catalog, exclude_name, safety);
     match outcome {
         Err(reason) => {
             for (index, rule) in rules.iter().enumerate() {
@@ -493,6 +516,7 @@ pub(crate) fn collect(
 fn collect_pass(
     rules: &mut [Option<Rule<'_>>],
     results: &mut [MembershipObservation],
+    catalog: Catalog,
     exclude_name: &impl Fn(&str) -> bool,
     safety: impl Fn(u32, &str, u64, &WinHandle) -> Result<()>,
 ) -> Result<()> {
@@ -538,7 +562,12 @@ fn collect_pass(
     // SAFETY: started is writable FILETIME storage.
     unsafe { GetSystemTimeAsFileTime(&mut started) };
     let started = filetime_to_u64(started);
-    let rows = catalog()?;
+    let rows = match catalog {
+        Catalog::Counts => count_catalog(basic_snapshot::list_process_entries(|id, _, name| {
+            Some(basic_row(id, name))
+        }))?,
+        Catalog::Placement => toolhelp_catalog()?,
+    };
     for row in rows {
         let mut relevant = relevant_rules(&row, rules, exclude_name)?;
         if relevant.is_empty() {
@@ -728,6 +757,9 @@ mod tests {
             ("C:\\app.exe".encode_utf16().collect(), true),
         ] {
             assert!(!usable_basename(&name, terminated));
+            if terminated {
+                assert!(basic_row(123, &name).name.is_none());
+            }
         }
         let rules = vec![Some(Rule {
             target: Target::Path {
@@ -751,6 +783,41 @@ mod tests {
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn counts_require_idle_and_self_or_fall_back_to_toolhelp() {
+        let current = std::process::id();
+        for snapshot in [
+            None,
+            Some(Vec::new()),
+            Some(vec![basic_row(0, &[])]),
+            Some(vec![basic_row(current, &[])]),
+        ] {
+            let rows = count_catalog(snapshot).unwrap();
+            assert!(rows
+                .iter()
+                .any(|row| row.id == current && row.name.is_some()));
+            assert!(rows.iter().any(|row| row.id == 0));
+        }
+        let rows = count_catalog(Some(vec![basic_row(0, &[]), basic_row(current, &[])])).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].name.is_none());
+    }
+
+    #[test]
+    fn basic_count_names_match_toolhelp_for_idle_and_self() {
+        let Some(rows) =
+            basic_snapshot::list_process_entries(|id, _, name| Some(basic_row(id, name)))
+        else {
+            return;
+        };
+        let toolhelp = toolhelp_catalog().unwrap();
+        for id in [0, std::process::id()] {
+            let expected = toolhelp.iter().find(|row| row.id == id).unwrap();
+            let actual = rows.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(actual.name, expected.name);
+        }
     }
 
     #[test]
@@ -786,6 +853,7 @@ mod tests {
         assert_eq!(
             collect(
                 &[&"C:/Apps/app.exe".into(), &"c:\\apps\\APP.exe".into()],
+                Catalog::Counts,
                 &|_| false,
                 |_, _, _, _| panic!("conflicts cannot acquire targets")
             )

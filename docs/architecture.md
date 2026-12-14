@@ -177,7 +177,9 @@ Run the [development checks](development.md#project-basics) after architecture c
   to restore. Pending intents stay separate until replay.
 - `src/foreground/process_list.rs` owns live Process List observations and the
   per-refresh account cache. Display refreshes share the basic snapshot reader
-  with foreground ancestry. Confirmed tree actions take a fresh Toolhelp snapshot.
+  in `src/platform/windows/basic_snapshot.rs` with foreground ancestry and
+  Instance Limits counts. Each caller applies its own name handling to raw records.
+  Confirmed tree actions and Instance Balancing take fresh Toolhelp snapshots.
   `src/foreground/process_list/installed_guard_candidates.rs`
   adds installed Process Guard candidates without granting control access.
 - `src/application/process_list_values/sampling.rs` combines resource samples

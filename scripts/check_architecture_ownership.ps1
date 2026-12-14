@@ -848,7 +848,13 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Instance Limits Windows adapter imports no policy layer' `
     -Pattern 'crate::(?:control|features|config|foreground|rules|ui)' `
-    -Paths @('src/platform/windows/instance_limits.rs')
+    -Paths @('src/platform/windows/instance_limits.rs', 'src/platform/windows/basic_snapshot.rs')
+
+Assert-SourceMatchCount `
+    -Boundary 'Instance Balancing retains its independent Toolhelp snapshot' `
+    -Pattern 'Catalog::Placement => toolhelp_catalog\(\)\?' `
+    -Paths @('src/platform/windows/instance_limits.rs') `
+    -ExpectedCount 1
 
 Assert-NoSourceMatch `
     -Boundary 'Instance Limits incident policy contains no raw Windows calls' `
