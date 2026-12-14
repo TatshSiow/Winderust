@@ -526,9 +526,13 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         {
             if let Some(managed) = managed {
                 self.managed.insert(identity.clone(), managed);
-                self.release_identity(&identity)?;
-                self.managed.remove(&identity);
-                self.pending_releases.remove(&identity);
+                // The same claim still holds both verified handles. Recheck live priority before restoring.
+                let result = self.release_thread(&identity, process, thread);
+                let exited = matches!(result, Err(ProcessControlError::ProcessExited));
+                self.finish_release(&identity, result)?;
+                if exited {
+                    return Err(ProcessControlError::ProcessExited);
+                }
             }
             return Ok(ThreadApply::Preserved);
         }
@@ -860,11 +864,20 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         identity: &ThreadIdentity,
         process: &P::Process,
     ) -> Result<bool, ProcessControlError> {
+        let thread = self.platform.open_managed_thread(process, identity)?;
+        self.release_thread(identity, process, &thread)
+    }
+
+    fn release_thread(
+        &mut self,
+        identity: &ThreadIdentity,
+        process: &P::Process,
+        thread: &P::Thread,
+    ) -> Result<bool, ProcessControlError> {
         let Some(managed) = self.managed.get_mut(identity) else {
             return Ok(false);
         };
-        let thread = self.platform.open_managed_thread(process, identity)?;
-        let current = self.platform.query(&thread)?;
+        let current = self.platform.query(thread)?;
         let baseline = managed.baseline;
         if !managed.verified && current != baseline && self.platform.recovery_helper_has_exited() {
             return Err(ProcessControlError::Failed(
@@ -878,20 +891,20 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         }
         let transition = match self
             .platform
-            .begin_change(process, &thread, current, baseline)
+            .begin_change(process, thread, current, baseline)
         {
             Ok(intent) => {
-                apply_journaled_transition(&mut self.platform, &thread, current, baseline, intent)
+                apply_journaled_transition(&mut self.platform, thread, current, baseline, intent)
             }
             Err(ProcessControlError::ProcessExited) => {
                 return Err(ProcessControlError::ProcessExited);
             }
             Err(_) if managed.verified && self.platform.recovery_helper_has_exited() => {
                 // Only this thread's captured value can be released without the exited helper.
-                if self.platform.query(&thread)? != current {
+                if self.platform.query(thread)? != current {
                     return Ok(false);
                 }
-                return restore_and_verify(&mut self.platform, &thread, baseline, |actual| {
+                return restore_and_verify(&mut self.platform, thread, baseline, |actual| {
                     if actual != current {
                         managed.verified = false;
                     }
@@ -906,7 +919,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             Err(failure)
                 if failure.error == ProcessControlError::ProcessExited
                     || matches!(
-                        self.platform.query(&thread),
+                        self.platform.query(thread),
                         Err(ProcessControlError::ProcessExited)
                     ) =>
             {
@@ -1221,6 +1234,9 @@ mod tests {
     struct FakePlatform {
         process: FakeProcess,
         other_threads: BTreeMap<u32, Vec<u32>>,
+        process_opens: usize,
+        thread_opens: usize,
+        queries: usize,
         failures: VecDeque<FakeFailure>,
         events: Arc<Mutex<Vec<String>>>,
         helper_exited: bool,
@@ -1248,6 +1264,9 @@ mod tests {
                     threads,
                 },
                 other_threads: BTreeMap::new(),
+                process_opens: 0,
+                thread_opens: 0,
+                queries: 0,
                 failures: VecDeque::new(),
                 events: Arc::new(Mutex::new(Vec::new())),
                 helper_exited: false,
@@ -1279,6 +1298,7 @@ mod tests {
             target: &ProcessControlTarget,
             _: bool,
         ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
+            self.process_opens += 1;
             if self.take_failure(FakeFailure::IdentityUnavailable) {
                 return Err(ProcessControlError::Unavailable(
                     "identity unavailable".into(),
@@ -1311,6 +1331,7 @@ mod tests {
             identity: &Arc<ProcessIdentity>,
             thread_id: u32,
         ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError> {
+            self.thread_opens += 1;
             if self.take_failure(FakeFailure::OpenExited) {
                 return Err(ProcessControlError::ProcessExited);
             }
@@ -1340,6 +1361,7 @@ mod tests {
         }
 
         fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError> {
+            self.queries += 1;
             if self.take_failure(FakeFailure::QueryDenied) {
                 return Err(ProcessControlError::AccessDenied("query denied".into()));
             }
@@ -2046,7 +2068,7 @@ mod tests {
 
     #[test]
     fn preservation_uses_the_original_baseline_and_releases_managed_state() {
-        let platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
+        let platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL; 2]);
         let mut controller = ThreadPriorityController::with_platform(platform);
         controller
             .apply_policy_claim(
@@ -2071,12 +2093,64 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(result.preserved_threads, 1);
+        assert_eq!(result.preserved_threads, 2);
+        assert_eq!(controller.platform.process_opens, 2);
+        assert_eq!(controller.platform.thread_opens, 4);
+        // Each thread gets two reads on apply, then classification, fresh release and verification.
+        assert_eq!(controller.platform.queries, 10);
         assert!(!controller.has_managed_state());
+        assert!(controller
+            .platform
+            .process
+            .threads
+            .values()
+            .all(|thread| thread.priority == THREAD_PRIORITY_NORMAL));
+    }
+
+    #[test]
+    fn preserved_release_retains_failures_and_cleans_up_a_confirmed_exit() {
+        let mut controller =
+            ThreadPriorityController::with_platform(FakePlatform::new(&[THREAD_PRIORITY_NORMAL]));
+        let policy = |preservation| {
+            claim(
+                ControlOwner::ThreadPriority,
+                ProcessThreadPrioritySetting::BelowNormal,
+                preservation,
+            )
+        };
+        controller
+            .apply_policy_claim(
+                &mut ThreadInventory::default(),
+                policy(ThreadPriorityPreservation::Exact),
+                true,
+            )
+            .unwrap();
+        let preserve = policy(ThreadPriorityPreservation::PreserveHigher);
+        controller.platform.fail_next(FakeFailure::Begin);
+        assert_eq!(controller.release_all_policy().failures.len(), 1);
+        controller.platform.fail_next(FakeFailure::Begin);
+        assert!(controller
+            .apply_policy_claim(&mut ThreadInventory::default(), preserve.clone(), true)
+            .is_err());
+        assert!(controller.has_managed_state());
+        assert!(controller.release_retry_delay(Instant::now()).is_some());
         assert_eq!(
             controller.platform.process.threads[&100].priority,
-            THREAD_PRIORITY_NORMAL
+            THREAD_PRIORITY_BELOW_NORMAL
         );
+        controller.platform.fail_next(FakeFailure::ApplyExited);
+        assert!(matches!(
+            controller.apply_policy_claim(&mut ThreadInventory::default(), preserve, true),
+            Err(ProcessControlError::ProcessExited)
+        ));
+        assert!(!controller.has_managed_state());
+        assert!(controller.release_retry_delay(Instant::now()).is_none());
+        assert!(controller
+            .platform
+            .events
+            .lock()
+            .unwrap()
+            .ends_with(&["cancel".into(), "relinquish:42:7:100:1000".into()]));
     }
 
     #[test]

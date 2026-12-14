@@ -173,6 +173,9 @@
 - A partial pass schedules full verification at the original one-second deadline. Further switches cannot
   extend it. A new thread or an external priority change in an otherwise unchanged process may wait for
   that pass. Outside a burst the normal scheduling intervals apply.
+- When a preservation rule releases a previously managed thread during an update, the controller reuses
+  that update's verified process and thread handles. It rechecks the thread identity and priority before
+  restoring the baseline. Independent releases, retries and shutdown reopen the target.
 - Automatic Thread Priority reconciliation uses one lazy PID-indexed thread inventory per pass, including cached
   capture/enumeration failure. Discovery failure stops the pass without process failure suppression. Process List
   mutations and priority queries capture fresh operation-local inventories. A grouped priority query shares its
