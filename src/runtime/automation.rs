@@ -775,6 +775,12 @@ impl RuntimeHandle {
         self.shared.session_ending.load(Ordering::Acquire)
     }
 
+    /// Closes intake, stops event sources, joins the worker, and restores self-power.
+    /// Subsequent calls return the cached result without repeating cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Reports collected shutdown and restoration failures, including a worker panic.
     pub fn shutdown(&self) -> Result<(), String> {
         let mut result = lock_unpoisoned(&self.shutdown_result);
         if let Some(result) = result.as_ref() {

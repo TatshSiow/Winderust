@@ -7,13 +7,20 @@ TOML settings, and English and Traditional Chinese locales.
 Work directly on `dev`. Create or switch branches only when the user explicitly
 requests it; promote tested changes to `main` for an explicitly requested release.
 
-## Guides
+## Find a feature
 
-| Task | Read |
+Search the [feature map](features.md) by UI label or Rust `Page` variant.
+Open the relevant source, tests, and linked sections first. For shared code,
+use the [source map](architecture.md#source-map) to identify other callers.
+
+## Authoritative guides
+
+| Decision | Owning guide |
 | --- | --- |
 | Development, validation, dependency updates, and review | [Development guide](development.md) |
 | Module ownership, source paths, and navigation | [Architecture](architecture.md) |
 | UI, controls, layout, themes, and interaction | [Design](design.md) |
+| Page-specific controls, rule editors, and dialogs | [Settings and feature editors](design-settings.md) |
 | Product boundaries and feature proposals | [Project scope](project-scope.md) |
 | Feature policy, process safety, ownership, and restoration | [Runtime contracts](runtime-contracts.md) |
 | Win32, NT, and WDK implementation evidence | [Windows API reference](windows-api-reference.md) |
@@ -21,8 +28,11 @@ requests it; promote tested changes to `main` for an explicitly requested releas
 | Adaptive Engine policy and presets | [Adaptive Engine implementation](adaptive-engine-implementation.md) |
 | Performance measurement and limitations | [Adaptive Engine benchmarks](adaptive-engine-benchmark.md) |
 
-Read the guides relevant to the task. Before changing runtime policy or Windows
-mutations, read the runtime contracts and the corresponding API reference.
+Before changing runtime policy or Windows state, read both the feature's runtime
+contract and its Windows API guide. For example, App Suspension changes require
+checking the [freeze and release rules](runtime-suspension.md#app-suspension-and-cpu-limiter)
+and the [Windows calls](windows-suspension.md#app-suspension).
+
 [Contributing](../CONTRIBUTING.md) covers external contributions;
 [benchmark instructions](../benchmark/README.md) describe the reusable runners.
 Machine-specific reports, raw results, and captures stay local in ignored paths.

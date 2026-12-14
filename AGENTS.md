@@ -3,6 +3,21 @@
 Read [docs/README.md](docs/README.md) first. Work directly on `dev`; create or
 switch branches only when the user explicitly requests it.
 
+## Find the relevant code
+
+| Task | Start here |
+| --- | --- |
+| Change a feature or locate tests | [Feature map](docs/features.md) |
+| Change ownership or navigation | [Source map](docs/architecture.md#source-map) |
+| Change UI or settings | [Design](docs/design.md) and [settings persistence](docs/development.md#settings) |
+| Change process policy or Windows state | [Shared safeguards](docs/runtime-contracts.md#restoration-and-process-safety) and the feature's policy and API sections |
+| Verify changes | [Development checks](docs/development.md#project-basics) and [PStack verification](docs/development.md#pstack-verification) |
+
+Start with the matching sections. Follow callers, shared owners, and failure
+paths when changes cross boundaries. The map locates code. The guides own
+the rules. Keep the map in sync with `Page` and run
+`.\scripts\check_documentation.ps1` when changing docs or navigation.
+
 ## Current Product Contract
 
 - Product: **Winderust - Windows Performance & Power Manager**.

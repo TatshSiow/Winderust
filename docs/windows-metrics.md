@@ -1,0 +1,152 @@
+# Process List and Dashboard APIs
+
+[Windows API reference](windows-api-reference.md) · [Runtime contracts](runtime-contracts.md)
+
+## Process List resource usage
+
+Implementation entry points: `src/foreground/process_list.rs` for read-side
+tree capture and `src/control/process_termination.rs` for the sole mutation
+adapter. Sampling runs on
+the existing Process List background refresh and treats inaccessible or exited
+processes as unavailable rather than failing the complete refresh.
+With GPU columns off, `list_processes_with_resources` samples CPU, memory,
+and Efficiency Mode on the same limited-query handle as the catalog entry.
+One `GetProcessTimes` call supplies creation time and CPU counters. GPU sampling
+still checks the captured process generation after collecting the GPU counters.
+The image path query starts with a stack buffer and grows on
+`ERROR_INSUFFICIENT_BUFFER` up to the Windows extended-path limit.
+
+| API | Used for | Reference |
+| --- | --- | --- |
+| `GetProcessTimes` | Samples per-process kernel and user time in 100-nanosecond units. Consecutive samples report total-system CPU percentage, and their raw totals supply the optional CPU Time column without another query. Creation time prevents PID-reuse comparisons and binds path-enriched automatic process-control observations to the exact process instance. | [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) |
+| `K32EnumProcesses` | `src/foreground/process_list.rs` enumerates IDs for process appearance detection and Adaptive Processor Power's process I/O sampling. A full buffer triggers a larger read because Windows can report success for a partial list. Appearance uses IDs only. The I/O sampler retains limited-query handles for IDs in the current sample. Each handle keeps its PID and creation time bound to the same process. The sampler closes handles when a process drops out of the sample or demand sampling stops. | [EnumProcesses](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumprocesses), [process ID lifetime](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-process_information) |
+| `NtQuerySystemInformation(SystemBasicProcessInformation)` | `src/foreground/process_list/basic_snapshot.rs` reads the process ID, parent ID, and image name for foreground ancestry without collecting system-wide timing data. The adapter uses information class 252 and validates record and name bounds. Older builds and failed queries use the existing Toolhelp snapshot. Foreground workload membership still requires process creation times from `GetProcessTimes`. | [Microsoft layout and availability](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systembasicprocessinformation), [class value](https://ntdoc.m417z.com/system_information_class) |
+| `K32GetProcessMemoryInfo` | `src/foreground/process_list.rs` reads `WorkingSetSize` and `PrivateUsage` in one `PROCESS_MEMORY_COUNTERS_EX` query on the sampled process handle. Process List requests the query. Resource Thresholds skips it when no enabled rule monitors Memory. `PrivateUsage` reports the process's private commit charge. A failed query leaves both memory counters unavailable. | [GetProcessMemoryInfo](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo), [PROCESS_MEMORY_COUNTERS_EX](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) |
+| `GetProcessInformation(ProcessPowerThrottling)` | Reads the execution-speed control and state masks used to report Efficiency mode where supported. The query is unavailable before Windows 11 22H2 even though `SetProcessInformation` can still apply the state. Query failure leaves status unavailable and blocks a reversible mutation because Winderust cannot capture the original state for clean-exit or crash recovery. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessinformation |
+| `TerminateProcess` | `src/platform/windows/process_termination.rs` is the sole raw adapter for Stop Process, Stop Process Tree, and Resource Thresholds. `ProcessTerminationController` retains the selected exact roots through confirmation, requires PID, creation time, name, and path to match, and opens every exact, critical/PPL-safe `PROCESS_TERMINATE` handle before requesting termination. Tree discovery rejects unknown timestamps and stale numeric parent links. Preflight failure sends no requests. An execution failure preserves later attempts and the typed partial result. A successful call records acceptance of an asynchronous termination request. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess |
+| `GetSystemWindowsDirectoryW` | Resolves the shared Windows directory and launches its absolute `explorer.exe` path for Open Process Location, avoiding executable-name search through application-controlled directories. | [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemwindowsdirectoryw) / [Rust `Command`](https://doc.rust-lang.org/stable/std/process/struct.Command.html#method.new) |
+| Process security and access rights | Defines the minimal `PROCESS_TERMINATE` right required by `TerminateProcess`; inaccessible processes remain unavailable rather than triggering privilege escalation. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights |
+
+Windows exposes no documented process-wide suspension query. The Process List
+therefore reports suspension only for process IDs currently suspended and
+tracked by Winderust; it does not infer suspension from undocumented NT thread
+state.
+
+### Dedicated GPU Memory and Shared GPU Memory
+
+`src/platform/windows/gpu_memory.rs` reads `\GPU Process Memory(*)\Dedicated Usage`,
+`\GPU Process Memory(*)\Shared Usage`, and `\GPU Adapter Memory(*)\Dedicated Usage`
+in one local PDH query. The Process List requests the query only when a GPU
+memory column is visible. The query uses
+[PdhAddEnglishCounterW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw),
+[PdhCollectQueryData](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
+and [PdhGetFormattedCounterArrayW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
+to read byte counts without opening GPU memory handles or enabling debug privilege.
+A single aligned buffer holds each formatted array in turn. The sampler
+aggregates each array before reusing the buffer for the next counter.
+The reader retains the query after all three formatted arrays are available.
+A partial reading reports available metrics and reopens the query at the next
+sample. Hiding both GPU memory columns drops the query. A focused Windows
+fixture confirmed the retained wildcard includes a process when it first uses
+GPU memory after the query opens.
+
+The provider's instance convention, observed with `typeperf -qx "GPU Process Memory"`,
+is `pid_<pid>_luid_<high>_<low>_phys_<index>`. The sampler totals distinct
+adapter and physical GPU entries per process. Missing or invalid process readings
+stay unavailable. Windows can attribute the same allocation to more than one
+process, so Process List omits a total for grouped apps.
+[Microsoft's GPU memory breakdown](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/#details-tab)
+
+The adapter counter names use `luid_<high>_<low>_phys_<index>`. A process
+reading above its corresponding adapter's dedicated usage in the same collection
+makes that PID's Dedicated GPU Memory unavailable for that refresh. The check
+uses a single matching valid adapter sample and applies before summing across
+GPUs. Shared GPU Memory is evaluated independently. Microsoft documents similar
+inflation in per-process dedicated memory counters on affected Windows 10 systems,
+including Task Manager's Details pane.
+[Microsoft KB 4490156](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/gpu-process-memory-counters-report-wrong-value)
+
+## GPU Engine utilization
+
+`src/platform/windows/gpu_usage.rs` owns the English PDH wildcard query for
+`\GPU Engine(*)\Utilization Percentage` and query cleanup. PDH uses successive
+collections to calculate a rate. GPU Usage and GPU Memory share the reader in
+`src/platform/windows/pdh_counter_array.rs`. Each read starts with a zero-byte
+sizing call, then clears and reuses aligned storage. The reader bounds item
+counts and only borrows NUL-terminated names after the returned item array.
+Per-process GPU Usage reads the decimal PID directly from each UTF-16 name.
+[PdhAddEnglishCounterW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw),
+[PdhCollectQueryData](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata),
+[PdhGetFormattedCounterArrayW](https://learn.microsoft.com/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw)
+
+The observed provider instance convention is
+`pid_<pid>_luid_<high>_<low>_phys_<index>_eng_<index>_engtype_<type>`.
+For the system bottleneck observation in `src/bottleneck_classifier.rs`,
+the sampler sums process contributions with the same physical-engine suffix,
+clamps each engine to 100%, and reports the busiest engine.
+
+Process List requests per-process GPU Usage only while the page and column
+are visible. It associates readings only with processes whose creation times
+are verified. Each process reports its busiest engine across all GPUs, matching
+Task Manager's aggregation. Grouped parents have no usage total. The column
+shows a dash while the rate is warming up or when no valid reading is available.
+[Microsoft's per-process GPU utilization model](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/#processes-tab)
+
+## Dashboard disk I/O
+
+- `src/backend/dashboard_metrics.rs::DiskUsageMonitor` uses PDH English counters `\PhysicalDisk(_Total)\Disk Read Bytes/sec` and `\PhysicalDisk(_Total)\Disk Write Bytes/sec`. Dashboard reports total physical-disk throughput across all disks. Adaptive Processor Power samples process I/O separately through `IoUsageMonitor`. The Dashboard worker owns and closes the PDH query, primes rate counters, and rejects invalid samples.
+- Official references: https://learn.microsoft.com/en-us/windows-server/storage/storage-spaces/performance-history-for-drives and https://learn.microsoft.com/en-us/windows/win32/perfctrs/displaying-performance-data . No undocumented contract.
+
+## Dashboard memory usage
+
+`src/backend/dashboard_metrics.rs::sample_memory_usage` uses [K32GetPerformanceInfo](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getperformanceinfo) once per visible Dashboard sample. Convert `PhysicalTotal` and `PhysicalAvailable` to physical bytes and `CommitTotal` and `CommitLimit` to system committed bytes and its current limit. All four fields count pages. Use checked multiplication by `PageSize` from [PERFORMANCE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-performance_information). The current commit limit can change as paging files grow. No undocumented contract is used.
+
+## Dashboard network rates
+
+`src/backend/dashboard_metrics.rs` keys network baselines by `MIB_IF_ROW2.InterfaceLuid.Value` and sums comparable per-interface `InOctets`/`OutOctets` deltas. Newly observed or reset interfaces establish a baseline; missing interfaces and failed/empty samples discard stale baselines. Loopback, down, and disconnected interfaces remain excluded. The interface index is not used because Windows can change it when an adapter is disabled/re-enabled. Reference: [MIB_IF_ROW2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2).
+
+[GetIfTable2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2)
+returns an owned [MIB_IF_TABLE2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_table2)
+allocation. The adapter reads the reported number of rows through the native
+flexible array and releases the allocation with
+[FreeMibTable](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-freemibtable).
+
+## Process icons
+
+`src/backend/process_icon.rs` draws extracted icons into a private DIB section.
+It calls [GdiFlush](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
+and checks drawing and flush success before copying the pixels. This
+synchronizes direct pixel access with GDI drawing as required by
+[CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection).
+The selected object is restored before releasing the bitmap and device context.
+The [32-bit top-down BI_RGB format](https://learn.microsoft.com/en-us/previous-versions/dd183376(v=vs.85))
+stores pixels in BGR byte order with an unused high byte. The backend converts
+the copy to opaque RGBA for direct use in a CPUI bitmap.
+
+## Process icon extraction
+
+- `src/backend/process_icon.rs` requests a 64px icon with the documented
+  [SHDefExtractIconW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shdefextracticonw)
+  large-icon size (LOWORD), renders to a matching bitmap, and releases the HICON
+  with DestroyIcon. The shared source supports 20px UI icons at common display scales
+  without first reducing them to the system small-icon size. No undocumented contract.
+
+## Executable properties
+
+- `src/foreground/process_list.rs::open_process_properties` validates the executable path
+  and invokes [SHObjectProperties](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shobjectproperties)
+  with SHOP_FILEPATH and the default page on a background STA thread. Successful
+  CoInitializeEx calls are balanced with CoUninitialize; failure returns an error.
+  No undocumented contract is used.
+
+## Adaptive Processor Power process I/O
+
+`src/backend/dashboard_metrics.rs::IoUsageMonitor` reads transfer counts with
+[GetProcessIoCounters](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters)
+on a query-only handle. It keeps the last successful read and write counts
+with that handle. When a power-source wait releases the handle, the next
+sample compares the process creation time from
+[GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+before reusing the counters. A missing process, failed read or changed
+creation time requires a fresh baseline. Decreasing counters invalidate
+that process's interval.

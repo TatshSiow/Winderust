@@ -1,4 +1,4 @@
-# Release Checklist
+# Release checklist
 
 1. Start from a clean, current `dev`. Choose a SemVer-compatible prerelease
    version such as `0.2.0-alpha`; do not create its tag yet. Confirm `gh` is

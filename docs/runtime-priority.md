@@ -1,0 +1,168 @@
+# Priority and efficiency rules
+
+[Runtime contracts](runtime-contracts.md) · [Windows API reference](windows-api-reference.md)
+
+## Priority and efficiency
+
+### At launch priorities and Process Guard
+
+- The shared **At launch** table on Process Priority, I/O Priority, and Memory Priority sets initial values for
+  exact executable paths. Each row can manage one or more priorities independently. Save as administrator. Process
+  Priority supports Idle through High. High requires **Expose all priority values**. I/O Priority supports Very
+  Low, Low, and Normal. Memory Priority supports Very Low, Low, Medium, Below Normal, and Normal. Windows applies
+  the saved values to future launches across power sources and sessions, including while Winderust is closed. Live
+  Custom Rules can change those values after launch.
+- On startup, Save, or Import, Winderust reconciles its machine-wide launch settings with the portable
+  configuration. Copy `settings.toml` beside a new executable before starting it to preserve the rules. Starting
+  without `settings.toml` withdraws verified Winderust-owned launch settings. Deleting the app alone leaves those
+  settings active. A configuration load error skips startup reconciliation.
+- **Process Guard** also gates launch rules. For a listed executable, turn off its guard in **Experimental →
+  Process Guard** before adding it. Existing rows stay in the table if their guard is turned back on. Applying a
+  rule requires **Allow cross-session process control**. Disabling the rule, re-enabling its guard, or turning off
+  cross-session control withdraws its Windows settings. Disabling advanced priorities withdraws the High Process
+  Priority value while other eligible values on the row still apply. Remove a row and save to forget it. Any
+  existing external registry policy takes precedence for that filename. If a registry update fails, the table shows
+  the error and offers **Retry saved launch rules**. A previous launch setting can remain active until Windows
+  accepts its removal.
+
+### Placement and Process List actions
+
+- CPU Sets (Soft), Processor Affinity (Hard), Efficiency Mode, Thread Priority, Dynamic Priority Boost, and GPU
+  Priority use live Custom Rules for newly detected processes. These rules require Winderust to be running and
+  Windows to grant access to each target instance. While the active power profile has an applicable per-app tuning
+  rule, Winderust checks for new process IDs once per second, including while hidden. The normal feature refresh
+  intervals still govern existing processes. A very short-lived process can exit before Winderust detects it.
+- **Processor Affinity (Hard)** uses an exact-path live rule for the audio process after its guard is disabled.
+  Select the logical processors of the desired physical core. Windows must grant access on each new instance before
+  Winderust can capture its mask, apply the rule and later restore it. **Adaptive Engine** skips `audiodg.exe`
+  while its guard is on. Add an Adaptive Engine exclusion to keep skipping it after turning the guard off. Saving a
+  name or path exclusion needs no process modification access.
+- Process List shows a current priority, Dynamic Priority Boost, or Efficiency Mode value for a group only when
+  every selected process has a matching verified value. Readback follows Allow cross-session process control.
+  Immediate Action can display Process Priority, Efficiency Mode, group-0 hard affinity, Dynamic Priority Boost,
+  Thread Priority, I/O Priority and Memory Priority when Windows grants query access to the identified target. GPU
+  Priority readback also requires process control access and an eligible target. Eligible selections with unknown
+  Efficiency Mode can still choose Enabled or Disabled.
+
+### Policy precedence and child processes
+
+- The Process Priority Status panel counts processes whose automatic priority claims yielded to Efficiency Mode in
+  the latest observed policy pass. The count describes claim precedence. Windows priority readback remains
+  separate.
+- Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
+  Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an
+  Enabled/Disabled Efficiency Mode default. Automatic targeting always uses the shared process exclusions. Custom
+  rules use the shared app selectors. Dashboard and Status distinguish missing observations from a confirmed zero.
+  Inventory and pending restoration failures surface as errors, with the restoration failure taking precedence
+  until retry succeeds. When Windows cannot verify the power source, differing saved Efficiency Mode settings pause
+  automatic claims if either profile can apply them. The comparison includes settings that may not affect the
+  current processes. The worker releases only its Efficiency Mode claims and rechecks the source while paused, or
+  when a dormant profile could become active without power notifications.
+- Every Priority Control page uses three ordered default tiers: Focus App, then apps with visible windows, then
+  background. Visible Window Detection defaults off and has its own selectable value; custom process rules
+  independently override all three tiers. Retired Auto priority values are rejected rather than mapped to current
+  defaults.
+- All Priority Control defaults require a verified interactive session, a known non-service account, and absence
+  from the detected service process list. An unavailable service list also withdraws default claims. Explicit rules
+  and Process List actions keep their own eligibility checks. A child process is evaluated by its own session and
+  account.
+- Process Priority, Efficiency Mode, Thread Priority, Dynamic Priority Boost, I/O Priority, GPU Priority, and
+  Memory Priority each configure child process protection independently for each power source. Both switches
+  default on and follow the corresponding detection setting. A verified descendant in the Background tier skips the
+  Background default or custom rule and releases the feature's existing automatic claim. Direct Focus and Visible
+  Window policies and manual Process List changes keep their existing ownership.
+- Resolve descendants from the focused PID and actual visible-window owners using the shared process observation.
+  Each edge requires creation times and rejects a child older than its parent. Cache the resulting groups within
+  the reconciliation pass. A feature with Focus child protection enabled pauses when a required Focus observation
+  is unavailable.
+
+### Detection and restoration
+
+- Each Priority Control pauses when Windows cannot verify the power source and its effective enablement or saved
+  enabled settings differ. It releases its automatic claims through its existing restoration path. A dormant
+  profile rechecks the source when full power notifications are unavailable.
+- Foreground Detection requires an executable tied to the captured process generation. An unavailable or unverified
+  image makes the Focus observation unavailable.
+- I/O Priority and Dynamic Priority Boost restoration retries publish their current state and record verified
+  baseline writes in Action Log even after the feature is disabled. Retry failures update current status.
+  Successful retries clear the resolved restoration error, retain current inventory or application errors, and
+  leave the original Action Log failure in history. When focus is unavailable, both features pause if an eligible
+  process would receive different Focus App and fallback policies after accounting for custom rules and I/O
+  preservation. Existing automatic claims yield through the usual restoration. Verified Process List changes keep
+  their manual owner. Dashboard distinguishes paused observations from a confirmed zero. Missing required inventory
+  and failed restoration surface as errors.
+- Process Priority, Power Throttling/Efficiency Mode, Dynamic Priority Boost, Thread Priority, I/O Priority, GPU
+  Priority, and Memory Priority are complete typed process-control cutovers. Static Priority Control, Efficiency
+  Mode, Adaptive Engine/Adaptive Engine policies, and Process List one-shot actions share their `RuntimeCore`
+  controllers; feature code owns policy only, and the crash helper remains the independent recovery mirror. Dynamic
+  Priority Boost's raw live query/set pair is isolated in `src/platform/windows/dynamic_priority_boost.rs`; its
+  controller still owns the full recovery transaction and restoration chain. Process Priority and process Power
+  Throttling raw class constants, state conversion, and live query/set calls are isolated in
+  `src/platform/windows/priority_efficiency.rs`; their compound controller still owns arbitration, recovery
+  transactions, compensation, and restoration. When a Priority or Efficiency policy yields, restoration also checks
+  exact writes retained after an unsuccessful apply. A blocked recovery transport leaves the tracked baseline
+  available for recovery and reports the failure. Efficiency Mode counts a process as restored only after its
+  pending priority and power changes settle. A retry updates its current failure status and keeps the original
+  failure in the Action Log. Memory Priority's raw class constants and live query/set pair are isolated in
+  `src/platform/windows/memory_priority.rs`; unknown raw baselines remain controller-owned and exactly restorable.
+  GPU Priority's raw D3DKMT query/set pair and NTSTATUS classification are isolated in
+  `src/platform/windows/gpu_priority.rs`; temporary missing-context handling remains unchanged. I/O Priority's
+  undocumented NT declarations, numeric information class, query/set pair, and NTSTATUS classification are isolated
+  in `src/platform/windows/io_priority.rs`. Thread Priority's Toolhelp enumeration, thread open/identity reads,
+  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs`. Thread
+  Priority identity includes the exact process instance, thread ID, and thread creation time. Do not restore
+  feature-owned setters, Process List restore closures, or duplicate Adaptive Engine setters for these properties.
+  When focus is unavailable, Process Priority, Thread Priority, GPU Priority, and static Memory Priority pause
+  before applying a Visible Window or Background policy that differs from what the same eligible process would
+  receive as the Focus App. This comparison covers custom rules and preservation as well as priority values.
+  Existing claims yield through the usual owner-aware restoration. Dashboard distinguishes incomplete Process
+  Priority and Thread Priority observations from a completed scan with no matches. Show a real restoration error
+  ahead of an inventory error. Thread inventory failure still leaves otherwise eligible existing ownership in place
+  and stops the pass. Quiet Process Priority and Thread Priority retries update current restoration status and
+  record verified baseline writes in Action Log even after the feature is disabled. The original failure stays in
+  history, and other current errors stay visible. Process Priority clears its release error after another policy
+  resolves the queued change and only credits baseline writes made by its own retries. GPU Priority pauses the
+  policy when required focus, session, window or process observations are unavailable. Its Dashboard summary
+  distinguishes missing observations from a completed scan. A restoration error takes precedence over a process
+  inventory error in runtime status. Quiet GPU restoration retries update that feature's status and record
+  confirmed baseline writes in Action Log even when the feature is disabled. The current restoration error clears
+  after cleanup while any unrelated application or observation error remains visible.
+- Automatic Priority Control and Adaptive Engine skip Winderust and its live
+  helpers before building claims. The independent handle acquisition check
+  still protects them. Dynamic Priority Boost preserves the denial reason.
+- GPU Priority retries unavailable targets without auto-excluding them.
+  When an initial automatic GPU priority query returns `STATUS_INVALID_PARAMETER`
+  on an unmanaged process, the controller checks the Windows restriction on
+  graphics system calls. Only a confirmed restriction on that same process
+  instance produces an INFO skip. An unreadable, audit-only or absent restriction
+  leaves the original warning and retry behavior in place. The check never
+  replaces manual actions, verification, rollback, or restoration.
+  Confirmed skips avoid further automatic GPU queries for that PID and creation
+  time, including across temporary changes in eligibility. A completed scan
+  retires missing and replaced instances. Disabling the policy resets the cache.
+  Existing ownership for that PID always takes precedence. Other processes
+  sharing the same executable remain eligible. Skips never count as successful
+  changes or failures in the Action Log.
+- Skip summaries count distinct process instances by PID and creation time,
+  once per reporting window. A successful sibling with the same executable
+  cannot clear another instance's skip. An observed denial takes precedence
+  over unavailability within the same window. INFO and WARN have independent
+  30-second summary windows. A single target uses the
+  Action Log process name and PID columns. A group lists executable names
+  and PIDs in the reason. Details include the process start time in UTC,
+  the reported cause and any whole seconds between observation and reporting.
+  The first 32 instances retain details. Larger groups show the omitted count.
+  The CSV export uses the same rows. Full executable paths stay out of these
+  summaries. Clearing the Action Log or disabling capture for a level invalidates
+  its queued details without changing live retry or suppression state.
+- Memory Priority restoration counts and Action Log entries describe verified baseline writes.
+
+## Thread Priority discovery
+
+- Automatic Thread Priority reconciliation uses one lazy PID-indexed Toolhelp inventory per pass, including cached
+  capture/enumeration failure. Discovery failure stops the pass without process failure suppression. Process List
+  mutations and priority queries capture fresh operation-local inventories. A grouped priority query shares its
+  inventory across the selected processes. No inventory survives on the controller.
+- Discovery is not mutation authorization: exact process/thread checks, priority readback, preservation, baselines
+  and recovery remain controller-owned. Missing entries require exact exit/replacement verification before journal
+  removal; live or uncertain identities remain owned. Release and shutdown never require discovery.

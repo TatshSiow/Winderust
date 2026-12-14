@@ -41,6 +41,9 @@ jobs:
       - name: Check legacy names
         run: .\scripts\check_legacy_names.ps1
 
+      - name: Check documentation
+        run: .\scripts\check_documentation.ps1
+
       - name: Check formatting
         run: cargo fmt -- --check
 
