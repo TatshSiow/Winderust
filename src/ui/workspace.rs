@@ -2808,7 +2808,7 @@ mod tests {
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
-        let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
+        let tuning = advanced_power_plan::Editor::with_pending_fixture();
         let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;

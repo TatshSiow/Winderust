@@ -7,7 +7,7 @@ use crate::{
     application::{
         power_plan_tuning_editor::{
             self as tuning, fields, preset_label, scheduling_fields, show_setting_readback,
-            tuning_plans, valid_name, ApplyOrigin, BoostChoice, Field, InvalidPercentages, Message,
+            tuning_plans, valid_name, ApplyOrigin, BoostChoice, Field, InvalidPercentages,
             PresetChoice, PresetTarget, SchedulingChoice, SchedulingField, Source, BUILT_INS,
             ENERGY_PREFERENCE_LABEL,
         },
@@ -84,7 +84,7 @@ pub(super) struct Editor {
 
 impl Editor {
     #[cfg(test)]
-    pub(super) fn with_pending_fixture(settings: &mut SettingsEditor) -> Self {
+    pub(super) fn with_pending_fixture() -> Self {
         use crate::{
             application::AdvancedPowerPlanTuningService,
             power::{AdvancedPowerPlanTuningSourceValues, ProcessorPowerPreset},
@@ -102,11 +102,7 @@ impl Editor {
             managed_adaptive: false,
         }];
         model.refresh(&plans);
-        model.update(
-            settings,
-            &plans,
-            Message::ValueText(Source::Ac, Field::Maximum, "80".into()),
-        );
+        model.edit_percentage(Source::Ac, Field::Maximum, "80".into());
         assert!(model.dirty);
         Self {
             model,
@@ -146,20 +142,9 @@ impl Editor {
             ui.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if self.presets_selected() {
-            if let Some(message) = self.presets(ui, settings) {
-                self.dialog_action(ui, settings, message);
-            }
+            self.presets(ui, settings);
         } else {
-            let selection = self.target_plan(ui);
-            let edits = self.setup(ui, settings);
-            if let Some(message) = selection.or(edits) {
-                match message {
-                    Message::ReviewRestore | Message::Plan(_) => {
-                        self.dialog_action(ui, settings, message);
-                    }
-                    _ => self.model.update(settings, &self.plans, message),
-                }
-            }
+            self.setup(ui, settings);
         }
         if self.invalid_profiles() != invalid {
             ui.request_repaint();
@@ -170,8 +155,7 @@ impl Editor {
         [Source::Ac, Source::Battery].map(|source| self.model.invalid_profile(source))
     }
 
-    fn dialog_action(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, message: Message) {
-        self.model.update(settings, &self.plans, message);
+    fn show_result(&mut self, ui: &mut Ui<'_>) {
         if self.model.review.is_some() {
             self.closing_review = None;
             ui.open_dialog(REVIEW);
@@ -273,7 +257,7 @@ impl Editor {
         }
     }
 
-    fn target_plan(&self, ui: &mut Ui<'_>) -> Option<Message> {
+    fn target_plan(&self, ui: &mut Ui<'_>) -> (Option<String>, bool) {
         settings_section(ui, &t!("common.power_plan"), |ui| {
             settings_card(ui).children(|ui| {
                 let target = self.model.selected_plan(&self.plans);
@@ -288,7 +272,7 @@ impl Editor {
                         .aria_label(&label)
                         .disabled(self.has_pending_changes() || choices.is_empty())
                         .changed()
-                        .then_some(Message::Plan(guid))
+                        .then_some(guid)
                 });
                 let restore = self.model.can_restore(&self.plans)
                     && ui.row().w_fill().justify_end().children(|ui| {
@@ -296,13 +280,13 @@ impl Editor {
                             .outline()
                             .clicked()
                     });
-                selection.or(restore.then_some(Message::ReviewRestore))
+                (selection, restore)
             })
         })
     }
 
-    fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
-        let mut action = None;
+    fn setup(&mut self, ui: &mut Ui<'_>, settings: &SettingsEditor) {
+        let (selection, restore) = self.target_plan(ui);
         if let (Some(values), Some(readback)) = (self.model.values, self.model.readback) {
             let options: Vec<_> = BUILT_INS
                 .into_iter()
@@ -336,8 +320,11 @@ impl Editor {
                     "processor_power.battery_preset",
                 ),
             };
-            ui.key(source.label(), |ui| {
-                settings_card(ui).children(|ui| {
+            let mut percentage = None;
+            let mut boost = None;
+            let mut scheduling = None;
+            let preset = ui.key(source.label(), |ui| {
+                let preset = settings_card(ui).children(|ui| {
                     let selected = self.model.selected_preset(source, values, &options);
                     let choices: Vec<_> = options
                         .iter()
@@ -345,19 +332,13 @@ impl Editor {
                         .collect();
                     let label = t!(choice_label);
                     setting_row(ui, &label, None, |ui| {
-                        if let Some(preset) =
-                            preset_select(ui, &label, &t!("common.custom"), 216, selected, &choices)
-                        {
-                            action = Some(Message::Load(source, preset));
-                        }
-                    });
+                        preset_select(ui, &label, &t!("common.custom"), 216, selected, &choices)
+                    })
                 });
                 settings_section(ui, &t!("processor_power.processor_settings"), |ui| {
                     settings_card(ui).children(|ui| {
                         let invalid = &self.model.invalid_percentages[source as usize];
-                        if let Some((field, value)) = percentages(ui, values, invalid, true) {
-                            action = Some(Message::ValueText(source, field, value));
-                        }
+                        percentage = percentages(ui, values, invalid, true);
                         if values.energy_performance_preference.is_none() {
                             ui.separator();
                             setting_row(ui, &t!(ENERGY_PREFERENCE_LABEL), None, |ui| {
@@ -374,7 +355,7 @@ impl Editor {
                                     .aria_label(&label)
                                     .changed()
                                 {
-                                    action = Some(Message::Boost(source, mode));
+                                    boost = Some(mode);
                                 }
                             } else {
                                 readback_label(ui, readback.processor.boost_mode);
@@ -399,7 +380,7 @@ impl Editor {
                                         .aria_label(&label)
                                         .changed()
                                     {
-                                        action = Some(Message::Scheduling(source, field, value));
+                                        scheduling = Some((field, value));
                                     }
                                 } else {
                                     let policy = match field {
@@ -414,12 +395,33 @@ impl Editor {
                         }
                     })
                 });
+                preset
             });
+            // Never carry a field edit into a different plan or a restore review.
+            if selection.is_none() && !restore {
+                if let Some((field, policy)) = scheduling {
+                    self.model.set_scheduling(source, field, policy);
+                } else if let Some(mode) = boost {
+                    self.model.set_boost(source, mode);
+                } else if let Some((field, raw)) = percentage {
+                    self.model.edit_percentage(source, field, raw);
+                } else if let Some(preset) = preset {
+                    self.model.load_preset(source, preset);
+                }
+                return;
+            }
         }
-        action
+        if let Some(guid) = selection {
+            self.model.change_plan(&self.plans, &guid);
+        } else if restore {
+            self.model.request_restore(&self.plans);
+        } else {
+            return;
+        }
+        self.show_result(ui);
     }
 
-    fn presets(&self, ui: &mut Ui<'_>, settings: &SettingsEditor) -> Option<Message> {
+    fn presets(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let names = BUILT_INS.map(preset_label);
         let built_in = names.each_ref().map(|name| (name.as_str(), None));
         let custom: Vec<_> = settings
@@ -428,18 +430,26 @@ impl Editor {
             .iter()
             .map(|preset| preset.name.as_str())
             .collect();
-        let target = match preset_table(ui, &built_in, &custom, true)? {
+        let Some(action) = preset_table(ui, &built_in, &custom, true) else {
+            return;
+        };
+        let target = match action {
             PresetAction::Add => PresetTarget::Custom(None),
             PresetAction::PreviewBuiltIn(index) => PresetTarget::BuiltIn(BUILT_INS[index]),
             PresetAction::PreviewCustom(index) => PresetTarget::CustomPreview(index),
             PresetAction::Edit(index) => PresetTarget::Custom(Some(index)),
-            PresetAction::Remove(index) => return Some(Message::Remove(index)),
+            PresetAction::Remove(index) => {
+                self.model.remove_preset(settings, index);
+                self.show_result(ui);
+                return;
+            }
         };
         let source = match self.profile {
             PowerSourceProfile::PluggedIn => Source::Ac,
             PowerSourceProfile::OnBattery => Source::Battery,
         };
-        Some(Message::OpenPreset(source, target))
+        self.model.open_preset(settings, source, target);
+        self.show_result(ui);
     }
 
     pub(super) fn review_dialog(
@@ -574,8 +584,11 @@ impl Editor {
             |closing| (closing.duplicate_name, closing.can_save),
         );
         let body_height = rule_editor_body_height(ui).min(360.0);
-        let (message, finished) = stateful_dialog(ui, PRESET, title, |ui, _| {
-            let mut message = None;
+        let mut new_name = None;
+        let mut percentage = None;
+        let mut boost = None;
+        let mut scheduling = None;
+        let (buttons, finished) = stateful_dialog(ui, PRESET, title, |ui, _| {
             if editable {
                 let mut name = preset.name.clone();
                 let label = t!("processor_power.preset_name");
@@ -584,7 +597,7 @@ impl Editor {
                 });
                 field.children(|ui| {
                     if ui.text_input(&mut name).autofocus().changed() {
-                        message = Some(Message::PresetName(name));
+                        new_name = Some(name);
                     }
                 });
             } else {
@@ -600,70 +613,68 @@ impl Editor {
                     t!("processor_power.scheduling_section"),
                 ),
             ];
-            let tuning = rule_editor_tabs(
+            rule_editor_tabs(
                 ui,
                 &mut self.preset_tab,
                 &tabs,
                 body_height,
                 |tab| *tab == PresetTab::Processor && preset.invalid_processor_settings(),
                 |ui, tab| match tab {
-                    PresetTab::Processor => preset_processor(ui, preset, editable),
-                    PresetTab::Scheduling => preset_scheduling(ui, preset.values, editable),
+                    PresetTab::Processor => {
+                        percentage = preset_processor(ui, preset, editable, &mut boost);
+                    }
+                    PresetTab::Scheduling => {
+                        scheduling = preset_scheduling(ui, preset.values, editable);
+                    }
                 },
             );
-            message = message.or(tuning);
             dialog_footer(ui, |ui| {
-                if ui
+                let cancel = ui
                     .button(t!(if editable {
                         "common.cancel"
                     } else {
                         "common.close"
                     }))
                     .outline()
-                    .clicked()
-                {
-                    message = Some(Message::ClosePreset);
-                }
-                if editable {
-                    if let Some(index) = index {
-                        if ui.button(t!("common.remove")).danger().clicked() {
-                            message = Some(Message::Remove(index));
-                        }
-                    }
-                    if ui
+                    .clicked();
+                let remove = index.filter(|_| ui.button(t!("common.remove")).danger().clicked());
+                let save = editable
+                    && ui
                         .button(t!("common.save"))
                         .primary()
                         .disabled(!can_save)
-                        .clicked()
-                    {
-                        message = Some(Message::SavePreset);
-                    }
-                }
-            });
-            message
+                        .clicked();
+                (cancel, remove, save)
+            })
         });
-        let message = message
-            .flatten()
-            .or_else(|| ui.dialog_dismissed(PRESET).then_some(Message::ClosePreset));
-        if let Some(message) = message {
-            let closing = (!finished
-                && ui.theme().motion > 0.0
-                && matches!(
-                    message,
-                    Message::ClosePreset | Message::SavePreset | Message::Remove(_)
-                ))
-            .then(|| ClosingPreset {
+        let (cancel, remove, save) = buttons.unwrap_or_default();
+        if save || remove.is_some() || cancel || ui.dialog_dismissed(PRESET) {
+            let closing = (!finished && ui.theme().motion > 0.0).then(|| ClosingPreset {
                 preset: preset.clone(),
                 duplicate_name,
                 can_save,
             });
-            self.model.update(settings, &self.plans, message);
+            if save {
+                self.model.save_preset(settings);
+            } else if let Some(index) = remove {
+                self.model.remove_preset(settings, index);
+            } else {
+                self.model.close_preset();
+            }
             if !self.model.preset_open() {
                 self.closing_preset = closing;
                 if ui.is_dialog_open(PRESET) {
                     ui.close_dialog(PRESET);
                 }
             }
+        } else if let Some(name) = new_name {
+            self.model.set_preset_name(name);
+        } else if let Some((field, policy)) = scheduling {
+            self.model.set_preset_scheduling(field, policy);
+        } else if let Some(mode) = boost {
+            self.model.set_preset_boost(mode);
+        } else if let Some((field, raw)) = percentage {
+            self.model.edit_preset_percentage(field, raw);
         }
         if finished {
             self.closing_preset = None;
@@ -675,10 +686,10 @@ fn preset_processor(
     ui: &mut Ui<'_>,
     preset: &tuning::PresetEditor,
     editable: bool,
-) -> Option<Message> {
+    boost: &mut Option<ProcessorBoostMode>,
+) -> Option<(Field, String)> {
     let values = preset.values;
-    let mut message = percentages(ui, values, &preset.invalid_percentages, editable)
-        .map(|(field, value)| Message::PresetValueText(field, value));
+    let mut percentage = percentages(ui, values, &preset.invalid_percentages, editable);
     if values.energy_performance_preference.is_none() {
         ui.separator();
         let label = t!(ENERGY_PREFERENCE_LABEL);
@@ -691,7 +702,7 @@ fn preset_processor(
                     .unwrap_or_default()
                     .to_owned();
                 if percentage_input(ui, &mut value, &label, 120, 100) {
-                    message = Some(Message::PresetValueText(Field::EnergyPreference, value));
+                    percentage = Some((Field::EnergyPreference, value));
                 }
             } else {
                 ui.text(t!("processor_power.keep_plan_value"));
@@ -709,21 +720,21 @@ fn preset_processor(
                 .aria_label(&label)
                 .changed()
             {
-                message = Some(Message::PresetBoost(mode));
+                *boost = Some(mode);
             }
         } else {
             ui.text(BoostChoice(mode));
         }
     });
-    message
+    percentage
 }
 
 fn preset_scheduling(
     ui: &mut Ui<'_>,
     values: AdvancedPowerPlanTuningValues,
     editable: bool,
-) -> Option<Message> {
-    let mut message = None;
+) -> Option<(SchedulingField, Option<ProcessorSchedulingPolicy>)> {
+    let mut changed = None;
     let choices: Vec<_> = std::iter::once((None, SchedulingChoice(None)))
         .chain(
             ProcessorSchedulingPolicy::ALL
@@ -743,14 +754,14 @@ fn preset_scheduling(
                     .aria_label(&label)
                     .changed()
                 {
-                    message = Some(Message::PresetScheduling(field, policy));
+                    changed = Some((field, policy));
                 }
             } else {
                 ui.text(SchedulingChoice(policy));
             }
         });
     }
-    message
+    changed
 }
 
 fn plan_label(plan: &PowerPlan) -> String {
@@ -870,10 +881,10 @@ mod tests {
                     if self.review {
                         assert!(self.editor.review_save(ui).expect("tuning review"));
                     } else {
-                        self.editor.model.update(
-                            &mut self.settings,
-                            &self.editor.plans,
-                            Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
+                        self.editor.model.open_preset(
+                            &self.settings,
+                            Source::Ac,
+                            PresetTarget::Custom(None),
                         );
                         ui.open_dialog(PRESET);
                     }
@@ -886,8 +897,8 @@ mod tests {
         }
 
         for (review, click_backdrop) in [(false, false), (false, true), (true, false)] {
-            let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
-            let editor = Editor::with_pending_fixture(&mut settings);
+            let settings = SettingsEditor::with_settings(crate::config::Settings::default());
+            let editor = Editor::with_pending_fixture();
             let mut fixture = Fixture {
                 editor,
                 settings,
@@ -944,8 +955,7 @@ mod tests {
             }
         }
 
-        let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
-        let mut fixture = Fixture(Editor::with_pending_fixture(&mut settings), false);
+        let mut fixture = Fixture(Editor::with_pending_fixture(), false);
         let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("tuning review surface");
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -990,8 +1000,8 @@ mod tests {
             }
         }
 
-        let mut settings = SettingsEditor::with_settings(crate::config::Settings::default());
-        let editor = Editor::with_pending_fixture(&mut settings);
+        let settings = SettingsEditor::with_settings(crate::config::Settings::default());
+        let editor = Editor::with_pending_fixture();
         let mut fixture = Fixture(editor, settings);
         let mut surface = cpui::Offscreen::new(640.0, 1800.0, 1.0).expect("tuning layout surface");
         let mut theme = cpui::Theme::dark();
@@ -1140,10 +1150,10 @@ mod tests {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 if !self.2 {
                     self.2 = true;
-                    self.0.model.update(
-                        &mut self.1,
-                        &self.0.plans,
-                        Message::OpenPreset(Source::Ac, PresetTarget::BuiltIn(BUILT_INS[0])),
+                    self.0.model.open_preset(
+                        &self.1,
+                        Source::Ac,
+                        PresetTarget::BuiltIn(BUILT_INS[0]),
                     );
                     ui.open_dialog(PRESET);
                 }

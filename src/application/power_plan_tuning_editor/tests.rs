@@ -18,19 +18,10 @@ fn energy_preference_is_reviewed_per_source_and_preset_can_keep_current() {
     readback.battery.energy_performance_preference = PowerSettingReadback::Missing;
     let mut editor = Editor::default();
     editor.set_readback(Some(readback));
-    let mut settings = test_settings();
 
-    editor.update(
-        &mut settings,
-        &[],
-        Message::ValueText(Source::Battery, Field::EnergyPreference, "65".into()),
-    );
+    editor.edit_percentage(Source::Battery, Field::EnergyPreference, "65".into());
     assert_eq!(editor.values, Some(readback.writable()));
-    editor.update(
-        &mut settings,
-        &[],
-        Message::ValueText(Source::Ac, Field::EnergyPreference, "65".into()),
-    );
+    editor.edit_percentage(Source::Ac, Field::EnergyPreference, "65".into());
     assert!(editor.dirty);
     let staged = editor.values.unwrap().ac;
     assert_eq!(preset_values(preset, staged), staged);
@@ -43,16 +34,8 @@ fn energy_preference_is_reviewed_per_source_and_preset_can_keep_current() {
     assert_eq!(actual.battery, readback.battery);
     assert!(RestorePoint::capture(readback, actual).is_some());
 
-    editor.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
-    );
-    editor.update(
-        &mut settings,
-        &[],
-        Message::PresetValueText(Field::EnergyPreference, String::new()),
-    );
+    editor.open_preset(&test_settings(), Source::Ac, PresetTarget::Custom(None));
+    editor.edit_preset_percentage(Field::EnergyPreference, String::new());
     assert!(editor
         .preset
         .as_ref()
@@ -72,13 +55,8 @@ fn inverted_processor_ranges_block_review_until_corrected() {
             ..Default::default()
         };
         editor.ensure_plan(&plans);
-        let mut settings = test_settings();
         for (field, value) in [(Field::Minimum, "90"), (Field::Maximum, "10")] {
-            editor.update(
-                &mut settings,
-                &plans,
-                Message::ValueText(source, field, value.into()),
-            );
+            editor.edit_percentage(source, field, value.into());
         }
         assert_eq!(
             editor.review_apply(&plans, ApplyOrigin::Save),
@@ -88,11 +66,7 @@ fn inverted_processor_ranges_block_review_until_corrected() {
             assert_eq!(editor.invalid_profile(profile), profile == source);
         }
         assert!(editor.review.is_none());
-        editor.update(
-            &mut settings,
-            &plans,
-            Message::ValueText(source, Field::Maximum, "90".into()),
-        );
+        editor.edit_percentage(source, Field::Maximum, "90".into());
         assert!(!editor.invalid_profile(source));
         assert!(editor.review_apply(&plans, ApplyOrigin::Save).is_ok());
         assert!(store.requests().is_empty());
@@ -103,13 +77,8 @@ fn inverted_processor_ranges_block_review_until_corrected() {
 fn power_source_controls_preserve_independent_drafts() {
     let mut editor = Editor::default();
     editor.set_readback(Some(tuning_retry_baseline()));
-    let mut settings = test_settings();
-    for message in [
-        Message::ValueText(Source::Ac, Field::Parking, "43".into()),
-        Message::ValueText(Source::Battery, Field::Boost, "101".into()),
-    ] {
-        editor.update(&mut settings, &[], message);
-    }
+    editor.edit_percentage(Source::Ac, Field::Parking, "43".into());
+    editor.edit_percentage(Source::Battery, Field::Boost, "101".into());
     assert_eq!(editor.values.unwrap().ac.processor.core_parking_min, 43);
     assert_eq!(
         editor.invalid_percentages[Source::Battery as usize].draft(Field::Boost),
@@ -130,17 +99,8 @@ fn invalid_percentages_block_review_and_confirmation_until_resolved_or_reset() {
         values: Some(current.writable()),
         ..Default::default()
     };
-    let mut settings = test_settings();
-    editor.update(
-        &mut settings,
-        &[],
-        Message::ValueText(Source::Ac, Field::Parking, "".into()),
-    );
-    editor.update(
-        &mut settings,
-        &[],
-        Message::ValueText(Source::Battery, Field::Boost, "101".into()),
-    );
+    editor.edit_percentage(Source::Ac, Field::Parking, "".into());
+    editor.edit_percentage(Source::Battery, Field::Boost, "101".into());
     editor.ensure_plan(&[]);
     assert!(
         editor.has_invalid_inputs(),
@@ -167,27 +127,15 @@ fn invalid_percentages_block_review_and_confirmation_until_resolved_or_reset() {
     assert!(!editor.confirm_apply(&[]));
     assert!(editor.review.is_none());
     assert_eq!(editor.status(), error);
-    editor.update(
-        &mut settings,
-        &[],
-        Message::ValueText(Source::Ac, Field::Parking, "0".into()),
-    );
+    editor.edit_percentage(Source::Ac, Field::Parking, "0".into());
     assert!(!editor.invalid_percentages[0].any());
     assert!(editor.invalid_percentages[1].any());
     assert!(!editor.invalid_profile(Source::Ac));
     assert!(editor.invalid_profile(Source::Battery));
-    editor.update(
-        &mut settings,
-        &[],
-        Message::Load(Source::Battery, PresetChoice("Balanced".into(), values)),
-    );
+    editor.load_preset(Source::Battery, PresetChoice("Balanced".into(), values));
     assert!(!editor.has_invalid_inputs());
     let invalidate = |editor: &mut Editor| {
-        editor.update(
-            &mut test_settings(),
-            &[],
-            Message::ValueText(Source::Ac, Field::Parking, "".into()),
-        );
+        editor.edit_percentage(Source::Ac, Field::Parking, "".into());
     };
     invalidate(&mut editor);
     editor.discard_editor();
@@ -212,19 +160,11 @@ fn invalid_percentages_block_review_and_confirmation_until_resolved_or_reset() {
 fn invalid_preset_values_refuse_save_without_changing_the_page_draft() {
     let mut editor = Editor::default();
     let mut settings = test_settings();
-    editor.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
-    );
-    editor.update(&mut settings, &[], Message::PresetName("Fixture".into()));
+    editor.open_preset(&settings, Source::Ac, PresetTarget::Custom(None));
+    editor.set_preset_name("Fixture".into());
     editor.invalid_percentages[0].edit(Field::Parking, "".into());
-    editor.update(
-        &mut settings,
-        &[],
-        Message::PresetValueText(Field::Boost, "".into()),
-    );
-    editor.update(&mut settings, &[], Message::SavePreset);
+    editor.edit_preset_percentage(Field::Boost, "".into());
+    editor.save_preset(&mut settings);
     assert!(saved_presets(&settings).is_empty());
     assert!(editor.preset.is_some());
     for (field, value) in [
@@ -232,13 +172,9 @@ fn invalid_preset_values_refuse_save_without_changing_the_page_draft() {
         (Field::Minimum, "25"),
         (Field::Maximum, "10"),
     ] {
-        editor.update(
-            &mut settings,
-            &[],
-            Message::PresetValueText(field, value.into()),
-        );
+        editor.edit_preset_percentage(field, value.into());
     }
-    editor.update(&mut settings, &[], Message::SavePreset);
+    editor.save_preset(&mut settings);
     assert!(saved_presets(&settings).is_empty());
     assert_eq!(
         editor
@@ -250,12 +186,8 @@ fn invalid_preset_values_refuse_save_without_changing_the_page_draft() {
             .performance_max,
         10
     );
-    editor.update(
-        &mut settings,
-        &[],
-        Message::PresetValueText(Field::Minimum, "10".into()),
-    );
-    editor.update(&mut settings, &[], Message::SavePreset);
+    editor.edit_preset_percentage(Field::Minimum, "10".into());
+    editor.save_preset(&mut settings);
     assert_eq!(
         saved_presets(&settings)[0].values.processor.boost_policy,
         80
@@ -387,14 +319,9 @@ fn reverted_tuning_inputs_clear_the_draft_without_review() {
     let mut editor = Editor::default();
     let current = AdvancedPowerPlanTuningSourceValues::same(balanced);
     editor.set_readback(Some(current.into()));
-    let mut settings = test_settings();
 
     for (value, dirty) in [(99, true), (100, false)] {
-        editor.update(
-            &mut settings,
-            &[],
-            Message::ValueText(Source::Ac, Field::Maximum, value.to_string()),
-        );
+        editor.edit_percentage(Source::Ac, Field::Maximum, value.to_string());
         assert_eq!(editor.dirty, dirty);
     }
     assert_eq!(editor.values, Some(current));
@@ -522,11 +449,7 @@ fn temporary_adaptive_plan_is_unavailable_for_tuning_even_after_review() {
     let mut editor = Editor::default();
     editor.ensure_plan(&plans);
     assert_eq!(editor.selected_plan(&plans), Some(&plans[1]));
-    editor.update(
-        &mut test_settings(),
-        &plans,
-        Message::Plan(plans[0].guid.clone()),
-    );
+    editor.change_plan(&plans, &plans[0].guid);
     assert_eq!(editor.selected_plan(&plans), Some(&plans[1]));
 
     let current = AdvancedPowerPlanTuningSourceValues::same(
@@ -931,35 +854,23 @@ fn scheduling_edits_and_presets_preserve_power_source_and_availability() {
         values: Some(loaded),
         ..Default::default()
     };
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Boost(Source::Ac, ProcessorBoostMode::Disabled),
-    );
+    editor.set_boost(Source::Ac, ProcessorBoostMode::Disabled);
     assert!(!editor.dirty);
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Scheduling(
-            Source::Ac,
-            SchedulingField::LongRunning,
-            ProcessorSchedulingPolicy::PerformanceProcessors,
-        ),
+    editor.set_scheduling(
+        Source::Ac,
+        SchedulingField::LongRunning,
+        ProcessorSchedulingPolicy::PerformanceProcessors,
     );
     assert_eq!(editor.values.unwrap().battery, loaded.battery);
     assert_eq!(
         editor.values.unwrap().ac.scheduling_policy,
         Some(ProcessorSchedulingPolicy::PerformanceProcessors)
     );
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Load(
-            Source::Ac,
-            PresetChoice(
-                "Saver".into(),
-                AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Saver),
-            ),
+    editor.load_preset(
+        Source::Ac,
+        PresetChoice(
+            "Saver".into(),
+            AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Saver),
         ),
     );
     assert_eq!(
@@ -972,52 +883,32 @@ fn scheduling_edits_and_presets_preserve_power_source_and_availability() {
     );
     assert_eq!(editor.values.unwrap().ac.processor.boost_mode, None);
     let mut settings = test_settings();
-    editor.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(Source::Ac, PresetTarget::Custom(None)),
+    editor.open_preset(&settings, Source::Ac, PresetTarget::Custom(None));
+    editor.set_preset_name("Scheduling".into());
+    editor.set_preset_scheduling(
+        SchedulingField::ShortRunning,
+        Some(ProcessorSchedulingPolicy::PreferEfficiencyProcessors),
     );
-    editor.update(&mut settings, &[], Message::PresetName("Scheduling".into()));
-    editor.update(
-        &mut settings,
-        &[],
-        Message::PresetScheduling(
-            SchedulingField::ShortRunning,
-            Some(ProcessorSchedulingPolicy::PreferEfficiencyProcessors),
-        ),
-    );
-    editor.update(&mut settings, &[], Message::SavePreset);
+    editor.save_preset(&mut settings);
     assert_eq!(
         saved_presets(&settings)[0].values.short_scheduling_policy,
         Some(ProcessorSchedulingPolicy::PreferEfficiencyProcessors)
     );
     let choice = PresetChoice("Scheduling".into(), saved_presets(&settings)[0].values);
-    editor.update(
-        &mut settings,
-        &[],
-        Message::Load(Source::Battery, choice.clone()),
-    );
+    editor.load_preset(Source::Battery, choice.clone());
     assert_eq!(
         editor.values.unwrap().battery.short_scheduling_policy,
         saved_presets(&settings)[0].values.short_scheduling_policy
     );
     editor.values.as_mut().unwrap().battery.scheduling_policy = None;
     editor.dirty = false;
-    editor.update(
-        &mut settings,
-        &[],
-        Message::Scheduling(
-            Source::Battery,
-            SchedulingField::LongRunning,
-            ProcessorSchedulingPolicy::Automatic,
-        ),
+    editor.set_scheduling(
+        Source::Battery,
+        SchedulingField::LongRunning,
+        ProcessorSchedulingPolicy::Automatic,
     );
     assert!(!editor.dirty);
-    editor.update(
-        &mut settings,
-        &[],
-        Message::Load(Source::Battery, choice.clone()),
-    );
+    editor.load_preset(Source::Battery, choice.clone());
     let battery = editor.values.unwrap().battery;
     let choices = std::slice::from_ref(&choice);
     assert_eq!(battery.scheduling_policy, None);
@@ -1025,33 +916,22 @@ fn scheduling_edits_and_presets_preserve_power_source_and_availability() {
         editor.selected_preset(Source::Battery, battery, choices),
         Some(choice.clone())
     );
-    editor.update(
-        &mut settings,
-        &[],
-        Message::Scheduling(
-            Source::Battery,
-            SchedulingField::ShortRunning,
-            ProcessorSchedulingPolicy::Automatic,
-        ),
+    editor.set_scheduling(
+        Source::Battery,
+        SchedulingField::ShortRunning,
+        ProcessorSchedulingPolicy::Automatic,
     );
     assert!(editor
         .selected_preset(Source::Battery, editor.values.unwrap().battery, choices)
         .is_none());
-    editor.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(
-            Source::Ac,
-            PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
-        ),
+    editor.open_preset(
+        &settings,
+        Source::Ac,
+        PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
     );
-    editor.update(
-        &mut settings,
-        &[],
-        Message::PresetScheduling(
-            SchedulingField::LongRunning,
-            Some(ProcessorSchedulingPolicy::EfficiencyProcessors),
-        ),
+    editor.set_preset_scheduling(
+        SchedulingField::LongRunning,
+        Some(ProcessorSchedulingPolicy::EfficiencyProcessors),
     );
     assert_eq!(
         editor.preset.as_ref().unwrap().values.scheduling_policy,
@@ -1077,17 +957,8 @@ fn failed_refresh_keeps_same_plan_edits_until_discarded() {
         ..Default::default()
     };
     editor.set_readback(Some(current));
-    let mut settings = test_settings();
-    editor.update(
-        &mut settings,
-        &plans,
-        Message::ValueText(Source::Ac, Field::Minimum, "33".into()),
-    );
-    editor.update(
-        &mut settings,
-        &plans,
-        Message::ValueText(Source::Battery, Field::Maximum, String::new()),
-    );
+    editor.edit_percentage(Source::Ac, Field::Minimum, "33".into());
+    editor.edit_percentage(Source::Battery, Field::Maximum, String::new());
     let draft = editor.values.unwrap();
     editor.review = Some(ApplyReview {
         guid: plan.guid,
@@ -1132,7 +1003,6 @@ fn refresh_preserves_pending_edits_when_the_target_plan_is_missing() {
         AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Balanced),
     )
     .into();
-    let mut settings = test_settings();
     for (dirty, invalid) in [(true, false), (false, true), (false, false)] {
         let mut editor = Editor {
             target: Some("missing-plan".into()),
@@ -1140,18 +1010,10 @@ fn refresh_preserves_pending_edits_when_the_target_plan_is_missing() {
         };
         editor.set_readback(Some(current));
         if dirty {
-            editor.update(
-                &mut settings,
-                &plans,
-                Message::ValueText(Source::Ac, Field::Minimum, "33".into()),
-            );
+            editor.edit_percentage(Source::Ac, Field::Minimum, "33".into());
         }
         if invalid {
-            editor.update(
-                &mut settings,
-                &plans,
-                Message::ValueText(Source::Battery, Field::Maximum, String::new()),
-            );
+            editor.edit_percentage(Source::Battery, Field::Maximum, String::new());
         }
         let draft = editor.values;
 
@@ -1208,21 +1070,13 @@ fn retarget_read_failure_cannot_reuse_previous_plan_values() {
         if automatic {
             editor.ensure_plan(&plans);
         } else {
-            editor.update(
-                &mut test_settings(),
-                &plans,
-                Message::Plan(replacement.guid.clone()),
-            );
+            editor.change_plan(&plans, &replacement.guid);
         }
         assert_eq!(editor.target.as_deref(), Some(replacement.guid.as_str()));
         assert!(editor.values.is_none());
         assert!(editor.personality.is_none());
         assert_eq!(editor.selected_presets, [None, None]);
-        editor.update(
-            &mut test_settings(),
-            &plans,
-            Message::ValueText(Source::Ac, Field::Minimum, "25".into()),
-        );
+        editor.edit_percentage(Source::Ac, Field::Minimum, "25".into());
         assert!(!editor.dirty);
         assert!(!editor.confirm_apply(&plans));
     }
@@ -1238,16 +1092,8 @@ fn identical_presets_keep_explicit_selection_for_each_source() {
         PresetChoice("Balanced".into(), values),
         PresetChoice("Mine".into(), values),
     ];
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Load(Source::Ac, options[0].clone()),
-    );
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Load(Source::Battery, options[1].clone()),
-    );
+    editor.load_preset(Source::Ac, options[0].clone());
+    editor.load_preset(Source::Battery, options[1].clone());
     assert_eq!(
         editor.selected_preset(Source::Ac, loaded.ac, &options),
         Some(options[0].clone())
@@ -1256,11 +1102,7 @@ fn identical_presets_keep_explicit_selection_for_each_source() {
         editor.selected_preset(Source::Battery, loaded.battery, &options),
         Some(options[1].clone())
     );
-    editor.update(
-        &mut test_settings(),
-        &[],
-        Message::Load(Source::Ac, options[1].clone()),
-    );
+    editor.load_preset(Source::Ac, options[1].clone());
     editor.discard_editor();
     assert_eq!(
         editor.selected_preset(Source::Ac, loaded.ac, &options),
@@ -1289,55 +1131,41 @@ fn presets_are_unique_readonly_and_change_only_requested_source() {
     let balanced = AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Balanced);
     let loaded = AdvancedPowerPlanTuningSourceValues::same(balanced);
     e.values = Some(loaded);
-    e.update(
-        &mut settings,
-        &[],
-        Message::Load(
-            Source::Ac,
-            PresetChoice(
-                "Saver".into(),
-                AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Saver),
-            ),
+    e.load_preset(
+        Source::Ac,
+        PresetChoice(
+            "Saver".into(),
+            AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Saver),
         ),
     );
     assert_ne!(e.values.unwrap().ac, loaded.ac);
     assert_eq!(e.values.unwrap().battery, loaded.battery);
-    e.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(Source::Battery, PresetTarget::Custom(None)),
-    );
+    e.open_preset(&settings, Source::Battery, PresetTarget::Custom(None));
     assert_eq!(e.preset.as_ref().unwrap().values, balanced);
-    e.update(&mut settings, &[], Message::PresetName(" Custom ".into()));
-    e.update(&mut settings, &[], Message::SavePreset);
+    e.set_preset_name(" Custom ".into());
+    e.save_preset(&mut settings);
     assert_eq!(saved_presets(&settings)[0].name, "Custom");
     assert!(settings.global().on_battery.is_none());
     assert!(!valid_name(saved_presets(&settings), None, "CUSTOM"));
-    e.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(
-            Source::Battery,
-            PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
-        ),
+    e.open_preset(
+        &settings,
+        Source::Battery,
+        PresetTarget::BuiltIn(ProcessorPowerPreset::Balanced),
     );
-    e.update(
-        &mut settings,
-        &[],
-        Message::PresetValueText(Field::Parking, "99".into()),
-    );
+    e.edit_preset_percentage(Field::Parking, "99".into());
     assert_eq!(e.preset.as_ref().unwrap().values, balanced);
     let saved = saved_presets(&settings)[0].clone();
-    e.update(
-        &mut settings,
-        &[],
-        Message::OpenPreset(Source::Battery, PresetTarget::CustomPreview(0)),
-    );
-    e.update(&mut settings, &[], Message::PresetName("Changed".into()));
-    e.update(&mut settings, &[], Message::SavePreset);
+    e.open_preset(&settings, Source::Battery, PresetTarget::CustomPreview(0));
+    e.set_preset_name("Changed".into());
+    e.set_preset_boost(ProcessorBoostMode::Disabled);
+    e.save_preset(&mut settings);
+    e.remove_preset(&mut settings, 1);
     let preview = e.preset.as_ref().unwrap();
     assert_eq!(preview.name, saved.name);
     assert_eq!(preview.values, saved.values);
     assert!(!e.has_pending_editor());
     assert_eq!(saved_presets(&settings), &[saved]);
+    e.remove_preset(&mut settings, 0);
+    assert!(!e.preset_open());
+    assert!(saved_presets(&settings).is_empty());
 }
