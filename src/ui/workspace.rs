@@ -1697,7 +1697,7 @@ mod tests {
                      surface: &mut cpui::Offscreen,
                      app: &mut Fixture,
                      shortcut| {
-            context.input.shortcuts.push(shortcut);
+            context.input.push_shortcut(shortcut);
             surface.invalidate();
             context.frame(surface, app);
         };
@@ -1763,18 +1763,11 @@ mod tests {
         assert_eq!(app.0.page, Page::Dashboard);
         app.0.navigate(Page::KeepRunning);
 
-        context.input.shortcuts.push(Shortcut {
-            key: KeyCode::Char('/'),
-            mods: Mods::default(),
-        });
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
+        press(&mut context, &mut surface, &mut app, Shortcut::new('/'));
         assert!(!app.0.search.is_open());
 
-        let search = &app.0.settings.persisted().general.search_shortcut.primary;
-        context.input.shortcuts.push(cpui_shortcut(search).unwrap());
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
+        let search = cpui_shortcut(&app.0.settings.persisted().general.search_shortcut.primary);
+        press(&mut context, &mut surface, &mut app, search.unwrap());
         assert!(app.0.search.is_open());
 
         app.0.search = search::Editor::default();

@@ -12,8 +12,8 @@ use crate::backend::dashboard_metrics::{ChargingStatus, Sample, SampleTimestamp,
 use crate::memory_units::capacity_label;
 use crate::platform::windows::local_clock::local_time;
 use cpui::{
-    accesskit::Role, Color, Container, Key, Painter, Path, Place, Rect, Sizing, StrokeStyle, Style,
-    Theme, Ui,
+    accesskit::Role, Color, Container, Key, Painter, Path, Rect, Sizing, StrokeStyle, Style, Theme,
+    Ui,
 };
 use jiff::Timestamp;
 use rust_i18n::t;
@@ -202,7 +202,7 @@ impl Chart {
         let (title, value, _) = self.current_values(&latest);
         let maximum = self.maximum(timeline);
         let accessibility_value = inspected
-            .map(|sample| self.readout(timeline, sample, false))
+            .map(|sample| self.readout(timeline, sample))
             .unwrap_or_else(|| value.clone());
         let plot_height = if wide {
             WIDE_PLOT_HEIGHT
@@ -291,30 +291,20 @@ impl Chart {
                                         .offset(range.start * rect.w, 0),
                                 )
                                 .children_with_response(|_| {});
-                            if let Some(sample) = sample.filter(|sample| {
-                                target.hovered() && self.has_reading(timeline, sample)
-                            }) {
-                                let theme = ui.theme();
-                                ui.overlay(Place::Below(target.rect()))
-                                    .style(
-                                        Style::column()
-                                            .gap(3)
-                                            .p(8)
-                                            .bg(theme.tooltip)
-                                            .rounded(theme.radius_sm),
-                                    )
+                            if let Some(sample) = sample.filter(|s| self.has_reading(timeline, s)) {
+                                let readout = self.readout(timeline, sample);
+                                ui.tooltip_with(&target, &readout)
+                                    .delay(Duration::ZERO)
                                     .children(|ui| {
-                                        for line in self.readout(timeline, sample, true).lines() {
-                                            let label = line
-                                                .strip_prefix(series_marker(true, 0))
-                                                .or_else(|| {
-                                                    line.strip_prefix(series_marker(true, 1))
-                                                })
-                                                .unwrap_or(line);
-                                            ui.text(line)
-                                                .text_sm()
-                                                .aria_value(label)
-                                                .text_color(theme.tooltip_foreground);
+                                        let mut lines = readout.lines();
+                                        if let Some(time) = lines.next() {
+                                            ui.text(time);
+                                        }
+                                        for (series, label) in lines.enumerate() {
+                                            let marker =
+                                                series_marker(self != Self::Memory, series);
+                                            ui.text(format_args!("{marker}{label}"))
+                                                .aria_value(label);
                                         }
                                     });
                             }
@@ -519,15 +509,12 @@ impl Chart {
         })
     }
 
-    fn readout(self, timeline: &Timeline<'_>, sample: &Sample, show_markers: bool) -> String {
+    fn readout(self, timeline: &Timeline<'_>, sample: &Sample) -> String {
         use std::fmt::Write;
 
         let mut text = sample_time(sample);
-        for (series, detail) in self.series_values(timeline, sample).into_iter().enumerate() {
-            if let Some((name, value)) = detail {
-                let marker = series_marker(show_markers && self != Self::Memory, series);
-                let _ = write!(text, "\n{marker}{} · {value}", t!(name));
-            }
+        for (name, value) in self.series_values(timeline, sample).into_iter().flatten() {
+            let _ = write!(text, "\n{} · {value}", t!(name));
         }
         if self == Self::Memory {
             let memory = sample.memory;
@@ -1029,18 +1016,11 @@ mod tests {
                     .flatten()
             })
             .expect("CPU chart bounds");
-        let hovered_value = |context: &cpui::Context, percent: f32| {
-            let label = format!("{cpu_label} · {percent:.1}%");
-            context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .any(|(_, node)| node.value() == Some(label.as_str()))
-        };
         for (age, percent) in [
             (8.0, Some(20.0)),
             (7.0, None),
             (6.0, Some(70.0)),
+            (8.0, Some(20.0)),
             (3.0, None),
         ] {
             context.input.pointer = Some((
@@ -1052,16 +1032,24 @@ mod tests {
                 "pointer moved to {age} seconds ago"
             );
             context.frame(&mut surface, &mut app);
-            assert_eq!(
-                hovered_value(&context, 20.0),
-                percent == Some(20.0),
-                "{age}s"
-            );
-            assert_eq!(
-                hovered_value(&context, 70.0),
-                percent == Some(70.0),
-                "{age}s"
-            );
+            let tree = context.accessibility();
+            let tooltip = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Tooltip);
+            assert_eq!(tooltip.is_some(), percent.is_some(), "{age}s");
+            if let Some((_, node)) = tooltip {
+                let rect = node.bounds().expect("chart tooltip bounds");
+                assert!(rect.x0 >= 0.0 && rect.x1 <= 640.0 && rect.y0 >= 0.0 && rect.y1 <= 420.0);
+            }
+            for value in [20.0, 70.0] {
+                let label = format!("{cpu_label} · {value:.1}%");
+                let shown = tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(label.as_str()));
+                assert_eq!(shown, percent == Some(value), "{age}s");
+            }
         }
 
         context.input.pointer = None;

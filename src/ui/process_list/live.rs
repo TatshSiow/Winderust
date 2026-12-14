@@ -2160,8 +2160,7 @@ mod interaction_tests {
 
         test.context
             .input
-            .shortcuts
-            .push(Shortcut::new(Key::F10).shift());
+            .push_shortcut(Shortcut::new(Key::F10).shift());
         test.frame();
         assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
         test.press(Key::Tab);

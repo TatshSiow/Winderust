@@ -29,15 +29,9 @@ pub(super) fn about_brand_icons(foreground: Color) -> [Bitmap; 2] {
             include_bytes!("../../image/discord-mask.png").as_slice(),
         ]
         .map(|bytes| {
-            let (width, height, rgba) =
-                cpui_render::png::decode(bytes, (MASK_EDGE * MASK_EDGE) as usize)
-                    .expect("valid bundled brand mask");
-            assert_eq!((width, height), (MASK_EDGE, MASK_EDGE));
-            rgba.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[0])
-                .collect()
+            let mask = Bitmap::from_png(bytes).expect("valid bundled brand mask");
+            assert_eq!(mask.size(), (MASK_EDGE, MASK_EDGE));
+            mask.rgba().iter().step_by(4).copied().collect()
         })
     });
     let [red, green, blue] =

@@ -394,7 +394,7 @@ mod tests {
         activate(&mut context, &mut surface, &mut fixture, &row);
         control(&context, Role::Dialog, &t!("settings.assign_shortcut"));
 
-        context.input.shortcuts.push(Shortcut::new('k').ctrl());
+        context.input.push_shortcut(Shortcut::new('k').ctrl());
         context.frame(&mut surface, &mut fixture);
         control(&context, Role::Label, "Ctrl+K");
         assert!(control(&context, Role::Button, &assign).1.is_disabled());
@@ -416,8 +416,7 @@ mod tests {
         activate(&mut context, &mut surface, &mut fixture, &row);
         context
             .input
-            .shortcuts
-            .push(Shortcut::new('m').ctrl().shift());
+            .push_shortcut(Shortcut::new('m').ctrl().shift());
         context.frame(&mut surface, &mut fixture);
         control(&context, Role::Label, "Ctrl+Shift+M");
         assert!(fixture.1.global().general.shortcut(action).is_none());
@@ -478,11 +477,11 @@ mod tests {
 
         activate(&mut context, &mut surface, &mut fixture, &row("1"));
         let assign = t!("settings.assign_shortcut_action");
-        context.input.shortcuts.push(Shortcut::new('2'));
+        context.input.push_shortcut(Shortcut::new('2'));
         context.frame(&mut surface, &mut fixture);
         assert!(control(&context, Role::Button, &assign).1.is_disabled());
 
-        context.input.shortcuts.push(Shortcut::new('1').ctrl());
+        context.input.push_shortcut(Shortcut::new('1').ctrl());
         context.frame(&mut surface, &mut fixture);
         activate(&mut context, &mut surface, &mut fixture, &assign);
         assert_eq!(assigned(&fixture).as_deref(), Some("Ctrl+1"));

@@ -14,7 +14,6 @@ recovery-smoke = []
 [dependencies]
 atomic-write-file = "0.3.0"
 cpui = { version = "=0.3.0", default-features = false }
-cpui-render = "=0.3.0"
 csv = "1.4.0"
 foldhash = "0.2.0"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
@@ -77,6 +76,9 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = { version = "0.56.0", features = ["transactions"] }
+
+[dev-dependencies]
+cpui-test = "=0.3.0"
 
 [lints.rust]
 ambiguous_negative_literals = "warn"

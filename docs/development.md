@@ -317,9 +317,9 @@ Keep native tray ownership until a replacement handles Resource Thresholds ballo
 - CI and releases check architecture, legacy names, and documentation before Rust checks. CI supports manual runs
   and cancels superseded runs for the same PR or branch.
 
-Review dependency PRs individually against release notes, diffs and UI pins. Match `cpui` and `cpui-render`
-versions because About uses the renderer's PNG decoder. Verify locally and in CI before merging. Separate unrelated
-updates. Use `chore(deps): ...` for dependencies and imperative subjects otherwise.
+Review dependency PRs individually against release notes and diffs. Keep `cpui-test` on the same version as
+`cpui` so interaction tests exercise the production widgets. Verify locally and in CI before merging. Separate
+unrelated updates. Use `chore(deps): ...` for dependencies and imperative subjects otherwise.
 
 Follow [branch rules](../AGENTS.md). CI checks default and combined `runtime-benchmark` and `recovery-smoke` builds
 on PRs and pushes to `main`, `dev` and `cpui-port`. Tag builds verify reachability from freshly fetched
