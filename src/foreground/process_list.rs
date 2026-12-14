@@ -888,21 +888,25 @@ pub fn list_processes_with_paths() -> Result<Vec<ProcessInfo>, String> {
     Ok(enrich_display_processes(list_process_entries()?, None))
 }
 
-fn display_entries(snapshot: Option<Vec<ProcessInfo>>) -> Result<Vec<ProcessInfo>, String> {
+fn catalog_entries(snapshot: Option<Vec<ProcessInfo>>) -> Result<Vec<ProcessInfo>, String> {
     snapshot
         .filter(|entries| !entries.is_empty())
         .map_or_else(list_process_entries, Ok)
 }
 
+pub(crate) fn list_catalog_process_entries() -> Result<Vec<ProcessInfo>, String> {
+    catalog_entries(basic_process_entries())
+}
+
 pub(crate) fn list_processes_for_display() -> Result<Vec<ProcessInfo>, String> {
-    let entries = display_entries(basic_process_entries())?;
+    let entries = list_catalog_process_entries()?;
     Ok(enrich_display_processes(entries, None))
 }
 
 pub(crate) fn list_processes_with_resources(
 ) -> Result<(Vec<ProcessInfo>, BTreeMap<u32, ProcessResourceSample>), String> {
     let mut samples = BTreeMap::new();
-    let entries = display_entries(basic_process_entries())?;
+    let entries = list_catalog_process_entries()?;
     let processes = enrich_display_processes(entries, Some(&mut samples));
     Ok((processes, samples))
 }

@@ -501,11 +501,11 @@ fn basic_snapshot_matches_toolhelp_for_current_process() {
 }
 
 #[test]
-fn display_uses_available_entries_and_falls_back_for_empty_or_missing_snapshots() {
+fn catalog_uses_available_entries_and_falls_back_for_empty_or_missing_snapshots() {
     let entry = ProcessInfo::from_entry(42, 1, "sample.exe".into());
-    assert_eq!(display_entries(Some(vec![entry.clone()])).unwrap(), [entry]);
+    assert_eq!(catalog_entries(Some(vec![entry.clone()])).unwrap(), [entry]);
     for snapshot in [None, Some(Vec::new())] {
-        let rows = display_entries(snapshot).expect("Toolhelp fallback is available");
+        let rows = catalog_entries(snapshot).expect("Toolhelp fallback is available");
         assert!(rows.iter().any(|row| row.id == std::process::id()));
     }
 }

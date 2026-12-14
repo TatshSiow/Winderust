@@ -15,7 +15,7 @@ use crate::{
         active_window::{process_from_id, ForegroundProcess},
         foreground_process_id,
         process_list::{
-            enrich_policy_process_path, list_process_ancestry, list_process_entries,
+            enrich_policy_process_path, list_catalog_process_entries, list_process_ancestry,
             observe_policy_process_metadata, process_cpu_times,
         },
         top_level_window_process_ids, visible_window_process_ids, ProcessInfo, ProtectedProcesses,
@@ -126,7 +126,7 @@ struct ObservationSources {
 impl Default for ObservationSources {
     fn default() -> Self {
         Self {
-            process_entries: list_process_entries,
+            process_entries: list_catalog_process_entries,
             process_metadata: observe_policy_process_metadata,
             enrich_process_path: enrich_policy_process_path,
             foreground_process_id,
@@ -2111,6 +2111,28 @@ mod tests {
             );
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn native_catalog_keeps_toolhelp_identity_and_policy_metadata() {
+        let pid = std::process::id();
+        let mut expected = crate::foreground::process_list::list_process_entries()
+            .expect("Toolhelp snapshot")
+            .into_iter()
+            .find(|row| row.id == pid)
+            .expect("test process in Toolhelp snapshot");
+        observe_policy_process_metadata(&mut expected, true);
+        assert!(expected.creation_time.is_some());
+        assert!(expected.image_path.is_some());
+
+        let rows = CycleObservations::default()
+            .processes_with_paths()
+            .expect("automation catalog");
+        let observed = rows
+            .iter()
+            .find(|row| row.id == pid)
+            .expect("test process in automation catalog");
+        assert_eq!(observed, &expected);
     }
 
     #[test]
