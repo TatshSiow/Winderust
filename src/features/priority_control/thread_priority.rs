@@ -12,7 +12,10 @@ use crate::{
         },
     },
     features::record_process_mutation_failure,
-    foreground::{process_list::catalog_process_executable_path, process_session_id},
+    foreground::{
+        process_list::{catalog_process_executable_path, normalize_path_slashes},
+        process_session_id,
+    },
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -40,6 +43,29 @@ pub struct ThreadPrioritySnapshot {
 pub struct ThreadPriorityManager {
     failure_suppression: ExecutionFailureTracker,
     non_release_failures: PriorityFailures,
+    checked: BTreeMap<ProcessTargetKey, CheckedPolicy>,
+}
+
+#[derive(Clone, Copy)]
+struct CheckedPolicy {
+    priority: ProcessThreadPrioritySetting,
+    preservation: ThreadPriorityPreservation,
+    only_preserved: bool,
+}
+
+impl CheckedPolicy {
+    fn reusable(
+        &self,
+        priority: ProcessThreadPrioritySetting,
+        preservation: ThreadPriorityPreservation,
+        path: &str,
+        failures: &ExecutionFailureTracker,
+    ) -> bool {
+        self.priority == priority
+            && self.preservation == preservation
+            && (failures.is_empty()
+                || !failures.has_key_failure(normalize_path_slashes(path).as_ref()))
+    }
 }
 
 impl ThreadPriorityManager {
@@ -57,7 +83,9 @@ impl ThreadPriorityManager {
         foreground_process_id: Option<u32>,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
+        focus_only: bool,
     ) -> ThreadPrioritySnapshot {
+        let previous = std::mem::take(&mut self.checked);
         self.non_release_failures = PriorityFailures::default();
         if !automation_enabled {
             let failures = record_release(
@@ -224,7 +252,7 @@ impl ThreadPriorityManager {
         let mut auto_excluded_processes = BTreeSet::new();
 
         let mut inventory = ThreadInventory::default();
-        for target in targets.into_values() {
+        for (key, target) in targets {
             let process_id = target.claim.target.id;
             if self.is_process_suppressed(
                 process_id,
@@ -236,6 +264,22 @@ impl ThreadPriorityManager {
                 skipped_processes += 1;
                 continue;
             }
+            let priority = target.claim.priority;
+            let preservation = target.claim.preservation;
+            if focus_only {
+                if let Some(checked) = previous.get(&key).filter(|checked| {
+                    checked.reusable(
+                        priority,
+                        preservation,
+                        &target.executable_path,
+                        &self.failure_suppression,
+                    )
+                }) {
+                    skipped_processes += usize::from(checked.only_preserved);
+                    self.checked.insert(key, *checked);
+                    continue;
+                }
+            }
             match controller.apply_policy_claim(
                 &mut inventory,
                 target.claim,
@@ -243,7 +287,18 @@ impl ThreadPriorityManager {
             ) {
                 Ok(outcome) => {
                     applied_threads += outcome.applied_threads;
-                    skipped_processes += usize::from(process_was_only_preserved(outcome));
+                    let only_preserved = process_was_only_preserved(outcome);
+                    skipped_processes += usize::from(only_preserved);
+                    if outcome != ThreadPriorityApplyOutcome::default() {
+                        self.checked.insert(
+                            key,
+                            CheckedPolicy {
+                                priority,
+                                preservation,
+                                only_preserved,
+                            },
+                        );
+                    }
                     self.failure_suppression
                         .clear_process_failure(&target.executable_path);
                 }
@@ -354,6 +409,7 @@ impl ThreadPriorityManager {
         reason: &str,
         observation_error: Option<String>,
     ) -> ThreadPrioritySnapshot {
+        self.checked.clear();
         self.non_release_failures.last_error = observation_error;
         self.with_release_failures(
             ThreadPrioritySnapshot {
@@ -488,6 +544,30 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn focus_reuse_checks_the_policy_and_only_the_matching_failure_path() {
+        let priority = ProcessThreadPrioritySetting::BelowNormal;
+        let exact = ThreadPriorityPreservation::Exact;
+        let checked = CheckedPolicy {
+            priority,
+            preservation: exact,
+            only_preserved: false,
+        };
+        let mut failures = ExecutionFailureTracker::default();
+        failures.suppress_process_failure(r"C:\denied.exe");
+        let path = r"C:\active.exe";
+        assert!(checked.reusable(priority, exact, path, &failures));
+        assert!(!checked.reusable(ProcessThreadPrioritySetting::Idle, exact, path, &failures));
+        assert!(!checked.reusable(
+            priority,
+            ThreadPriorityPreservation::PreserveHigher,
+            path,
+            &failures
+        ));
+        failures.record_process_failure("C:/active.exe");
+        assert!(!checked.reusable(priority, exact, path, &failures));
+    }
 
     #[test]
     fn quiet_restoration_updates_current_status_and_preserves_failure_history() {

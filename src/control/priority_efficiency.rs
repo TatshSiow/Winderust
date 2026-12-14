@@ -135,6 +135,17 @@ pub(crate) enum ProcessPropertyApplyOutcome {
     Shadowed,
 }
 
+pub(crate) type ProcessPriorityResults =
+    BTreeMap<ProcessTargetKey, Result<ProcessPropertyApplyOutcome, ProcessControlError>>;
+
+struct ProcessPriorityHandoff<'a> {
+    active_targets: &'a BTreeSet<ProcessTargetKey>,
+    has_stale_targets: Option<bool>,
+    find: &'a mut dyn FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityClassClaim>,
+    results: &'a mut ProcessPriorityResults,
+    allow_cross_session: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdaptiveRestraintState {
     Verified,
@@ -1549,7 +1560,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 claims.remove(&key);
                 !claims.is_empty()
             });
-            self.reconcile_priority_key(ControlOwner::ProcessList, &key, &mut summary);
+            self.reconcile_priority_key(ControlOwner::ProcessList, &key, &mut summary, None);
         }
         for key in power_keys {
             self.power_claims.retain(|_, claims| {
@@ -1576,7 +1587,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         remove_claim_keys(&mut self.priority_claims, owner, &stale_keys);
         let mut summary = PriorityEfficiencyReleaseSummary::default();
         for key in stale_keys {
-            self.reconcile_priority_key(owner, &key, &mut summary);
+            self.reconcile_priority_key(owner, &key, &mut summary, None);
         }
         summary
     }
@@ -1652,6 +1663,36 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         owner: ControlOwner,
         active_targets: &BTreeSet<ProcessTargetKey>,
     ) -> PriorityEfficiencyReleaseSummary {
+        self.release_efficiency(owner, active_targets, None)
+    }
+
+    pub(crate) fn release_efficiency_policy_except_with_process_priority(
+        &mut self,
+        active_targets: &BTreeSet<ProcessTargetKey>,
+        active_priority_targets: &BTreeSet<ProcessTargetKey>,
+        mut find: impl FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityClassClaim>,
+        results: &mut ProcessPriorityResults,
+        allow_cross_session_process_control: bool,
+    ) -> PriorityEfficiencyReleaseSummary {
+        self.release_efficiency(
+            ControlOwner::EfficiencyMode,
+            active_targets,
+            Some(&mut ProcessPriorityHandoff {
+                active_targets: active_priority_targets,
+                has_stale_targets: None,
+                find: &mut find,
+                results,
+                allow_cross_session: allow_cross_session_process_control,
+            }),
+        )
+    }
+
+    fn release_efficiency(
+        &mut self,
+        owner: ControlOwner,
+        active_targets: &BTreeSet<ProcessTargetKey>,
+        mut handoff: Option<&mut ProcessPriorityHandoff<'_>>,
+    ) -> PriorityEfficiencyReleaseSummary {
         let priority_keys = stale_policy_keys(
             &self.priority_claims,
             &self.managed_priorities,
@@ -1672,7 +1713,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         for key in priority_keys.union(&power_keys) {
             let before = summary.restored_processes;
             if priority_keys.contains(key) {
-                self.reconcile_priority_key(owner, key, &mut summary);
+                self.reconcile_priority_key(owner, key, &mut summary, handoff.as_deref_mut());
             }
             if power_keys.contains(key) {
                 self.reconcile_power_key(owner, key, &mut summary);
@@ -1707,6 +1748,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         owner: ControlOwner,
         key: &ProcessTargetKey,
         summary: &mut PriorityEfficiencyReleaseSummary,
+        handoff: Option<&mut ProcessPriorityHandoff<'_>>,
     ) {
         let identity = identity_for_key(&self.managed_priorities, key);
         let was_adaptive_restraint = identity.as_ref().is_some_and(|identity| {
@@ -1715,7 +1757,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 .is_some_and(|managed| managed.owner == ControlOwner::AdaptiveEngine)
         });
         let failures = summary.failures.len();
-        self.reconcile_priority_key_once(owner, key, identity.as_ref(), summary);
+        self.reconcile_priority_key_once(owner, key, identity.as_ref(), summary, handoff);
         if let Some(failure) = summary.failures.get(failures) {
             let adaptive_restraint = if was_adaptive_restraint {
                 identity
@@ -1756,12 +1798,10 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         key: &ProcessTargetKey,
         identity: Option<&ProcessIdentity>,
         summary: &mut PriorityEfficiencyReleaseSummary,
+        handoff: Option<&mut ProcessPriorityHandoff<'_>>,
     ) {
-        let was_owned = identity.is_some_and(|identity| {
-            self.managed_priorities
-                .get(identity)
-                .is_some_and(|managed| managed.owner == releasing_owner)
-        });
+        let managed = identity.and_then(|id| self.managed_priorities.get(id));
+        let was_owned = managed.is_some_and(|managed| managed.owner == releasing_owner);
         if releasing_owner == ControlOwner::ProcessList && !was_owned {
             return;
         }
@@ -1770,7 +1810,43 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             .filter(|_| releasing_owner != ControlOwner::ProcessList)
             .cloned()
         {
-            match self.apply_effective_priority(claim.clone(), true) {
+            let replacement = handoff
+                .filter(|_| {
+                    was_owned
+                        && claim.owner == ControlOwner::ProcessPriority
+                        && !self.pending_priority_releases.contains_key(key)
+                        && !self.pending_power_releases.contains_key(key)
+                        && managed
+                            .is_some_and(|value| value.ownership == PropertyOwnership::Verified)
+                })
+                .and_then(|handoff| {
+                    // A failed Process Priority release can suppress a sibling before its turn.
+                    if *handoff.has_stale_targets.get_or_insert_with(|| {
+                        !stale_policy_keys(
+                            &self.priority_claims,
+                            &self.managed_priorities,
+                            &self.pending_priority_releases,
+                            ControlOwner::ProcessPriority,
+                            handoff.active_targets,
+                        )
+                        .is_empty()
+                    }) {
+                        return None;
+                    }
+                    let next = (handoff.find)(key, &claim)?;
+                    (next.owner == claim.owner && next.target == claim.target)
+                        .then_some((handoff, next))
+                });
+            let result = if let Some((handoff, next)) = replacement {
+                // A failed replacement keeps the previous claim and the normal release retry.
+                // Never immediately overwrite a possibly unconfirmed transition.
+                let result = self.apply_priority_claim(next, handoff.allow_cross_session);
+                handoff.results.insert(key.clone(), result.clone());
+                result
+            } else {
+                self.apply_effective_priority(claim.clone(), true)
+            };
+            match result {
                 Ok(_) => summary.restored_processes += usize::from(was_owned),
                 Err(ProcessControlError::ProcessExited) => {
                     self.drop_exited_priority(identity, summary)
@@ -2374,7 +2450,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 static_priority && self.effective_priority_claim(&key).is_none();
             let mut outcome = PriorityEfficiencyReleaseSummary::default();
             match property {
-                ManagedProperty::Priority => self.reconcile_priority_key(owner, &key, &mut outcome),
+                ManagedProperty::Priority => {
+                    self.reconcile_priority_key(owner, &key, &mut outcome, None)
+                }
                 ManagedProperty::Power => self.reconcile_power_key(owner, &key, &mut outcome),
             }
             if static_priority {

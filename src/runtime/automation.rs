@@ -1690,8 +1690,17 @@ fn run_background_automation(
             .map(|_| configured_settings.battery_profile());
         wake.apply_commands(&mut scheduler, now);
 
+        let mut focus_only = wake_events.foreground_changed
+            && !settings_changed
+            && !wake_events.power_changed
+            && !wake_events.session_changed
+            && !wake_events.suspend_resume
+            && wake_events.windows_event_watcher_change.is_none()
+            && !newly_blocked
+            && process_control_commands.is_empty();
         if schedule.is_due(&scheduler, RefreshDomain::ProcessAppearance, now) {
             if runner.detect_process_appearance() {
+                focus_only = false;
                 scheduler.invalidate(SchedulerEvent::ProcessAppeared, now);
             }
             schedule.schedule_next(&mut scheduler, RefreshDomain::ProcessAppearance, now);
@@ -1725,6 +1734,7 @@ fn run_background_automation(
             shared: &shared,
             plan: &plan,
             now,
+            focus_only,
         };
         priority.before_adaptive(&mut runner, &mut scheduler, &mut observations);
         let by_running_app_due = schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);

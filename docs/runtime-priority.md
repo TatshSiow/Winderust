@@ -49,6 +49,12 @@
 - The Process Priority Status panel counts processes whose automatic priority claims yielded to Efficiency Mode in
   the latest observed policy pass. The count describes claim precedence. Windows priority readback remains
   separate.
+- When both features are active and due together, the worker selects Process Priority targets before releasing
+  Efficiency Mode. For a verified handoff on the same process instance, the controller can apply the new choice
+  directly and report its result once to Process Priority. Power throttling still restores separately.
+  A single-feature withdrawal, paused selection, uncertain ownership or pending release keeps the ordinary
+  reconciliation order. A stale Process Priority release can suppress another target on the same path, so it
+  also disables early handoff. Later targets on a shared executable path keep their normal suppression checks.
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
   Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an
   Enabled/Disabled Efficiency Mode default. Automatic targeting always uses the shared process exclusions. Custom
@@ -159,6 +165,14 @@
 
 ## Thread Priority discovery
 
+- Extra foreground notifications within one second of a complete pass reclassify all current processes.
+  A successful check can be reused only for the same PID, creation time, executable path, priority and
+  preservation policy. Changed targets and withdrawals run immediately. A path with a recorded failure
+  requires its normal retry or suppression decision. Settings, session, process discovery and manual changes
+  invalidate the shortcut. No process or thread handle is cached.
+- A partial pass schedules full verification at the original one-second deadline. Further switches cannot
+  extend it. A new thread or an external priority change in an otherwise unchanged process may wait for
+  that pass. Outside a burst the normal scheduling intervals apply.
 - Automatic Thread Priority reconciliation uses one lazy PID-indexed thread inventory per pass, including cached
   capture/enumeration failure. Discovery failure stops the pass without process failure suppression. Process List
   mutations and priority queries capture fresh operation-local inventories. A grouped priority query shares its

@@ -309,7 +309,7 @@ impl RuntimeCore {
                 "Dynamic Priority Boost restoration failed: {error}"
             ));
         }
-        self.run_thread_priority_update(&settings, false, &mut observations);
+        self.run_thread_priority_update(&settings, false, &mut observations, Instant::now(), false);
         if let Err(error) = self.thread_priority_controller.shutdown() {
             errors.push(format!("Thread Priority restoration failed: {error}"));
         }
@@ -1388,6 +1388,9 @@ impl RuntimeCore {
         observations: &mut CycleObservations,
     ) -> ProcessControlCommandStatuses {
         let mut statuses = ProcessControlCommandStatuses::default();
+        if !commands.is_empty() {
+            self.priority_control.thread_verification_due = None;
+        }
         for command in commands {
             // A guard may have been saved while this command waited behind other work.
             let current = {

@@ -32,7 +32,9 @@ impl Drop for OwnedChild {
 fn thread_priority_follows_focus_and_restores_on_exit() -> Result<(), String> {
     use crate::{
         config::ProcessThreadPrioritySetting::{AboveNormal, BelowNormal},
-        control::thread_priority::{current_process_thread_priority, ThreadInventory},
+        control::thread_priority::{
+            current_process_thread_priority, ThreadInventory, ThreadPriorityController,
+        },
     };
     use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
@@ -72,11 +74,61 @@ fn thread_priority_follows_focus_and_restores_on_exit() -> Result<(), String> {
         };
         let mut pass = CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None);
         let start = Instant::now();
-        let result = runner.run_thread_priority_update(&settings, false, &mut pass);
+        let (result, _) =
+            runner.run_thread_priority_update(&settings, false, &mut pass, start, true);
         let elapsed = start.elapsed();
         assert_eq!(result.failed_processes, 0, "{result:?}");
         assert_eq!(read()?, Some(expected), "{result:?}");
         println!("switch={round} reconciliation_us={}", elapsed.as_micros());
+    }
+    // Compare identical focus notifications with and without the bounded shortcut.
+    // Each series also changes the effective rule before the original deadline.
+    for incremental in [false, true] {
+        let base = Instant::now();
+        let mut external = ThreadPriorityController::default();
+        for ms in [0, 100, 250, 500, 750, 999, 1000] {
+            let (focus, expected) = if ms < 500 {
+                (pid, AboveNormal)
+            } else {
+                (current, BelowNormal)
+            };
+            let mut pass =
+                CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None);
+            if ms == 999 {
+                // A separate owner changes the actual priority without changing this runner's policy.
+                external
+                    .apply_process_list_action(&target, original, false, &Default::default())
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(read()?, Some(original));
+            }
+            let start = Instant::now();
+            let (status, due) = runner.run_thread_priority_update(
+                &settings,
+                false,
+                &mut pass,
+                base + Duration::from_millis(ms),
+                incremental && ms != 0,
+            );
+            let elapsed = start.elapsed();
+            assert_eq!(status.failed_processes, 0, "{status:?}");
+            assert_eq!(
+                due,
+                (incremental && ms > 0 && ms < 1000).then_some(base + Duration::from_secs(1))
+            );
+            assert_eq!(
+                read()?,
+                Some(if incremental && ms == 999 {
+                    original
+                } else {
+                    expected
+                })
+            );
+            println!(
+                "incremental={incremental} ms={ms} elapsed_us={}",
+                elapsed.as_micros()
+            );
+        }
+        external.shutdown()?;
     }
     runner.shutdown()?;
     assert_eq!(read()?, Some(original));
@@ -214,6 +266,43 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
     assert_eq!(read()?, throttled);
     runner.run_efficiency_mode_update(&settings, true, &mut pass());
     assert_eq!(read()?, (idle.raw(), baseline.1));
+    runner.run_process_priority_update(&settings, true, &mut pass());
+    assert_eq!(read()?, baseline);
+    settings.process_priority.foreground_detection_enabled = true;
+    settings.process_priority.foreground_priority = PriorityClassValue::AboveNormal.setting();
+    settings.process_priority.preserve_foreground_priority = false;
+    settings.process_priority.background_priority = requested.setting();
+    settings.process_priority.preserve_background_priority = false;
+    settings
+        .process_priority
+        .child_protection
+        .focused_app_children = false;
+    settings.efficiency_mode.foreground_detection_enabled = true;
+    settings.efficiency_mode.foreground_efficiency_mode = false;
+    settings
+        .efficiency_mode
+        .child_protection
+        .focused_app_children = false;
+    let current = std::process::id();
+    let mut rows = crate::foreground::list_processes_with_paths()?;
+    rows.retain(|row| row.id == current || row.id == target.id);
+    assert_eq!(rows.len(), 2);
+    for focus in [current, target.id, current, target.id] {
+        let mut observations =
+            CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None)
+                .with_audio_source(|| Ok(Default::default()));
+        let (mode, priority) =
+            runner.run_priority_and_efficiency_update(&settings, &mut observations);
+        assert_eq!(mode.failed_processes, 0, "{mode:?}");
+        assert_eq!(priority.failed_processes, 0, "{priority:?}");
+        if focus == current {
+            assert_eq!(priority.efficiency_mode_shadowed_processes, 1);
+            assert_eq!(read()?, throttled);
+        } else {
+            assert_eq!(priority.adjusted_processes, 1);
+            assert_eq!(read()?, (PriorityClassValue::AboveNormal.raw(), baseline.1));
+        }
+    }
     runner.shutdown()?;
     assert_eq!(read()?, baseline);
     Ok(())

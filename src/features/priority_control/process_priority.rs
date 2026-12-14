@@ -9,7 +9,7 @@ use crate::{
     control::{
         priority_efficiency::{
             PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
-            PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
+            PriorityEfficiencyController, PriorityEfficiencyReleaseSummary, ProcessPriorityResults,
             ProcessPropertyApplyOutcome,
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
@@ -17,7 +17,10 @@ use crate::{
     features::record_process_mutation_failure,
     foreground::{
         is_builtin_process_excluded, is_process_guard_override_path,
-        process_list::{catalog_process_executable_path, verified_process_executable_path},
+        process_list::{
+            catalog_process_executable_path, normalize_path_slashes,
+            verified_process_executable_path,
+        },
         process_session_id,
     },
     rules::ExecutionFailureTracker,
@@ -62,6 +65,103 @@ struct ProcessPriorityTarget {
     guarded: bool,
 }
 
+impl ProcessPriorityTarget {
+    fn claim(&self, process_guard: &ProcessGuardSettings) -> PriorityClassClaim {
+        let target = ProcessControlTarget::automatic(
+            self.process_id,
+            self.process_name.clone(),
+            PathBuf::from(&self.executable_path),
+            self.creation_time,
+        );
+        PriorityClassClaim {
+            target: target.with_process_guard(process_guard),
+            owner: ControlOwner::ProcessPriority,
+            priority: self.priority,
+            preservation: self.preservation,
+        }
+    }
+}
+
+pub(crate) enum ProcessPriorityPlan {
+    Ready(ProcessPriorityTargets),
+    Disabled(&'static str),
+    Paused(&'static str, Option<String>),
+}
+
+pub(crate) struct ProcessPriorityTargets {
+    targets: Vec<ProcessPriorityTarget>,
+    active_targets: BTreeSet<ProcessTargetKey>,
+    scanned_processes: usize,
+}
+
+pub(crate) struct ProcessPriorityHandoff<'a> {
+    pub(crate) manager: &'a ProcessPriorityManager,
+    pub(crate) plan: &'a ProcessPriorityPlan,
+    pub(crate) results: &'a mut ProcessPriorityResults,
+}
+
+impl ProcessPriorityHandoff<'_> {
+    pub(super) fn release_efficiency_mode(
+        self,
+        controller: &mut PriorityEfficiencyController,
+        active_targets: &BTreeSet<ProcessTargetKey>,
+        process_guard: &ProcessGuardSettings,
+        allow_cross_session_process_control: bool,
+    ) -> PriorityEfficiencyReleaseSummary {
+        let Self {
+            manager,
+            plan,
+            results,
+        } = self;
+        let ProcessPriorityPlan::Ready(plan) = plan else {
+            return controller
+                .release_efficiency_policy_except(ControlOwner::EfficiencyMode, active_targets);
+        };
+        let mut candidates = None;
+        controller.release_efficiency_policy_except_with_process_priority(
+            active_targets,
+            &plan.active_targets,
+            |key, _| {
+                let target = candidates
+                    .get_or_insert_with(|| plan.handoff_candidates())
+                    .get(&key.id)?;
+                if manager.guarded_access_denials.contains_key(key)
+                    || manager
+                        .failure_suppression
+                        .is_key_suppressed(normalize_path_slashes(&target.executable_path).as_ref())
+                {
+                    return None;
+                }
+                Some(target.claim(process_guard))
+            },
+            results,
+            allow_cross_session_process_control,
+        )
+    }
+}
+
+impl ProcessPriorityTargets {
+    fn new(targets: Vec<ProcessPriorityTarget>, scanned_processes: usize) -> Self {
+        let active_targets = targets.iter().map(process_priority_target_key).collect();
+        Self {
+            targets,
+            active_targets,
+            scanned_processes,
+        }
+    }
+
+    fn handoff_candidates(&self) -> BTreeMap<u32, &ProcessPriorityTarget> {
+        // A later sibling must still see the first target's path suppression outcome.
+        // The controller verifies the full identity before using a PID match.
+        let mut paths = BTreeSet::new();
+        self.targets
+            .iter()
+            .filter(|target| paths.insert(normalize_path_slashes(&target.executable_path)))
+            .map(|target| (target.process_id, target))
+            .collect()
+    }
+}
+
 impl ProcessPriorityManager {
     #[expect(
         clippy::too_many_arguments,
@@ -78,44 +178,55 @@ impl ProcessPriorityManager {
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> ProcessPrioritySnapshot {
-        self.non_release_failures = PriorityFailures::default();
+        let plan = Self::plan(
+            settings,
+            process_guard,
+            automation_enabled,
+            allow_cross_session_process_control,
+            foreground_process_id,
+            observations,
+        );
+        self.apply_plan(
+            controller,
+            plan,
+            process_guard,
+            allow_cross_session_process_control,
+            action_log,
+            ProcessPriorityResults::new(),
+        )
+    }
+
+    pub(crate) fn plan(
+        settings: &ProcessPrioritySettings,
+        process_guard: &ProcessGuardSettings,
+        automation_enabled: bool,
+        allow_cross_session_process_control: bool,
+        foreground_process_id: Option<u32>,
+        observations: &mut CycleObservations,
+    ) -> ProcessPriorityPlan {
         if !automation_enabled {
-            return self.disabled_snapshot(controller, action_log, "automation disabled");
+            return ProcessPriorityPlan::Disabled("automation disabled");
         }
         if !settings.enabled {
-            return self.disabled_snapshot(
-                controller,
-                action_log,
-                "Process priority defaults disabled",
-            );
+            return ProcessPriorityPlan::Disabled("Process priority defaults disabled");
         }
 
         let requires_focus = settings.foreground_detection_enabled
             && (settings.child_protection.focused_app_children
                 || settings.foreground_priority != settings.background_priority);
         if requires_focus && foreground_process_id.is_none() {
-            return self.pause_for_unknown_focus(controller, action_log);
+            return ProcessPriorityPlan::Paused("foreground app is unknown", None);
         }
 
         let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
-            return self.paused_snapshot(
-                controller,
-                action_log,
-                "current Windows session is unknown",
-                None,
-            );
+            return ProcessPriorityPlan::Paused("current Windows session is unknown", None);
         };
 
         let processes = match observations.processes_with_paths() {
             Ok(processes) => processes,
             Err(error) => {
-                return self.paused_snapshot(
-                    controller,
-                    action_log,
-                    "process list unavailable",
-                    Some(error),
-                );
+                return ProcessPriorityPlan::Paused("process list unavailable", Some(error));
             }
         };
         let foreground_executable_path = foreground_process_id
@@ -126,19 +237,14 @@ impl ProcessPriorityManager {
         let focus_unknown =
             settings.foreground_detection_enabled && foreground_process_id.is_none();
         if focus_unknown && requires_focus {
-            return self.pause_for_unknown_focus(controller, action_log);
+            return ProcessPriorityPlan::Paused("foreground app is unknown", None);
         }
 
         let scanned_processes = processes.len();
         let Ok(visible_processes) = observations
             .priority_visible_processes(&processes, settings.visible_window_detection_enabled)
         else {
-            return self.paused_snapshot(
-                controller,
-                action_log,
-                "visible windows are unavailable",
-                None,
-            );
+            return ProcessPriorityPlan::Paused("visible windows are unavailable", None);
         };
         let mut classifier = PriorityClassifier::new(
             observations,
@@ -189,7 +295,7 @@ impl ProcessPriorityManager {
                         allow_default,
                     )
             {
-                return self.pause_for_unknown_focus(controller, action_log);
+                return ProcessPriorityPlan::Paused("foreground app is unknown", None);
             }
             let Some((priority, preservation)) = policy else {
                 continue;
@@ -205,10 +311,32 @@ impl ProcessPriorityManager {
             });
         }
 
-        let active_targets = targets
-            .iter()
-            .map(process_priority_target_key)
-            .collect::<BTreeSet<_>>();
+        ProcessPriorityPlan::Ready(ProcessPriorityTargets::new(targets, scanned_processes))
+    }
+
+    pub(crate) fn apply_plan(
+        &mut self,
+        controller: &mut PriorityEfficiencyController,
+        plan: ProcessPriorityPlan,
+        process_guard: &ProcessGuardSettings,
+        allow_cross_session_process_control: bool,
+        action_log: &mut ActionLog,
+        mut handoff_results: ProcessPriorityResults,
+    ) -> ProcessPrioritySnapshot {
+        self.non_release_failures = PriorityFailures::default();
+        let ProcessPriorityTargets {
+            targets,
+            active_targets,
+            scanned_processes,
+        } = match plan {
+            ProcessPriorityPlan::Ready(targets) => targets,
+            ProcessPriorityPlan::Disabled(reason) => {
+                return self.disabled_snapshot(controller, action_log, reason);
+            }
+            ProcessPriorityPlan::Paused(reason, error) => {
+                return self.paused_snapshot(controller, action_log, reason, error);
+            }
+        };
         retain_active_paths(
             &mut self.failure_suppression,
             targets.iter().map(|target| target.executable_path.as_str()),
@@ -228,36 +356,38 @@ impl ProcessPriorityManager {
         let mut auto_excluded_processes = BTreeSet::new();
 
         for target in targets {
-            let guard_key = target.guarded.then(|| process_priority_target_key(&target));
-            if guard_key
-                .as_ref()
-                .is_some_and(|key| self.guarded_access_denials.contains_key(key))
-            {
-                continue;
-            }
-            if self.is_process_suppressed(
-                target.process_id,
-                &target.process_name,
-                &target.executable_path,
-                action_log,
-                &mut auto_excluded_processes,
-            ) {
-                skipped_processes += 1;
-                continue;
-            }
-            let control_target = ProcessControlTarget::automatic(
-                target.process_id,
-                target.process_name.clone(),
-                PathBuf::from(&target.executable_path),
-                target.creation_time,
-            );
-            let claim = PriorityClassClaim {
-                target: control_target.with_process_guard(process_guard),
-                owner: ControlOwner::ProcessPriority,
-                priority: target.priority,
-                preservation: target.preservation,
+            let handoff = if handoff_results.is_empty() {
+                None
+            } else {
+                handoff_results.remove(&process_priority_target_key(&target))
             };
-            match controller.apply_priority_claim(claim, allow_cross_session_process_control) {
+            let guard_key = target.guarded.then(|| process_priority_target_key(&target));
+            let outcome = match handoff {
+                Some(outcome) => outcome,
+                None => {
+                    if guard_key
+                        .as_ref()
+                        .is_some_and(|key| self.guarded_access_denials.contains_key(key))
+                    {
+                        continue;
+                    }
+                    if self.is_process_suppressed(
+                        target.process_id,
+                        &target.process_name,
+                        &target.executable_path,
+                        action_log,
+                        &mut auto_excluded_processes,
+                    ) {
+                        skipped_processes += 1;
+                        continue;
+                    }
+                    controller.apply_priority_claim(
+                        target.claim(process_guard),
+                        allow_cross_session_process_control,
+                    )
+                }
+            };
+            match outcome {
                 Ok(ProcessPropertyApplyOutcome::Applied) => {
                     applied_processes += 1;
                     self.failure_suppression
@@ -323,6 +453,7 @@ impl ProcessPriorityManager {
                 }
             }
         }
+        debug_assert!(handoff_results.is_empty());
         if applied_processes > 0 {
             action_log.record(
                 ActionLogFeature::ProcessPriority,
@@ -413,14 +544,6 @@ impl ProcessPriorityManager {
         self.failure_suppression.clear();
         self.guarded_access_denials.clear();
         self.with_release_status(controller, ProcessPrioritySnapshot::default())
-    }
-
-    fn pause_for_unknown_focus(
-        &mut self,
-        controller: &mut PriorityEfficiencyController,
-        action_log: &mut ActionLog,
-    ) -> ProcessPrioritySnapshot {
-        self.paused_snapshot(controller, action_log, "foreground app is unknown", None)
     }
 
     pub(crate) fn pause_for_power_source(
@@ -591,6 +714,56 @@ mod tests {
         config::{PriorityChildProtectionSettings, ProcessExclusionRule, ProcessPrioritySetting},
         foreground::ProcessInfo,
     };
+
+    fn prepared_target(process_id: u32, path: &str) -> ProcessPriorityTarget {
+        ProcessPriorityTarget {
+            process_id,
+            process_name: "test.exe".to_owned(),
+            executable_path: path.to_owned(),
+            creation_time: 10,
+            priority: PriorityClassValue::AboveNormal,
+            preservation: PriorityClassPreservation::Exact,
+            guarded: false,
+        }
+    }
+
+    #[test]
+    fn handoff_only_precedes_apply_for_the_first_target_per_suppression_path() {
+        let first = prepared_target(8, r"C:\Apps\test.exe");
+        let sibling = prepared_target(3, "C:/Apps/test.exe");
+        let other = prepared_target(5, r"C:\Other\test.exe");
+        let targets = ProcessPriorityTargets::new(vec![first, sibling, other], 3);
+        let candidates = targets.handoff_candidates();
+        assert!(candidates.contains_key(&8));
+        assert!(candidates.contains_key(&5));
+        assert!(!candidates.contains_key(&3));
+    }
+
+    #[test]
+    fn completed_handoff_is_reported_even_if_subsequent_suppression_is_present() {
+        let path = r"C:\Apps\test.exe";
+        let target = prepared_target(8, path);
+        let results = ProcessPriorityResults::from([(
+            process_priority_target_key(&target),
+            Ok(ProcessPropertyApplyOutcome::Applied),
+        )]);
+        let mut manager = ProcessPriorityManager::default();
+        manager.failure_suppression.suppress_process_failure(path);
+        let mut action_log = ActionLog::new(8);
+        let status = manager.apply_plan(
+            &mut PriorityEfficiencyController::default(),
+            ProcessPriorityPlan::Ready(ProcessPriorityTargets::new(vec![target], 1)),
+            &ProcessGuardSettings::default(),
+            true,
+            &mut action_log,
+            results,
+        );
+        assert_eq!(status.skipped_processes, 0);
+        let entries = action_log.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].feature, ActionLogFeature::ProcessPriority);
+        assert_eq!(entries[0].result, ActionLogResult::Applied);
+    }
 
     #[test]
     fn listed_priority_requires_default_eligibility_or_an_explicit_rule() {

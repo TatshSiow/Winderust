@@ -7,6 +7,8 @@ use super::{
     ProcessPriorityManager, ProcessPrioritySnapshot, RuntimeCore, Settings, ThreadPriorityManager,
     ThreadPrioritySnapshot,
 };
+use crate::features::priority_control::process_priority::ProcessPriorityHandoff;
+use std::time::Instant;
 
 mod release;
 
@@ -15,6 +17,7 @@ pub(super) struct PriorityControl {
     efficiency_mode: EfficiencyModeManager,
     process_priority: ProcessPriorityManager,
     thread_priority: ThreadPriorityManager,
+    pub(super) thread_verification_due: Option<Instant>,
     dynamic_priority_boost: DynamicPriorityBoostManager,
     io_priority: IoPriorityManager,
     gpu_priority: GpuPriorityManager,
@@ -22,6 +25,52 @@ pub(super) struct PriorityControl {
 }
 
 impl RuntimeCore {
+    pub(in crate::runtime::automation) fn run_priority_and_efficiency_update(
+        &mut self,
+        settings: &Settings,
+        observations: &mut CycleObservations,
+    ) -> (EfficiencyModeSnapshot, ProcessPrioritySnapshot) {
+        let guard = &settings.advanced.process_guard;
+        let cross_session = settings.general.allow_cross_session_process_control;
+        let foreground = observations.foreground_process_id();
+        let plan = ProcessPriorityManager::plan(
+            &settings.process_priority,
+            guard,
+            settings.general.enabled,
+            cross_session,
+            foreground,
+            observations,
+        );
+        let mut results = Default::default();
+        let efficiency = self
+            .priority_control
+            .efficiency_mode
+            .update_with_process_priority(
+                &mut self.priority_efficiency_controller,
+                &settings.efficiency_mode,
+                guard,
+                settings.general.enabled,
+                cross_session,
+                foreground,
+                observations,
+                &mut self.action_log,
+                Some(ProcessPriorityHandoff {
+                    manager: &self.priority_control.process_priority,
+                    plan: &plan,
+                    results: &mut results,
+                }),
+            );
+        let process = self.priority_control.process_priority.apply_plan(
+            &mut self.priority_efficiency_controller,
+            plan,
+            guard,
+            cross_session,
+            &mut self.action_log,
+            results,
+        );
+        (efficiency, process)
+    }
+
     pub(in crate::runtime::automation) fn run_efficiency_mode_update(
         &mut self,
         settings: &Settings,
@@ -82,17 +131,27 @@ impl RuntimeCore {
         settings: &Settings,
         waiting_for_power_source: bool,
         observations: &mut CycleObservations,
-    ) -> ThreadPrioritySnapshot {
+        now: Instant,
+        focus_only: bool,
+    ) -> (ThreadPrioritySnapshot, Option<Instant>) {
+        let previous = self.priority_control.thread_verification_due.take();
         if waiting_for_power_source {
-            return self
+            let status = self
                 .priority_control
                 .thread_priority
-                .pause_for_power_source(
-                    &mut self.thread_priority_controller,
-                    &mut self.action_log,
-                );
+                .pause_for_power_source(&mut self.thread_priority_controller, &mut self.action_log);
+            return (status, None);
         }
-        self.priority_control.thread_priority.update(
+        // Repeated foreground events must never push back verification of new threads or drift.
+        let verify_by = previous.filter(|deadline| {
+            focus_only
+                && now < *deadline
+                && self
+                    .thread_priority_controller
+                    .release_retry_delay(now)
+                    .is_none()
+        });
+        let status = self.priority_control.thread_priority.update(
             &mut self.thread_priority_controller,
             &settings.thread_priority,
             &settings.advanced.process_guard,
@@ -101,7 +160,13 @@ impl RuntimeCore {
             observations.foreground_process_id(),
             observations,
             &mut self.action_log,
-        )
+            verify_by.is_some(),
+        );
+        if status.enabled && !status.observation_paused {
+            self.priority_control.thread_verification_due =
+                Some(verify_by.unwrap_or(now + super::super::PRIORITY_CONTROL_REFRESH_INTERVAL));
+        }
+        (status, verify_by)
     }
 
     pub(in crate::runtime::automation) fn run_dynamic_priority_boost_update(

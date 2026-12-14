@@ -43,6 +43,8 @@ struct FakePlatform {
     deny_open: bool,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
+    open_sessions: Vec<bool>,
+    priority_begins: usize,
     fail_next_priority_begin: bool,
     priority_drift_on_begin_failure: Option<u32>,
     priority_drift_on_begin: Option<u32>,
@@ -101,8 +103,9 @@ impl PriorityEfficiencyPlatform for FakePlatform {
     fn open(
         &mut self,
         target: &ProcessControlTarget,
-        _allow_cross_session_process_control: bool,
+        allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
+        self.open_sessions.push(allow_cross_session_process_control);
         if self.deny_open {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }
@@ -149,6 +152,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _original: u32,
         _expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
+        self.priority_begins += 1;
         if std::mem::take(&mut self.fail_next_priority_begin) || self.recovery_helper_exited {
             if let Some(priority) = self.priority_drift_on_begin_failure.take() {
                 self.processes.get_mut(process).unwrap().priority = priority;
@@ -460,6 +464,230 @@ fn stored_priority_shadows_restraint_and_hands_back_to_it_when_released() {
         controller.platform.processes[&7].priority,
         NORMAL_PRIORITY_CLASS
     );
+}
+
+#[test]
+fn joint_release_uses_the_current_priority_once_and_keeps_the_baseline() {
+    use PriorityClassValue::{AboveNormal, BelowNormal, Idle};
+    for (old, next, separate_writes, joint_writes) in [
+        (BelowNormal, Idle, 2, 0),
+        (BelowNormal, AboveNormal, 2, 1),
+        (Idle, AboveNormal, 1, 1),
+        (Idle, Idle, 0, 0),
+    ] {
+        for joint in [false, true] {
+            let mut controller = shadowed_priority(old);
+            let claim = priority_claim(7, 1, ControlOwner::ProcessPriority, next);
+            let summary = if joint {
+                let mut results = ProcessPriorityResults::new();
+                let summary = controller.release_efficiency_policy_except_with_process_priority(
+                    &BTreeSet::new(),
+                    &BTreeSet::from([claim.target.key()]),
+                    |key, previous| {
+                        assert_eq!(key, &claim.target.key());
+                        assert_eq!(previous.priority, old);
+                        Some(claim.clone())
+                    },
+                    &mut results,
+                    false,
+                );
+                assert_eq!(
+                    results[&claim.target.key()],
+                    Ok(if joint_writes == 0 {
+                        ProcessPropertyApplyOutcome::Unchanged
+                    } else {
+                        ProcessPropertyApplyOutcome::Applied
+                    })
+                );
+                assert_eq!(controller.platform.open_sessions, [false, true]);
+                summary
+            } else {
+                let summary =
+                    controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode);
+                controller.apply_priority_claim(claim, false).unwrap();
+                assert_eq!(controller.platform.open_sessions, [true, true, false]);
+                summary
+            };
+            assert!(summary.failures.is_empty());
+            assert_eq!(summary.restored_processes, 1);
+            let writes = if joint { joint_writes } else { separate_writes };
+            assert_eq!(controller.platform.priority_begins, writes);
+            assert_eq!(
+                controller
+                    .platform
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, FakeEvent::Priority(..)))
+                    .count(),
+                writes
+            );
+            let process = &controller.platform.processes[&7];
+            assert_eq!(process.priority, next.raw());
+            assert_eq!(process.power, baseline_power());
+            controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+            assert_eq!(
+                controller.platform.processes[&7].priority,
+                NORMAL_PRIORITY_CLASS
+            );
+        }
+    }
+}
+
+fn shadowed_priority(old: PriorityClassValue) -> PriorityEfficiencyController<FakePlatform> {
+    let mut controller =
+        PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+    controller
+        .apply_efficiency_claim(efficiency_claim(7, 1), true)
+        .unwrap();
+    assert_eq!(
+        controller.apply_priority_claim(
+            priority_claim(7, 1, ControlOwner::ProcessPriority, old),
+            true
+        ),
+        Ok(ProcessPropertyApplyOutcome::Shadowed)
+    );
+    controller.platform.events.clear();
+    controller.platform.open_sessions.clear();
+    controller.platform.priority_begins = 0;
+    controller
+}
+
+#[test]
+fn failed_joint_commit_never_writes_the_old_priority_over_an_unconfirmed_change() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    controller.platform.fail_next_priority_commit = true;
+    let mut results = ProcessPriorityResults::new();
+    let summary = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        &BTreeSet::from([target(7, 1).key()]),
+        |_, old| {
+            Some(PriorityClassClaim {
+                priority: PriorityClassValue::AboveNormal,
+                ..old.clone()
+            })
+        },
+        &mut results,
+        false,
+    );
+    let key = target(7, 1).key();
+    assert!(results[&key].is_err());
+    assert_eq!(summary.restored_processes, 0);
+    assert_eq!(summary.failures.len(), 1);
+    assert_eq!(controller.efficiency_mode_release_failures().count(), 1);
+    assert_eq!(controller.platform.priority_begins, 1);
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        ABOVE_NORMAL_PRIORITY_CLASS
+    );
+    assert_eq!(
+        controller.effective_priority_claim(&key).unwrap().priority,
+        PriorityClassValue::BelowNormal
+    );
+    let managed = &controller.managed_priorities[&identity(7, 1)];
+    assert!(matches!(managed.ownership, PropertyOwnership::Unconfirmed));
+    assert_eq!(managed.baseline, NORMAL_PRIORITY_CLASS);
+}
+
+#[test]
+fn joint_release_does_not_replace_a_pending_efficiency_release() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    let key = target(7, 1).key();
+    controller.defer_power_release(
+        ControlOwner::EfficiencyMode,
+        &key,
+        release_failure_for_identity(
+            &identity(7, 1),
+            "Power Throttling",
+            ProcessControlError::Unavailable("still retrying".to_owned()),
+        ),
+    );
+    let due = controller.release_retry_at.unwrap();
+    controller.platform.fail_next_power_begin = true;
+    let mut results = ProcessPriorityResults::new();
+    let summary = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        &BTreeSet::from([key]),
+        |_, _| panic!("a pending release must use ordinary reconciliation"),
+        &mut results,
+        false,
+    );
+    assert!(results.is_empty());
+    assert_eq!(summary.restored_processes, 0);
+    assert_eq!(summary.failures.len(), 1);
+    assert_eq!(controller.release_retry_at, Some(due));
+    controller.retry_pending_releases(due);
+    assert_eq!(controller.platform.processes[&7].power, baseline_power());
+    assert_eq!(controller.release_retry_delay(due), None);
+}
+
+#[test]
+fn joint_release_waits_for_a_stale_siblings_priority_failure_before_new_application() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    let mut sibling = identity(7, 1);
+    sibling.id = 8;
+    let owner = ControlOwner::ProcessPriority;
+    controller.platform.processes.insert(
+        sibling.id,
+        FakeProcess {
+            identity: sibling.clone(),
+            priority: NORMAL_PRIORITY_CLASS,
+            power: baseline_power(),
+        },
+    );
+    let mut claim = priority_claim(7, 1, owner, PriorityClassValue::AboveNormal);
+    claim.target = sibling.target();
+    controller.apply_priority_claim(claim, false).unwrap();
+
+    let active = BTreeSet::from([target(7, 1).key()]);
+    let mut results = ProcessPriorityResults::new();
+    let summary = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        &active,
+        |_, _| panic!("the stale sibling may still suppress this path"),
+        &mut results,
+        false,
+    );
+    assert!(results.is_empty());
+    assert!(summary.failures.is_empty());
+    controller.platform.fail_next_priority_begin = true;
+    let failed = controller.release_priority_policy_except(owner, &active);
+    assert_eq!(failed.failures.len(), 1);
+    assert_eq!(failed.failures[0].process_id, sibling.id);
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        BELOW_NORMAL_PRIORITY_CLASS
+    );
+}
+
+#[test]
+fn joint_release_keeps_the_original_fallback_for_missing_or_mismatched_targets() {
+    for replacement in [
+        None,
+        Some(priority_claim(
+            7,
+            2,
+            ControlOwner::ProcessPriority,
+            PriorityClassValue::AboveNormal,
+        )),
+        Some(restraint_claim(7, 1)),
+    ] {
+        let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+        let mut results = ProcessPriorityResults::new();
+        let summary = controller.release_efficiency_policy_except_with_process_priority(
+            &BTreeSet::new(),
+            &BTreeSet::from([target(7, 1).key()]),
+            |_, _| replacement.clone(),
+            &mut results,
+            false,
+        );
+        assert!(results.is_empty());
+        assert!(summary.failures.is_empty());
+        assert_eq!(
+            controller.platform.processes[&7].priority,
+            BELOW_NORMAL_PRIORITY_CLASS
+        );
+        assert_eq!(controller.platform.processes[&7].power, baseline_power());
+    }
 }
 
 #[test]

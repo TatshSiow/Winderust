@@ -184,7 +184,11 @@ power and watcher state and excludes the UI, tray and native event hooks.
 To exercise Thread Priority on focus changes, run
 `cargo test --locked --bin winderust thread_priority_follows_focus_and_restores_on_exit -- --ignored --nocapture --test-threads=1`.
 The test alternates simulated focus between the test process and one suspended
-disposable child. It measures each automatic Thread Priority pass and separately
+disposable child. It also compares repeated focus notifications with full checks
+and with reuse enabled. The simulated clock crosses the verification deadline
+after an independent controller changes the child's priority at 999 ms.
+Include the final full check when comparing the two sequences.
+It measures each automatic Thread Priority pass and separately
 reads back the child's priority after every switch and after shutdown. The
 timings exclude Windows event delivery, process catalog capture, the other
 policies and verification reads. Run with no competing policy on the child.

@@ -25,7 +25,10 @@ use crate::{
 use super::failures::{
     check_process_suppression, process_failure_message, retain_active_paths, PriorityFailures,
 };
-use super::{classification::PriorityClassifier, PriorityProcessTier};
+use super::{
+    classification::PriorityClassifier, process_priority::ProcessPriorityHandoff,
+    PriorityProcessTier,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EfficiencyModeSnapshot {
@@ -70,6 +73,35 @@ impl EfficiencyModeManager {
         foreground_process_id: Option<u32>,
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
+    ) -> EfficiencyModeSnapshot {
+        self.update_with_process_priority(
+            controller,
+            settings,
+            process_guard,
+            automation_enabled,
+            allow_cross_session_process_control,
+            foreground_process_id,
+            observations,
+            action_log,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the shared policy pass can provide a fresh Process Priority plan"
+    )]
+    pub(crate) fn update_with_process_priority(
+        &mut self,
+        controller: &mut PriorityEfficiencyController,
+        settings: &EfficiencyModeSettings,
+        process_guard: &ProcessGuardSettings,
+        automation_enabled: bool,
+        allow_cross_session_process_control: bool,
+        foreground_process_id: Option<u32>,
+        observations: &mut CycleObservations,
+        action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
     ) -> EfficiencyModeSnapshot {
         if !automation_enabled {
             return self.disabled_snapshot(
@@ -202,9 +234,18 @@ impl EfficiencyModeManager {
         );
 
         let mut failures = EfficiencyModeFailures::default();
-        self.record_policy_release(
-            controller
+        let release = match process_priority {
+            Some(handoff) => handoff.release_efficiency_mode(
+                controller,
+                &active_targets,
+                process_guard,
+                allow_cross_session_process_control,
+            ),
+            None => controller
                 .release_efficiency_policy_except(ControlOwner::EfficiencyMode, &active_targets),
+        };
+        self.record_policy_release(
+            release,
             action_log,
             "efficiency_mode.release_reason_no_longer_matches",
         );

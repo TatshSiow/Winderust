@@ -1508,6 +1508,7 @@ mod tests {
             Some(42),
             &mut observations,
             &mut ActionLog::default(),
+            false,
         );
         assert_eq!(result.failed_processes, 0);
         assert_eq!(result.adjusted_processes, 0);
