@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{ProcessThreadPrioritySetting, ThreadPrioritySettings},
+    config::{ProcessGuardSettings, ProcessThreadPrioritySetting, ThreadPrioritySettings},
     control::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
         thread_priority::{
@@ -11,17 +11,17 @@ use crate::{
             ThreadPriorityReleaseSummary,
         },
     },
-    foreground::{
-        is_foreground_process, process_failure_key, process_list::catalog_process_executable_path,
-        process_session_id, ProtectedProcesses,
-    },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    features::record_process_mutation_failure,
+    foreground::{process_list::catalog_process_executable_path, process_session_id},
+    rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
 
-use super::PriorityProcessTier;
-
-use crate::config::ProcessGuardSettings;
+use super::{
+    classification::PriorityClassifier,
+    failures::{check_process_suppression, retain_active_paths, PriorityFailures},
+    PriorityProcessTier,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadPrioritySnapshot {
@@ -39,7 +39,7 @@ pub struct ThreadPrioritySnapshot {
 #[derive(Default)]
 pub struct ThreadPriorityManager {
     failure_suppression: ExecutionFailureTracker,
-    non_release_failures: ThreadPriorityFailures,
+    non_release_failures: PriorityFailures,
 }
 
 impl ThreadPriorityManager {
@@ -58,7 +58,7 @@ impl ThreadPriorityManager {
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> ThreadPrioritySnapshot {
-        self.non_release_failures = ThreadPriorityFailures::default();
+        self.non_release_failures = PriorityFailures::default();
         if !automation_enabled {
             let failures = record_release(
                 controller.release_all_policy(),
@@ -125,34 +125,30 @@ impl ThreadPriorityManager {
         }
 
         let scanned_processes = processes.len();
-        let visible_processes = if settings.visible_window_detection_enabled {
-            let Ok(process_ids) = observations.visible_window_process_ids() else {
-                return self.paused_snapshot(
-                    controller,
-                    action_log,
-                    "visible windows are unavailable",
-                    None,
-                );
-            };
-            ProtectedProcesses::capture(processes.as_ref(), false, None, process_ids)
-        } else {
-            ProtectedProcesses::default()
+        let Ok(visible_processes) = observations
+            .priority_visible_processes(&processes, settings.visible_window_detection_enabled)
+        else {
+            return self.paused_snapshot(
+                controller,
+                action_log,
+                "visible windows are unavailable",
+                None,
+            );
         };
-        let child_protection = observations.priority_child_protection(
-            settings.child_protection,
+        let mut classifier = PriorityClassifier::new(
+            observations,
             &processes,
             foreground_process_id,
+            foreground_executable_path.as_deref(),
             &visible_processes,
+            settings.visible_window_detection_enabled,
+            settings.child_protection,
         );
-        let service_ids = observations.service_process_ids();
         let mut targets = BTreeMap::<ProcessTargetKey, AutomaticTarget>::new();
-        for process in processes.iter() {
-            if process.id == 0
-                || process.id == current_process_id
-                || process.is_critical != Some(false)
-                || current_session_id.is_some_and(|session| process.session_id != Some(session))
-                || process_guard.excludes(&process.name)
-            {
+        let target_filter =
+            super::PriorityTargetFilter::new(current_process_id, current_session_id, process_guard);
+        for (index, process) in processes.iter().enumerate() {
+            if !target_filter.allows_thread_control(process) {
                 continue;
             }
             let (Some(executable_path), Some(creation_time)) =
@@ -163,22 +159,10 @@ impl ThreadPriorityManager {
             let Some(path) = executable_path.to_str() else {
                 continue;
             };
-            let foreground = is_foreground_process(
-                process.id,
-                executable_path,
-                foreground_process_id,
-                foreground_executable_path.as_deref(),
-            );
-            let visible_window = !foreground
-                && settings.visible_window_detection_enabled
-                && visible_processes.contains(process.id, executable_path);
-            let tier = PriorityProcessTier::from_flags(foreground, visible_window);
-            if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
+            let Some((tier, allow_default)) = classifier.classify(index, process, executable_path)
+            else {
                 continue;
-            }
-            let allow_default = service_ids
-                .as_deref()
-                .is_ok_and(|ids| process.is_interactive_non_service(ids));
+            };
             let policy = priority_policy(settings, path, tier, allow_default);
             if focus_unknown
                 && policy
@@ -222,18 +206,19 @@ impl ThreadPriorityManager {
         }
 
         let active_targets = targets.keys().cloned().collect::<BTreeSet<_>>();
-        let active_target_names = targets
-            .values()
-            .map(|target| process_failure_key(&target.executable_path))
-            .collect::<BTreeSet<_>>();
-        self.failure_suppression.retain_keys(&active_target_names);
+        retain_active_paths(
+            &mut self.failure_suppression,
+            targets
+                .values()
+                .map(|target| target.executable_path.as_str()),
+        );
         let release = record_release(
             controller.release_policy_except(&active_targets),
             action_log,
             "process is excluded or no longer matches Thread Priority defaults",
             true,
         );
-        let mut failures = ThreadPriorityFailures::default();
+        let mut failures = PriorityFailures::default();
         let mut skipped_processes = 0;
         let mut applied_threads = 0;
         let mut auto_excluded_processes = BTreeSet::new();
@@ -282,13 +267,17 @@ impl ThreadPriorityManager {
                     );
                 }
                 Err(error) => {
-                    self.failure_suppression
-                        .record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
+                        ActionLogFeature::ThreadPriority,
                         "Apply",
                         process_id,
                         &target.process_name,
-                        error.to_string(),
+                        error,
                         Some(action_log),
                     );
                 }
@@ -337,7 +326,7 @@ impl ThreadPriorityManager {
     fn with_release_failures(
         &self,
         mut status: ThreadPrioritySnapshot,
-        release: ThreadPriorityFailures,
+        release: PriorityFailures,
     ) -> ThreadPrioritySnapshot {
         status.failed_processes = release.count + self.non_release_failures.count;
         status.last_error = release
@@ -351,7 +340,7 @@ impl ThreadPriorityManager {
         controller: &mut ThreadPriorityController,
         action_log: &mut ActionLog,
     ) -> ThreadPrioritySnapshot {
-        self.non_release_failures = ThreadPriorityFailures::default();
+        self.non_release_failures = PriorityFailures::default();
         ThreadPrioritySnapshot {
             waiting_for_power_source: true,
             ..self.paused_snapshot(controller, action_log, "power source is unknown", None)
@@ -384,26 +373,19 @@ impl ThreadPriorityManager {
         action_log: &mut ActionLog,
         auto_excluded_processes: &mut BTreeSet<String>,
     ) -> bool {
-        let suppression = self
-            .failure_suppression
-            .process_suppression(executable_path);
-        if !suppression.suppressed {
-            return false;
-        }
+        let suppression = check_process_suppression(
+            &mut self.failure_suppression,
+            ActionLogFeature::ThreadPriority,
+            "Thread Priority",
+            process_id,
+            process_name,
+            executable_path,
+            action_log,
+        );
         if suppression.newly_suppressed {
             auto_excluded_processes.insert(executable_path.to_owned());
-            action_log.record(
-                ActionLogFeature::ThreadPriority,
-                Some(process_id),
-                process_name.to_owned(),
-                ActionLogResult::Skipped,
-                format!(
-                    "Stopped retrying Thread Priority after {} failed attempts.",
-                    execution_failure_suppression_threshold(),
-                ),
-            );
         }
-        true
+        suppression.suppressed
     }
 }
 
@@ -413,38 +395,7 @@ struct AutomaticTarget {
     executable_path: String,
 }
 
-#[derive(Default)]
-struct ThreadPriorityFailures {
-    count: usize,
-    last_error: Option<String>,
-}
-
-impl ThreadPriorityFailures {
-    fn record(
-        &mut self,
-        action: &str,
-        id: u32,
-        process_name: &str,
-        message: String,
-        action_log: Option<&mut ActionLog>,
-    ) {
-        if self.last_error.is_none() {
-            self.last_error = Some(format!("{action} {process_name} ({id}): {message}"));
-        }
-        self.count += 1;
-        if let Some(action_log) = action_log {
-            action_log.record(
-                ActionLogFeature::ThreadPriority,
-                Some(id),
-                process_name.to_owned(),
-                ActionLogResult::Failed,
-                message,
-            );
-        }
-    }
-}
-
-fn inactive_snapshot(failures: ThreadPriorityFailures) -> ThreadPrioritySnapshot {
+fn inactive_snapshot(failures: PriorityFailures) -> ThreadPrioritySnapshot {
     ThreadPrioritySnapshot {
         failed_processes: failures.count,
         last_error: failures.last_error,
@@ -457,14 +408,15 @@ fn record_release(
     action_log: &mut ActionLog,
     reason: &str,
     report_failures: bool,
-) -> ThreadPriorityFailures {
-    let mut failures = ThreadPriorityFailures::default();
+) -> PriorityFailures {
+    let mut failures = PriorityFailures::default();
     for failure in summary.failures {
         failures.record(
+            ActionLogFeature::ThreadPriority,
             "Restore",
             failure.process_id,
             &failure.process_name,
-            format!("Thread {}: {}", failure.thread_id, failure.error),
+            format_args!("Thread {}: {}", failure.thread_id, failure.error),
             report_failures.then_some(&mut *action_log),
         );
     }

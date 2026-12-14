@@ -16,9 +16,10 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, restore_process_property_without_journal,
-    transition_failure_error, ControlOwner, ProcessControlError, ProcessControlTarget,
-    ProcessIdentity, ProcessPropertyOwnership, ProcessTargetKey,
+    apply_journaled_change, open_process_for_set_information,
+    restore_process_property_without_journal, retained_process_error, ControlOwner,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,11 +37,29 @@ pub(crate) struct GpuPriorityClaim {
     pub(crate) preservation: GpuPriorityPreservation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GpuPriorityApplyOutcome {
     Applied,
     Unchanged,
     Preserved,
+    Win32kRestricted(String),
+}
+
+/// Keep the adapter's invalid-parameter classification separate from all
+/// other unavailable observations until we know the purpose of this read.
+#[derive(Debug)]
+pub(crate) enum GpuPriorityQueryError {
+    InvalidParameter(String),
+    Other(ProcessControlError),
+}
+
+impl From<GpuPriorityQueryError> for ProcessControlError {
+    fn from(error: GpuPriorityQueryError) -> Self {
+        match error {
+            GpuPriorityQueryError::InvalidParameter(message) => Self::Unavailable(message),
+            GpuPriorityQueryError::Other(error) => error,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -65,31 +84,17 @@ struct ManagedGpuPriority {
     ownership: ProcessPropertyOwnership,
 }
 
-pub(crate) trait GpuPriorityRecoveryIntent {
-    fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
-}
-
-impl GpuPriorityRecoveryIntent for RecoveryIntent {
-    fn commit(self) -> Result<(), String> {
-        RecoveryIntent::commit(self)
-    }
-
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
-    }
-}
-
 pub(crate) trait GpuPriorityPlatform {
     type Process;
-    type RecoveryIntent: GpuPriorityRecoveryIntent;
+    type RecoveryIntent: ProcessRecoveryIntent;
 
     fn open(
         &mut self,
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError>;
-    fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError>;
+    fn query(&mut self, process: &Self::Process) -> Result<u32, GpuPriorityQueryError>;
+    fn win32k_restricted(&mut self, identity: &ProcessIdentity) -> Option<bool>;
     fn begin_change(
         &mut self,
         process: &Self::Process,
@@ -116,8 +121,21 @@ impl GpuPriorityPlatform for WindowsGpuPriorityPlatform {
         open_process_for_set_information(target, allow_cross_session_process_control)
     }
 
-    fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
-        windows_gpu_priority::query(process).map_err(gpu_error)
+    fn query(&mut self, process: &Self::Process) -> Result<u32, GpuPriorityQueryError> {
+        windows_gpu_priority::query(process).map_err(|error| {
+            let retained = retained_process_error(process, gpu_error("query", error));
+            match (error, retained) {
+                (
+                    GpuPriorityError::ContextUnavailable(_),
+                    ProcessControlError::Unavailable(message),
+                ) => GpuPriorityQueryError::InvalidParameter(message),
+                (_, error) => GpuPriorityQueryError::Other(error),
+            }
+        })
+    }
+
+    fn win32k_restricted(&mut self, identity: &ProcessIdentity) -> Option<bool> {
+        windows_gpu_priority::win32k_restricted(identity.id, identity.creation_time)
     }
 
     fn begin_change(
@@ -131,11 +149,12 @@ impl GpuPriorityPlatform for WindowsGpuPriorityPlatform {
             ProcessValue::GpuPriority(original),
             ProcessValue::GpuPriority(expected),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError> {
-        windows_gpu_priority::set(process, priority).map_err(gpu_error)
+        windows_gpu_priority::set(process, priority)
+            .map_err(|error| retained_process_error(process, gpu_error("set", error)))
     }
 
     fn recovery_helper_has_exited(&mut self) -> bool {
@@ -144,7 +163,7 @@ impl GpuPriorityPlatform for WindowsGpuPriorityPlatform {
 
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         forget_gpu_priority_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -275,11 +294,18 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         let mut managed = self.managed.remove(&identity);
         let current = match self.platform.query(&process) {
             Ok(current) => current,
+            Err(GpuPriorityQueryError::InvalidParameter(message))
+                if managed.is_none()
+                    && claim.owner.is_automatic()
+                    && self.platform.win32k_restricted(&identity) == Some(true) =>
+            {
+                return Ok(GpuPriorityApplyOutcome::Win32kRestricted(message));
+            }
             Err(error) => {
                 if let Some(managed) = managed {
                     self.managed.insert(identity, managed);
                 }
-                return Err(error);
+                return Err(error.into());
             }
         };
         if managed.as_ref().is_some_and(|managed| {
@@ -440,21 +466,14 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
             .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
             .collect::<Vec<_>>();
         let summary = self.release_identities(identities);
-        if summary.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(summary
-                .failures
-                .into_iter()
-                .map(|failure| {
-                    format!(
-                        "{} ({}): {}",
-                        failure.process_name, failure.process_id, failure.error
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "))
+        let mut failures = ShutdownFailures::default();
+        for failure in summary.failures {
+            failures.record(
+                format_args!("{} ({})", failure.process_name, failure.process_id),
+                &failure.error,
+            );
         }
+        failures.finish()
     }
 
     fn release_identities(
@@ -558,11 +577,11 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
                     current,
                     baseline,
                     "GPU Priority",
-                    |platform| platform.query(process),
+                    |platform| platform.query(process).map_err(Into::into),
                     |platform, value| platform.apply(process, value),
                 );
             }
-            Err(error) => Err(TransitionFailure::begin(error)),
+            Err(error) => Err(TransitionFailure::resolved(error)),
         };
         match transition {
             Ok(()) => Ok(true),
@@ -584,7 +603,7 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
                             managed.expected = baseline;
                             managed.ownership = ProcessPropertyOwnership::RelinquishPending;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -610,27 +629,15 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
     pub(crate) fn has_managed_state(&self) -> bool {
         !self.managed.is_empty()
     }
+
+    pub(crate) fn managed_process_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.managed.keys().map(|identity| identity.id)
+    }
 }
 
 impl<P: GpuPriorityPlatform> Drop for GpuPriorityController<P> {
     fn drop(&mut self) {
         let _ = self.shutdown();
-    }
-}
-
-struct TransitionFailure {
-    error: ProcessControlError,
-    uncertain: bool,
-    expected_preserved: bool,
-}
-
-impl TransitionFailure {
-    fn begin(error: ProcessControlError) -> Self {
-        Self {
-            error,
-            uncertain: false,
-            expected_preserved: false,
-        }
     }
 }
 
@@ -642,7 +649,7 @@ fn apply_transition<P: GpuPriorityPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
-        .map_err(TransitionFailure::begin)?;
+        .map_err(TransitionFailure::resolved)?;
     apply_journaled_transition(platform, process, original, expected, intent)
 }
 
@@ -653,66 +660,22 @@ fn apply_journaled_transition<P: GpuPriorityPlatform>(
     expected: u32,
     intent: P::RecoveryIntent,
 ) -> Result<(), TransitionFailure> {
-    if let Err(error) = platform.apply(process, expected) {
-        return Err(compensate_with_intent(
-            platform, process, original, intent, error,
-        ));
-    }
-    match platform.query(process) {
-        Ok(actual) if actual == expected => {}
-        Ok(actual) => {
-            return Err(compensate_with_intent(
-                platform,
-                process,
-                original,
-                intent,
-                ProcessControlError::Failed(format!(
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply(process, expected)?;
+            let actual = platform.query(process)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
                     "GPU Priority verification returned {actual}, expected {expected}."
-                )),
-            ));
-        }
-        Err(error) => {
-            return Err(compensate_with_intent(
-                platform, process, original, intent, error,
-            ));
-        }
-    }
-
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // The helper may have compacted this transition into an earlier baseline.
-        // Keep the verified target so both pending and committed journals can unwind it.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
-}
-
-fn compensate_with_intent<P: GpuPriorityPlatform>(
-    platform: &mut P,
-    process: &P::Process,
-    original: u32,
-    intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify(platform, process, original) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
+                )))
             }
-        }
-    }
+        },
+        |platform| restore_and_verify(platform, process, original),
+    )
 }
 
 fn restore_and_verify<P: GpuPriorityPlatform>(
@@ -782,17 +745,17 @@ pub(crate) fn current_process_gpu_priority(
         .map_err(|error| error.to_string())?;
     let raw = platform
         .query(&process)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ProcessControlError::from(error).to_string())?;
     gpu_priority_from_raw(raw)
         .ok_or_else(|| format!("Windows returned unsupported GPU priority value {raw}."))
 }
 
-fn gpu_error(error: GpuPriorityError) -> ProcessControlError {
+fn gpu_error(operation: &str, error: GpuPriorityError) -> ProcessControlError {
     match error {
         GpuPriorityError::ProcessExited => ProcessControlError::ProcessExited,
-        GpuPriorityError::ContextUnavailable => ProcessControlError::Unavailable(
-            "GPU scheduling priority is not available yet for this process.".to_owned(),
-        ),
+        GpuPriorityError::ContextUnavailable(status) => ProcessControlError::Unavailable(format!(
+            "GPU priority {operation} returned NTSTATUS 0x{status:08X}."
+        )),
         GpuPriorityError::InvalidReturnedPriority(priority) => ProcessControlError::Failed(
             format!("Windows returned invalid GPU priority {priority}."),
         ),

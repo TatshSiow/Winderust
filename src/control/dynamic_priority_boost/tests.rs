@@ -150,7 +150,7 @@ struct FakeRecoveryIntent {
     events: Arc<Mutex<Vec<String>>>,
 }
 
-impl DynamicPriorityBoostRecoveryIntent for FakeRecoveryIntent {
+impl ProcessRecoveryIntent for FakeRecoveryIntent {
     fn commit(self) -> Result<(), String> {
         self.events.lock().unwrap().push("commit".to_owned());
         if self.fail {
@@ -160,7 +160,7 @@ impl DynamicPriorityBoostRecoveryIntent for FakeRecoveryIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.events
             .lock()
             .unwrap()
@@ -798,6 +798,13 @@ fn shutdown_cleans_up_exit_during_restoration() {
     controller.platform.fail_next(FakeFailure::ApplyExited);
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "retain_pending"));
 }
 
 #[test]

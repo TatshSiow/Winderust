@@ -22,7 +22,15 @@ Read the relevant section before changing feature policy, ownership, restoration
 - Settings contain Plugged In policies and at most one On Battery profile. Nested
   On Battery profiles fail load, import, save, and export before normalization or
   writing can discard their settings.
-- Update checks support Stable and Pre-release channels. Automatic checks are optional; manual checks remain available on About.
+- About checks for updates manually or once at startup when enabled. One HTTPS
+  request fetches both channels from [updates.json](https://tatshsiow.github.io/Winderust/updates.json).
+  Changing channels reads the same in-memory result. Checks cannot overlap and
+  the manual button waits one minute from the last request. There is no periodic
+  polling, automatic retry, credential, disk cache or automatic installation.
+- Stable includes published full releases. Pre-release also includes published
+  previews. Compare SemVer precedence without build metadata. An empty channel
+  and a failed check have separate states. Release links always open Winderust
+  on GitHub, with the tag derived from a validated version.
 - `SettingsEditor` is the application settings boundary. It privately owns draft/revision state,
   save/cancel/import/export/auto-patch merge, runtime publication, and persisted startup intent.
   Win32 Priority Separation and Advanced Power Plan Tuning use typed application services; they
@@ -230,8 +238,10 @@ Read the relevant section before changing feature policy, ownership, restoration
   watcher or hook that misses its startup or stop deadline is treated as
   unavailable. The next reconciliation retires that instance before starting
   a replacement. The Exit confirmation reports a delay after five seconds and
-  reports unconfirmed cleanup if the worker returns an error. Recovery stays
-  available while the runtime drains.
+  reports unconfirmed cleanup if the worker returns an error or disconnects
+  before reporting a result. Once the dialog receives success, later render
+  passes keep requesting exit without polling the completed worker again.
+  Recovery stays available while the runtime drains.
 - A confirmed Windows session end follows the same cleanup path without the Exit
   confirmation. The native message closes automation admission and wakes the
   owner and UI. A canceled session end leaves automation running. Windows may
@@ -247,7 +257,8 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - Thread Priority, I/O Priority, GPU Priority, Memory Priority, and Dynamic
   Priority Boost retain exact identities for failed automatic releases and retry
-  once per second independently of feature enablement. Repeated release requests
+  once per second while the recovery journal accepts commands, independently
+  of feature enablement. Repeated release requests
   preserve the earliest pending deadline. Cancel cleanup only when that exact
   target accepts replacement ownership or completes restoration/relinquishment;
   failed or uncertain replacements retain unresolved cleanup. Memory Priority
@@ -281,12 +292,45 @@ Read the relevant section before changing feature policy, ownership, restoration
 
 - Watchdog pipe I/O runs on one dedicated transport thread. Recovery callers wait at most two seconds for a reply; uncertain delivery/acknowledgment disables further commands on that connection, while an ordinary explicit rejection preserves protocol synchronization. Generic Commit failures also block the connection: they must not permit a later mutation to overtake an unresolved transition. Power-plan Commit retries retain the exact intent ID and require acknowledgment before reuse. Keep the connection and helper journal alive until runtime shutdown so a late reply cannot trigger premature recovery or acknowledge another command. Shutdown waits at most five seconds and reports unconfirmed recovery without killing the helper. A stalled I/O thread is not joined; parent process exit closes its remaining pipe handles. This bounds caller/shutdown waits, not recovery completion by a hung helper.
 
+- If a reply times out, diagnostics record the operation, numeric identifier when
+  available, last observed transport stage and reply deadline. The stage helps
+  locate waits but is never evidence that a mutation succeeded. A late result
+  cannot unblock the connection. Subsequent requests share one blocked reason
+  so shutdown reports can count them without repeating the initial error for
+  every target.
 - Process-property controllers retain a verified target and its restoration
   baseline when Commit acknowledgment fails. Rolling back to an intermediate
   value could hide the original baseline behind an already compacted journal
   entry. Uncertain compensation keeps its acknowledged Begin pending and blocks
   further journal commands until helper recovery; it must not become a committed
   edge while its actual outcome is unknown.
+- A confirmed process or thread exit during a journaled write, readback, or
+  rollback cancels only that change's Begin. Stop writing to the departed
+  target. Keep earlier recovery records until exact-identity cleanup succeeds.
+  An access denial, ambiguous exit code or failed liveness check alone cannot
+  establish exit.
+- If Windows denies reopening a managed thread during restoration, a query-only
+  check can establish exit, a different owner or a different creation time.
+  When the query fails, only a complete fresh thread snapshot that positively
+  identifies a different owner can retire the old thread. Missing rows and
+  uncertain identity leave the denial and pending restoration intact.
+- When rollback remains uncertain, diagnostics retain the first intent ID,
+  property, PID, thread ID where applicable, and both failure reasons. While a
+  recovery block is visible in the Action Log, keep one representative row
+  per feature and count every failed attempt in its summary. Keep distinct
+  failures such as access denials visible. Shutdown reports group identical
+  blocks per controller and still attempt each cleanup.
+- Once recovery commands are blocked, pause periodic Priority Control scans
+  and ordinary priority release retries. Settings and power-source changes
+  can still withdraw claims. A blocked journal must not cause automatic app
+  exclusions. Independent power-plan cleanup keeps its own deadline. Check
+  for helper exit at most once a second while a verified Process Priority
+  baseline with no competing claim awaits release. Only after confirmed
+  helper exit may this retry restore the baseline, subject to the same
+  identity and expected-value checks. An observed external priority change
+  revokes local retry authority even if forgetting the journal entry fails.
+  A helper that never receives the request to forget still has its prior
+  journal and checks the expected value independently during recovery.
 
 - Quiet Memory Priority retries record verified baseline restorations in the
   initiating feature's Action Log when exactly one owner requested reconciliation
@@ -295,7 +339,7 @@ Read the relevant section before changing feature policy, ownership, restoration
 - A delayed failure that belongs only to static Memory Priority updates that
   feature's current status, preserving other diagnostics. Shared and Adaptive
   Engine release errors retain their existing worker error reporting.
-- Failed Process Priority and Efficiency policy releases remain queued independently of active claims. The runtime retries reconciliation once per second while pending, including with feature/master toggles disabled. Each retry resolves current claims and uses existing identity and restoration checks; it must not blindly restore over a new owner.
+- Failed Process Priority and Efficiency policy releases remain queued independently of active claims. While the journal accepts commands, the runtime retries reconciliation once per second while pending, including with feature/master toggles disabled. Each retry resolves current claims and uses existing identity and restoration checks.
 
 - Runtime restoration is a product safety barrier: every reversible runtime
   change owned by Winderust must capture its pre-Winderust value and restore it
@@ -1301,8 +1345,34 @@ Read the relevant section before changing feature policy, ownership, restoration
   baseline writes in Action Log even when the feature is disabled. The current
   restoration error clears after cleanup while any unrelated application or
   observation error remains visible.
-  GPU Priority treats a temporarily unavailable GPU scheduling context as
-  pending and retries without auto-excluding the process. Memory Priority
+  Automatic Priority Control and Adaptive Engine skip Winderust and its live
+  helpers before building claims. The independent handle acquisition check
+  still protects them. Dynamic Priority Boost preserves the denial reason.
+  GPU Priority retries unavailable targets without auto-excluding them.
+  When an initial automatic GPU priority query returns `STATUS_INVALID_PARAMETER`
+  on an unmanaged process, the controller checks the Windows restriction on
+  graphics system calls. Only a confirmed restriction on that same process
+  instance produces an INFO skip. An unreadable, audit-only or absent restriction
+  leaves the original warning and retry behavior in place. The check never
+  replaces manual actions, verification, rollback, or restoration.
+  Confirmed skips avoid further automatic GPU queries for that PID and creation
+  time, including across temporary changes in eligibility. A completed scan
+  retires missing and replaced instances. Disabling the policy resets the cache.
+  Existing ownership for that PID always takes precedence. Other processes
+  sharing the same executable remain eligible. Skips never count as successful
+  changes or failures in the Action Log.
+  Skip summaries count distinct process instances by PID and creation time,
+  once per reporting window. A successful sibling with the same executable
+  cannot clear another instance's skip. An observed denial takes precedence
+  over unavailability within the same window. INFO and WARN have independent
+  30-second summary windows. A single target uses the
+  Action Log process name and PID columns. A group lists executable names
+  and PIDs in the reason. Details include the process start time in UTC,
+  the reported cause and any whole seconds between observation and reporting.
+  The first 32 instances retain details. Larger groups show the omitted count.
+  The CSV export uses the same rows. Full executable paths stay out of these
+  summaries. Clearing the Action Log or disabling capture for a level invalidates
+  its queued details without changing live retry or suppression state. Memory Priority
   restoration counts and Action Log entries describe verified baseline writes.
 
 ## Sleep Prevention

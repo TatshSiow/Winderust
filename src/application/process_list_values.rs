@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
-    sync::Arc,
-};
+use std::path::Path;
 
 use rust_i18n::t;
 
@@ -13,24 +9,15 @@ use crate::{
         ProcessIoPrioritySetting, ProcessMemoryPrioritySetting, ProcessPrioritySetting,
         ProcessThreadPrioritySetting,
     },
-    foreground::{
-        self, ProcessActionTarget, ProcessActionTargetError, ProcessInfo, ProcessResourceSample,
-    },
+    foreground::{ProcessActionTarget, ProcessActionTargetError, ProcessInfo},
     memory_units::MEBIBYTE,
-    platform::windows::{
-        gpu_memory::{GpuMemorySample, GpuMemorySampler},
-        gpu_usage::GpuUsageQuery,
-    },
 };
 
-#[derive(Debug, Clone)]
-pub(crate) struct Population {
-    pub(crate) processes: Vec<ProcessInfo>,
-    pub(crate) samples: Arc<BTreeMap<u32, ProcessResourceSample>>,
-    pub(crate) gpu_memory: BTreeMap<u32, GpuMemorySample>,
-    pub(crate) gpu_usage: HashMap<u32, f32>,
-    pub(crate) total_memory_bytes: Option<u64>,
-}
+mod sampling;
+
+#[cfg(test)]
+pub(crate) use sampling::Population;
+pub(crate) use sampling::{LiveSampler, LiveSnapshot, Snapshot};
 
 pub(crate) fn snapshot_target(
     p: &ProcessInfo,
@@ -108,16 +95,37 @@ fn working_set_uses_mebibytes_or_percentage_of_physical_ram() {
     );
 }
 
-pub(crate) fn compare_measurements<T>(
-    left: Option<T>,
-    right: Option<T>,
-    descending: bool,
-    compare: impl FnOnce(T, T) -> std::cmp::Ordering,
-) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) if descending => compare(right, left),
-        (Some(left), Some(right)) => compare(left, right),
-        (left, right) => right.is_some().cmp(&left.is_some()),
+/// An unsigned key with the same order as `f32::total_cmp`, including signed zero.
+pub(crate) fn percentage_sort_key(value: f32) -> u32 {
+    let bits = value.to_bits();
+    if value.is_sign_negative() {
+        !bits
+    } else {
+        bits ^ (1 << 31)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn percentage_keys_preserve_total_order() {
+    let values = [
+        -f32::NAN,
+        f32::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        f32::INFINITY,
+        f32::NAN,
+        f32::from_bits(0x7fc0_0001),
+    ];
+    for left in values {
+        for right in values {
+            assert_eq!(
+                percentage_sort_key(left).cmp(&percentage_sort_key(right)),
+                left.total_cmp(&right)
+            );
+        }
     }
 }
 
@@ -129,63 +137,6 @@ pub(crate) fn format_cpu_time(ticks_100ns: u64) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
-}
-
-fn sample_gpu_usage(query: &mut Option<GpuUsageQuery>) -> Option<HashMap<u32, f32>> {
-    let priming = query.is_none();
-    if priming {
-        *query = GpuUsageQuery::open().ok();
-    }
-    match query.as_mut()?.sample_processes() {
-        Ok(samples) if !priming => samples,
-        Ok(_) => None,
-        Err(_) => {
-            *query = None;
-            None
-        }
-    }
-}
-
-pub(crate) fn load_population(
-    gpu_memory_sampler: Option<&mut GpuMemorySampler>,
-    gpu_usage_query: Option<&mut Option<GpuUsageQuery>>,
-) -> Result<Population, String> {
-    let (processes, samples, gpu_memory, gpu_usage) =
-        if gpu_memory_sampler.is_some() || gpu_usage_query.is_some() {
-            let processes = foreground::list_processes_with_paths()?;
-            let mut gpu_usage = gpu_usage_query
-                .and_then(sample_gpu_usage)
-                .unwrap_or_default();
-            let mut gpu_memory = gpu_memory_sampler
-                .and_then(GpuMemorySampler::sample)
-                .unwrap_or_default();
-            let samples = foreground::sample_process_resources(
-                &processes,
-                foreground::ProcessResourceSampling::WithEfficiencyMode,
-            );
-            retain_verified_gpu_samples(&samples, &mut gpu_usage, &mut gpu_memory);
-            (processes, samples, gpu_memory, gpu_usage)
-        } else {
-            let (processes, samples) = foreground::process_list::list_processes_with_resources()?;
-            (processes, samples, BTreeMap::new(), HashMap::new())
-        };
-    Ok(Population {
-        total_memory_bytes: crate::dashboard_metrics::sample_memory_usage().total_physical_bytes,
-        processes,
-        samples: Arc::new(samples),
-        gpu_memory,
-        gpu_usage,
-    })
-}
-
-fn retain_verified_gpu_samples(
-    samples: &BTreeMap<u32, ProcessResourceSample>,
-    gpu_usage: &mut HashMap<u32, f32>,
-    gpu_memory: &mut BTreeMap<u32, GpuMemorySample>,
-) {
-    // Resource sampling after the GPU reads verifies the catalog's PID and creation time.
-    gpu_usage.retain(|pid, _| samples.contains_key(pid));
-    gpu_memory.retain(|pid, _| samples.contains_key(pid));
 }
 
 #[derive(Default)]
@@ -312,8 +263,6 @@ pub(crate) fn is_default(v: Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cpu::ProcessCpuSample;
-    use std::time::Instant;
 
     #[test]
     fn guarded_audio_process_exposes_only_an_identified_readback_target() {
@@ -347,35 +296,5 @@ mod tests {
         assert!(snapshot_target(&process, &guard).is_err());
         process.creation_time = None;
         assert!(property_target(&process).is_err());
-    }
-
-    #[test]
-    fn both_gpu_metrics_require_a_verified_catalog_process() {
-        let current = 24;
-        let unverified = 48;
-        let samples = BTreeMap::from([(
-            current,
-            ProcessResourceSample {
-                cpu: ProcessCpuSample {
-                    cpu_time_100ns: 0,
-                    sampled_at: Instant::now(),
-                },
-                creation_time: 10,
-                working_set_bytes: None,
-                private_commit_bytes: None,
-                efficiency_mode: None,
-            },
-        )]);
-        let memory = GpuMemorySample {
-            dedicated_bytes: Some(32_768),
-            shared_bytes: Some(4_096),
-        };
-        let mut gpu_usage = HashMap::from([(current, 12.5), (unverified, 90.0)]);
-        let mut gpu_memory = BTreeMap::from([(current, memory), (unverified, memory)]);
-
-        retain_verified_gpu_samples(&samples, &mut gpu_usage, &mut gpu_memory);
-
-        assert_eq!(gpu_usage, HashMap::from([(current, 12.5)]));
-        assert_eq!(gpu_memory, BTreeMap::from([(current, memory)]));
     }
 }

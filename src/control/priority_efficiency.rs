@@ -22,9 +22,9 @@ use crate::{
 
 use super::process::{
     open_process_for_property_query, open_process_for_set_information,
-    restore_process_property_without_journal, transition_failure_error, ControlOwner,
+    restore_process_property_without_journal, retained_process_error, ControlOwner,
     ProcessControlError, ProcessControlTarget, ProcessIdentity,
-    ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey,
+    ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,7 +263,7 @@ impl CompoundAction {
 
 pub(crate) trait PriorityEfficiencyRecoveryIntent {
     fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
+    fn retain_pending(self, reason: &str) -> Result<(), String>;
     fn relinquish(self) -> Result<(), String>;
 }
 
@@ -272,8 +272,8 @@ impl PriorityEfficiencyRecoveryIntent for RecoveryIntent {
         RecoveryIntent::commit(self)
     }
 
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
+    fn retain_pending(self, reason: &str) -> Result<(), String> {
+        RecoveryIntent::retain_pending(self, reason)
     }
 
     fn relinquish(self) -> Result<(), String> {
@@ -341,14 +341,16 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
     }
 
     fn query_priority(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
-        windows_priority_efficiency::query_priority(process).map_err(ProcessControlError::from)
+        windows_priority_efficiency::query_priority(process)
+            .map_err(|error| retained_process_error(process, ProcessControlError::from(error)))
     }
 
     fn query_power(
         &mut self,
         process: &Self::Process,
     ) -> Result<PowerThrottlingState, ProcessControlError> {
-        windows_priority_efficiency::query_power(process).map_err(power_throttling_error)
+        windows_priority_efficiency::query_power(process)
+            .map_err(|error| retained_process_error(process, power_throttling_error(error)))
     }
 
     fn begin_priority_change(
@@ -362,7 +364,7 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
             ProcessValue::PriorityClass(original),
             ProcessValue::PriorityClass(expected),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn recovery_helper_has_exited(&mut self) -> bool {
@@ -388,7 +390,7 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
                 state_mask: expected.state_mask,
             },
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn apply_priority(
@@ -397,7 +399,7 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         priority: u32,
     ) -> Result<(), ProcessControlError> {
         windows_priority_efficiency::set_priority(process, priority)
-            .map_err(ProcessControlError::from)
+            .map_err(|error| retained_process_error(process, ProcessControlError::from(error)))
     }
 
     fn apply_power(
@@ -405,7 +407,8 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         process: &Self::Process,
         state: PowerThrottlingState,
     ) -> Result<(), ProcessControlError> {
-        windows_priority_efficiency::set_power(process, state).map_err(power_throttling_error)
+        windows_priority_efficiency::set_power(process, state)
+            .map_err(|error| retained_process_error(process, power_throttling_error(error)))
     }
 
     fn relinquish_priority(
@@ -413,12 +416,12 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
         forget_priority_class_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 
     fn relinquish_power(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         forget_power_throttling_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -873,7 +876,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         }
         let result = match self.release_open_priority(&identity, &process) {
             Err(ProcessControlError::ProcessExited) => {
-                self.platform.relinquish_priority(&identity).map(|()| false)
+                self.forget_released_priority(&identity).map(|()| false)
             }
             result => result,
         };
@@ -1162,9 +1165,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         };
 
         if let Err(priority_error) = priority_result {
-            if keep_managed_compound {
+            if keep_managed_compound || priority_error == ProcessControlError::ProcessExited {
                 // A committed or pending transition still owns either property's
-                // baseline. Leave both ledgers intact until recovery resolves it.
+                // baseline. Leave the ledgers for recovery or exact exit cleanup.
                 return Err(priority_error);
             }
             if power_changed {
@@ -1202,10 +1205,11 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                             rollback_previous,
                             failure,
                         );
-                        return Err(ProcessControlError::Failed(format!(
-                            "{priority_error} Efficiency Mode rollback also failed: {}",
-                            error
-                        )));
+                        if error == ProcessControlError::ProcessExited {
+                            return Err(error);
+                        }
+                        return Err(priority_error
+                            .with_rollback_error("Efficiency Mode rollback also failed", error));
                     }
                 }
             } else {
@@ -1909,6 +1913,17 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         self.release_open_priority(identity, &process)
     }
 
+    fn forget_released_priority(
+        &mut self,
+        identity: &ProcessIdentity,
+    ) -> Result<(), ProcessControlError> {
+        match self.platform.relinquish_priority(identity) {
+            // Only the confirmed exit of the retained helper makes a failed Forget final.
+            Err(_) if self.platform.recovery_helper_has_exited() => Ok(()),
+            result => result,
+        }
+    }
+
     fn release_open_priority(
         &mut self,
         identity: &ProcessIdentity,
@@ -1955,6 +1970,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                     managed.baseline,
                     intent,
                 ),
+                Err(ProcessControlError::ProcessExited) => {
+                    Err(transition_rejected(ProcessControlError::ProcessExited))
+                }
                 Err(_)
                     if ownership == PropertyOwnership::Verified
                         && self.platform.recovery_helper_has_exited() =>
@@ -1994,7 +2012,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         if let Some(managed) = self.managed_priorities.get_mut(identity) {
                             managed.expected = managed.baseline;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -2100,7 +2118,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         if let Some(managed) = self.managed_power.get_mut(identity) {
                             managed.expected = managed.baseline;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -2134,7 +2152,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let Some(identity) = identity else {
             return;
         };
-        match self.platform.relinquish_priority(identity) {
+        match self.forget_released_priority(identity) {
             Ok(()) => {
                 self.managed_priorities.remove(identity);
             }
@@ -2286,20 +2304,67 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         now: Instant,
     ) -> PriorityEfficiencyReleaseRetries {
+        self.retry_releases(now, false)
+    }
+
+    pub(crate) fn has_pending_priority_release(&self) -> bool {
+        !self.pending_priority_releases.is_empty()
+            && self.verified_priority_releases().next().is_some()
+    }
+
+    fn verified_priority_releases(
+        &self,
+    ) -> impl Iterator<Item = (&ProcessIdentity, &PendingRelease)> {
+        self.managed_priorities
+            .iter()
+            .filter_map(move |(identity, managed)| {
+                if managed.ownership != PropertyOwnership::Verified {
+                    return None;
+                }
+                let pending = identity.target_entry(&self.pending_priority_releases)?;
+                // Only baseline releases qualify. A manual override or a policy
+                // handoff cannot be replaced after the journal has stopped.
+                (managed.owner.is_automatic() == pending.owner.is_automatic()
+                    && !self
+                        .priority_claims
+                        .values()
+                        .any(|claims| identity.target_entry(claims).is_some()))
+                .then_some((identity, pending))
+            })
+    }
+
+    pub(crate) fn retry_priority_after_helper_exit(
+        &mut self,
+        now: Instant,
+    ) -> PriorityEfficiencyReleaseRetries {
+        self.retry_releases(now, true)
+    }
+
+    fn retry_releases(
+        &mut self,
+        now: Instant,
+        after_helper_exit: bool,
+    ) -> PriorityEfficiencyReleaseRetries {
         let mut retries = PriorityEfficiencyReleaseRetries::default();
         if self.release_retry_delay(now) != Some(Duration::ZERO) {
             return retries;
         }
-        let priority = self
-            .pending_priority_releases
-            .clone()
-            .into_iter()
-            .map(|(key, pending)| (ManagedProperty::Priority, key, pending));
-        let power = self
-            .pending_power_releases
-            .clone()
-            .into_iter()
-            .map(|(key, pending)| (ManagedProperty::Power, key, pending));
+        let priority = if after_helper_exit {
+            self.verified_priority_releases()
+                .map(|(identity, pending)| (identity.key(), pending.clone()))
+                .collect()
+        } else {
+            self.pending_priority_releases.clone()
+        }
+        .into_iter()
+        .map(|(key, pending)| (ManagedProperty::Priority, key, pending));
+        let power = if after_helper_exit {
+            BTreeMap::new()
+        } else {
+            self.pending_power_releases.clone()
+        }
+        .into_iter()
+        .map(|(key, pending)| (ManagedProperty::Power, key, pending));
         for (property, key, pending) in priority.chain(power) {
             let owner = pending.owner;
             let static_priority = matches!(property, ManagedProperty::Priority)
@@ -2383,11 +2448,18 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             }))
             .collect::<Vec<_>>();
         releases.sort_by_key(|release| std::cmp::Reverse(release.0));
-        let mut failures = Vec::new();
+        let mut failures = ShutdownFailures::default();
         for (_, property, identity) in releases {
             let result = match property {
                 ManagedProperty::Priority => self.release_priority_identity(&identity),
                 ManagedProperty::Power => self.release_power_identity(&identity),
+            };
+            let result = match result {
+                Err(ProcessControlError::ProcessExited) => match property {
+                    ManagedProperty::Priority => self.forget_released_priority(&identity),
+                    ManagedProperty::Power => self.platform.relinquish_power(&identity),
+                },
+                result => result.map(|_| ()),
             };
             match result {
                 Ok(_) => match property {
@@ -2404,21 +2476,18 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         ManagedProperty::Power => self.finish_power_relinquishment(&identity),
                     };
                     if let Err(error) = relinquish {
-                        failures.push(format!("{} ({}): {error}", identity.name, identity.id));
+                        failures
+                            .record(format_args!("{} ({})", identity.name, identity.id), &error);
                     }
                     self.managed_priorities.remove(&identity);
                     self.managed_power.remove(&identity);
                 }
                 Err(error) => {
-                    failures.push(format!("{} ({}): {error}", identity.name, identity.id))
+                    failures.record(format_args!("{} ({})", identity.name, identity.id), &error)
                 }
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
+        failures.finish()
     }
 
     fn effective_priority_claim(&self, key: &ProcessTargetKey) -> Option<&PriorityClassClaim> {
@@ -2626,9 +2695,15 @@ fn transition_pending(
     compensation_error: ProcessControlError,
     intent: impl PriorityEfficiencyRecoveryIntent,
 ) -> TransitionFailure {
-    let recovery_error = intent.retain_pending().err();
+    if compensation_error == ProcessControlError::ProcessExited {
+        return transition_rejected(compensation_error);
+    }
+    let mut message = format!("{primary_error} Compensation failed: {compensation_error}.");
+    if let Err(error) = intent.retain_pending(&message) {
+        message.push_str(&format!(" Recovery journal update failed: {error}."));
+    }
     TransitionFailure {
-        error: transition_failure_error(primary_error, compensation_error, recovery_error),
+        error: ProcessControlError::Recovery(message),
         status: TransitionStatus::Pending,
     }
 }

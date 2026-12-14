@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
     sync::Arc,
@@ -11,14 +11,13 @@ use cpui::{
     Align, Color, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
     Theme, Tone, Ui,
 };
-use foldhash::fast::RandomState;
 use rust_i18n::t;
 
 use crate::{
     application::{
         process_list_values::{
-            compare_measurements, compare_process_names, format_cpu_time, format_mebibytes,
-            format_memory_usage, live_action_available, load_population, protected, Population,
+            compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
+            live_action_available, percentage_sort_key, protected, LiveSnapshot, Snapshot,
         },
         SettingsEditor,
     },
@@ -26,10 +25,8 @@ use crate::{
         ProcessGuardSettings, ProcessListColumn as Column, ProcessListSettings,
         ProcessListStatus as Status,
     },
-    cpu::process_cpu_usage_batch,
-    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    foreground::{executable_grouping_key, ProcessInfo},
     memory_units::MEBIBYTE,
-    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         notifications::{self, Observed},
@@ -45,60 +42,17 @@ use crate::{
 use super::{actions, menu, search_placeholder};
 
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use crate::{application::process_list_values::Population, foreground::ProcessResourceSample};
+#[cfg(test)]
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
 const CONTEXT_MENU_REVEAL: &str = "process-context-menu";
-
-#[derive(Default)]
-pub(in crate::ui) struct LiveSampler {
-    gpu_usage_query: Option<GpuUsageQuery>,
-    gpu_memory: GpuMemorySampler,
-    previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
-}
-
-pub(in crate::ui) type LiveSnapshot = Result<Snapshot, String>;
-
-pub(in crate::ui) struct Snapshot {
-    population: Population,
-    cpu: HashMap<u32, f32, RandomState>,
-}
-
-impl LiveSampler {
-    pub(in crate::ui) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
-        if !gpu_usage {
-            self.gpu_usage_query = None;
-        }
-        if !gpu_memory {
-            self.gpu_memory = GpuMemorySampler::default();
-        }
-        let population = load_population(
-            gpu_memory.then_some(&mut self.gpu_memory),
-            gpu_usage.then_some(&mut self.gpu_usage_query),
-        )?;
-        let cpu = self.sample_cpu(&population.samples);
-        Ok(Snapshot { population, cpu })
-    }
-
-    fn sample_cpu(
-        &mut self,
-        samples: &Arc<BTreeMap<u32, ProcessResourceSample>>,
-    ) -> HashMap<u32, f32, RandomState> {
-        let mut measure = process_cpu_usage_batch();
-        let cpu = samples
-            .iter()
-            .filter_map(|(&pid, sample)| {
-                let previous = self.previous.get(&pid)?;
-                (previous.creation_time == sample.creation_time).then_some(())?;
-                Some((pid, measure(previous.cpu, sample.cpu)?))
-            })
-            .collect();
-        self.previous = Arc::clone(samples);
-        cpu
-    }
-}
 
 impl Status {
     const ALL: [Self; 6] = [
@@ -884,25 +838,7 @@ impl List {
         }
         let (column, direction) = self.effective_sort();
         let descending = direction == SortDirection::Descending;
-        let pid = |row: &Row| processes[row.members()[0]].id;
-        let compare = |left: &Row, right: &Row| {
-            left.compare(right, column, snapshot, descending)
-                .then_with(|| pid(left).cmp(&pid(right)))
-        };
-        match column {
-            Column::Status => {
-                sort_rows_by_key(
-                    &mut rows,
-                    descending,
-                    |row| row.status(snapshot, status, &self.guard),
-                    pid,
-                );
-            }
-            Column::User => {
-                sort_rows_by_key(&mut rows, descending, |row| row.user(snapshot), pid);
-            }
-            _ => rows.sort_by(compare),
-        }
+        self.sort_rows(&mut rows, column, snapshot, status, descending);
         if self.expanded.is_empty() {
             return rows;
         }
@@ -925,11 +861,54 @@ impl List {
                     });
                 }
                 if sort_children {
-                    expanded[start..].sort_by(compare);
+                    self.sort_rows(&mut expanded[start..], column, snapshot, status, descending);
                 }
             }
         }
         expanded
+    }
+
+    fn sort_rows(
+        &self,
+        rows: &mut [Row],
+        column: Column,
+        snapshot: &Snapshot,
+        status: &RuntimeFeatureStatus,
+        descending: bool,
+    ) {
+        let first = |row: &Row| &snapshot.population.processes[row.members()[0]];
+        let pid = |row: &Row| first(row).id;
+        match column {
+            Column::Name | Column::Pid => rows.sort_by(|left, right| {
+                let order = if column == Column::Name {
+                    compare_process_names(&first(left).name, &first(right).name)
+                } else {
+                    pid(left).cmp(&pid(right))
+                };
+                (if descending { order.reverse() } else { order })
+                    .then_with(|| pid(left).cmp(&pid(right)))
+            }),
+            Column::Status => sort_rows_by_key(
+                rows,
+                descending,
+                |row| Some(row.status(snapshot, status, &self.guard)),
+                pid,
+            ),
+            Column::User => sort_rows_by_key(rows, descending, |row| Some(row.user(snapshot)), pid),
+            Column::Cpu | Column::Gpu => sort_rows_by_key(
+                rows,
+                descending,
+                |row| row.percent(column, snapshot).map(percentage_sort_key),
+                pid,
+            ),
+            Column::CpuTime
+            | Column::WorkingSet
+            | Column::PrivateCommit
+            | Column::DedicatedGpuMemory
+            | Column::SharedGpuMemory => {
+                sort_rows_by_key(rows, descending, |row| row.quantity(column, snapshot), pid);
+            }
+        }
     }
 }
 
@@ -969,13 +948,26 @@ fn visibility_checkbox<T: Copy + PartialEq>(
 fn sort_rows_by_key<K: Ord>(
     rows: &mut [Row],
     descending: bool,
-    key: impl Fn(&Row) -> K,
+    key: impl Fn(&Row) -> Option<K>,
     pid: impl Fn(&Row) -> u32,
 ) {
+    fn sort<T: Ord>(rows: &mut [Row], key: impl Fn(&Row) -> T) {
+        // Two expanded children need one comparison and no allocation for keys.
+        if rows.len() <= 2 {
+            rows.sort_by_key(key);
+        } else {
+            rows.sort_by_cached_key(key);
+        }
+    }
+
+    // Missing measurements sort last in either direction. PID ties always ascend.
     if descending {
-        rows.sort_by_cached_key(|row| (Reverse(key(row)), pid(row)));
+        sort(rows, |row| (Reverse(key(row)), pid(row)));
     } else {
-        rows.sort_by_cached_key(|row| (key(row), pid(row)));
+        sort(rows, |row| {
+            let value = key(row);
+            (value.is_none(), value, pid(row))
+        });
     }
 }
 
@@ -1140,47 +1132,6 @@ impl Row {
         };
         value.unwrap_or_else(|| "—".to_owned())
     }
-
-    fn compare(
-        &self,
-        other: &Row,
-        column: Column,
-        snapshot: &Snapshot,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        let processes = &snapshot.population.processes;
-        let order = match column {
-            Column::Name => compare_process_names(
-                &processes[self.members()[0]].name,
-                &processes[other.members()[0]].name,
-            ),
-            Column::Pid => processes[self.members()[0]]
-                .id
-                .cmp(&processes[other.members()[0]].id),
-            Column::Status | Column::User => unreachable!("column uses cached keys"),
-            Column::Cpu | Column::Gpu => {
-                return compare_measurements(
-                    self.percent(column, snapshot),
-                    other.percent(column, snapshot),
-                    descending,
-                    |left, right| left.total_cmp(&right),
-                );
-            }
-            _ => {
-                return compare_measurements(
-                    self.quantity(column, snapshot),
-                    other.quantity(column, snapshot),
-                    descending,
-                    |left, right| left.cmp(&right),
-                );
-            }
-        };
-        if descending {
-            order.reverse()
-        } else {
-            order
-        }
-    }
 }
 
 fn status_cell(ui: &mut Ui<'_>, status: Status) -> Response {
@@ -1341,48 +1292,6 @@ mod interaction_tests {
         }
     }
 
-    #[cfg(not(miri))]
-    #[test]
-    fn cpu_samples_share_whole_generations_without_reusing_a_replaced_pid() {
-        use crate::cpu::ProcessCpuSample;
-        use std::time::{Duration, Instant};
-
-        let mut sampler = LiveSampler::default();
-        let pid = 101;
-        let start = Instant::now();
-        let sample = |second, creation_time, cpu_time_100ns| {
-            Arc::new(BTreeMap::from([(
-                pid,
-                ProcessResourceSample {
-                    cpu: ProcessCpuSample {
-                        cpu_time_100ns,
-                        sampled_at: start + Duration::from_secs(second),
-                    },
-                    creation_time,
-                    working_set_bytes: None,
-                    private_commit_bytes: None,
-                    efficiency_mode: None,
-                },
-            )]))
-        };
-        let first = sample(0, 1, 1_000);
-        assert!(sampler.sample_cpu(&first).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &first));
-
-        let later = sample(1, 1, 10_000);
-        assert!(sampler.sample_cpu(&later)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later));
-
-        let replacement = sample(2, 2, 20_000);
-        assert!(sampler.sample_cpu(&replacement).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &replacement));
-
-        let later_replacement = sample(3, 2, 30_000);
-        assert!(sampler.sample_cpu(&later_replacement)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later_replacement));
-        assert_eq!(first[&pid].cpu.cpu_time_100ns, 1_000);
-    }
-
     #[test]
     fn live_grouping_keys_borrow_unchanged_windows_paths() {
         use std::os::windows::ffi::OsStringExt;
@@ -1421,6 +1330,74 @@ mod interaction_tests {
             let rows = &list.projection.rows;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].members(), [expected]);
+        }
+    }
+
+    #[test]
+    fn numeric_sort_uses_group_totals_with_pid_ties_and_missing_values_last() {
+        use crate::cpu::ProcessCpuSample;
+
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let template = snapshot.population.processes[0].clone();
+        snapshot.population.processes.clear();
+        let sampled_at = std::time::Instant::now();
+        for (id, group, value) in [
+            (40, 40, 4u64),
+            (41, 40, 6),
+            (20, 20, 10),
+            (10, 10, 0),
+            (50, 50, u64::MAX),
+            (51, 50, 1),
+            (30, 30, 7),
+        ] {
+            snapshot.population.processes.push(ProcessInfo {
+                id,
+                image_path: Some(PathBuf::from(format!(r"C:\Apps\group{group}.exe"))),
+                ..template.clone()
+            });
+            if id == 10 {
+                continue;
+            }
+            // Group 50 has incomplete CPU data and overflows a byte sum.
+            if id != 50 {
+                snapshot.cpu.insert(id, value as f32);
+            }
+            Arc::make_mut(&mut snapshot.population.samples).insert(
+                id,
+                ProcessResourceSample {
+                    cpu: ProcessCpuSample {
+                        cpu_time_100ns: value,
+                        sampled_at,
+                    },
+                    creation_time: template.creation_time.unwrap(),
+                    working_set_bytes: Some(value),
+                    private_commit_bytes: Some(value),
+                    efficiency_mode: None,
+                },
+            );
+        }
+        let status = RuntimeFeatureStatus::default();
+        for column in [
+            Column::Cpu,
+            Column::WorkingSet,
+            Column::PrivateCommit,
+            Column::CpuTime,
+        ] {
+            for (direction, expected) in [
+                (SortDirection::Ascending, [30, 20, 40, 10, 50]),
+                (SortDirection::Descending, [20, 40, 30, 10, 50]),
+            ] {
+                let list = List {
+                    sort: Some((column, direction)),
+                    ..List::default()
+                };
+                let ids: Vec<_> = list
+                    .rows(&snapshot, &status)
+                    .iter()
+                    .map(|row| snapshot.population.processes[row.members()[0]].id)
+                    .collect();
+                assert_eq!(ids, expected, "{column:?} {direction:?}");
+            }
         }
     }
 

@@ -40,9 +40,12 @@ Windows events / UI intent / persisted settings
 - `RuntimeHandle` owns worker lifecycle, event sources, typed commands, and published status.
 - `RuntimeCore` owns reconciliation order, shared observations, controller composition, and
   shutdown.
-- Keep Running adds one bounded native-launch worker behind its runtime coordinator.
-  Per-rule policy stays separate from native resources; unresolved operations retain
-  their owner even after rule removal. Native calls never hold the shared intake lock.
+- Keep Running has one bounded native-launch worker. In
+  `src/runtime/automation/keep_running/`, `observations.rs` verifies retained
+  members and checks all rule pairs for file or process conflicts. `launch.rs`
+  scans again before preparation and before reserving a launch. The coordinator
+  retains unresolved operations even after rule removal. Native calls never
+  hold the shared intake lock.
 - Instance Limits uses one fresh read-only process catalog per pass, a control-layer
   safety adapter, and a pure incident manager. The collector retains exact observed
   members and their live handles; the count adapter drops them before publishing
@@ -121,8 +124,9 @@ remain available in Git history rather than in the active documentation set.
 ## Source map
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
-- `src/ui/workspace.rs`: CPUI composition, page dispatch, settings
-  publication, and teardown. `src/ui/lifecycle.rs` owns native window and
+- `src/ui/workspace.rs` owns CPUI composition, page dispatch and settings
+  publication. `src/ui/workspace/exit.rs` handles Exit confirmation, runs cleanup
+  on a worker and keeps the result across redraws. `src/ui/lifecycle.rs` owns native window and
   tray integration. Page editors, telemetry presentation, and the Process List
   live in sibling modules. Runtime work goes through typed commands and services.
 - `src/ui/power_pages.rs` and `src/ui/cpu_pages.rs` route their workspace pages
@@ -133,21 +137,90 @@ remain available in Git history rather than in the active documentation set.
 - `src/ui/preview.rs`: read-only Dashboard preview. It opens before elevation
   and runtime startup and uses the shared telemetry and presentation helpers.
 - `src/application/process_rules.rs`: shared rule-construction helpers.
-- `src/application/navigation.rs`: shared page enum, section grouping, labels,
-  search, and history.
+- `src/application/shutdown.rs` coordinates explicit Exit and cleanup when the
+  workspace returns. It drains the runtime before finishing recovery, attempts
+  both steps even if the first fails and reports both errors.
+- `src/application/navigation.rs` owns pages, section grouping, labels, search,
+  and history. Its `feature_toggles!` list maps each switchable page to one
+  settings field. Navigation, tray switches, and keyboard shortcuts use the
+  generated read and write accessors. Profile selection stays with the caller.
 - `src/runtime/benchmark.rs` and `src/runtime/benchmark/`: optional runtime
   measurement and CPU Limiter benchmark entry points.
-- `src/config/settings.rs`: persisted settings structs and defaults;
-  `src/config/settings/validation.rs` owns shared persistence preflight and UI limits.
+- `src/config/settings.rs` assembles the persisted settings and their defaults.
+  Within `src/config/settings/`, `power_plan_control.rs`, `app_suspension.rs`,
+  `memory_trim.rs` and `sleep_prevention.rs` own their feature types and rules.
+  `validation.rs` coordinates shared persistence checks and UI limits.
 - `src/config/storage.rs`: config path, TOML load/save/import/export.
 - `src/application/settings.rs`: `SettingsEditor`, the sole settings draft/revision/persistence and
   startup-intent application boundary. `src/application/win32_priority_separation.rs` and
   `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows
   operations and typed staged errors; neither is temporary managed or crash-recovery state.
-- `src/runtime/automation.rs`: `RuntimeHandle`, event-source lifecycle, and worker scheduling loop. Runtime feature execution and power-plan policy state live in `src/runtime/automation/runner.rs`; wake/event decisions live in `wake.rs`; status fan-out lives in `status.rs`; activation predicates and refresh timing live in `requirements.rs`.
+- `src/runtime/automation.rs` owns `RuntimeHandle`, event sources, dispatch order
+  and the final generation checks before sleep and exit. Within `automation/`,
+  `wake_schedule.rs` classifies queued commands and applies event invalidations.
+  `source_policy.rs` and `priority_plan.rs` handle power-source uncertainty and
+  fallback checks. `priority_dispatch.rs` runs Efficiency Mode and Process
+  Priority before Adaptive Engine, then the remaining Priority Control updates
+  after Bottleneck Classifier and before manual commands. Both stages use the
+  same observations and pass timestamp.
+  `refresh_plan.rs` selects the features and intervals for a pass.
+  It checks pending work again after dispatch so one-time events can finish
+  without leaving an idle polling loop.
+- `src/runtime/scheduler.rs` keeps a deadline for each feature in `RefreshScheduler`.
+  The pass-local `RefreshSchedule` shares interval caps between dispatch and sleep.
+  The earliest active deadline, shortest interval cap and Power Plan Control
+  delay all bound the wait. The worker checks exit eligibility only when no
+  scheduled work keeps it alive.
+- `src/runtime/automation/runner.rs` owns `RuntimeCore` and power-plan policy
+  state. `runner/power_plan_control.rs` gathers rule
+  inputs, calls the decision engine once and reconciles the result through the
+  shared controller. It confirms By CPU Load holds on unchanged plans and
+  prepares Action Log details only for switches and failures.
+  `runner/priority_control.rs` groups the
+  seven automatic Priority Control managers and their update entry points.
+  `runner/priority_control/release.rs` coordinates pending releases and reports
+  their results. Controllers stay on `RuntimeCore` so automatic updates,
+  manual actions, Adaptive Engine, and shutdown share the same owners.
+  `runner/resource_thresholds.rs` coordinates Resource Thresholds actions
+  within a pass. `wake.rs` handles the shared wait and input hooks,
+  `status.rs` publishes status and `requirements.rs` defines feature
+  requirements and refresh intervals.
+- `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
+  `src/backend/crash_recovery/transport.rs` handles ordered pipe requests, replies,
+  timeout diagnostics and connection blocking. `src/backend/crash_recovery/journal.rs` groups entries
+  by target and property, compacts committed changes and determines the baseline
+  to restore. Pending intents stay separate until replay.
+- `src/foreground/process_list.rs` owns live Process List observations and the
+  per-refresh account cache. `src/foreground/process_list/installed_guard_candidates.rs`
+  adds installed Process Guard candidates without granting control access.
+- `src/application/process_list_values/sampling.rs` combines resource samples
+  with requested GPU readings and calculates CPU usage across consecutive
+  snapshots. A PID must match the same creation time in both samples.
+  The UI reader owns the sampler's lifetime. `src/ui/process_list/live.rs`
+  owns row presentation and interaction.
 - `src/backend/self_power.rs`: process-lifetime self-power controller and retry
   watcher, independent of the automation worker and GUI lifetime.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive plan baselines, verification, recovery sequencing, compensation, and release.
+- `src/features/priority_control.rs` shares automatic target eligibility across all
+  seven Priority Control features. Thread Priority uses the observed session and
+  checks access per thread. Process Priority keeps its guarded path check.
+  Each controller revalidates identity and permissions before making changes.
+  `src/features/priority_control/classification.rs` assigns foreground, visible
+  window, and background tiers and applies child protection. An unavailable
+  service list blocks defaults while leaving explicit path rules available.
+  `src/runtime/observations.rs` shares visible-window membership for the same
+  catalog row and image path within a single pass. Paths queried on demand
+  bypass the membership cache.
+  `src/features/priority_control/reconciliation.rs` selects targets for I/O
+  Priority, GPU Priority, and Dynamic Priority Boost. A focus-dependent rule can
+  pause the whole pass before any claim changes. Suppressed instances stay in
+  the active set while their next attempt is deferred.
+  `src/features/priority_control/failures.rs` shares retry suppression and
+  failure reporting. Each manager classifies its own controller outcomes.
+  `src/features/priority_control/gpu_priority/restrictions.rs` tracks confirmed
+  restrictions using the existing process inventory. No process handles are cached.
+  `src/features/priority_control/gpu_priority/skip_log.rs` collects GPU Priority
+  skip details and reports informational skips separately from warnings.
 - `src/control/process.rs`: exact process-instance identity and shared
   process-control safety boundary. `src/control/dynamic_priority_boost.rs`,
   `src/control/thread_priority.rs`, `src/control/io_priority.rs`, and
@@ -159,8 +232,9 @@ remain available in Git history rather than in the active documentation set.
   Memory Priority's raw class conversion and query/set calls are isolated in
   `src/platform/windows/memory_priority.rs`; its controller preserves unknown raw baselines and
   owns the recovery transaction.
-  GPU Priority's D3DKMT calls and NTSTATUS classification are isolated in
-  `src/platform/windows/gpu_priority.rs`; its controller owns policy-independent state and recovery.
+  GPU Priority's D3DKMT calls, NTSTATUS classification and read-only graphics
+  restriction probe are isolated in `src/platform/windows/gpu_priority.rs`.
+  The controller owns live state and recovery.
   I/O Priority's NT declarations, information class, calls, and status classification are isolated
   in `src/platform/windows/io_priority.rs`; its controller preserves unknown raw baselines.
   Thread Priority's enumeration, raw thread handle operations, identity reads, and priority
@@ -202,6 +276,11 @@ remain available in Git history rather than in the active documentation set.
 - `src/control/timer_resolution.rs`: sole WinMM capability/query and process-lifetime request
   boundary. It owns the active period, exact begin/end pairing, switching, explicit shutdown, and
   Drop backstop; foreground matching and Action Log policy stay in the Timer Resolution feature.
+- `src/features/watchdog/app_suspension/targets.rs` matches verified process
+  observations to rules and applies the focus and window policy. The chosen
+  rule supplies the wake settings for that pass. `wake_activity.rs` samples
+  audio and network activity. `app_suspension.rs` coordinates grace periods,
+  temporary resumes, suspension requests and reporting.
 - `src/control/suspension.rs`: shared App Suspension and CPU Limiter process/job handle,
   freeze/thaw transaction, retry, owner-phase arbitration, and clean-release boundary. Automatic rules,
   App-page Suspend, and Process List Suspend/Resume share its typed RuntimeCore
@@ -217,7 +296,10 @@ remain available in Git history rather than in the active documentation set.
   restoration of Winderust's hidden-to-tray process priority and Power Throttling state.
   `src/platform/windows/self_power.rs` is the sole raw current-process query/set adapter; this
   process-lifetime state intentionally has no crash-recovery journal.
-- `src/backend/update_checker.rs`: GitHub release checks and Stable/Pre-release filtering.
+- `src/backend/update_checker.rs` fetches and validates the two-channel GitHub Pages
+  manifest. `src/ui/settings_pages/updates.rs` owns the shared result, worker and
+  manual cooldown. The separate [manifest generator](../.github/update-manifest/src/main.rs)
+  runs only in the [publication workflow](../.github/workflows/updates.yml).
 - `src/rules/decision_engine.rs`: power-plan decision priority.
 - Feature backends use the UI names. CPU Sets (Soft) and Processor Affinity
   (Hard) retain separate settings, pages, rules, status, and Action Log labels;
@@ -228,9 +310,13 @@ remain available in Git history rather than in the active documentation set.
   pressure, selection, and tuning only.
   Adaptive Engine process sampling and identity helpers live in
   `adaptive_engine_process/process_control.rs`; its Process Priority, Power Throttling,
-  and Memory Priority mutations route through typed controllers. Pure workload
-  decisions and core-selection calculations live in `adaptive_engine_process/policy.rs`;
-  stateful policy lifecycle remains in `adaptive_engine_process.rs`.
+  and Memory Priority mutations route through typed controllers.
+  Within `adaptive_engine_process/`, `observations.rs` gathers pressure and
+  foreground data. `eligibility.rs` filters process candidates for each role
+  and `sampling.rs` checks CPU samples against process identities.
+  `policy.rs` ranks eligible apps and `placement.rs` selects processor limits
+  and zones. `restraint.rs` coordinates preflight, release of previous claims
+  and verification of new restraint episodes through the shared controllers.
 
 - `src/foreground/`: foreground tracking and read-only process enumeration.
 - `src/activity/`: idle detection and input hooks.

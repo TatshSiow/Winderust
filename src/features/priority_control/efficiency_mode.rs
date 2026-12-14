@@ -13,15 +13,19 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
+    features::record_process_mutation_failure,
     foreground::{
-        is_foreground_process, process_executable_path, process_failure_key,
-        process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
+        process_list::{catalog_process_executable_path, verified_process_executable_path},
+        process_session_id,
     },
-    rules::{
-        execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
-    },
+    rules::{ExecutionFailureTracker, ExecutionSuppression},
     runtime::observations::CycleObservations,
 };
+
+use super::failures::{
+    check_process_suppression, process_failure_message, retain_active_paths, PriorityFailures,
+};
+use super::{classification::PriorityClassifier, PriorityProcessTier};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EfficiencyModeSnapshot {
@@ -92,19 +96,14 @@ impl EfficiencyModeManager {
             );
         }
 
-        let visible_window_process_ids = if needs_visible_windows {
-            let Ok(process_ids) = observations.visible_window_process_ids() else {
-                return self.paused_snapshot(
-                    controller,
-                    action_log,
-                    "efficiency_mode.release_reason_unavailable_windows",
-                    None,
-                );
-            };
-            process_ids
-        } else {
-            Default::default()
-        };
+        if needs_visible_windows && observations.visible_window_process_ids().is_err() {
+            return self.paused_snapshot(
+                controller,
+                action_log,
+                "efficiency_mode.release_reason_unavailable_windows",
+                None,
+            );
+        }
 
         let current_process_id = std::process::id();
         let Some(current_session_id) = process_session_id(current_process_id) else {
@@ -139,56 +138,49 @@ impl EfficiencyModeManager {
                 None,
             );
         }
-        let visible_processes = ProtectedProcesses::capture(
-            processes.as_ref(),
-            false,
-            None,
-            visible_window_process_ids,
-        );
-        let child_protection = observations.priority_child_protection(
-            settings.child_protection,
+        let Ok(visible_processes) =
+            observations.priority_visible_processes(&processes, needs_visible_windows)
+        else {
+            return self.paused_snapshot(
+                controller,
+                action_log,
+                "efficiency_mode.release_reason_unavailable_windows",
+                None,
+            );
+        };
+        let mut classifier = PriorityClassifier::new(
+            observations,
             &processes,
             foreground_process_id,
+            foreground_executable_path.as_deref(),
             &visible_processes,
+            needs_visible_windows,
+            settings.child_protection,
         );
-        let service_process_ids = observations.service_process_ids();
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
         let targets = processes
             .iter()
-            .filter_map(|process| {
-                if process.id == 0
-                    || process.id == current_process_id
-                    || process.is_critical != Some(false)
-                    || !process.can_set_information
-                    || process_guard.excludes(&process.name)
-                    || (!allow_cross_session_process_control
-                        && process_session_id(process.id) != Some(current_session_id))
-                {
+            .enumerate()
+            .filter_map(|(index, process)| {
+                if !target_filter.allows_set_information(process) {
                     return None;
                 }
-                let executable_path = process_executable_path(process)?;
+                let executable_path = verified_process_executable_path(process)?;
                 let path = executable_path.to_str()?;
                 let creation_time = process.creation_time?;
-                let focus = is_foreground_process(
-                    process.id,
-                    &executable_path,
-                    foreground_process_id,
-                    foreground_executable_path.as_deref(),
-                );
-                let visible_window = !focus
-                    && needs_visible_windows
-                    && visible_processes.contains(process.id, &executable_path);
-                let exclude_from_defaults = !service_process_ids
-                    .as_deref()
-                    .is_ok_and(|ids| process.is_interactive_non_service(ids));
-                if (!focus && !visible_window && child_protection.contains(process.id))
-                    || !efficiency_mode_enabled_for(
-                        settings,
-                        path,
-                        focus,
-                        exclude_from_defaults,
-                        || visible_window,
-                    )
-                {
+                let (tier, allow_default) =
+                    classifier.classify(index, process, &executable_path)?;
+                if !efficiency_mode_enabled_for(
+                    settings,
+                    path,
+                    tier == PriorityProcessTier::Foreground,
+                    !allow_default,
+                    || tier == PriorityProcessTier::VisibleWindow,
+                ) {
                     return None;
                 }
                 Some(EfficiencyModeTarget {
@@ -204,11 +196,10 @@ impl EfficiencyModeManager {
             .iter()
             .map(efficiency_mode_target_key)
             .collect::<BTreeSet<_>>();
-        let active_target_names = targets
-            .iter()
-            .map(|target| process_failure_key(&target.executable_path))
-            .collect::<BTreeSet<_>>();
-        self.failure_suppression.retain_keys(&active_target_names);
+        retain_active_paths(
+            &mut self.failure_suppression,
+            targets.iter().map(|target| target.executable_path.as_str()),
+        );
 
         let mut failures = EfficiencyModeFailures::default();
         self.record_policy_release(
@@ -291,13 +282,18 @@ impl EfficiencyModeManager {
                     );
                 }
                 Err(error) => {
-                    self.record_process_failure(&target.executable_path);
-                    failures.record(
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
+                    failures.status.record(
+                        ActionLogFeature::EfficiencyMode,
                         "Apply",
                         target.process_id,
                         &target.process_name,
                         error,
-                        action_log,
+                        Some(action_log),
                     );
                 }
             }
@@ -354,7 +350,10 @@ impl EfficiencyModeManager {
         observation_error: Option<String>,
     ) -> EfficiencyModeSnapshot {
         self.non_release_failures = EfficiencyModeFailures {
-            last_error: observation_error,
+            status: PriorityFailures {
+                last_error: observation_error,
+                ..Default::default()
+            },
             ..Default::default()
         };
         self.record_policy_release(
@@ -388,7 +387,7 @@ impl EfficiencyModeManager {
     ) -> EfficiencyModeSnapshot {
         status.throttled_processes =
             controller.policy_managed_process_count(ControlOwner::EfficiencyMode);
-        status.failed_processes = self.non_release_failures.count;
+        status.failed_processes = self.non_release_failures.status.count;
         status.unsupported = self.non_release_failures.unsupported;
         let mut pending = controller.efficiency_mode_release_failures().peekable();
         self.release_error_reported = pending.peek().is_some();
@@ -402,7 +401,7 @@ impl EfficiencyModeManager {
                     &failure.error.to_string(),
                 )
             })
-            .or_else(|| self.non_release_failures.last_error.clone());
+            .or_else(|| self.non_release_failures.status.last_error.clone());
         for failure in pending {
             status.failed_processes += 1;
             status.unsupported |= matches!(failure.error, ProcessControlError::Unavailable(_));
@@ -417,7 +416,11 @@ impl EfficiencyModeManager {
         reason_key: &str,
     ) {
         for failure in &summary.failures {
-            self.record_process_failure(&failure.executable_path);
+            record_process_mutation_failure(
+                &mut self.failure_suppression,
+                &failure.executable_path,
+                &failure.error,
+            );
         }
         Self::record_release_summary(summary, action_log, reason_key);
     }
@@ -443,12 +446,17 @@ impl EfficiencyModeManager {
             );
         }
         for failure in summary.failures {
+            let reason = if failure.error.is_mutation_recovery_blocked() {
+                failure.error.to_string()
+            } else {
+                format!("Restore {} failed. {}", failure.property, failure.error)
+            };
             action_log.record(
                 ActionLogFeature::EfficiencyMode,
                 Some(failure.process_id),
                 failure.process_name,
                 ActionLogResult::Failed,
-                format!("Restore {} failed. {}", failure.property, failure.error),
+                reason,
             );
         }
     }
@@ -460,22 +468,15 @@ impl EfficiencyModeManager {
         executable_path: &str,
         action_log: &mut ActionLog,
     ) -> ExecutionSuppression {
-        let suppression = self
-            .failure_suppression
-            .process_suppression(executable_path);
-        if suppression.newly_suppressed {
-            action_log.record(
-                ActionLogFeature::EfficiencyMode,
-                Some(process_id),
-                process_name.to_owned(),
-                ActionLogResult::Skipped,
-                format!(
-                    "Stopped retrying Efficiency Mode after {} failed attempts.",
-                    execution_failure_suppression_threshold(),
-                ),
-            );
-        }
-        suppression
+        check_process_suppression(
+            &mut self.failure_suppression,
+            ActionLogFeature::EfficiencyMode,
+            "Efficiency Mode",
+            process_id,
+            process_name,
+            executable_path,
+            action_log,
+        )
     }
 
     #[cfg(test)]
@@ -489,6 +490,7 @@ impl EfficiencyModeManager {
             .suppressed
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);
@@ -502,37 +504,7 @@ impl EfficiencyModeManager {
 #[derive(Default)]
 struct EfficiencyModeFailures {
     unsupported: bool,
-    count: usize,
-    last_error: Option<String>,
-}
-
-impl EfficiencyModeFailures {
-    fn record(
-        &mut self,
-        action: &str,
-        process_id: u32,
-        process_name: &str,
-        error: ProcessControlError,
-        action_log: &mut ActionLog,
-    ) {
-        let message = error.to_string();
-        if self.last_error.is_none() {
-            self.last_error = Some(process_failure_message(
-                action,
-                process_id,
-                process_name,
-                &message,
-            ));
-        }
-        self.count += 1;
-        action_log.record(
-            ActionLogFeature::EfficiencyMode,
-            Some(process_id),
-            process_name.to_owned(),
-            ActionLogResult::Failed,
-            message,
-        );
-    }
+    status: PriorityFailures,
 }
 
 fn efficiency_mode_target_key(target: &EfficiencyModeTarget) -> ProcessTargetKey {
@@ -541,15 +513,6 @@ fn efficiency_mode_target_key(target: &EfficiencyModeTarget) -> ProcessTargetKey
         target.creation_time,
         Path::new(&target.executable_path),
     )
-}
-
-fn process_failure_message(
-    action: &str,
-    process_id: u32,
-    process_name: &str,
-    message: &str,
-) -> String {
-    format!("{action} {process_name} ({process_id}): {message}")
 }
 
 fn ignore_timer_resolution_allowed(
@@ -586,9 +549,58 @@ fn efficiency_mode_enabled_for(
 mod tests {
     use super::*;
     use crate::{
-        config::ProcessRuleMode, foreground::is_builtin_process_excluded,
+        action_log::MUTATION_RECOVERY_BLOCKED, config::ProcessRuleMode,
+        control::priority_efficiency::PriorityEfficiencyReleaseFailure,
+        foreground::is_builtin_process_excluded,
         rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     };
+
+    #[test]
+    fn release_log_coalesces_the_recovery_block_and_keeps_primary_failures() {
+        let blocked = ProcessControlError::Recovery(MUTATION_RECOVERY_BLOCKED.to_owned());
+        let failures = [
+            (42, "Process Priority", blocked.clone()),
+            (43, "Power Throttling", blocked),
+            (
+                43,
+                "Power Throttling",
+                ProcessControlError::AccessDenied("Access is denied.".to_owned()),
+            ),
+        ]
+        .into_iter()
+        .map(
+            |(process_id, property, error)| PriorityEfficiencyReleaseFailure {
+                process_id,
+                process_name: "app.exe".to_owned(),
+                executable_path: r"C:\Apps\app.exe".to_owned(),
+                property,
+                error,
+            },
+        )
+        .collect();
+        let mut log = ActionLog::default();
+        EfficiencyModeManager::record_release_summary(
+            PriorityEfficiencyReleaseSummary {
+                restored_processes: 0,
+                failures,
+            },
+            &mut log,
+            "efficiency_mode.release_reason_feature_disabled",
+        );
+
+        let entries = log.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].reason, MUTATION_RECOVERY_BLOCKED);
+        assert_eq!(entries[0].process_id, Some(42));
+        assert_eq!(
+            entries[1].reason,
+            "Restore Power Throttling failed. Access is denied."
+        );
+        assert_eq!(
+            log.summaries()[&ActionLogFeature::EfficiencyMode].failed_actions,
+            3
+        );
+    }
 
     #[test]
     fn efficiency_mode_skips_audio_when_disabled_idle_or_suppressed() {

@@ -64,7 +64,12 @@ function Assert-SourceMatchCount {
 }
 
 $frontEnd = @('src/ui.rs', 'src/ui')
-$processList = @('src/ui/process_list.rs', 'src/ui/process_list')
+$workspacePaths = @('src/ui/workspace.rs', 'src/ui/workspace')
+$processList = @(
+    'src/ui/process_list.rs', 'src/ui/process_list',
+    'src/application/process_list_values.rs', 'src/application/process_list_values'
+)
+$adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'process priority class' `
@@ -128,15 +133,12 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Adaptive Engine priority or Power Throttling owner' `
     -Pattern 'struct AdjustedProcess|struct BoostedProcess|previous_priority|applied_priority|restore_adjusted|restore_boosted|GetPriorityClass|SetPriorityClass|GetProcessInformation|SetProcessInformation|record_process_change|ProcessValue::PriorityClass|ProcessValue::power_throttling' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Process Priority or Efficiency Mode restoration' `
     -Pattern 'process_priority::apply_once|efficiency_mode::apply_efficiency_mode_once|process_quick_action_restore|process_efficiency_mode_overrides' `
-    -Paths (@('src/ui/workspace.rs') + $processList)
+    -Paths ($workspacePaths + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single Memory Priority production adapter call' `
@@ -162,10 +164,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a Memory Priority writer' `
     -Pattern 'MEMORY_PRIORITY_INFORMATION|ProcessMemoryPriorityClass|ProcessValue::MemoryPriority' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-SourceMatchCount `
     -Boundary 'single Memory Trim production adapter call' `
@@ -256,10 +255,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Dynamic Priority Boost Adaptive Engine capability' `
     -Pattern 'previous_dynamic_priority_boost_disabled|applied_dynamic_priority_boost_disabled|disable_dynamic_priority_boost|GetProcessPriorityBoost|SetProcessPriorityBoost' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'I/O priority' `
@@ -290,10 +286,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own an I/O Priority writer' `
     -Pattern 'previous_io_priority|applied_io_priority|set_io_priority|NtSetInformationProcess' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'GPU scheduling priority' `
@@ -324,10 +317,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Adaptive Engine does not own a GPU Priority writer' `
     -Pattern 'previous_gpu_priority|applied_gpu_priority|set_gpu_priority|D3DKMTSetProcessSchedulingPriorityClass' `
-    -Paths @(
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths $adaptiveEngine
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Processor Affinity (Hard)' `
@@ -374,12 +364,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy CPU allocation feature mutation or restore owner' `
     -Pattern 'SetProcessAffinityMask|SetProcessDefaultCpuSets|record_(?:affinity|cpu_sets)_change|previous_(?:affinity|cpu_sets)|applied_(?:affinity|cpu_sets)|adjusted_process_ids|struct AffinityAdjustment|struct AdjustedProcess' `
-    -Paths @(
-        'src/features/cpu_control/cpu_allocation.rs',
-        'src/features/cpu_control/cpu_limiter.rs',
-        'src/features/cpu_control/adaptive_engine_process.rs',
-        'src/features/cpu_control/adaptive_engine_process/process_control.rs'
-    )
+    -Paths (@('src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_limiter.rs') + $adaptiveEngine)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Job Object information' `
@@ -464,6 +449,7 @@ Assert-NoSourceMatch `
     -Pattern 'SetInformationJobObject|ProcessFreezer|record_suspended_job|forget_suspended_job|app_suspension_(?:freeze_requests|process_requests)' `
     -Paths (@(
         'src/features/watchdog/app_suspension.rs',
+        'src/features/watchdog/app_suspension',
         'src/ui/watchdog/suspension.rs',
         'src/runtime/automation.rs',
         'src/runtime/automation/status.rs'
@@ -643,8 +629,8 @@ Assert-NoSourceMatch `
 
 Assert-SourceMatchCount `
     -Boundary 'ordinary power-plan decisions reconcile through RuntimeCore once' `
-    -Pattern 'let\s+decision\s*=\s*decide\(' `
-    -Paths @('src/runtime/automation/runner.rs') `
+    -Pattern '\bdecide\(' `
+    -Paths @('src/runtime/automation/runner.rs', 'src/runtime/automation/runner') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
@@ -717,9 +703,18 @@ if ($settingsCoordinatorSource -notmatch '(?m)^#\[cfg\(test\)\]\r?\nmod tests;\r
     throw 'Settings coordinator fixtures must remain in a cfg(test) module.'
 }
 
-$runtimeObservationConsumers = @(
+$automationScheduling = @(
     'src/runtime/automation.rs',
+    'src/runtime/automation/priority_dispatch.rs',
+    'src/runtime/automation/priority_plan.rs',
+    'src/runtime/automation/refresh_plan.rs',
+    'src/runtime/automation/requirements.rs',
+    'src/runtime/automation/source_policy.rs',
+    'src/runtime/automation/wake_schedule.rs'
+)
+$runtimeObservationConsumers = $automationScheduling + @(
     'src/runtime/automation/runner.rs',
+    'src/runtime/automation/runner',
     'src/features'
 )
 Assert-NoSourceMatch `
@@ -730,25 +725,25 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'outer automation deadlines are owned by RefreshScheduler' `
     -Pattern 'let\s+mut\s+next_' `
-    -Paths @('src/runtime/automation.rs')
+    -Paths $automationScheduling
 
 Assert-SourceMatchCount `
     -Boundary 'one pass-local CycleObservations instance is created by the worker loop' `
     -Pattern 'CycleObservations::default\(\)' `
-    -Paths @('src/runtime/automation.rs') `
+    -Paths $automationScheduling `
     -ExpectedCount 1
 
 # The front end owns UI state and subscriptions. RuntimeHandle owns automation access.
 Assert-SourceMatchCount `
     -Boundary 'Process List enumeration and confirmed tree refresh stay independent of RuntimeCore observations' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths ($processList + @('src/application/process_list_values.rs')) `
+    -Paths $processList `
     -ExpectedCount 2
 
 Assert-SourceMatchCount `
     -Boundary 'Process List owns one resource sampling call' `
     -Pattern 'sample_process_resources\(' `
-    -Paths ($processList + @('src/application/process_list_values.rs')) `
+    -Paths $processList `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
@@ -765,7 +760,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Dashboard keeps native sampling handles on its worker' `
     -Pattern '\b(?:CpuUsageMonitor|DiskUsageMonitor|IoUsageMonitor|NetworkUsageMonitor)\b|unsafe impl Send' `
-    -Paths @('src/ui/dashboard.rs', 'src/ui/workspace.rs')
+    -Paths (@('src/ui/dashboard.rs') + $workspacePaths)
 
 Assert-SourceMatchCount `
     -Boundary 'one telemetry worker creates the native Dashboard sampler' `
@@ -796,22 +791,21 @@ foreach ($fieldType in @('SettingsEditor', 'Page', 'RuntimeStatusSnapshot', 'pro
 Assert-NoSourceMatch `
     -Boundary 'Workspace does not mirror Process List or Dashboard state' `
     -Pattern '^\s*(?:process_resource_samples|process_resource_usage|hide_inaccessible|expanded_groups|selected_process_id|process_details|cpu_usage|cpu_usage_history|memory_usage|memory_usage_history|io_usage|io_usage_history|network_usage|network_usage_history)\s*:' `
-    -Paths @('src/ui/workspace.rs')
+    -Paths $workspacePaths
 
 Assert-NoSourceMatch `
     -Boundary 'Workspace does not mirror update responses or individual runtime feature snapshots' `
     -Pattern '^\s*(?:pending_check|release|update_failed|startup_checked|efficiency_mode_status|app_suspension_status|cpu_limiter_status|cpu_sets_soft_status|processor_affinity_hard_status|by_running_app_status|adaptive_engine_process_status|process_priority_status|thread_priority_status|dynamic_priority_boost_status|io_priority_status|gpu_priority_status|memory_priority_status|memory_trim_status|timer_resolution_status)\s*:' `
-    -Paths @('src/ui/workspace.rs')
+    -Paths $workspacePaths
 
 Assert-NoSourceMatch `
     -Boundary 'front-end process and power controls do not bypass shared runtime and controllers' `
     -Pattern 'SetPriorityClass|SetThreadPriority|SetProcessInformation|SetProcessAffinityMask|SetProcessDefaultCpuSets|SetInformationJobObject|SuspendThread|ResumeThread|TerminateProcess|PowerSetActiveScheme|PowerWrite(?:AC|DC)ValueIndex|unsafe' `
     -Paths (@(
-        'src/ui/workspace.rs',
         'src/ui/watchdog.rs', 'src/ui/watchdog', 'src/ui/cpu_pages.rs', 'src/ui/cpu_pages',
         'src/ui/priority_pages.rs', 'src/ui/power_pages.rs', 'src/ui/power_pages',
         'src/ui/advanced_controls.rs', 'src/ui/advanced_power_plan.rs'
-    ) + $processList)
+    ) + $workspacePaths + $processList)
 
 Assert-SourceMatchCount `
     -Boundary 'single RuntimeHandle lifecycle facade' `

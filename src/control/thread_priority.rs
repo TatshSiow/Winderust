@@ -15,8 +15,9 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_thread_control, transition_failure_error,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    apply_journaled_change, open_process_for_property_query, open_process_for_thread_control,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[cfg(test)]
@@ -106,21 +107,6 @@ struct ManagedThreadPriority {
     verified: bool,
 }
 
-pub(crate) trait ThreadPriorityRecoveryIntent {
-    fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
-}
-
-impl ThreadPriorityRecoveryIntent for RecoveryIntent {
-    fn commit(self) -> Result<(), String> {
-        RecoveryIntent::commit(self)
-    }
-
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
-    }
-}
-
 /// One operation's discovery, including a cached failure. Never stored on the controller.
 #[derive(Default)]
 pub(crate) struct ThreadInventory {
@@ -150,7 +136,7 @@ impl ThreadInventory {
 pub(crate) trait ThreadPriorityPlatform {
     type Process;
     type Thread;
-    type RecoveryIntent: ThreadPriorityRecoveryIntent;
+    type RecoveryIntent: ProcessRecoveryIntent;
 
     fn open_process(
         &mut self,
@@ -164,6 +150,21 @@ pub(crate) trait ThreadPriorityPlatform {
         identity: &ProcessIdentity,
         thread_id: u32,
     ) -> Result<(ThreadIdentity, Self::Thread), ProcessControlError>;
+    fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool;
+    fn open_managed_thread(
+        &mut self,
+        process: &Self::Process,
+        identity: &ThreadIdentity,
+    ) -> Result<Self::Thread, ProcessControlError> {
+        match self.open_thread(process, &identity.process, identity.id) {
+            Ok((current, thread)) if current == *identity => Ok(thread),
+            Ok(_) => Err(ProcessControlError::ProcessExited),
+            Err(ProcessControlError::AccessDenied(_)) if self.denied_thread_is_stale(identity) => {
+                Err(ProcessControlError::ProcessExited)
+            }
+            Err(error) => Err(error),
+        }
+    }
     fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError>;
     fn begin_change(
         &mut self,
@@ -247,6 +248,14 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
         ))
     }
 
+    fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool {
+        windows_thread_priority::denied_thread_is_stale(
+            identity.process.id,
+            identity.id,
+            identity.creation_time,
+        )
+    }
+
     fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError> {
         thread.validate()?;
         windows_thread_priority::query_priority(&thread.handle).map_err(map_thread_priority_error)
@@ -261,7 +270,7 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
         thread.validate()?;
         record_thread_priority_change(process.raw(), thread.handle.raw(), original, expected)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 
     fn apply(&mut self, thread: &Self::Thread, priority: i32) -> Result<(), ProcessControlError> {
@@ -281,7 +290,7 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
             identity.id,
             identity.creation_time,
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -641,14 +650,8 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             // identities owned; only discard confirmed exits or replacement generations.
             let check = self
                 .platform
-                .open_thread(process_handle, process, identity.id)
-                .and_then(|(current, thread)| {
-                    if current != identity {
-                        Err(ProcessControlError::ProcessExited)
-                    } else {
-                        self.platform.query(&thread).map(|_| ())
-                    }
-                });
+                .open_managed_thread(process_handle, &identity)
+                .and_then(|thread| self.platform.query(&thread).map(|_| ()));
             let result = match check {
                 Err(ProcessControlError::ProcessExited) => {
                     self.relinquish_identities(vec![identity])
@@ -753,21 +756,17 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             .map(|(identity, managed)| (managed.apply_sequence, identity.clone()))
             .collect::<Vec<_>>();
         let summary = self.release_identities(identities);
-        if summary.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(summary
-                .failures
-                .into_iter()
-                .map(|failure| {
-                    format!(
-                        "{} (process {}, thread {}): {}",
-                        failure.process_name, failure.process_id, failure.thread_id, failure.error
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "))
+        let mut failures = ShutdownFailures::default();
+        for failure in summary.failures {
+            failures.record(
+                format_args!(
+                    "{} (process {}, thread {})",
+                    failure.process_name, failure.process_id, failure.thread_id
+                ),
+                &failure.error,
+            );
         }
+        failures.finish()
     }
 
     fn release_identities(
@@ -831,12 +830,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         let Some(managed) = self.managed.get_mut(identity) else {
             return Ok(false);
         };
-        let (current_identity, thread) =
-            self.platform
-                .open_thread(process, &identity.process, identity.id)?;
-        if current_identity != *identity {
-            return Err(ProcessControlError::ProcessExited);
-        }
+        let thread = self.platform.open_managed_thread(process, identity)?;
         let current = self.platform.query(&thread)?;
         let baseline = managed.baseline;
         if !managed.verified && current != baseline && self.platform.recovery_helper_has_exited() {
@@ -871,7 +865,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
                 })
                 .map(|()| true);
             }
-            Err(error) => Err(TransitionFailure::begin(error)),
+            Err(error) => Err(TransitionFailure::resolved(error)),
         };
         match transition {
             Ok(()) => Ok(true),
@@ -892,7 +886,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
                         if let Some(managed) = self.managed.get_mut(identity) {
                             managed.expected = baseline;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -934,22 +928,6 @@ enum ThreadApply {
     Preserved,
 }
 
-struct TransitionFailure {
-    error: ProcessControlError,
-    uncertain: bool,
-    expected_preserved: bool,
-}
-
-impl TransitionFailure {
-    fn begin(error: ProcessControlError) -> Self {
-        Self {
-            error,
-            uncertain: false,
-            expected_preserved: false,
-        }
-    }
-}
-
 fn apply_transition<P: ThreadPriorityPlatform>(
     platform: &mut P,
     process: &P::Process,
@@ -959,7 +937,7 @@ fn apply_transition<P: ThreadPriorityPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, thread, original, expected)
-        .map_err(TransitionFailure::begin)?;
+        .map_err(TransitionFailure::resolved)?;
     apply_journaled_transition(platform, thread, original, expected, intent)
 }
 
@@ -970,67 +948,24 @@ fn apply_journaled_transition<P: ThreadPriorityPlatform>(
     expected: i32,
     intent: P::RecoveryIntent,
 ) -> Result<(), TransitionFailure> {
-    if let Err(error) = platform.apply(thread, expected) {
-        return Err(compensate_with_intent(
-            platform, thread, original, intent, error,
-        ));
-    }
-    match platform.query(thread) {
-        Ok(actual) if actual == expected => {}
-        Ok(actual) => {
-            return Err(compensate_with_intent(
-                platform,
-                thread,
-                original,
-                intent,
-                ProcessControlError::Failed(format!(
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply(thread, expected)?;
+            let actual = platform.query(thread)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
                     "Thread Priority verification returned {}, expected {}.",
                     thread_priority_label(actual),
                     thread_priority_label(expected)
-                )),
-            ));
-        }
-        Err(error) => {
-            return Err(compensate_with_intent(
-                platform, thread, original, intent, error,
-            ));
-        }
-    }
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // The helper may have compacted this transition into an earlier baseline.
-        // Keep the verified target so both pending and committed journals can unwind it.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
-}
-
-fn compensate_with_intent<P: ThreadPriorityPlatform>(
-    platform: &mut P,
-    thread: &P::Thread,
-    original: i32,
-    intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify(platform, thread, original, |_| {}) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
+                )))
             }
-        }
-    }
+        },
+        |platform| restore_and_verify(platform, thread, original, |_| {}),
+    )
 }
 
 fn restore_and_verify<P: ThreadPriorityPlatform>(
@@ -1203,9 +1138,12 @@ mod tests {
         IdentityUnavailable,
         Inventory,
         OpenExited,
+        OpenDenied,
         BeginExited,
+        RecoveryBlocked,
         QueryDenied,
         ApplyExited,
+        VerifyExited,
         Begin,
         Apply,
         Verify,
@@ -1215,11 +1153,21 @@ mod tests {
 
     struct FakeIntent {
         fail: bool,
+        completed: bool,
         events: Arc<Mutex<Vec<String>>>,
     }
 
-    impl ThreadPriorityRecoveryIntent for FakeIntent {
-        fn commit(self) -> Result<(), String> {
+    impl Drop for FakeIntent {
+        fn drop(&mut self) {
+            if !self.completed {
+                self.events.lock().unwrap().push("cancel".to_owned());
+            }
+        }
+    }
+
+    impl ProcessRecoveryIntent for FakeIntent {
+        fn commit(mut self) -> Result<(), String> {
+            self.completed = true;
             self.events.lock().unwrap().push("commit".to_owned());
             if self.fail {
                 Err("commit failed".to_owned())
@@ -1228,7 +1176,8 @@ mod tests {
             }
         }
 
-        fn retain_pending(self) -> Result<(), String> {
+        fn retain_pending(mut self, _reason: &str) -> Result<(), String> {
+            self.completed = true;
             self.events
                 .lock()
                 .unwrap()
@@ -1333,6 +1282,9 @@ mod tests {
             if self.take_failure(FakeFailure::OpenExited) {
                 return Err(ProcessControlError::ProcessExited);
             }
+            if self.take_failure(FakeFailure::OpenDenied) {
+                return Err(ProcessControlError::AccessDenied("open denied".into()));
+            }
             let thread = self
                 .process
                 .threads
@@ -1348,6 +1300,13 @@ mod tests {
             ))
         }
 
+        fn denied_thread_is_stale(&mut self, identity: &ThreadIdentity) -> bool {
+            self.events.lock().unwrap().push("probe".into());
+            self.other_threads.iter().any(|(owner, threads)| {
+                *owner != identity.process.id && threads.contains(&identity.id)
+            })
+        }
+
         fn query(&mut self, thread: &Self::Thread) -> Result<i32, ProcessControlError> {
             if self.take_failure(FakeFailure::QueryDenied) {
                 return Err(ProcessControlError::AccessDenied("query denied".into()));
@@ -1358,6 +1317,10 @@ mod tests {
                 .get(thread)
                 .map(|thread| thread.priority)
                 .ok_or(ProcessControlError::ProcessExited)?;
+            if priority != THREAD_PRIORITY_NORMAL && self.take_failure(FakeFailure::VerifyExited) {
+                self.process.threads.remove(thread);
+                return Err(ProcessControlError::ProcessExited);
+            }
             if priority != THREAD_PRIORITY_NORMAL && self.take_failure(FakeFailure::Verify) {
                 Err(ProcessControlError::Failed("query failed".to_owned()))
             } else {
@@ -1376,12 +1339,18 @@ mod tests {
             if self.take_failure(FakeFailure::BeginExited) {
                 return Err(ProcessControlError::ProcessExited);
             }
+            if self.take_failure(FakeFailure::RecoveryBlocked) {
+                return Err(ProcessControlError::Recovery(
+                    crate::action_log::MUTATION_RECOVERY_BLOCKED.to_owned(),
+                ));
+            }
             if self.helper_exited || self.take_failure(FakeFailure::Begin) {
                 return Err(ProcessControlError::Failed("begin failed".to_owned()));
             }
             let fail = self.take_failure(FakeFailure::Commit);
             Ok(FakeIntent {
                 fail,
+                completed: false,
                 events: Arc::clone(&self.events),
             })
         }
@@ -1472,6 +1441,54 @@ mod tests {
             session_id: Some(1),
             is_service_account: Some(false),
         }
+    }
+
+    #[test]
+    fn denied_thread_reopens_keep_ownership_until_replacement_is_confirmed() {
+        let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0]));
+        let policy = claim(
+            ControlOwner::ThreadPriority,
+            ProcessThreadPrioritySetting::BelowNormal,
+            ThreadPriorityPreservation::Exact,
+        );
+        // A new claim has no original thread generation to retire.
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        assert!(matches!(
+            controller.apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true),
+            Err(ProcessControlError::AccessDenied(_))
+        ));
+        assert!(!controller
+            .platform
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "probe"));
+        controller
+            .apply_policy_claim(&mut ThreadInventory::default(), policy, true)
+            .unwrap();
+        controller.platform.events.lock().unwrap().clear();
+
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        let denied = controller.release_all_policy();
+        assert!(matches!(
+            denied.failures[0].error,
+            ProcessControlError::AccessDenied(_)
+        ));
+        assert!(controller.has_managed_state());
+        assert_eq!(controller.pending_releases.len(), 1);
+
+        controller.platform.process.threads.remove(&100);
+        controller.platform.other_threads.insert(73, vec![100]);
+        controller.platform.fail_next(FakeFailure::OpenDenied);
+        let released = controller.release_all_policy();
+        assert!(released.failures.is_empty());
+        assert_eq!(released.restored_threads, 0);
+        assert!(!controller.has_managed_state());
+        assert_eq!(
+            *controller.platform.events.lock().unwrap(),
+            ["probe", "probe", "relinquish:42:7:100:1000"]
+        );
     }
 
     #[test]
@@ -2389,6 +2406,45 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_exit_cancels_before_the_next_thread_and_stops_writes() {
+        for failures in [
+            vec![FakeFailure::ApplyExited],
+            vec![FakeFailure::VerifyExited],
+            vec![FakeFailure::Verify, FakeFailure::ApplyExited],
+        ] {
+            let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL; 2]);
+            let exits_during_rollback = failures.len() == 2;
+            platform.failures.extend(failures);
+            let mut controller = ThreadPriorityController::with_platform(platform);
+            let outcome = controller
+                .apply_policy_claim(
+                    &mut ThreadInventory::default(),
+                    claim(
+                        ControlOwner::ThreadPriority,
+                        ProcessThreadPrioritySetting::BelowNormal,
+                        ThreadPriorityPreservation::Exact,
+                    ),
+                    true,
+                )
+                .unwrap();
+            assert_eq!(outcome.applied_threads, 1);
+            assert_eq!(controller.managed.len(), 1);
+            assert_eq!(controller.managed.keys().next().unwrap().id, 101);
+            let mut expected = vec!["inventory", "begin", "apply:100:-1"];
+            if exits_during_rollback {
+                expected.push("apply:100:0");
+            }
+            expected.extend(["cancel", "begin", "apply:101:-1", "commit"]);
+            assert_eq!(*controller.platform.events.lock().unwrap(), expected);
+            controller.shutdown().unwrap();
+            assert_eq!(
+                controller.platform.process.threads[&101].priority,
+                THREAD_PRIORITY_NORMAL
+            );
+        }
+    }
+
+    #[test]
     fn unverified_compensation_retains_a_pending_edge_to_the_first_baseline() {
         let mut controller =
             ThreadPriorityController::with_platform(FakePlatform::new(&[THREAD_PRIORITY_NORMAL]));
@@ -2500,6 +2556,52 @@ mod tests {
             controller.platform.process.threads[&100].priority,
             THREAD_PRIORITY_NORMAL
         );
+    }
+
+    #[test]
+    fn shutdown_reports_repeated_recovery_blocks_once_and_attempts_every_thread() {
+        let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(
+            &[THREAD_PRIORITY_NORMAL; 403],
+        ));
+        controller
+            .apply_policy_claim(
+                &mut ThreadInventory::default(),
+                claim(
+                    ControlOwner::ThreadPriority,
+                    ProcessThreadPrioritySetting::BelowNormal,
+                    ThreadPriorityPreservation::Exact,
+                ),
+                true,
+            )
+            .unwrap();
+        // Reverse release order starts at 502. Leave thread 100 able to restore.
+        controller.platform.fail_next(FakeFailure::QueryDenied);
+        controller
+            .platform
+            .failures
+            .extend([FakeFailure::RecoveryBlocked; 200]);
+        controller.platform.fail_next(FakeFailure::Begin);
+        controller
+            .platform
+            .failures
+            .extend([FakeFailure::RecoveryBlocked; 200]);
+        let message = controller.shutdown().unwrap_err();
+        assert_eq!(
+            message,
+            format!(
+                "app.exe (process 42, thread 502): query denied; \
+                 app.exe (process 42, thread 501): {} (399 additional cleanup attempts blocked); \
+                 app.exe (process 42, thread 301): begin failed",
+                crate::action_log::MUTATION_RECOVERY_BLOCKED
+            )
+        );
+        assert_eq!(controller.managed.len(), 402);
+        assert_eq!(
+            controller.platform.process.threads[&100].priority,
+            THREAD_PRIORITY_NORMAL
+        );
+        controller.shutdown().unwrap();
+        assert!(!controller.has_managed_state());
     }
 
     #[test]
@@ -2638,6 +2740,11 @@ mod tests {
             }
             assert_eq!(controller.shutdown().is_err(), fail_relinquish);
             assert_eq!(controller.has_managed_state(), fail_relinquish);
+            {
+                let events = controller.platform.events.lock().unwrap();
+                assert!(events.ends_with(&["cancel".into(), "relinquish:42:7:100:1000".into()]));
+                assert!(!events.iter().any(|event| event == "retain_pending"));
+            }
             assert!(controller.shutdown().is_ok());
             assert!(!controller.has_managed_state());
         }

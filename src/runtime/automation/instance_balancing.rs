@@ -675,9 +675,9 @@ fn apply_plan<P: CpuAllocationPlatform>(
             )
             .map_err(|error| PlanRejection {
                 outcome: match error {
-                    CpuAllocationApplyError::Target(ProcessControlError::Failed(_)) => {
-                        ActionLogResult::Failed
-                    }
+                    CpuAllocationApplyError::Target(
+                        ProcessControlError::Failed(_) | ProcessControlError::Recovery(_),
+                    ) => ActionLogResult::Failed,
                     _ => ActionLogResult::Skipped,
                 },
                 reason: error.to_string(),

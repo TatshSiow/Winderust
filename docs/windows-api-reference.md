@@ -38,7 +38,7 @@ window rendering and infrastructure calls are not duplicated here.
 | App Suspension | `src/features/watchdog/app_suspension.rs`, `src/control/suspension.rs`, `src/platform/windows/job.rs`, `src/platform/windows/suspension.rs`, and `app_suspension/wake_activity.rs` | Policy, shared App Suspension / CPU Limiter lifecycle controller, named Job Object primitives, compatibility-sensitive freeze information class, and audio/network wake detection |
 | Timer Resolution | `src/features/advanced_controls/timer_resolution.rs`, `src/control/timer_resolution.rs`, and `src/platform/windows/timer_resolution.rs` | Foreground-rule policy, process-lifetime ownership, and the sole raw WinMM adapter |
 | Win32 Priority Separation | `src/application/win32_priority_separation.rs`, `src/backend/win_registry.rs`, and `src/ui/advanced_controls.rs` | Typed persistent backup/apply/restore service, narrow registry adapter, and UI presentation for the `Win32PrioritySeparation` value |
-| Update checks | `src/backend/update_checker.rs` and `src/ui/settings_pages.rs` | Synchronous HTTPS WinHTTP requests on a background task, bounded response parsing, and typed diagnostic errors |
+| Update checks | `src/backend/update_checker.rs` and `src/ui/settings_pages/updates.rs` | One synchronous HTTPS WinHTTP request on a worker, bounded manifest parsing, and typed diagnostic errors |
 
 ## Interrupt Timing
 
@@ -99,18 +99,19 @@ diagnostic changes no driver settings.
 
 ## Update Checks
 
-`src/backend/update_checker.rs` owns WinHTTP handles and captures native errors
-immediately on failure. It requires successful timeout configuration before
-connecting, queries the numeric HTTP status after receiving headers, and accepts
-only HTTP 200 before reading a response of at most 64 KiB. The Stable endpoint
-parses one release object; the Pre-release endpoint parses a release list. Release
-tags become private, fallibly constructed semantic versions before comparison.
-The UI logs typed failure details while retaining its localized failure message.
+`src/backend/update_checker.rs` owns the WinHTTP handles for one HTTPS GET to
+[`updates.json`](https://tatshsiow.github.io/Winderust/updates.json). It requires
+successful timeout and redirect policy configuration and captures native errors
+immediately. Only HTTP 200 may supply a manifest. The client requires both
+channel fields and validates semantic versions before constructing links under
+the fixed Winderust release URL. There is no GitHub REST request from the app.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `WinHttpSetTimeouts` | Sets five-second resolve, connect, send, and receive timeouts; failure stops the request. These are per-operation timeouts, not a total request deadline. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsettimeouts |
-| `WinHttpQueryHeaders` | Reads `WINHTTP_QUERY_STATUS_CODE` with `WINHTTP_QUERY_FLAG_NUMBER` into a DWORD after `WinHttpReceiveResponse`. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpqueryheaders |
+| `WinHttpSetTimeouts` | Sets five-second resolve, connect, send, and receive timeouts per operation. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsettimeouts |
+| `WinHttpSetOption` | Sets [`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags#winhttp_option_redirect_policy) on the unsent request. Redirects return a status to the caller. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsetoption |
+| `WinHttpQueryHeaders` | Reads numeric HTTP status into a DWORD after receiving headers. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpqueryheaders |
+| `WinHttpReadData` | Reads through EOF with a 4 KiB limit and one extra byte to detect overflow. The five-second body budget is checked after each synchronous read. An in-flight read can extend the total time. | https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpreaddata |
 
 ## Process Icons
 
@@ -131,7 +132,7 @@ Winderust switches Windows power plans through the native Win32 power management
 Implementation paths:
 
 - `src/rules/decision_engine.rs`: unchanged ordinary power-plan precedence and page/rule selections.
-- `src/runtime/automation/runner.rs`: automatic decisions and validation of manual selections against installed schemes.
+- `src/runtime/automation/runner/power_plan_control.rs` coordinates ordinary power-plan decisions and validates manual selections against installed schemes.
 - `src/control/power_plan.rs`: automatic baseline, expected state, recovery transaction, verification, compensation, retry suppression, external and manual rebase, and Adaptive-plan lifecycle.
 - `src/power/powercfg.rs`: typed plan enumeration/tuning semantics and exact managed-plan recognition.
 - `src/platform/windows/power_plan.rs`: GUID conversion, native power-scheme enumeration/mutation,
@@ -453,6 +454,16 @@ on that failure. If compensation itself is uncertain, these controllers retain
 the acknowledged Begin as pending and block journal reuse until helper recovery;
 committing it could conceal an earlier baseline when Windows already restored
 the previous value but its readback failed.
+
+`src/control/process.rs::apply_journaled_change` cancels the current intent if
+the exact target exits during mutation, verification, or compensation.
+`retained_process_error` uses `src/platform/windows/process.rs::exit_confirmed`
+on the same handle. A successful [GetExitCodeProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess)
+query must return a value other than `STILL_ACTIVE` (259) to confirm exit.
+`src/platform/windows/thread_priority.rs::ensure_active` checks the retained
+thread with a zero-timeout [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject).
+Only `WAIT_OBJECT_0` confirms termination on that handle. Query failures and
+access denials preserve uncertainty and the existing recovery safeguards.
 
 Power-plan journal replay in the same module rechecks the live GUID immediately
 before restoring and verifies the resulting baseline. In `src/power/powercfg.rs`,
@@ -810,6 +821,23 @@ Implementation entry points:
 - `src/control/io_priority.rs`: sole I/O Priority process identity, raw baseline, owner, transaction, verification, compensation, journal relinquishment, and clean-release authority.
 - `src/platform/windows/io_priority.rs`: sole live NT declaration, numeric information class, query/set, and NTSTATUS-classification adapter; crash recovery retains its independent replay-only mirror.
 - `src/features/priority_control/gpu_priority.rs`: GPU Priority policy, tiering, rules, preservation, suppression, pending-context handling, status, and Action Log.
+  `gpu_priority/skip_log.rs` retains the controller's operation and observed
+  NTSTATUS on a temporary skip. A query or set returning `0xC000000D` is
+  normally retried. That status alone does not establish why the request was invalid.
+  Identity errors retain their Win32 operation and error code.
+- `src/platform/windows/gpu_priority.rs` checks
+  [GetProcessMitigationPolicy](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessmitigationpolicy)
+  with `ProcessSystemCallDisablePolicy` only after an unmanaged automatic
+  initial query reports `STATUS_INVALID_PARAMETER`. The original process
+  handle keeps its existing rights. `src/platform/windows/process.rs` opens a
+  separate query-only handle with `PROCESS_QUERY_INFORMATION` using
+  [OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess).
+  The probe compares [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+  creation times and checks for exit. Only the enforced
+  [DisallowWin32kSystemCalls flag](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_system_call_disable_policy)
+  qualifies. Audit-only, mismatched, exited or inconclusive observations never
+  qualify. The association with this GPU query status is empirical. Windows
+  does not document the status as proof of this restriction.
 - `src/control/gpu_priority.rs`: sole GPU Priority process identity, raw baseline, owner, transaction, verification, compensation, journal relinquishment, and clean-release authority.
 - `src/platform/windows/gpu_priority.rs`: sole live D3DKMT query/set and NTSTATUS-classification adapter; crash recovery retains its independent replay-only mirror.
 - `src/features/priority_control/memory_priority.rs`: Memory Priority target policy, tiering, rules, preservation, suppression, status, and Action Log attribution.
@@ -856,8 +884,9 @@ Implementation entry points:
 - `src/features/watchdog/memory_trim.rs`
 - `src/control/memory_trim.rs`
 - `src/platform/windows/memory_trim.rs`
-- `src/runtime/automation/runner.rs` dispatches both the Resource Thresholds
-  memory response and the Process List command through the same controller.
+- `src/runtime/automation/runner/resource_thresholds.rs` dispatches the Resource
+  Thresholds memory response through the same controller as the Process List
+  command in `src/runtime/automation/runner.rs`.
 
 | API | Used for | Reference |
 | --- | --- | --- |
@@ -1142,7 +1171,8 @@ Winderust App Suspension is manual Win32 Job Object freezing. It is not the same
 
 Implementation paths:
 
-- `src/features/watchdog/app_suspension.rs`: rule, grace, wake, suppression, snapshot, and Action Log policy.
+- `src/features/watchdog/app_suspension.rs` coordinates suspension, grace periods, suppression, snapshots and the Action Log.
+- `src/features/watchdog/app_suspension/targets.rs` matches process identities, rules and window observations.
 - `src/control/suspension.rs`: shared exact-process assignment, owner-phase arbitration, Job Object freeze/thaw transaction, retry, and clean-release boundary.
 - `src/platform/windows/job.rs`: shared named Job Object creation, assignment, membership, and accounting primitives.
 - `src/platform/windows/suspension.rs`: sole normal freeze/thaw writer and freeze-information layout boundary.
@@ -1221,7 +1251,7 @@ Winderust keeps App Suspension opt-in and limited to explicitly selected apps be
 | `NtQueryObject(ObjectBasicInformation)` | Reads `PUBLIC_OBJECT_BASIC_INFORMATION.GrantedAccess` from Winderust's own opened process handle so kernel security callbacks that silently strip requested rights are detected. Discovery probes `PROCESS_SET_INFORMATION`; action validation probes the operation-specific mask (`PROCESS_TERMINATE`, `PROCESS_SET_INFORMATION`, or job-assignment rights) while retaining critical/PPL checks. This API is documented by Microsoft but explicitly compatibility-sensitive; failure is treated as inaccessible. | https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryobject |
 | `OpenProcessToken` | Opens each queryable process token once per enrichment with `TOKEN_QUERY` for service-account safety. Full Process List enrichment also uses the same captured SID for its User column. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocesstoken |
 | `GetTokenInformation(TokenUser)` | The Process List, Instance Limits, and Keep Running share a one-call account SID read into aligned stack storage sized for the documented maximum `SE_TOKEN_USER` response. They use the SID only after checking it within the exact returned bytes. | [GetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation), [SE_TOKEN_USER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_se_token_user) |
-| `IsWellKnownSid` | Makes App Suspension automation, Process List actions, and process-picker eligibility fail closed for LocalSystem, LocalService, and NetworkService process tokens while leaving unrelated process controls available. | https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-iswellknownsid |
+| `IsWellKnownSid` | Makes App Suspension automation, Process List actions, and process-picker eligibility fail closed for LocalSystem, LocalService, and NetworkService process tokens while leaving unrelated process controls available. Within a single Process List refresh, `src/foreground/process_list.rs` reuses the service classification alongside a resolved account name only after reading and validating the same full SID from each process token. | https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-iswellknownsid |
 | `LookupAccountSidW` | Full Process List enrichment resolves the process token SID to its account name. Each refresh reuses successful lookups by the validated SID bytes. Missing names keep the `Unavailable · S#` fallback and can be retried. Runtime and picker enrichment omit this display-only lookup. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-lookupaccountsidw |
 | `IsValidSid`, `GetLengthSid` | `src/platform/windows.rs` checks the complete, aligned SID within the returned token bytes before lending it for account lookup or comparing token identities. | [IsValidSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-isvalidsid), [GetLengthSid](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getlengthsid) |
 | `CloseHandle` | Closes process and job handles after use. | https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle |
@@ -1454,6 +1484,18 @@ shows a dash while the rate is warming up or when no valid reading is available.
   CoInitializeEx calls are balanced with CoUninitialize; failure returns an error.
   No undocumented contract is used.
 
+## Adaptive Processor Power process I/O
+
+`src/backend/dashboard_metrics.rs::IoUsageMonitor` reads transfer counts with
+[GetProcessIoCounters](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters)
+on a query-only handle. It keeps the last successful read and write counts
+with that handle. When a power-source wait releases the handle, the next
+sample compares the process creation time from
+[GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+before reusing the counters. A missing process, failed read or changed
+creation time requires a fresh baseline. Decreasing counters invalidate
+that process's interval.
+
 ## Home Disk I/O
 
 - `src/backend/dashboard_metrics.rs::DiskUsageMonitor` uses PDH English counters `\PhysicalDisk(_Total)\Disk Read Bytes/sec` and `\PhysicalDisk(_Total)\Disk Write Bytes/sec`. Home reports total physical-disk throughput across all disks. Adaptive Processor Power samples process I/O separately through `IoUsageMonitor`. The Home worker owns and closes the PDH query, primes rate counters, and rejects invalid samples.
@@ -1483,13 +1525,13 @@ shows a dash while the rate is warming up or when no valid reading is available.
   `src/ui/lifecycle.rs::sync_icon` derives tray registration from saved,
   enabled rules that can send alerts. Each feature checks its rule's notification
   policy before requesting delivery.
-- `src/features/watchdog/resource_thresholds.rs` reuses process resource samples and creation timestamps. Resource Thresholds sums eligible instances by executable path and uses observed paths for name rules. CPU uses per-instance deltas. Summed working sets may count shared pages more than once. `src/runtime/automation/runner.rs::run_resource_thresholds_update` routes explicitly configured automatic termination for exact-path rules through `src/control/process_termination.rs` and its sole [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) adapter. PID/name/path/creation-time validation, critical/PPL and recovery-helper protection, cross-session settings, and Windows access checks remain authoritative immediately before mutation. Each actionable incident captures a batch of exact matching instances; controller preflight validates every target before any termination. Threshold observation does not authorize a raw process mutation.
+- `src/features/watchdog/resource_thresholds.rs` reuses process resource samples and creation timestamps. Resource Thresholds sums eligible instances by executable path and uses observed paths for name rules. CPU uses per-instance deltas. Summed working sets may count shared pages more than once. `src/runtime/automation/runner/resource_thresholds.rs::run_resource_thresholds_update` routes explicitly configured automatic termination for exact-path rules through `src/control/process_termination.rs` and its sole [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) adapter. PID/name/path/creation-time validation, critical/PPL and recovery-helper protection, cross-session settings, and Windows access checks remain authoritative immediately before mutation. Each actionable incident captures a batch of exact matching instances; controller preflight validates every target before any termination. Threshold observation does not authorize a raw process mutation.
 
 ## Resource Thresholds app restart
 
 `src/control/process_restart.rs` owns restart preflight, exact-instance termination, bounded exit waits, and one replacement. `src/control/process.rs` reuses identity/protection/Windows access checks with query/terminate/synchronize/create-process rights and additionally requires a known current Windows session and non-service account. Restart deliberately rejects other sessions even when cross-session process control is enabled.
 
-Before reserving a restart cooldown, `src/runtime/automation/runner.rs` checks the
+Before reserving a restart cooldown, `src/runtime/automation/runner/resource_thresholds.rs` checks the
 incident's targets through `src/control/suspension.rs`. The controller verifies
 each target's identity with an observation handle and uses the existing
 [IsProcessInJob](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)
@@ -1682,6 +1724,20 @@ Official references:
 
 ### Thread operation errors and liveness
 
+`src/platform/windows/thread_priority.rs::denied_thread_is_stale` serves only
+managed Thread Priority restoration in `src/control/thread_priority.rs` and
+`src/backend/crash_recovery.rs`. After a denied reopen, a separate
+[`OpenThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openthread)
+request uses `THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE` without set rights.
+The probe checks for a [signaled thread](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-thread),
+then compares [owner PID](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessidofthread)
+and [creation time](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes).
+If the probe cannot resolve identity, a complete Tool Help walk may establish
+that the same TID now has a different, nonzero
+[`th32OwnerProcessID`](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-threadentry32).
+An absent row, failed snapshot or matching owner without generation evidence
+cannot clear a denial. No probe handle is used to modify a thread.
+
 `src/platform/windows/thread_priority.rs` captures the original native error before checking a retained handle with a zero-timeout wait. Only WAIT_OBJECT_0 establishes termination; timeout or failed liveness checks preserve the original operation failure. Error 87 from timing, owner, priority, set or wait operations is not classified as exit. The existing OpenThread-only interpretation of error 87 for a vanished TID with the fixed valid access mask remains a Windows behavior assumption, not a documented universal error-to-exit contract.
 
 - [GetThreadTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes): a failed query reports GetLastError.
@@ -1781,6 +1837,9 @@ request, undocumented information class, or persistent timeout change is used.
 
 Policy lives in `src/features/watchdog/keep_running.rs`; the bounded
 worker and intake ordering live in `src/runtime/automation/keep_running.rs`.
+Within `src/runtime/automation/keep_running/`, `observations.rs` checks retained
+handles and conflicting rules. `launch.rs` requests fresh scans before preparation
+and reservation. `native.rs` adapts those requests to the control layer.
 `src/control/keep_running.rs` applies the shared protected-process and exact-target
 acquisition checks. The raw boundary is `src/platform/windows/keep_running.rs`.
 

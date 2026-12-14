@@ -500,6 +500,41 @@ fn reduction_after_hard_affinity_handoff_uses_original_baseline() {
 }
 
 #[test]
+fn blocked_affinity_change_and_withdrawal_remain_one_recovery_failure() {
+    let mut coordinator = coordinator();
+    let owner = ControlOwner::AdaptiveEngine;
+    assert_eq!(
+        apply(&mut coordinator, owner, reduce(1, false)),
+        CpuAllocationApplyOutcome::Applied
+    );
+    let managed = process_state(&coordinator).affinity;
+    {
+        let mut state = coordinator.platform.state.borrow_mut();
+        state.events.clear();
+        state.affinity_recovery_blocked = true;
+    }
+    let error = coordinator
+        .apply_policy_claim(
+            &mut CpuSetInventory::default(),
+            Ok(&test_topology()),
+            claim(owner, reduce(2, false), 7),
+            true,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, CpuAllocationApplyError::Target(ref reason) if reason.is_mutation_recovery_blocked())
+    );
+    assert!(coordinator.has_pending_reconciliation());
+    assert_eq!(process_state(&coordinator).affinity, managed);
+    let state = coordinator.platform.state.borrow();
+    assert_eq!(state.events.len(), 2);
+    assert!(state
+        .events
+        .iter()
+        .all(|event| event.starts_with("begin-affinity:")));
+}
+
+#[test]
 fn guard_read_error_withdraws_previous_assignment_and_retries_failed_restore() {
     let mut coordinator = coordinator();
     let owner = ControlOwner::AdaptiveEngine;

@@ -154,6 +154,12 @@ impl ByRunningAppManager {
         self.active.as_ref().map(|active| active.process_id)
     }
 
+    pub(crate) fn active_process_name(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .map(|active| active.process_name.as_str())
+    }
+
     pub fn active_decision(&self) -> Option<(usize, String, String, String)> {
         self.active.as_ref().map(|active| {
             (
@@ -623,6 +629,7 @@ mod tests {
             active: Some(active.into_owned()),
             observation_known: Some(true),
         };
+        assert_eq!(manager.active_process_name(), Some("game.exe"));
         let reordered = ActiveByRunningApp {
             rule_index: 1,
             ..active

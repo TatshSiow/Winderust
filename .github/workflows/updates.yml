@@ -1,0 +1,67 @@
+name: Update manifest
+
+on:
+  release:
+    types: [published, edited, released, unpublished, deleted]
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/updates.yml
+      - .github/update-manifest/**
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-manifest
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the generator from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github/update-manifest
+
+      - name: Test manifest generation
+        working-directory: .github/update-manifest
+        run: cargo test --locked
+
+      - name: Build both channels from published releases
+        working-directory: .github/update-manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir site
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            cargo run --quiet --locked > site/updates.json
+          test "$(wc -c < site/updates.json)" -le 4096
+          cat site/updates.json
+
+      - name: Upload only the public manifest
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: .github/update-manifest/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}updates.json
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Publish updates.json
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

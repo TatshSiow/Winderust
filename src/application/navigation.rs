@@ -18,68 +18,52 @@ pub(crate) fn section_enabled_feature_count(settings: &Settings, page: Page) -> 
     })
 }
 
-pub(crate) fn feature_page_enabled(settings: &Settings, page: Page) -> Option<bool> {
-    Some(match page {
-        Page::AdaptiveEngine => settings.adaptive_engine.enabled,
-        Page::AdaptiveProcessorPower => settings.adaptive_engine.adaptive_processor_power_enabled,
-        Page::EfficiencyMode => settings.efficiency_mode.enabled,
-        Page::MemoryTrim => settings.memory_trim.enabled,
-        Page::ResourceThresholds => settings.resource_thresholds.enabled,
-        Page::KeepRunning => settings.keep_running.enabled,
-        Page::InstanceLimits => settings.instance_limits.enabled,
-        Page::InstanceBalancing => settings.instance_balancing.enabled,
-        Page::ByFocus => settings.by_focus.enabled,
-        Page::ByRunningApp => settings.by_running_app.enabled,
-        Page::ByCpuLoad => settings.by_cpu_load.enabled,
-        Page::ByActivity => settings.by_activity.enabled,
-        Page::ByTime => settings.by_time.enabled,
-        Page::ProcessPriority => settings.process_priority.enabled,
-        Page::ThreadPriority => settings.thread_priority.enabled,
-        Page::DynamicPriorityBoost => settings.dynamic_priority_boost.enabled,
-        Page::IoPriority => settings.io_priority.enabled,
-        Page::GpuPriority => settings.gpu_priority.enabled,
-        Page::MemoryPriority => settings.memory_priority.enabled,
-        Page::CpuLimiter => settings.cpu_limiter.enabled,
-        Page::CpuSetsSoft => settings.cpu_sets_soft.enabled,
-        Page::ProcessorAffinityHard => settings.processor_affinity_hard.enabled,
-        Page::AppSuspension => settings.app_suspension.enabled,
-        Page::SleepPrevention => settings.sleep_prevention.enabled,
-        Page::TimerResolution => settings.timer_resolution.enabled,
-        _ => return None,
-    })
+// Navigation, tray and keyboard shortcuts must read and edit the same setting.
+// Generate the two typed accessors from one list without a runtime registry.
+macro_rules! feature_toggles {
+    ($($page:ident => $section:ident.$field:ident,)+) => {
+        pub(crate) fn feature_page_enabled(settings: &Settings, page: Page) -> Option<bool> {
+            match page {
+                $(Page::$page => Some(settings.$section.$field),)+
+                _ => None,
+            }
+        }
+
+        pub(crate) fn feature_toggle(page: Page) -> Option<fn(&mut Settings) -> &mut bool> {
+            match page {
+                $(Page::$page => Some(|settings| &mut settings.$section.$field),)+
+                _ => None,
+            }
+        }
+    };
 }
 
-pub(crate) fn feature_toggle(page: Page) -> Option<fn(&mut Settings) -> &mut bool> {
-    Some(match page {
-        Page::AdaptiveEngine => |settings| &mut settings.adaptive_engine.enabled,
-        Page::AdaptiveProcessorPower => {
-            |settings| &mut settings.adaptive_engine.adaptive_processor_power_enabled
-        }
-        Page::EfficiencyMode => |settings| &mut settings.efficiency_mode.enabled,
-        Page::MemoryTrim => |settings| &mut settings.memory_trim.enabled,
-        Page::ResourceThresholds => |settings| &mut settings.resource_thresholds.enabled,
-        Page::KeepRunning => |settings| &mut settings.keep_running.enabled,
-        Page::InstanceLimits => |settings| &mut settings.instance_limits.enabled,
-        Page::InstanceBalancing => |settings| &mut settings.instance_balancing.enabled,
-        Page::ByFocus => |settings| &mut settings.by_focus.enabled,
-        Page::ByRunningApp => |settings| &mut settings.by_running_app.enabled,
-        Page::ByCpuLoad => |settings| &mut settings.by_cpu_load.enabled,
-        Page::ByActivity => |settings| &mut settings.by_activity.enabled,
-        Page::ByTime => |settings| &mut settings.by_time.enabled,
-        Page::ProcessPriority => |settings| &mut settings.process_priority.enabled,
-        Page::ThreadPriority => |settings| &mut settings.thread_priority.enabled,
-        Page::DynamicPriorityBoost => |settings| &mut settings.dynamic_priority_boost.enabled,
-        Page::IoPriority => |settings| &mut settings.io_priority.enabled,
-        Page::GpuPriority => |settings| &mut settings.gpu_priority.enabled,
-        Page::MemoryPriority => |settings| &mut settings.memory_priority.enabled,
-        Page::CpuLimiter => |settings| &mut settings.cpu_limiter.enabled,
-        Page::CpuSetsSoft => |settings| &mut settings.cpu_sets_soft.enabled,
-        Page::ProcessorAffinityHard => |settings| &mut settings.processor_affinity_hard.enabled,
-        Page::AppSuspension => |settings| &mut settings.app_suspension.enabled,
-        Page::SleepPrevention => |settings| &mut settings.sleep_prevention.enabled,
-        Page::TimerResolution => |settings| &mut settings.timer_resolution.enabled,
-        _ => return None,
-    })
+feature_toggles! {
+    AdaptiveEngine => adaptive_engine.enabled,
+    AdaptiveProcessorPower => adaptive_engine.adaptive_processor_power_enabled,
+    EfficiencyMode => efficiency_mode.enabled,
+    MemoryTrim => memory_trim.enabled,
+    ResourceThresholds => resource_thresholds.enabled,
+    KeepRunning => keep_running.enabled,
+    InstanceLimits => instance_limits.enabled,
+    InstanceBalancing => instance_balancing.enabled,
+    ByFocus => by_focus.enabled,
+    ByRunningApp => by_running_app.enabled,
+    ByCpuLoad => by_cpu_load.enabled,
+    ByActivity => by_activity.enabled,
+    ByTime => by_time.enabled,
+    ProcessPriority => process_priority.enabled,
+    ThreadPriority => thread_priority.enabled,
+    DynamicPriorityBoost => dynamic_priority_boost.enabled,
+    IoPriority => io_priority.enabled,
+    GpuPriority => gpu_priority.enabled,
+    MemoryPriority => memory_priority.enabled,
+    CpuLimiter => cpu_limiter.enabled,
+    CpuSetsSoft => cpu_sets_soft.enabled,
+    ProcessorAffinityHard => processor_affinity_hard.enabled,
+    AppSuspension => app_suspension.enabled,
+    SleepPrevention => sleep_prevention.enabled,
+    TimerResolution => timer_resolution.enabled,
 }
 
 impl ShortcutAction {
@@ -837,6 +821,86 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn each_feature_toggle_reads_and_changes_its_settings_field() {
+        // Keep this expectation independent of the generated accessors so a
+        // page wired to the wrong field cannot pass a read/write round trip.
+        type Toggle = fn(&mut Settings) -> &mut bool;
+        let fields: &[(Page, Toggle)] = &[
+            (Page::AdaptiveEngine, |s| &mut s.adaptive_engine.enabled),
+            (Page::AdaptiveProcessorPower, |s| {
+                &mut s.adaptive_engine.adaptive_processor_power_enabled
+            }),
+            (Page::EfficiencyMode, |s| &mut s.efficiency_mode.enabled),
+            (Page::MemoryTrim, |s| &mut s.memory_trim.enabled),
+            (Page::ResourceThresholds, |s| {
+                &mut s.resource_thresholds.enabled
+            }),
+            (Page::KeepRunning, |s| &mut s.keep_running.enabled),
+            (Page::InstanceLimits, |s| &mut s.instance_limits.enabled),
+            (Page::InstanceBalancing, |s| {
+                &mut s.instance_balancing.enabled
+            }),
+            (Page::ByFocus, |s| &mut s.by_focus.enabled),
+            (Page::ByRunningApp, |s| &mut s.by_running_app.enabled),
+            (Page::ByCpuLoad, |s| &mut s.by_cpu_load.enabled),
+            (Page::ByActivity, |s| &mut s.by_activity.enabled),
+            (Page::ByTime, |s| &mut s.by_time.enabled),
+            (Page::ProcessPriority, |s| &mut s.process_priority.enabled),
+            (Page::ThreadPriority, |s| &mut s.thread_priority.enabled),
+            (Page::DynamicPriorityBoost, |s| {
+                &mut s.dynamic_priority_boost.enabled
+            }),
+            (Page::IoPriority, |s| &mut s.io_priority.enabled),
+            (Page::GpuPriority, |s| &mut s.gpu_priority.enabled),
+            (Page::MemoryPriority, |s| &mut s.memory_priority.enabled),
+            (Page::CpuLimiter, |s| &mut s.cpu_limiter.enabled),
+            (Page::CpuSetsSoft, |s| &mut s.cpu_sets_soft.enabled),
+            (Page::ProcessorAffinityHard, |s| {
+                &mut s.processor_affinity_hard.enabled
+            }),
+            (Page::AppSuspension, |s| &mut s.app_suspension.enabled),
+            (Page::SleepPrevention, |s| &mut s.sleep_prevention.enabled),
+            (Page::TimerResolution, |s| &mut s.timer_resolution.enabled),
+        ];
+        let pages = Page::sections()
+            .iter()
+            .flat_map(|section| {
+                std::iter::once(section.landing_page).chain(section.pages.iter().copied())
+            })
+            .collect::<HashSet<_>>();
+        assert!(fields.iter().all(|(page, _)| pages.contains(page)));
+        let baseline = Settings::default();
+        for page in pages {
+            let Some((_, expected_field)) = fields.iter().find(|(route, _)| *route == page) else {
+                assert!(feature_toggle(page).is_none(), "{page:?}");
+                assert_eq!(feature_page_enabled(&baseline, page), None, "{page:?}");
+                continue;
+            };
+            let toggle = feature_toggle(page).expect("toggle for registered feature page");
+            let mut settings = baseline.clone();
+            let mut expected = baseline.clone();
+            let field = expected_field(&mut expected);
+            let enabled = *field;
+            assert_eq!(
+                feature_page_enabled(&settings, page),
+                Some(enabled),
+                "{page:?}"
+            );
+            *field = !enabled;
+            *toggle(&mut settings) = !enabled;
+            assert!(
+                settings == expected,
+                "{page:?} wrote an unexpected settings field"
+            );
+            assert_eq!(
+                feature_page_enabled(&settings, page),
+                Some(!enabled),
+                "{page:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_feature_toggle_has_one_shortcut_action_in_navigation_order() {

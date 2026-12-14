@@ -15,10 +15,10 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_set_information,
-    restore_process_property_without_journal, transition_failure_error, ControlOwner,
+    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    restore_process_property_without_journal, retained_process_error, ControlOwner,
     ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
-    ProcessTargetKey,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,24 +121,9 @@ struct ManagedMemoryPriority {
     ownership: ProcessPropertyOwnership,
 }
 
-pub(crate) trait MemoryPriorityRecoveryIntent {
-    fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
-}
-
-impl MemoryPriorityRecoveryIntent for RecoveryIntent {
-    fn commit(self) -> Result<(), String> {
-        RecoveryIntent::commit(self)
-    }
-
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
-    }
-}
-
 pub(crate) trait MemoryPriorityPlatform {
     type Process;
-    type RecoveryIntent: MemoryPriorityRecoveryIntent;
+    type RecoveryIntent: ProcessRecoveryIntent;
 
     fn open(
         &mut self,
@@ -173,7 +158,8 @@ impl MemoryPriorityPlatform for WindowsMemoryPriorityPlatform {
     }
 
     fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
-        windows_memory_priority::query(process).map_err(process_error)
+        windows_memory_priority::query(process)
+            .map_err(|error| retained_process_error(process, process_error(error)))
     }
 
     fn begin_change(
@@ -187,11 +173,12 @@ impl MemoryPriorityPlatform for WindowsMemoryPriorityPlatform {
             ProcessValue::MemoryPriority(original),
             ProcessValue::MemoryPriority(expected),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn apply(&mut self, process: &Self::Process, priority: u32) -> Result<(), ProcessControlError> {
-        windows_memory_priority::set(process, priority).map_err(process_error)
+        windows_memory_priority::set(process, priority)
+            .map_err(|error| retained_process_error(process, process_error(error)))
     }
 
     fn recovery_helper_has_exited(&mut self) -> bool {
@@ -200,7 +187,7 @@ impl MemoryPriorityPlatform for WindowsMemoryPriorityPlatform {
 
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         forget_memory_priority_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -716,21 +703,14 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                     .push(release_failure_for_identity(&identity, error)),
             }
         }
-        if summary.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(summary
-                .failures
-                .into_iter()
-                .map(|failure| {
-                    format!(
-                        "{} ({}): {}",
-                        failure.process_name, failure.process_id, failure.error
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "))
+        let mut failures = ShutdownFailures::default();
+        for failure in summary.failures {
+            failures.record(
+                format_args!("{} ({})", failure.process_name, failure.process_id),
+                &failure.error,
+            );
         }
+        failures.finish()
     }
 
     fn release_identity(
@@ -807,7 +787,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                     |platform, value| platform.apply(process, value),
                 );
             }
-            Err(error) => Err(TransitionFailure::begin(error)),
+            Err(error) => Err(TransitionFailure::resolved(error)),
         };
         match transition {
             Ok(()) => Ok(true),
@@ -829,7 +809,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                             managed.expected = baseline;
                             managed.ownership = ProcessPropertyOwnership::RelinquishPending;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -901,22 +881,6 @@ impl<P: MemoryPriorityPlatform> Drop for MemoryPriorityController<P> {
     }
 }
 
-struct TransitionFailure {
-    error: ProcessControlError,
-    uncertain: bool,
-    expected_preserved: bool,
-}
-
-impl TransitionFailure {
-    fn begin(error: ProcessControlError) -> Self {
-        Self {
-            error,
-            uncertain: false,
-            expected_preserved: false,
-        }
-    }
-}
-
 fn apply_transition<P: MemoryPriorityPlatform>(
     platform: &mut P,
     process: &P::Process,
@@ -925,7 +889,7 @@ fn apply_transition<P: MemoryPriorityPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_change(process, original, expected)
-        .map_err(TransitionFailure::begin)?;
+        .map_err(TransitionFailure::resolved)?;
     apply_journaled_transition(platform, process, original, expected, intent)
 }
 
@@ -936,66 +900,22 @@ fn apply_journaled_transition<P: MemoryPriorityPlatform>(
     expected: u32,
     intent: P::RecoveryIntent,
 ) -> Result<(), TransitionFailure> {
-    if let Err(error) = platform.apply(process, expected) {
-        return Err(compensate_with_intent(
-            platform, process, original, intent, error,
-        ));
-    }
-    match platform.query(process) {
-        Ok(actual) if actual == expected => {}
-        Ok(actual) => {
-            return Err(compensate_with_intent(
-                platform,
-                process,
-                original,
-                intent,
-                ProcessControlError::Failed(format!(
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply(process, expected)?;
+            let actual = platform.query(process)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
                     "Memory Priority verification returned {actual}, expected {expected}."
-                )),
-            ));
-        }
-        Err(error) => {
-            return Err(compensate_with_intent(
-                platform, process, original, intent, error,
-            ));
-        }
-    }
-
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // The helper may have compacted this transition into an earlier baseline.
-        // Keep the verified target so both pending and committed journals can unwind it.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
-}
-
-fn compensate_with_intent<P: MemoryPriorityPlatform>(
-    platform: &mut P,
-    process: &P::Process,
-    original: u32,
-    intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify(platform, process, original) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
+                )))
             }
-        }
-    }
+        },
+        |platform| restore_and_verify(platform, process, original),
+    )
 }
 
 fn restore_and_verify<P: MemoryPriorityPlatform>(

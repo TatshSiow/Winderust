@@ -1,6 +1,8 @@
 use super::*;
 use crate::features::watchdog::memory_trim::MemoryTrimStatus;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
+#[cfg(test)]
+use crate::rules::DecisionState;
 use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
@@ -14,8 +16,7 @@ use crate::{
             IoPriorityApplyOutcome, IoPriorityClaim, IoPriorityPreservation,
             IoPriorityReleaseSummary,
         },
-        memory_priority::MemoryPriorityReleaseOwner,
-        power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, RestraintCoreParking},
+        power_plan::{AdaptiveProcessorPowerError, RestraintCoreParking},
         priority_efficiency::{
             AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
@@ -27,12 +28,15 @@ use crate::{
         DutyLimiterCycle,
     },
     foreground::{list_process_ids, process_count_label, process_session_id, ProcessInfo},
-    rules::decision_engine::{matching_by_focus_rules, ordinary_power_plan_stop},
 };
-use std::{
-    collections::{btree_map::Entry, BTreeSet},
-    path::PathBuf,
-};
+use std::{collections::BTreeSet, path::PathBuf};
+
+mod power_plan_control;
+mod priority_control;
+mod resource_thresholds;
+
+#[cfg(test)]
+pub(super) use power_plan_control::power_plan_action_log_feature;
 
 fn app_suspension_lock_failure(error: String) -> AppSuspensionSnapshot {
     AppSuspensionSnapshot {
@@ -132,6 +136,9 @@ impl ObservedSettings {
 pub(super) struct RuntimeCore {
     adaptive_processor_power_error: Option<AdaptiveProcessorPowerError>,
     shutdown_started: bool,
+    // A failed recovery connection stays blocked until shutdown. Only a verified
+    // Process Priority release can make progress after the helper exits.
+    blocked_recovery_recheck: Option<Instant>,
     last_settings: Option<ObservedSettings>,
     power_plan_controller: PowerPlanController,
     power_plan_rule_context: Option<PowerPlanRuleContext>,
@@ -151,7 +158,7 @@ pub(super) struct RuntimeCore {
     controller_observed_since: Option<Instant>,
     pub(super) input_activity: InputActivityTracker,
     by_cpu_load_scheduler: ByCpuLoadScheduler,
-    efficiency_mode_manager: EfficiencyModeManager,
+    priority_control: priority_control::PriorityControl,
     pub(super) app_suspension_manager: AppSuspensionManager,
     pub(super) app_suspension_controller: Arc<Mutex<SuspensionController>>,
     last_app_suspension_shell_user_intent: Option<Instant>,
@@ -167,17 +174,11 @@ pub(super) struct RuntimeCore {
     action_log_session: Option<Arc<SharedAutomationState>>,
     adaptive_engine_process_manager: AdaptiveEngineProcessManager,
     adaptive_restraint_processes: Option<Arc<[AdaptiveRestraintProcess]>>,
-    process_priority_manager: ProcessPriorityManager,
     priority_efficiency_controller: PriorityEfficiencyController,
-    thread_priority_manager: ThreadPriorityManager,
     thread_priority_controller: ThreadPriorityController,
-    dynamic_priority_boost_manager: DynamicPriorityBoostManager,
     dynamic_priority_boost_controller: DynamicPriorityBoostController,
-    io_priority_manager: IoPriorityManager,
     io_priority_controller: IoPriorityController,
-    gpu_priority_manager: GpuPriorityManager,
     gpu_priority_controller: GpuPriorityController,
-    memory_priority_manager: MemoryPriorityManager,
     memory_priority_controller: MemoryPriorityController,
     memory_trim_manager: MemoryTrimManager,
     memory_trim_controller: MemoryTrimController,
@@ -203,107 +204,6 @@ pub(super) struct ProcessControlCommandStatuses {
     pub(super) temporary_sleep_prevention: Vec<TemporarySleepPreventionCommand>,
 }
 
-const RESOURCE_THRESHOLDS_RESTART_COOLDOWN: Duration = Duration::from_secs(60);
-const RESOURCE_THRESHOLDS_TRIM_COOLDOWN: Duration = Duration::from_secs(60);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResourceThresholdsRestartOutcome {
-    Applied,
-    Cancelled,
-    AlreadyRestarted,
-    CoolingDown,
-    BlockedByAppSuspension,
-}
-
-#[derive(Default)]
-struct ResourceThresholdsActionCycle {
-    termination_handled: BTreeSet<(u32, u64)>,
-    restarts: std::collections::BTreeMap<
-        Vec<(u32, u64)>,
-        Result<ResourceThresholdsRestartOutcome, String>,
-    >,
-}
-
-impl ResourceThresholdsActionCycle {
-    fn skipped_termination_reason(
-        &self,
-        targets: &[crate::foreground::ProcessActionTarget],
-    ) -> Option<&'static str> {
-        if targets.is_empty()
-            || targets.iter().any(|target| {
-                !self
-                    .termination_handled
-                    .contains(&(target.id, target.creation_time))
-            })
-        {
-            return None;
-        }
-        let mut key: Vec<_> = targets
-            .iter()
-            .map(|target| (target.id, target.creation_time))
-            .collect();
-        key.sort_unstable();
-        Some(match self.restarts.get(&key) {
-            Some(Ok(ResourceThresholdsRestartOutcome::Applied)) => {
-                "resource_thresholds.already_restarted"
-            }
-            _ => "resource_thresholds.termination_already_handled",
-        })
-    }
-
-    fn restart_once(
-        &mut self,
-        targets: &[crate::foreground::ProcessActionTarget],
-        cooldowns: &mut Vec<(PathBuf, Instant)>,
-        now: Instant,
-        blocked_by_app_suspension: impl FnOnce() -> Result<bool, String>,
-        restart: impl FnOnce() -> crate::control::process_restart::RestartResult,
-    ) -> Result<ResourceThresholdsRestartOutcome, String> {
-        use crate::control::process_restart::RestartOutcome;
-
-        let mut key: Vec<_> = targets
-            .iter()
-            .map(|target| (target.id, target.creation_time))
-            .collect();
-        key.sort_unstable();
-        let entry = match self.restarts.entry(key) {
-            Entry::Occupied(entry) => {
-                return match entry.get() {
-                    Ok(ResourceThresholdsRestartOutcome::Applied) => {
-                        Ok(ResourceThresholdsRestartOutcome::AlreadyRestarted)
-                    }
-                    outcome => outcome.clone(),
-                };
-            }
-            Entry::Vacant(entry) => entry,
-        };
-        let outcome = (|| {
-            cooldowns.retain(|(_, deadline)| now < *deadline);
-            let path = targets.first().map(|target| &target.executable_path);
-            if path.is_some_and(|path| {
-                cooldowns
-                    .iter()
-                    .any(|(active_path, _)| same_executable_path(active_path, path))
-            }) {
-                return Ok(ResourceThresholdsRestartOutcome::CoolingDown);
-            }
-            if blocked_by_app_suspension()? {
-                return Ok(ResourceThresholdsRestartOutcome::BlockedByAppSuspension);
-            }
-            let outcome = restart();
-            if let Some(path) = path.filter(|_| outcome.result != Ok(RestartOutcome::Cancelled)) {
-                cooldowns.push((path.clone(), now + RESOURCE_THRESHOLDS_RESTART_COOLDOWN));
-            }
-            self.termination_handled.extend(outcome.termination_handled);
-            outcome.result.map(|result| match result {
-                RestartOutcome::Relaunched => ResourceThresholdsRestartOutcome::Applied,
-                RestartOutcome::Cancelled => ResourceThresholdsRestartOutcome::Cancelled,
-            })
-        })();
-        entry.insert(outcome).clone()
-    }
-}
-
 impl RuntimeCore {
     pub(super) fn for_worker(shared: &Arc<SharedAutomationState>) -> Result<Self, String> {
         let action_log = shared
@@ -316,347 +216,6 @@ impl RuntimeCore {
         runner.action_log = action_log;
         runner.action_log_session = Some(Arc::clone(shared));
         Ok(runner)
-    }
-
-    pub(super) fn run_resource_thresholds_update(
-        &mut self,
-        shared: &SharedAutomationState,
-        settings: &Settings,
-        restore_affinity_before_restart: bool,
-        observations: &mut CycleObservations,
-    ) -> ResourceThresholdsSnapshot {
-        use crate::config::ResourceThresholdsAction;
-        use rust_i18n::t;
-        let (mut snapshot, mut events) = self.resource_thresholds_manager.update(
-            &settings.resource_thresholds,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            observations,
-        );
-        // Prepare replacements first and skip trimming a process already stopped in this pass.
-        events.sort_by_key(|event| match event.response.action {
-            ResourceThresholdsAction::Restart => 0,
-            ResourceThresholdsAction::TrimMemory => 2,
-            _ => 1,
-        });
-        let mut actions = ResourceThresholdsActionCycle::default();
-        let mut notification_error = None;
-        for event in events {
-            let level = t!(if event.critical {
-                "resource_thresholds.critical"
-            } else {
-                "resource_thresholds.warning"
-            });
-            let metric = t!(event.metric.label_key());
-            let process_id = event.process_id;
-            let value = format!("{:.1}", event.value);
-            let detail = t!(
-                "resource_thresholds.trigger_detail",
-                level = level,
-                app = &event.name,
-                count = event.process_count,
-                metric = metric,
-                value = value,
-                comparison = "≥",
-                threshold = event.response.threshold
-            )
-            .into_owned();
-            let Some(current) =
-                current_resource_thresholds_settings(shared, settings, None, &event.name)
-            else {
-                continue;
-            };
-            let mut action_detail = t!("resource_thresholds.alert").into_owned();
-            if event.response.action.mutates_process() {
-                let restarting = event.response.action == ResourceThresholdsAction::Restart;
-                let result = if event.response.action == ResourceThresholdsAction::TrimMemory {
-                    self.trim_resource_thresholds_targets(
-                        &current,
-                        &event.targets,
-                        &actions,
-                        observations,
-                    )
-                } else if restarting {
-                    actions
-                        .restart_once(
-                            &event.targets,
-                            &mut self.resource_thresholds_restart_cooldowns,
-                            Instant::now(),
-                            || {
-                                self.app_suspension_controller
-                                    .lock()
-                                    .map_err(|_| {
-                                        "Shared suspension state is unavailable.".to_owned()
-                                    })?
-                                    .app_suspension_blocks_restart(
-                                        &event.targets,
-                                        settings.general.allow_cross_session_process_control,
-                                        &current.advanced.process_guard,
-                                    )
-                            },
-                            || {
-                                crate::control::process_restart::restart_app(
-                                    event.targets.clone(),
-                                    settings.general.allow_cross_session_process_control,
-                                    |parent| {
-                                        if restore_affinity_before_restart
-                                            && self.cpu_allocation_coordinator.restore_adaptive_affinity_before_restart(
-                                                parent,
-                                                settings.general.allow_cross_session_process_control,
-                                            )?
-                                        {
-                                            self.action_log.record(
-                                                ActionLogFeature::AdaptiveEngine,
-                                                Some(parent.id),
-                                                &parent.name,
-                                                ActionLogResult::Restored,
-                                                "Restored the original processor affinity before restarting the app.",
-                                            );
-                                        }
-                                        Ok(())
-                                    },
-                                    || {
-                                        // Commit only after native preflight. Later settings apply to
-                                        // future incidents while this exact batch finishes.
-                                        let Some(latest) = current_resource_thresholds_settings(shared, settings, None, &event.name) else {
-                                            return false;
-                                        };
-                                        self.keep_running.pause_targets(&event.targets, PauseReason::ResourceThresholds, &latest.advanced.process_guard);
-                                        true
-                                    },
-                                    &current.advanced.process_guard,
-                                )
-                            },
-                        )
-                        .map(|outcome| match outcome {
-                            ResourceThresholdsRestartOutcome::Applied => (
-                                ActionLogResult::Applied,
-                                t!("resource_thresholds.restarted", count = event.targets.len()),
-                            ),
-                            ResourceThresholdsRestartOutcome::Cancelled => (
-                                ActionLogResult::Skipped,
-                                t!("resource_thresholds.restart_cancelled"),
-                            ),
-                            ResourceThresholdsRestartOutcome::AlreadyRestarted => (
-                                ActionLogResult::Skipped,
-                                t!("resource_thresholds.restart_already_restarted"),
-                            ),
-                            ResourceThresholdsRestartOutcome::CoolingDown => (
-                                ActionLogResult::Skipped,
-                                t!(
-                                    "resource_thresholds.restart_cooldown",
-                                    seconds = RESOURCE_THRESHOLDS_RESTART_COOLDOWN.as_secs()
-                                ),
-                            ),
-                            ResourceThresholdsRestartOutcome::BlockedByAppSuspension => (
-                                ActionLogResult::Skipped,
-                                t!("resource_thresholds.restart_app_suspended"),
-                            ),
-                        })
-                } else if let Some(reason) = actions.skipped_termination_reason(&event.targets) {
-                    Ok((ActionLogResult::Skipped, t!(reason)))
-                } else {
-                    self.keep_running.pause_targets(
-                        &event.targets,
-                        PauseReason::ResourceThresholds,
-                        &current.advanced.process_guard,
-                    );
-                    let targets = event
-                        .targets
-                        .iter()
-                        .filter(|target| {
-                            !actions
-                                .termination_handled
-                                .contains(&(target.id, target.creation_time))
-                        })
-                        .cloned()
-                        .collect();
-                    let batch = self.process_termination_controller.terminate_batch(
-                        targets,
-                        settings.general.allow_cross_session_process_control,
-                        &current.advanced.process_guard,
-                    );
-                    for result in &batch.results {
-                        if result.outcome == crate::control::process_termination::ProcessTerminationOutcome::Requested {
-                            actions.termination_handled.insert((result.target.id, result.target.creation_time));
-                        }
-                    }
-                    batch.into_termination_result().map(|count| {
-                        (
-                            ActionLogResult::Applied,
-                            t!("resource_thresholds.termination_requested", count = count),
-                        )
-                    })
-                };
-                let outcome = match result {
-                    Ok((outcome, message)) => {
-                        action_detail = message.into_owned();
-                        outcome
-                    }
-                    Err(error) => {
-                        snapshot.last_error = Some(error.clone());
-                        action_detail = t!(
-                            match event.response.action {
-                                ResourceThresholdsAction::TrimMemory =>
-                                    "resource_thresholds.trim_failed",
-                                ResourceThresholdsAction::Restart =>
-                                    "resource_thresholds.restart_failed",
-                                _ => "resource_thresholds.termination_failed",
-                            },
-                            error = error
-                        )
-                        .to_string();
-                        ActionLogResult::Failed
-                    }
-                };
-                self.action_log.record(
-                    ActionLogFeature::ResourceThresholds,
-                    process_id,
-                    &event.name,
-                    outcome,
-                    format!("{detail}. {action_detail}"),
-                );
-            }
-            if event.notify
-                && current_resource_thresholds_settings(
-                    shared,
-                    settings,
-                    Some(event.rule_index),
-                    &event.name,
-                )
-                .is_some()
-            {
-                let result = tray::show_notification(
-                    &format!("Winderust {} · {level}", t!("nav.resource_thresholds")),
-                    &t!(
-                        "resource_thresholds.notification_body",
-                        action = action_detail,
-                        detail = detail
-                    ),
-                    event.critical,
-                );
-                let (outcome, reason) = match result {
-                    Ok(()) => (
-                        ActionLogResult::Applied,
-                        format!("{detail}. {}", t!("resource_thresholds.notification_sent")),
-                    ),
-                    Err(error) => {
-                        let error = error.localized();
-                        notification_error = Some(error.clone());
-                        (ActionLogResult::Failed, format!("{detail}. {error}"))
-                    }
-                };
-                self.action_log.record(
-                    ActionLogFeature::ResourceThresholds,
-                    process_id,
-                    &event.name,
-                    outcome,
-                    reason,
-                );
-            } else if event.response.action == ResourceThresholdsAction::Alert {
-                self.action_log.record(
-                    ActionLogFeature::ResourceThresholds,
-                    process_id,
-                    &event.name,
-                    ActionLogResult::Applied,
-                    detail,
-                );
-            }
-        }
-        snapshot.last_error = snapshot.last_error.or(notification_error);
-        snapshot
-    }
-
-    fn trim_resource_thresholds_targets(
-        &mut self,
-        settings: &Settings,
-        targets: &[ProcessActionTarget],
-        actions: &ResourceThresholdsActionCycle,
-        observations: &mut CycleObservations,
-    ) -> Result<(ActionLogResult, std::borrow::Cow<'static, str>), String> {
-        let mut targets = targets.iter().filter(|target| {
-            !actions
-                .termination_handled
-                .contains(&(target.id, target.creation_time))
-        });
-        let Some(first) = targets.next() else {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_no_targets"),
-            ));
-        };
-        let path = &first.executable_path;
-        let excluded = path
-            .to_str()
-            .is_some_and(|path| settings.memory_trim.exclusion_enabled_for(path));
-        if excluded {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_excluded"),
-            ));
-        }
-        let Some(foreground) = observations
-            .foreground_process()
-            .filter(|process| process.executable_path.is_absolute())
-        else {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("memory_trim.manual_foreground_unknown"),
-            ));
-        };
-        if same_executable_path(path, &foreground.executable_path) {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_foreground"),
-            ));
-        }
-        let now = Instant::now();
-        let cooldowns = &mut self.resource_thresholds_trim_cooldowns;
-        cooldowns.retain(|(_, deadline)| now < *deadline);
-        if cooldowns
-            .iter()
-            .any(|(active_path, _)| same_executable_path(active_path, path))
-        {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!(
-                    "resource_thresholds.trim_cooldown",
-                    seconds = RESOURCE_THRESHOLDS_TRIM_COOLDOWN.as_secs()
-                ),
-            ));
-        }
-        cooldowns.push((path.clone(), now + RESOURCE_THRESHOLDS_TRIM_COOLDOWN));
-        let mut trimmed = 0;
-        let mut failed = 0;
-        let mut first_error = None;
-        for target in std::iter::once(first).chain(targets) {
-            match self.memory_trim_controller.trim(
-                &ProcessControlTarget::from_action_target(target)
-                    .with_process_guard(&settings.advanced.process_guard),
-                settings.general.allow_cross_session_process_control,
-                0,
-            ) {
-                Ok(_) => trimmed += 1,
-                Err(error) => {
-                    failed += 1;
-                    first_error.get_or_insert(error);
-                }
-            }
-        }
-        if let Some(error) = first_error {
-            return Err(format!(
-                "{} {error}",
-                t!(
-                    "memory_trim.manual_failed",
-                    trimmed = trimmed,
-                    failed = failed
-                )
-            ));
-        }
-        Ok((
-            ActionLogResult::Applied,
-            t!("resource_thresholds.trimmed", count = trimmed),
-        ))
     }
 
     fn with_app_suspension<R>(
@@ -950,31 +509,6 @@ impl RuntimeCore {
             now,
         );
         activity_snapshot(idle_for, idle_timeout)
-    }
-
-    pub(super) fn run_efficiency_mode_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> EfficiencyModeSnapshot {
-        if waiting_for_power_source {
-            return self.efficiency_mode_manager.pause_for_power_source(
-                &mut self.priority_efficiency_controller,
-                &mut self.action_log,
-            );
-        }
-        let foreground_process_id = observations.foreground_process_id();
-        self.efficiency_mode_manager.update(
-            &mut self.priority_efficiency_controller,
-            &settings.efficiency_mode,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            foreground_process_id,
-            observations,
-            &mut self.action_log,
-        )
     }
 
     pub(super) fn run_app_suspension_update(
@@ -1814,101 +1348,6 @@ impl RuntimeCore {
             .map(|_| ())
     }
 
-    pub(super) fn run_io_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> IoPrioritySnapshot {
-        if waiting_for_power_source {
-            return self
-                .io_priority_manager
-                .pause_for_power_source(&mut self.io_priority_controller, &mut self.action_log);
-        }
-        self.io_priority_manager.update(
-            &mut self.io_priority_controller,
-            &settings.io_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_process_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> ProcessPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.process_priority_manager.pause_for_power_source(
-                &mut self.priority_efficiency_controller,
-                &mut self.action_log,
-            );
-        }
-        self.process_priority_manager.update(
-            &mut self.priority_efficiency_controller,
-            &settings.process_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_thread_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> ThreadPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.thread_priority_manager.pause_for_power_source(
-                &mut self.thread_priority_controller,
-                &mut self.action_log,
-            );
-        }
-        self.thread_priority_manager.update(
-            &mut self.thread_priority_controller,
-            &settings.thread_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_dynamic_priority_boost_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> DynamicPriorityBoostSnapshot {
-        if waiting_for_power_source {
-            return self.dynamic_priority_boost_manager.pause_for_power_source(
-                &mut self.dynamic_priority_boost_controller,
-                &mut self.action_log,
-            );
-        }
-        self.dynamic_priority_boost_manager.update(
-            &mut self.dynamic_priority_boost_controller,
-            &settings.dynamic_priority_boost,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
     fn restore_process_list_setting(
         &mut self,
         target: &ProcessActionTarget,
@@ -2324,192 +1763,36 @@ impl RuntimeCore {
         }
     }
 
+    pub(super) fn recovery_blocked(&self) -> bool {
+        self.blocked_recovery_recheck.is_some()
+    }
+
+    pub(super) fn pause_priority_updates(&mut self, now: Instant) {
+        self.blocked_recovery_recheck = Some(now);
+    }
+
     pub(super) fn retry_control_releases(
         &mut self,
         shared: &SharedAutomationState,
         now: Instant,
     ) -> Option<String> {
-        fn current_feature_status<T: Clone>(
-            shared: &SharedAutomationState,
-            select: impl FnOnce(&RuntimeFeatureStatus) -> &T,
-        ) -> T {
-            select(&shared.lock_state().status.feature_status).clone()
-        }
-
-        let process_failure = |property, process_name, process_id, error| {
-            format!("{property} restoration failed for {process_name} ({process_id}): {error}")
-        };
-        let retries = self
-            .priority_efficiency_controller
-            .retry_pending_releases(now);
-        if retries.process_priority_restored.is_some()
-            || self
-                .process_priority_manager
-                .reported_release_is_resolved(&self.priority_efficiency_controller)
-        {
-            let status = current_feature_status(shared, |features| &features.process_priority);
-            update_process_priority_status(
-                shared,
-                self.process_priority_manager.report_release_retry(
-                    &self.priority_efficiency_controller,
-                    retries.process_priority_restored.unwrap_or_default(),
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        let refresh_efficiency_mode = retries.efficiency_mode.is_some()
-            || self
-                .efficiency_mode_manager
-                .reported_release_is_resolved(&self.priority_efficiency_controller);
-        if let Some(summary) = retries.efficiency_mode {
-            EfficiencyModeManager::record_release_summary(
-                summary,
-                &mut self.action_log,
-                "efficiency_mode.release_reason_retry_completed",
-            );
-        }
-        if refresh_efficiency_mode {
-            let status = current_feature_status(shared, |features| &features.efficiency_mode);
-            update_efficiency_mode_status(
-                shared,
-                self.efficiency_mode_manager
-                    .with_release_status(&self.priority_efficiency_controller, status),
-            );
-        }
-        if let Some(summary) = retries.adaptive_restraint_power {
-            record_adaptive_power_releases(&mut self.action_log, summary);
-        }
-        let mut errors = retries
-            .other
-            .failures
-            .into_iter()
-            .map(|failure| {
-                process_failure(
-                    failure.property,
-                    failure.process_name,
-                    failure.process_id,
-                    failure.error,
-                )
-            })
-            .collect::<Vec<_>>();
-        if self.thread_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let summary = self.thread_priority_controller.retry_pending_releases(now);
-            let status = current_feature_status(shared, |features| &features.thread_priority);
-            update_thread_priority_status(
-                shared,
-                self.thread_priority_manager.report_release_retry(
-                    &self.thread_priority_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        if self.io_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let retries = self.io_priority_controller.retry_pending_releases(now);
-            record_adaptive_io_releases(&mut self.action_log, retries.adaptive_engine);
-            errors.extend(retries.process_list.failures.into_iter().map(|failure| {
-                process_failure(
-                    "I/O Priority",
-                    failure.process_name,
-                    failure.process_id,
-                    failure.error,
-                )
-            }));
-            let status = current_feature_status(shared, |features| &features.io_priority);
-            update_io_priority_status(
-                shared,
-                self.io_priority_manager.report_release_retry(
-                    &self.io_priority_controller,
-                    retries.static_policy,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        if self.gpu_priority_controller.release_retry_delay(now) == Some(Duration::ZERO) {
-            let summary = self.gpu_priority_controller.retry_pending_releases(now);
-            let status = current_feature_status(shared, |features| &features.gpu_priority);
-            update_gpu_priority_status(
-                shared,
-                self.gpu_priority_manager.report_release_retry(
-                    &self.gpu_priority_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
-        let memory_retry_due =
-            self.memory_priority_controller.release_retry_delay(now) == Some(Duration::ZERO);
-        let memory_retries = self.memory_priority_controller.retry_pending_releases(now);
-        for (owner, count) in memory_retries.restored_by_owner {
-            let feature = match owner {
-                MemoryPriorityReleaseOwner::MemoryPriority => ActionLogFeature::MemoryPriority,
-                MemoryPriorityReleaseOwner::AdaptiveEngine => ActionLogFeature::AdaptiveEngine,
-            };
-            MemoryPriorityManager::record_restoration(
-                &mut self.action_log,
-                feature,
-                count,
-                "restoration retry completed",
-            );
-        }
-        errors.extend(
-            memory_retries
-                .failures
-                .into_iter()
-                .filter(|failure| {
-                    failure.pending_owner != Some(MemoryPriorityReleaseOwner::MemoryPriority)
-                })
-                .map(|failure| {
-                    process_failure(
-                        "Memory Priority",
-                        failure.process_name,
-                        failure.process_id,
-                        failure.error,
-                    )
-                }),
-        );
-        if memory_retry_due {
-            let status = current_feature_status(shared, |features| &features.memory_priority);
-            update_feature_status(
-                shared,
-                self.memory_priority_manager
-                    .with_static_release_status(&self.memory_priority_controller, status),
-                |features| &features.memory_priority,
-                |features| &mut features.memory_priority,
-            );
-        }
-        if self
-            .dynamic_priority_boost_controller
-            .release_retry_delay(now)
-            == Some(Duration::ZERO)
-        {
-            let summary = self
-                .dynamic_priority_boost_controller
-                .retry_pending_releases(now);
-            let status =
-                current_feature_status(shared, |features| &features.dynamic_priority_boost);
-            update_dynamic_priority_boost_status(
-                shared,
-                self.dynamic_priority_boost_manager.report_release_retry(
-                    &self.dynamic_priority_boost_controller,
-                    summary,
-                    status,
-                    &mut self.action_log,
-                ),
-            );
-        }
+        let error = self.retry_priority_releases(shared, now);
         if let Err(error) = self.power_plan_controller.retry_pending_cleanup(now) {
             self.adaptive_processor_power_error =
                 Some(AdaptiveProcessorPowerError::CleanupRetry(error));
         }
-        (!errors.is_empty()).then(|| errors.join("; "))
+        error
     }
 
     pub(super) fn control_release_retry_delay(&self, now: Instant) -> Option<Duration> {
+        let cleanup = self.power_plan_controller.cleanup_retry_delay(now);
+        if let Some(next) = self.blocked_recovery_recheck {
+            let recheck = self
+                .priority_efficiency_controller
+                .has_pending_priority_release()
+                .then(|| next.saturating_duration_since(now));
+            return cleanup.into_iter().chain(recheck).min();
+        }
         [
             self.priority_efficiency_controller.release_retry_delay(now),
             self.thread_priority_controller.release_retry_delay(now),
@@ -2518,7 +1801,7 @@ impl RuntimeCore {
             self.memory_priority_controller.release_retry_delay(now),
             self.dynamic_priority_boost_controller
                 .release_retry_delay(now),
-            self.power_plan_controller.cleanup_retry_delay(now),
+            cleanup,
         ]
         .into_iter()
         .flatten()
@@ -2572,78 +1855,6 @@ impl RuntimeCore {
         self.last_settings.as_ref().is_some_and(|observed| {
             adaptive_power_plan_waits_for_source(&observed.configured, observed.plugged_in)
         })
-    }
-
-    pub(super) fn has_temporary_power_plan(&self) -> bool {
-        self.power_plan_controller.has_temporary_plan()
-    }
-
-    pub(super) fn paused_cpu_load_readback_delay(
-        &self,
-        settings: &Settings,
-        plugged_in: Option<bool>,
-        now: Instant,
-    ) -> Option<Duration> {
-        if matches!(
-            ordinary_power_plan_stop(settings, plugged_in),
-            Some((DecisionState::PausedWhilePluggedIn, _))
-        ) {
-            self.power_plan_controller
-                .idle_active_plan_refresh_delay(now)
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn temporary_power_plan_retry_delay(&self) -> Option<Duration> {
-        self.power_plan_controller.temporary_release_retry_delay()
-    }
-
-    pub(super) fn run_gpu_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> GpuPrioritySnapshot {
-        if waiting_for_power_source {
-            return self
-                .gpu_priority_manager
-                .pause_for_power_source(&mut self.gpu_priority_controller, &mut self.action_log);
-        }
-        self.gpu_priority_manager.update(
-            &mut self.gpu_priority_controller,
-            &settings.gpu_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
-    }
-
-    pub(super) fn run_memory_priority_update(
-        &mut self,
-        settings: &Settings,
-        waiting_for_power_source: bool,
-        observations: &mut CycleObservations,
-    ) -> MemoryPrioritySnapshot {
-        if waiting_for_power_source {
-            return self.memory_priority_manager.pause_for_power_source(
-                &mut self.memory_priority_controller,
-                &mut self.action_log,
-            );
-        }
-        self.memory_priority_manager.update_rules(
-            &mut self.memory_priority_controller,
-            &settings.memory_priority,
-            &settings.advanced.process_guard,
-            settings.general.enabled,
-            settings.general.allow_cross_session_process_control,
-            observations.foreground_process_id(),
-            observations,
-            &mut self.action_log,
-        )
     }
 
     pub(super) fn run_memory_trim_update(
@@ -2793,272 +2004,6 @@ impl RuntimeCore {
         )
     }
 
-    pub(super) fn run_check(
-        &mut self,
-        configured_settings: &Arc<Settings>,
-        plugged_in: Option<bool>,
-        wall_time: Option<&ByTimeClock>,
-        activity_state: ActivityState,
-        observations: &mut CycleObservations,
-    ) -> Result<(), ActivePlanCheckError> {
-        if self.power_plan_controller.adaptive_active() {
-            self.power_plan_rule_context = None;
-            self.by_cpu_load_scheduler.reset();
-            return Ok(());
-        }
-
-        let active_plan = self
-            .power_plan_controller
-            .refresh_active_plan_for_status(Instant::now(), false);
-        if ordinary_power_plan_waits_for_source(configured_settings, plugged_in) {
-            return active_plan;
-        }
-
-        let settings = active_power_source_settings(configured_settings, plugged_in);
-        let by_time_unavailable = wall_time.is_none() && by_time_rules_required(settings);
-        let by_time_decision =
-            wall_time.and_then(|clock| current_by_time_decision(&settings.by_time, clock.local()));
-        if let Err(error) = active_plan {
-            self.by_cpu_load_scheduler.reset();
-            let status = self.power_plan_controller.status();
-            let activity_conflicts_with_choice = matches!(
-                (status.decision_state, activity_state),
-                (Some(DecisionState::ByActivityIdle), ActivityState::Active)
-                    | (Some(DecisionState::ByActivityActive), ActivityState::Idle)
-            );
-            let schedule_conflicts_with_choice = status.decision_state
-                == Some(DecisionState::ByTime)
-                && !by_time_unavailable
-                && !by_time_decision.as_ref().is_some_and(|decision| {
-                    status.rule_index == Some(decision.rule_index)
-                        && status.target_guid.as_deref().is_some_and(|target| {
-                            target.eq_ignore_ascii_case(&decision.power_plan_guid)
-                        })
-                });
-            if self
-                .power_plan_rule_context
-                .as_ref()
-                .is_some_and(|context| {
-                    let focus_conflicts_with_choice = status.decision_state
-                        == Some(DecisionState::ByFocus)
-                        && observations
-                            .cached_foreground_executable_path()
-                            .is_some_and(|path| {
-                                !settings.by_focus.enabled
-                                    || !matching_by_focus_rules(
-                                        &settings.by_focus,
-                                        &settings.advanced.process_guard,
-                                        path,
-                                    )
-                                    .next()
-                                    .is_some_and(
-                                        |(index, _, plan)| {
-                                            status.rule_index == Some(index)
-                                                && status.target_guid.as_deref().is_some_and(
-                                                    |target| target.eq_ignore_ascii_case(plan),
-                                                )
-                                        },
-                                    )
-                            });
-                    activity_conflicts_with_choice
-                        || focus_conflicts_with_choice
-                        || schedule_conflicts_with_choice
-                        || (status.decision_state == Some(DecisionState::ByRunningApp)
-                            && status.rule_index.is_some_and(|index| {
-                                self.by_running_app_manager.rules_out_selection(index)
-                            }))
-                        || (!Arc::ptr_eq(&context.settings, configured_settings)
-                            && !ordinary_power_plan_choice_matches(
-                                &status,
-                                active_power_source_settings(&context.settings, plugged_in),
-                                settings,
-                            ))
-                })
-            {
-                self.power_plan_rule_context = None;
-            }
-            if let Some(feature) = status
-                .decision_state
-                .and_then(power_plan_action_log_feature)
-            {
-                self.action_log.record(
-                    feature,
-                    None,
-                    String::new(),
-                    ActionLogResult::Failed,
-                    format!("Refreshing the active power plan failed: {error}"),
-                );
-            }
-            return Err(error);
-        }
-        self.by_cpu_load_scheduler
-            .observe_active_plan(self.power_plan_controller.current_guid());
-
-        let cpu_sample = if by_cpu_load_sample_required(settings, plugged_in) {
-            self.refresh_cpu_usage();
-            self.cpu_usage
-                .percent
-                .zip(self.cpu_usage_sampled_at)
-                .filter(|(usage, _)| usage.is_finite() && (0.0..=100.0).contains(usage))
-        } else {
-            None
-        };
-        let observe_foreground = ordinary_power_plan_stop(settings, plugged_in).is_none()
-            && (foreground_lookup_required(settings)
-                || self.power_plan_controller.has_focus_plan());
-        let foreground_process_id = observe_foreground
-            .then(|| observations.foreground_process_id())
-            .flatten();
-        let (foreground_executable_path, focus_process_name) = observe_foreground
-            .then(|| observations.noncritical_foreground_process())
-            .flatten()
-            .map(|process| (process.executable_path, process.name))
-            .unzip();
-        let by_cpu_load_decision = self.by_cpu_load_scheduler.current_decision_for_sample_at(
-            &settings.by_cpu_load,
-            cpu_sample,
-            Instant::now(),
-        );
-        let primary_cpu_load_rule_index = by_cpu_load_decision
-            .as_ref()
-            .filter(|decision| !decision.is_else())
-            .map(|decision| decision.rule_index);
-        let by_running_app = self.by_running_app_manager.active_decision().map(
-            |(rule_index, rule_name, process_name, power_plan_guid)| ByRunningAppDecision {
-                rule_index,
-                rule_name,
-                process_name,
-                power_plan_guid,
-            },
-        );
-        let running_process_name = by_running_app
-            .as_ref()
-            .map(|decision| decision.process_name.clone());
-        let decision_input = DecisionInput {
-            activity_state,
-            foreground_executable_path,
-            foreground_process_id,
-            by_running_app_known: self.by_running_app_manager.observation_known(),
-            cpu_load_known: cpu_sample.is_some(),
-            plugged_in,
-            by_running_app,
-            by_time: by_time_decision,
-            by_cpu_load: by_cpu_load_decision,
-        };
-        let decision = decide(settings, decision_input);
-        if by_time_unavailable
-            && decision.power_plan_guid.is_none()
-            && !matches!(
-                decision.state,
-                DecisionState::Disabled | DecisionState::PausedWhilePluggedIn
-            )
-        {
-            // Higher-priority matches still apply. Retain plan ownership until By Time can be observed.
-            return Ok(());
-        }
-        self.power_plan_rule_context =
-            decision
-                .power_plan_guid
-                .as_ref()
-                .map(|_| PowerPlanRuleContext {
-                    settings: Arc::clone(configured_settings),
-                    source: active_power_source(plugged_in),
-                });
-        let result = self
-            .power_plan_controller
-            .reconcile_ordinary(decision, Instant::now());
-        let status = self.power_plan_controller.status();
-        let action_process_name = match (status.decision_state, status.rule_index) {
-            (Some(DecisionState::ByFocus), Some(_)) => focus_process_name,
-            (Some(DecisionState::ByRunningApp), Some(_)) => running_process_name,
-            _ => None,
-        }
-        .unwrap_or_default();
-        let feature = status
-            .decision_state
-            .and_then(power_plan_action_log_feature);
-        let target_guid = status.target_guid.unwrap_or_default();
-        let reason = status.reason.unwrap_or_default();
-        match result {
-            Ok(applied) => {
-                let selected_cpu_load_rule_index = primary_cpu_load_rule_index.filter(|index| {
-                    status.decision_state == Some(DecisionState::ByCpuLoad)
-                        && status.rule_index == Some(*index)
-                });
-                self.by_cpu_load_scheduler.confirm_applied_rule(
-                    selected_cpu_load_rule_index,
-                    status.current_guid.as_deref(),
-                    Instant::now(),
-                );
-                if let (true, Some(feature)) = (applied, feature) {
-                    self.action_log.record(
-                        feature,
-                        None,
-                        action_process_name,
-                        ActionLogResult::Applied,
-                        format!("{reason} Applied power plan {target_guid}."),
-                    );
-                }
-                Ok(())
-            }
-            Err(error) => {
-                self.by_cpu_load_scheduler
-                    .confirm_applied_rule(None, None, Instant::now());
-                if let Some(feature) = feature {
-                    self.action_log.record(
-                        feature,
-                        None,
-                        action_process_name,
-                        ActionLogResult::Failed,
-                        format!("{reason} Power plan switch failed: {error}"),
-                    );
-                }
-                Err(ActivePlanCheckError::Operation(error))
-            }
-        }
-    }
-
-    fn switch_power_plan(
-        &mut self,
-        settings: &Settings,
-        guid: &str,
-    ) -> Result<(), RuntimeCommandError> {
-        let plans = crate::power::list_plans().map_err(RuntimeCommandError::CommandFailed)?;
-        let Some(plan) = plans
-            .into_iter()
-            .find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        else {
-            return Err(RuntimeCommandError::PowerPlanUnavailable);
-        };
-        if plan.managed_adaptive {
-            return Err(ManualPowerPlanError::ManagedTarget.into());
-        }
-        let now = Instant::now();
-        // Finish Adaptive Processor Power cleanup when the current policy allows it.
-        let adaptive_active = settings.general.enabled && adaptive_power_plan_required(settings);
-        if !(adaptive_active || self.adaptive_power_plan_waiting_for_source())
-            && self.power_plan_controller.has_pending_cleanup()
-        {
-            self.power_plan_controller
-                .release_adaptive(now)
-                .map_err(ManualPowerPlanError::SwitchFailed)?;
-        }
-        let result = self.power_plan_controller.switch_manual(&plan.guid, now);
-        if matches!(
-            result,
-            Ok(true) | Err(ManualPowerPlanError::ActiveRecoveryPending(_))
-        ) {
-            self.by_cpu_load_scheduler
-                .observe_active_plan(Some(&plan.guid));
-        }
-        result.map(|_| ()).map_err(Into::into)
-    }
-
-    pub(super) fn refresh_active_plan(&mut self, force: bool) -> Result<(), ActivePlanCheckError> {
-        self.power_plan_controller
-            .refresh_active_plan_for_status(Instant::now(), force)
-    }
-
     pub(super) fn refresh_cpu_usage(&mut self) {
         if self.cpu_usage_sampled_at.is_none_or(|sampled_at| {
             Instant::now().saturating_duration_since(sampled_at) >= CPU_USAGE_REFRESH_INTERVAL
@@ -3078,72 +2023,6 @@ impl RuntimeCore {
         self.cpu_usage = sample;
         self.cpu_usage_sampled_at = Some(sampled_at);
     }
-
-    pub(super) fn power_plan_status(&mut self) -> (PowerPlanStatus, Option<&PowerPlanRuleContext>) {
-        let adaptive_waits_for_source = self.adaptive_power_plan_waiting_for_source();
-        // Cleanup can complete between Adaptive Processor Power updates.
-        if self.adaptive_processor_power_error.is_some()
-            && !self.power_plan_controller.has_pending_cleanup()
-            && (adaptive_waits_for_source
-                || self.last_settings.as_ref().is_some_and(|observed| {
-                    let settings = observed.effective();
-                    !feature_refresh_required(settings, adaptive_power_plan_required(settings))
-                }))
-        {
-            self.adaptive_processor_power_error = None;
-        }
-        let mut status = self.power_plan_controller.status();
-        status.adaptive_processor_power_error = self.adaptive_processor_power_error.clone();
-        status.adaptive_processor_power_waiting_for_source = adaptive_waits_for_source;
-        let stop_state = self.last_settings.as_ref().and_then(|settings| {
-            ordinary_power_plan_stop(settings.effective(), settings.plugged_in)
-                .map(|(state, _)| state)
-        });
-        let waits_for_source = self.last_settings.as_ref().is_some_and(|settings| {
-            ordinary_power_plan_waits_for_source(&settings.configured, settings.plugged_in)
-        });
-        if status.owner == Some(PowerPlanOwner::AdaptiveProcessorPower)
-            || (!waits_for_source
-                && (status.owner != Some(PowerPlanOwner::OrdinaryAutomation)
-                    || (status.restoring_previous
-                        && (stop_state.is_none() || self.has_temporary_power_plan()))))
-        {
-            self.power_plan_rule_context = None;
-            return (status, None);
-        }
-        if waits_for_source {
-            self.power_plan_rule_context = None;
-        }
-        let context = self.power_plan_rule_context.as_ref();
-        if let Some(decision_state) = waits_for_source
-            .then_some(DecisionState::WaitingForObservation)
-            .or(stop_state)
-            .or_else(|| {
-                context
-                    .is_none()
-                    .then_some(DecisionState::WaitingForObservation)
-            })
-        {
-            // This is a display projection. The controller still owns any pending restoration.
-            return (
-                PowerPlanStatus {
-                    active_plan_read_error: status.active_plan_read_error,
-                    adaptive_processor_power_error: status.adaptive_processor_power_error,
-                    adaptive_processor_power_waiting_for_source: adaptive_waits_for_source,
-                    current_guid: status.current_guid,
-                    decision_state: Some(decision_state),
-                    ..Default::default()
-                },
-                None,
-            );
-        }
-        let rule_context = context.filter(|_| status.rule_index.is_some());
-        (status, rule_context)
-    }
-
-    pub(super) fn clear_ordinary_power_plan_decision(&mut self) {
-        self.power_plan_controller.clear_ordinary_decision();
-    }
 }
 
 fn adaptive_power_launch_eligible(
@@ -3157,85 +2036,6 @@ fn adaptive_power_launch_eligible(
     };
     focus_process_priority_eligible(process_guard, process.id, &process.name, self_id, session)
         && focus_and_launch_profile_eligible(process.id, creation)
-}
-
-fn ordinary_power_plan_choice_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let previous_activity = &previous.by_activity;
-    let activity = &current.by_activity;
-    let same_target = match status.decision_state {
-        Some(DecisionState::ByActivityIdle) => {
-            activity.power_plans.power_save_guid == previous_activity.power_plans.power_save_guid
-        }
-        Some(DecisionState::ByActivityActive) => {
-            activity.switch_to_performance_on_resume
-                && activity.power_plans.performance_guid
-                    == previous_activity.power_plans.performance_guid
-        }
-        _ => return indexed_power_plan_rule_matches(status, previous, current),
-    };
-    same_target
-        && activity.enabled
-        && activity.idle_timeout_seconds == previous_activity.idle_timeout_seconds
-        && activity.input_detection == previous_activity.input_detection
-}
-
-fn indexed_power_plan_rule_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let Some(index) = status.rule_index else {
-        return false;
-    };
-    macro_rules! same_rule {
-        ($feature:ident) => {
-            current.$feature.enabled
-                && current
-                    .$feature
-                    .rules
-                    .get(index)
-                    .is_some_and(|rule| previous.$feature.rules.get(index) == Some(rule))
-        };
-    }
-    match status.decision_state {
-        Some(DecisionState::ByFocus) => {
-            same_rule!(by_focus)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_focus.rules[index].selector,
-                )
-        }
-        Some(DecisionState::ByRunningApp) => {
-            same_rule!(by_running_app)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_running_app.rules[index].selector,
-                )
-        }
-        Some(DecisionState::ByCpuLoad) => same_rule!(by_cpu_load),
-        Some(DecisionState::ByTime) => same_rule!(by_time),
-        _ => false,
-    }
-}
-
-pub(super) fn power_plan_action_log_feature(state: DecisionState) -> Option<ActionLogFeature> {
-    match state {
-        DecisionState::ByFocus => Some(ActionLogFeature::ByFocus),
-        DecisionState::ByRunningApp => Some(ActionLogFeature::ByRunningApp),
-        DecisionState::ByTime => Some(ActionLogFeature::ByTime),
-        DecisionState::ByCpuLoad => Some(ActionLogFeature::ByCpuLoad),
-        DecisionState::ByActivityIdle | DecisionState::ByActivityActive => {
-            Some(ActionLogFeature::ByActivity)
-        }
-        DecisionState::Disabled
-        | DecisionState::PausedWhilePluggedIn
-        | DecisionState::WaitingForObservation
-        | DecisionState::NoPowerPlanSelected => None,
-    }
 }
 
 fn record_adaptive_power_releases(
@@ -3342,6 +2142,9 @@ impl Drop for RuntimeCore {
 
 #[cfg(test)]
 mod settings_tests {
+    use super::power_plan_control::{
+        indexed_power_plan_rule_matches, ordinary_power_plan_choice_matches,
+    };
     use super::*;
 
     #[test]
@@ -4214,225 +3017,5 @@ mod settings_tests {
             activity_idle_check_delay(&settings, snapshot.idle_for),
             Some(configured_check_interval(&settings))
         );
-    }
-}
-
-#[cfg(test)]
-mod resource_thresholds_action_tests {
-    use super::*;
-    use crate::{
-        control::process_restart::{RestartOutcome, RestartResult},
-        foreground::ProcessActionTarget,
-    };
-
-    #[test]
-    fn skipped_termination_reports_only_a_successful_restart_of_the_same_instances() {
-        let target = |id| ProcessActionTarget {
-            id,
-            name: "app.exe".into(),
-            executable_path: r"C:\Apps\app.exe".into(),
-            creation_time: u64::from(id),
-            session_id: Some(1),
-            is_service_account: Some(false),
-        };
-        let targets = [target(1), target(2)];
-        let now = Instant::now();
-        for result in [
-            Ok(RestartOutcome::Relaunched),
-            Err("Replacement could not start.".to_owned()),
-        ] {
-            let mut cycle = ResourceThresholdsActionCycle::default();
-            assert_eq!(cycle.skipped_termination_reason(&targets), None);
-            let expected = if result.is_ok() {
-                "resource_thresholds.already_restarted"
-            } else {
-                "resource_thresholds.termination_already_handled"
-            };
-            let _ = cycle.restart_once(
-                &targets,
-                &mut Vec::new(),
-                now,
-                || Ok(false),
-                || RestartResult {
-                    termination_handled: vec![(1, 1), (2, 2)],
-                    result,
-                },
-            );
-            assert_eq!(cycle.skipped_termination_reason(&targets), Some(expected));
-            assert_eq!(
-                cycle.skipped_termination_reason(&[target(2), target(1)]),
-                Some(expected)
-            );
-            let mut replacement = target(1);
-            replacement.creation_time += 1;
-            assert_eq!(cycle.skipped_termination_reason(&[replacement]), None);
-        }
-        let mut cycle = ResourceThresholdsActionCycle::default();
-        let _ = cycle.restart_once(
-            &[target(3)],
-            &mut Vec::new(),
-            now,
-            || Ok(false),
-            || RestartResult {
-                termination_handled: vec![(3, 3)],
-                result: Ok(RestartOutcome::Relaunched),
-            },
-        );
-        cycle.termination_handled.insert((1, 1));
-        assert_eq!(cycle.skipped_termination_reason(&targets), None);
-        cycle.termination_handled.insert((2, 2));
-        assert_eq!(
-            cycle.skipped_termination_reason(&targets),
-            Some("resource_thresholds.termination_already_handled")
-        );
-        assert_eq!(cycle.skipped_termination_reason(&[]), None);
-    }
-
-    #[test]
-    fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements() {
-        for result in [
-            Ok(RestartOutcome::Relaunched),
-            Err("Stopped one process; another was denied.".to_owned()),
-        ] {
-            let mut cycle = ResourceThresholdsActionCycle::default();
-            let target = |id| ProcessActionTarget {
-                id,
-                name: "app.exe".into(),
-                executable_path: r"C:\Apps\app.exe".into(),
-                creation_time: u64::from(id),
-                session_id: Some(1),
-                is_service_account: Some(false),
-            };
-            let targets = [target(1), target(2)];
-            let start = Instant::now();
-            let mut cooldowns = Vec::new();
-            let mut launches = 0;
-            for (batch, success) in [
-                (targets.to_vec(), ResourceThresholdsRestartOutcome::Applied),
-                (
-                    targets.into_iter().rev().collect(),
-                    ResourceThresholdsRestartOutcome::AlreadyRestarted,
-                ),
-            ] {
-                assert_eq!(
-                    cycle.restart_once(
-                        &batch,
-                        &mut cooldowns,
-                        start,
-                        || Ok(false),
-                        || {
-                            launches += 1;
-                            RestartResult {
-                                termination_handled: vec![(1, 1)],
-                                result: result.clone(),
-                            }
-                        },
-                    ),
-                    result.clone().map(|_| success)
-                );
-            }
-            assert_eq!(launches, 1);
-            assert_eq!(cycle.termination_handled, BTreeSet::from([(1, 1)]));
-            let mut replacement = target(3);
-            replacement.executable_path = "c:/apps/APP.exe".into();
-            let mut next_cycle = ResourceThresholdsActionCycle::default();
-            let just_before_expiry =
-                start + RESOURCE_THRESHOLDS_RESTART_COOLDOWN - Duration::from_millis(1);
-            assert_eq!(
-                next_cycle.restart_once(
-                    std::slice::from_ref(&replacement),
-                    &mut cooldowns,
-                    just_before_expiry,
-                    || panic!("Cooldown must not query App Suspension"),
-                    || panic!("Cooldown must not attempt a restart"),
-                ),
-                Ok(ResourceThresholdsRestartOutcome::CoolingDown)
-            );
-            assert_eq!(
-                next_cycle.skipped_termination_reason(std::slice::from_ref(&replacement)),
-                None
-            );
-
-            let mut independent = target(4);
-            independent.executable_path = r"C:\Other\app.exe".into();
-            assert_eq!(
-                next_cycle.restart_once(
-                    &[independent],
-                    &mut cooldowns,
-                    just_before_expiry,
-                    || Ok(false),
-                    || RestartResult {
-                        termination_handled: Vec::new(),
-                        result: Ok(RestartOutcome::Relaunched),
-                    },
-                ),
-                Ok(ResourceThresholdsRestartOutcome::Applied)
-            );
-            assert_eq!(
-                ResourceThresholdsActionCycle::default().restart_once(
-                    &[replacement],
-                    &mut cooldowns,
-                    start + RESOURCE_THRESHOLDS_RESTART_COOLDOWN,
-                    || Ok(false),
-                    || RestartResult {
-                        termination_handled: vec![(3, 3)],
-                        result: Ok(RestartOutcome::Relaunched)
-                    },
-                ),
-                Ok(ResourceThresholdsRestartOutcome::Applied)
-            );
-        }
-    }
-
-    #[test]
-    fn blocked_or_cancelled_restarts_leave_cooldown_and_termination_untouched() {
-        let targets = [ProcessActionTarget {
-            id: 1,
-            name: "app.exe".into(),
-            executable_path: r"C:\Apps\app.exe".into(),
-            creation_time: 1,
-            session_id: Some(1),
-            is_service_account: Some(false),
-        }];
-        let now = Instant::now();
-        let mut cooldowns = Vec::new();
-        for (blocked, expected) in [
-            (
-                Ok(true),
-                Ok(ResourceThresholdsRestartOutcome::BlockedByAppSuspension),
-            ),
-            (
-                Err("Job membership unavailable".to_owned()),
-                Err("Job membership unavailable".to_owned()),
-            ),
-        ] {
-            let mut cycle = ResourceThresholdsActionCycle::default();
-            let outcome = cycle.restart_once(
-                &targets,
-                &mut cooldowns,
-                now,
-                || blocked,
-                || panic!("Blocked restart must not pause Keep Running or stop the app"),
-            );
-            assert_eq!(outcome, expected);
-            assert!(cooldowns.is_empty());
-            assert_eq!(cycle.skipped_termination_reason(&targets), None);
-        }
-        let mut cycle = ResourceThresholdsActionCycle::default();
-        assert_eq!(
-            cycle.restart_once(
-                &targets,
-                &mut cooldowns,
-                now,
-                || Ok(false),
-                || RestartResult {
-                    termination_handled: Vec::new(),
-                    result: Ok(RestartOutcome::Cancelled),
-                }
-            ),
-            Ok(ResourceThresholdsRestartOutcome::Cancelled)
-        );
-        assert!(cooldowns.is_empty());
-        assert_eq!(cycle.skipped_termination_reason(&targets), None);
     }
 }

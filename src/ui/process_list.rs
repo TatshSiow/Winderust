@@ -15,9 +15,10 @@ use super::{
     table::{table_empty_state, TableRows, TableSortKey},
 };
 
+pub(super) use crate::application::process_list_values::{LiveSampler, LiveSnapshot};
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
-pub(super) use live::{List as LiveList, LiveSampler, LiveSnapshot};
+pub(super) use live::List as LiveList;
 
 fn search_placeholder(count: Option<usize>) -> Cow<'static, str> {
     match count {

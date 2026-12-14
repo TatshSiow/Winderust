@@ -34,6 +34,7 @@ struct FakeState {
     reject_disallowed_cross_session_open: bool,
     open_cross_session_flags: Vec<bool>,
     affinity_apply_failures_remaining: usize,
+    affinity_recovery_blocked: bool,
     next_affinity_error: Option<ProcessControlError>,
     fail_next_cpu_sets_apply: bool,
     fail_inventory: bool,
@@ -61,7 +62,7 @@ struct FakeIntent {
     fail: bool,
 }
 
-impl CpuAllocationRecoveryIntent for FakeIntent {
+impl ProcessRecoveryIntent for FakeIntent {
     fn commit(self) -> Result<(), String> {
         if self.fail {
             Err("injected commit failure".to_owned())
@@ -71,7 +72,7 @@ impl CpuAllocationRecoveryIntent for FakeIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.state
             .borrow_mut()
             .events
@@ -193,6 +194,11 @@ impl CpuAllocationPlatform for FakePlatform {
         if state.reject_begin {
             return Err(ProcessControlError::Failed(
                 "injected Begin failure".to_owned(),
+            ));
+        }
+        if state.affinity_recovery_blocked {
+            return Err(ProcessControlError::Recovery(
+                crate::action_log::MUTATION_RECOVERY_BLOCKED.into(),
             ));
         }
         let fail = std::mem::take(&mut state.fail_next_commit);
@@ -2206,6 +2212,52 @@ fn failed_soft_mode_switch_restores_the_previous_hard_claim() {
 }
 
 #[test]
+fn exit_switching_to_hard_affinity_does_not_reapply_cpu_sets() {
+    let mut coordinator = coordinator();
+    coordinator
+        .apply_policy_claim(
+            &mut CpuSetInventory::default(),
+            Ok(&test_topology()),
+            claim(
+                ControlOwner::AdaptiveEngine,
+                CpuAllocationRequest::SoftCpuSets {
+                    selection: test_selection(0b0010),
+                },
+                7,
+            ),
+            true,
+        )
+        .unwrap();
+    {
+        let mut state = coordinator.platform.state.borrow_mut();
+        state.events.clear();
+        state.next_affinity_error = Some(ProcessControlError::ProcessExited);
+    }
+    let result = coordinator.apply_policy_claim(
+        &mut CpuSetInventory::default(),
+        Ok(&test_topology()),
+        claim(
+            ControlOwner::ProcessorAffinityHard,
+            CpuAllocationRequest::HardAffinity {
+                selection: test_selection(0b0110),
+            },
+            7,
+        ),
+        true,
+    );
+    assert_eq!(
+        result,
+        Err(CpuAllocationApplyError::Target(
+            ProcessControlError::ProcessExited
+        ))
+    );
+    let state = coordinator.platform.state.borrow();
+    assert_eq!(state.events.last().unwrap(), "apply-affinity:0x6");
+    assert!(coordinator.managed_affinity.is_empty());
+    assert!(coordinator.managed_cpu_sets.is_empty());
+}
+
+#[test]
 fn failed_hard_mode_switch_restores_the_previous_soft_claim() {
     let mut coordinator = coordinator();
     coordinator
@@ -2951,6 +3003,13 @@ fn shutdown_keeps_confirmed_exit_when_reopening_is_denied() {
     coordinator.platform.state.borrow_mut().exit_on_apply = true;
     assert!(coordinator.shutdown().is_ok());
     assert!(coordinator.managed_cpu_sets.is_empty());
+    assert!(!coordinator
+        .platform
+        .state
+        .borrow()
+        .events
+        .iter()
+        .any(|event| event == "retain-pending"));
 }
 
 #[test]

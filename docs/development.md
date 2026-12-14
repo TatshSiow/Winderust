@@ -105,6 +105,17 @@ in the harness. Coverage is limited to process mutations and helper exit.
 Fixture modes are available in `recovery-smoke` builds. If a running app locks
 the debug executable, add `--target-dir target/recovery-smoke`.
 
+## Priority Control checks
+
+The native handoff check applies Process Priority and Efficiency Mode to one
+disposable child. It withdraws the claims in both orders and reads back the
+priority class and complete power throttling state after each handoff and
+shutdown. Run it on an interactive Windows desktop.
+
+```powershell
+cargo test --locked --bin winderust priority_control_native:: -- --ignored --nocapture --test-threads=1
+```
+
 ## Keep Running checks
 
 Run these ignored checks from the ordinary user's interactive Windows desktop.

@@ -1,30 +1,27 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeSet;
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::DynamicPriorityBoostSettings,
+    config::{DynamicPriorityBoostSettings, ProcessGuardSettings},
     control::{
         dynamic_priority_boost::{
             DynamicPriorityBoostApplyOutcome, DynamicPriorityBoostClaim,
             DynamicPriorityBoostController, DynamicPriorityBoostReleaseSummary,
             DynamicPriorityBoostState,
         },
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{ControlOwner, ProcessControlError, ProcessTargetKey},
     },
-    foreground::{
-        is_foreground_process, process_count_label, process_executable_path, process_failure_key,
-        process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
-    },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    features::record_process_mutation_failure,
+    foreground::process_count_label,
+    rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
 
-use super::PriorityProcessTier;
-
-use crate::config::ProcessGuardSettings;
+use super::{
+    failures::PriorityFailures,
+    reconciliation::{PriorityDetection, PriorityScan},
+    PriorityProcessTier,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicPriorityBoostSnapshot {
@@ -42,7 +39,7 @@ pub struct DynamicPriorityBoostSnapshot {
 #[derive(Default)]
 pub struct DynamicPriorityBoostManager {
     failure_suppression: ExecutionFailureTracker,
-    non_release_failures: DynamicPriorityBoostFailures,
+    non_release_failures: PriorityFailures,
 }
 
 impl DynamicPriorityBoostManager {
@@ -61,7 +58,7 @@ impl DynamicPriorityBoostManager {
         observations: &mut CycleObservations,
         action_log: &mut ActionLog,
     ) -> DynamicPriorityBoostSnapshot {
-        self.non_release_failures = DynamicPriorityBoostFailures::default();
+        self.non_release_failures = PriorityFailures::default();
         if !automation_enabled {
             let failures = self.clear_all(controller, action_log, "automation disabled");
             self.failure_suppression.clear();
@@ -88,207 +85,92 @@ impl DynamicPriorityBoostManager {
             };
         }
 
-        let requires_focus = settings.foreground_detection_enabled
-            && (settings.child_protection.focused_app_children
-                || settings.foreground_boost != settings.background_boost);
-        if requires_focus && foreground_process_id.is_none() {
-            return self.paused_snapshot(controller, action_log, "foreground app is unknown");
-        }
-
-        let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
-            return self.paused_snapshot(
-                controller,
-                action_log,
-                "current Windows session is unknown",
-            );
-        };
-
-        let processes = match observations.processes_with_paths() {
-            Ok(processes) => processes,
-            Err(err) => {
-                self.non_release_failures.last_error = Some(err);
-                return self.paused_snapshot(controller, action_log, "process list unavailable");
-            }
-        };
-
-        let visible_processes = if settings.visible_window_detection_enabled {
-            let Ok(process_ids) = observations.visible_window_process_ids() else {
-                return self.paused_snapshot(
-                    controller,
-                    action_log,
-                    "visible windows are unavailable",
-                );
-            };
-            ProtectedProcesses::capture(processes.as_ref(), false, None, process_ids)
-        } else {
-            ProtectedProcesses::default()
-        };
-
-        let foreground_executable_path = foreground_process_id
-            .filter(|_| settings.foreground_detection_enabled)
-            .and_then(|id| catalog_process_executable_path(&processes, id));
-        let foreground_process_id =
-            foreground_process_id.filter(|_| foreground_executable_path.is_some());
-        let focus_unknown =
-            settings.foreground_detection_enabled && foreground_process_id.is_none();
-        if focus_unknown && requires_focus {
-            return self.paused_snapshot(controller, action_log, "foreground app is unknown");
-        }
-        let scanned_processes = processes.len();
-
-        let child_protection = observations.priority_child_protection(
-            settings.child_protection,
-            &processes,
+        let scan = match PriorityScan::capture(
+            observations,
+            process_guard,
+            allow_cross_session_process_control,
             foreground_process_id,
-            &visible_processes,
+            PriorityDetection {
+                foreground: settings.foreground_detection_enabled,
+                visible_window: settings.visible_window_detection_enabled,
+                foreground_differs: settings.foreground_boost != settings.background_boost,
+                child_protection: settings.child_protection,
+            },
+        ) {
+            Ok(scan) => scan,
+            Err(pause) => {
+                self.non_release_failures.last_error = pause.error;
+                return self.paused_snapshot(controller, action_log, pause.reason);
+            }
+        };
+
+        let Some(targets) = scan.select(
+            observations,
+            |path, tier, allow_default| boost_policy(settings, path, tier, allow_default),
+            |_| false,
+        ) else {
+            return self.paused_snapshot(controller, action_log, "foreground app is unknown");
+        };
+
+        let plan = targets.prepare(
+            &mut self.failure_suppression,
+            ActionLogFeature::DynamicPriorityBoost,
+            "Dynamic Priority Boost",
+            action_log,
         );
-        let service_ids = observations.service_process_ids();
-        let mut target_processes = BTreeMap::new();
-        for process in processes.iter() {
-            if process.id == 0
-                || process.is_critical != Some(false)
-                || !process.can_set_information
-                || process.id == current_process_id
-                || (!allow_cross_session_process_control
-                    && process_session_id(process.id) != Some(current_session_id))
-                || process_guard.excludes(&process.name)
-            {
-                continue;
-            }
-
-            let Some(executable_path) = process_executable_path(process)
-                .and_then(|path| path.into_os_string().into_string().ok())
-            else {
-                continue;
-            };
-            let Some(creation_time) = process.creation_time else {
-                continue;
-            };
-            let path = Path::new(&executable_path);
-            let foreground = is_foreground_process(
-                process.id,
-                path,
-                foreground_process_id,
-                foreground_executable_path.as_deref(),
-            );
-            let visible_window = !foreground
-                && settings.visible_window_detection_enabled
-                && visible_processes.contains(process.id, path);
-            let tier = PriorityProcessTier::from_flags(foreground, visible_window);
-            if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
-                continue;
-            }
-            let allow_default = service_ids
-                .as_deref()
-                .is_ok_and(|ids| process.is_interactive_non_service(ids));
-            let policy = boost_policy(settings, &executable_path, tier, allow_default);
-            if focus_unknown
-                && policy
-                    != boost_policy(
-                        settings,
-                        &executable_path,
-                        PriorityProcessTier::Foreground,
-                        allow_default,
-                    )
-            {
-                return self.paused_snapshot(controller, action_log, "foreground app is unknown");
-            }
-            if let Some(state) = policy {
-                target_processes.insert(
-                    process.id,
-                    (process.name.clone(), executable_path, state, creation_time),
-                );
-            }
-        }
-
-        let active_target_names = target_processes
-            .values()
-            .map(|(_, path, _, _)| process_failure_key(path))
-            .collect::<BTreeSet<_>>();
-        self.failure_suppression.retain_keys(&active_target_names);
-
-        let active_targets = target_processes
-            .iter()
-            .map(|(process_id, (_, executable_path, _, creation_time))| {
-                ProcessTargetKey::new(*process_id, *creation_time, Path::new(executable_path))
-            })
-            .collect();
-
-        let mut skipped_processes = 0;
-        let mut auto_excluded_processes = BTreeSet::new();
-        let mut claims = Vec::new();
-        for (process_id, (process_name, executable_path, state, creation_time)) in target_processes
-        {
-            if self.is_process_suppressed(
-                process_id,
-                &process_name,
-                &executable_path,
-                action_log,
-                &mut auto_excluded_processes,
-            ) {
-                skipped_processes += 1;
-                continue;
-            }
-            claims.push((
-                DynamicPriorityBoostClaim {
-                    target: ProcessControlTarget::automatic(
-                        process_id,
-                        process_name,
-                        PathBuf::from(executable_path.as_str()),
-                        creation_time,
-                    )
-                    .with_process_guard(process_guard),
-                    owner: ControlOwner::DynamicPriorityBoost,
-                    state,
-                },
-                executable_path,
-            ));
-        }
-
         let release_failures = self.release_non_targets(
             controller,
-            &active_targets,
+            &plan.active,
             action_log,
             "process is excluded or no longer matches dynamic priority boost defaults",
         );
+        let mut skipped_processes = plan.skipped_processes;
         let mut applied_processes = 0;
-
-        for (claim, executable_path) in claims {
-            let process_id = claim.target.id;
-            let process_name = claim.target.name.clone();
+        for target in plan.pending {
+            let process_id = target.process.id;
+            let process_name = target.process.name.as_str();
+            let executable_path = target.path.as_ref();
+            let claim = DynamicPriorityBoostClaim {
+                target: target.control_target(process_guard),
+                owner: ControlOwner::DynamicPriorityBoost,
+                state: target.policy,
+            };
             match controller.apply_policy_claim(claim, allow_cross_session_process_control) {
                 Ok(DynamicPriorityBoostApplyOutcome::Applied) => {
                     applied_processes += 1;
                     self.failure_suppression
-                        .clear_process_failure(&executable_path);
+                        .clear_process_failure(executable_path);
                 }
                 Ok(DynamicPriorityBoostApplyOutcome::Unchanged) => {
                     self.failure_suppression
-                        .clear_process_failure(&executable_path);
+                        .clear_process_failure(executable_path);
                 }
                 Err(ProcessControlError::ProcessExited) => {
                     skipped_processes += 1;
                 }
-                Err(ProcessControlError::AccessDenied(_)) => {
+                Err(ProcessControlError::AccessDenied(message)) => {
                     skipped_processes += 1;
                     self.failure_suppression
-                        .suppress_process_failure(&executable_path);
+                        .suppress_process_failure(executable_path);
                     action_log.record(
                         ActionLogFeature::DynamicPriorityBoost,
                         Some(process_id),
                         process_name,
                         ActionLogResult::Skipped,
-                        "Access denied when opening process.",
+                        message,
                     );
                 }
                 Err(err) => {
-                    self.failure_suppression
-                        .record_process_failure(&executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        executable_path,
+                        &err,
+                    );
                     self.non_release_failures.record(
+                        ActionLogFeature::DynamicPriorityBoost,
                         "Apply",
                         process_id,
-                        &process_name,
+                        process_name,
                         err,
                         Some(action_log),
                     );
@@ -310,11 +192,11 @@ impl DynamicPriorityBoostManager {
 
         DynamicPriorityBoostSnapshot {
             enabled: true,
-            scanned_processes,
+            scanned_processes: plan.scanned_processes,
             adjusted_processes: controller.policy_managed_process_count(),
             skipped_processes,
             failed_processes: release_failures.count + self.non_release_failures.count,
-            auto_excluded_processes: auto_excluded_processes.into_iter().collect(),
+            auto_excluded_processes: plan.auto_excluded_processes,
             observation_paused: false,
             waiting_for_power_source: false,
             last_error: release_failures
@@ -328,7 +210,7 @@ impl DynamicPriorityBoostManager {
         controller: &mut DynamicPriorityBoostController,
         action_log: &mut ActionLog,
     ) -> DynamicPriorityBoostSnapshot {
-        self.non_release_failures = DynamicPriorityBoostFailures::default();
+        self.non_release_failures = PriorityFailures::default();
         DynamicPriorityBoostSnapshot {
             waiting_for_power_source: true,
             ..self.paused_snapshot(controller, action_log, "power source is unknown")
@@ -356,10 +238,10 @@ impl DynamicPriorityBoostManager {
     fn release_non_targets(
         &mut self,
         controller: &mut DynamicPriorityBoostController,
-        active_targets: &BTreeSet<crate::control::process::ProcessTargetKey>,
+        active_targets: &BTreeSet<ProcessTargetKey>,
         action_log: &mut ActionLog,
         reason: &str,
-    ) -> DynamicPriorityBoostFailures {
+    ) -> PriorityFailures {
         let summary = controller.release_policy_except(active_targets);
         self.record_policy_release(summary, action_log, reason)
     }
@@ -369,7 +251,7 @@ impl DynamicPriorityBoostManager {
         controller: &mut DynamicPriorityBoostController,
         action_log: &mut ActionLog,
         reason: &str,
-    ) -> DynamicPriorityBoostFailures {
+    ) -> PriorityFailures {
         let summary = controller.release_all_policy();
         self.record_policy_release(summary, action_log, reason)
     }
@@ -399,11 +281,14 @@ impl DynamicPriorityBoostManager {
         summary: DynamicPriorityBoostReleaseSummary,
         action_log: &mut ActionLog,
         reason: &str,
-    ) -> DynamicPriorityBoostFailures {
+    ) -> PriorityFailures {
         for failure in &summary.failures {
             if let Some(executable_path) = failure.executable_path.to_str() {
-                self.failure_suppression
-                    .record_process_failure(executable_path);
+                record_process_mutation_failure(
+                    &mut self.failure_suppression,
+                    executable_path,
+                    &failure.error,
+                );
             }
         }
         Self::record_release_summary(summary, action_log, reason, true)
@@ -414,10 +299,11 @@ impl DynamicPriorityBoostManager {
         action_log: &mut ActionLog,
         reason: &str,
         log_failures: bool,
-    ) -> DynamicPriorityBoostFailures {
-        let mut failures = DynamicPriorityBoostFailures::default();
+    ) -> PriorityFailures {
+        let mut failures = PriorityFailures::default();
         for failure in summary.failures {
             failures.record(
+                ActionLogFeature::DynamicPriorityBoost,
                 "Restore",
                 failure.process_id,
                 &failure.process_name,
@@ -438,38 +324,6 @@ impl DynamicPriorityBoostManager {
             );
         }
         failures
-    }
-
-    fn is_process_suppressed(
-        &mut self,
-        process_id: u32,
-        process_name: &str,
-        executable_path: &str,
-        action_log: &mut ActionLog,
-        auto_excluded_processes: &mut BTreeSet<String>,
-    ) -> bool {
-        let suppression = self
-            .failure_suppression
-            .process_suppression(executable_path);
-        if !suppression.suppressed {
-            return false;
-        }
-
-        if suppression.newly_suppressed {
-            auto_excluded_processes.insert(executable_path.to_owned());
-            action_log.record(
-                ActionLogFeature::DynamicPriorityBoost,
-                Some(process_id),
-                process_name.to_owned(),
-                ActionLogResult::Skipped,
-                format!(
-                    "Stopped retrying Dynamic Priority Boost after {} failed attempts.",
-                    execution_failure_suppression_threshold(),
-                ),
-            );
-        }
-
-        true
     }
 }
 
@@ -496,38 +350,6 @@ fn boost_policy(
         })?
         .disabled_flag()
         .map(DynamicPriorityBoostState::from_disabled)
-}
-
-#[derive(Default)]
-struct DynamicPriorityBoostFailures {
-    count: usize,
-    last_error: Option<String>,
-}
-
-impl DynamicPriorityBoostFailures {
-    fn record(
-        &mut self,
-        action: &str,
-        process_id: u32,
-        process_name: &str,
-        error: ProcessControlError,
-        action_log: Option<&mut ActionLog>,
-    ) {
-        let message = error.to_string();
-        if self.last_error.is_none() {
-            self.last_error = Some(format!("{action} {process_name} ({process_id}): {message}"));
-        }
-        self.count += 1;
-        if let Some(action_log) = action_log {
-            action_log.record(
-                ActionLogFeature::DynamicPriorityBoost,
-                Some(process_id),
-                process_name.to_owned(),
-                ActionLogResult::Failed,
-                message,
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -588,32 +410,54 @@ mod tests {
     fn repeated_failures_emit_one_boost_auto_exclusion_and_success_resets_it() {
         let mut manager = DynamicPriorityBoostManager::default();
         let mut log = ActionLog::new(8);
-        let mut auto_excluded = BTreeSet::new();
         let path = r"C:\Apps\app.exe";
-
+        let mut observations = super::super::reconciliation::tests::sibling_processes();
+        let settings = DynamicPriorityBoostSettings {
+            enabled: true,
+            foreground_detection_enabled: false,
+            visible_window_detection_enabled: false,
+            background_boost: ProcessDynamicPriorityBoostSetting::Disabled,
+            ..Default::default()
+        };
+        let mut controller = DynamicPriorityBoostController::default();
         manager.failure_suppression.record_process_failure(path);
         manager
             .failure_suppression
             .record_process_failure(r"C:/Apps/app.exe");
-        assert!(!manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
+        assert!(
+            !manager
+                .failure_suppression
+                .process_suppression(path)
+                .suppressed
+        );
         manager.failure_suppression.record_process_failure(path);
-        assert!(manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
-        assert!(manager.is_process_suppressed(
-            43,
-            "app.exe",
-            r"C:/Apps/app.exe",
-            &mut log,
-            &mut auto_excluded,
-        ));
-        assert_eq!(auto_excluded, BTreeSet::from([path.to_owned()]));
+        for expected in [vec![path.to_owned()], Vec::new()] {
+            let status = manager.update(
+                &mut controller,
+                &settings,
+                &ProcessGuardSettings::default(),
+                true,
+                true,
+                None,
+                &mut observations,
+                &mut log,
+            );
+            assert_eq!(status.skipped_processes, 2);
+            assert_eq!(status.auto_excluded_processes, expected);
+            assert_eq!(status.failed_processes, 0);
+            assert_eq!(status.adjusted_processes, 0);
+        }
         assert_eq!(log.entries().len(), 1);
         assert_eq!(
             log.entries()[0].feature,
             ActionLogFeature::DynamicPriorityBoost
         );
-
         manager.failure_suppression.clear_process_failure(path);
-        auto_excluded.clear();
-        assert!(!manager.is_process_suppressed(42, "app.exe", path, &mut log, &mut auto_excluded,));
+        assert!(
+            !manager
+                .failure_suppression
+                .process_suppression(path)
+                .suppressed
+        );
     }
 }

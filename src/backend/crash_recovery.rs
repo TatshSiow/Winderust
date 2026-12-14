@@ -8,8 +8,8 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     ptr::null_mut,
     sync::{
-        atomic::{AtomicU32, Ordering},
-        mpsc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex, MutexGuard, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -44,6 +44,7 @@ use windows_sys::{
 };
 
 use crate::{
+    action_log::MUTATION_RECOVERY_BLOCKED,
     foreground::same_executable_path,
     platform::windows::{
         process::{exit_confirmed, image_path_from_handle},
@@ -54,6 +55,14 @@ use crate::{
     win_util::{last_error, NamedMutexGuard, WinHandle},
 };
 
+mod journal;
+mod transport;
+use journal::{
+    append_pending_intents, compact_or_push, unwind_power_plan_guid, unwind_process_value,
+    unwind_thread_priority, RecoveryKey,
+};
+use transport::RecoveryTransport;
+
 const WATCHDOG_ARGUMENT: &str = "--winderust-recovery-watchdog";
 const WATCHDOG_HANDOFF_MUTEX: &str = r"Local\Winderust.RecoveryHandoff";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -61,6 +70,7 @@ const PROCESS_IO_PRIORITY: u32 = 33;
 const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
 
 static RUNTIME: Mutex<Option<RecoveryRuntime>> = Mutex::new(None);
+static RECOVERY_COMMANDS_BLOCKED: AtomicBool = AtomicBool::new(false);
 // Read without RUNTIME: controllers may already hold a recovery intent's mutex.
 static WATCHDOG_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -149,19 +159,6 @@ impl ProcessValue {
             state_mask: state.StateMask,
         }
     }
-
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::PriorityClass(_) => "priority_class",
-            Self::PowerThrottling { .. } => "power_throttling",
-            Self::Affinity(_) => "affinity",
-            Self::CpuSets(_) => "cpu_sets",
-            Self::DynamicPriorityBoostDisabled(_) => "dynamic_priority_boost",
-            Self::IoPriority(_) => "io_priority",
-            Self::GpuPriority(_) => "gpu_priority",
-            Self::MemoryPriority(_) => "memory_priority",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,7 +232,7 @@ impl DeferredRecoveryIntent {
         } else {
             RecoveryCommand::Cancel { id: self.id }
         };
-        runtime.transport.send(&command)?;
+        runtime.transport.send(command)?;
         if applied {
             compact_or_push(&mut runtime.entries, entry.clone());
         }
@@ -278,7 +275,7 @@ impl RecoveryIntent {
         pending
     }
 
-    pub(crate) fn retain_pending(mut self) -> Result<(), String> {
+    pub(crate) fn retain_pending(mut self, reason: &str) -> Result<(), String> {
         // Disable Drop's Cancel even when internal state is unexpectedly missing.
         let entry = self.entry.take();
         let Some(runtime) = self.runtime.as_mut() else {
@@ -291,12 +288,14 @@ impl RecoveryIntent {
         let runtime = runtime
             .as_mut()
             .ok_or_else(|| "Crash recovery stopped before pending retention.".to_owned())?;
-        retain_pending_recovery(runtime);
-        if entry.is_none() {
-            return Err(
-                "Recovery intent was already completed before pending retention.".to_owned(),
-            );
-        }
+        let Some(entry) = entry else {
+            let error = "Recovery intent was already completed before pending retention.";
+            runtime.transport.block(|| error.to_owned());
+            return Err(error.to_owned());
+        };
+        retain_pending_recovery(runtime, self.id, &entry, reason, |message| {
+            super::diagnostics::error("recovery.mutation.unresolved", message);
+        });
         Ok(())
     }
 
@@ -340,7 +339,7 @@ impl RecoveryIntent {
             .ok_or_else(|| "Crash recovery stopped before mutation commit.".to_owned())?;
         runtime
             .transport
-            .send(&RecoveryCommand::Commit { id: self.id })?;
+            .send(RecoveryCommand::Commit { id: self.id })?;
         compact_or_push(&mut runtime.entries, entry.clone());
         self.entry = None;
         Ok(())
@@ -353,11 +352,11 @@ fn commit_recovery_entry(
     entry: RecoveryEntry,
 ) -> Result<(), String> {
     compact_or_push(&mut runtime.entries, entry);
-    if let Err(error) = runtime.transport.send(&RecoveryCommand::Commit { id }) {
+    if let Err(error) = runtime.transport.send(RecoveryCommand::Commit { id }) {
         // The applied transition must stay recoverable whether Commit reached the
         // helper or left its exact Begin pending. Generic callers do not retain
         // that ID, so even an explicit rejection must prevent later mutations.
-        let error = runtime.transport.failed.get_or_insert_with(|| {
+        let error = runtime.transport.block(|| {
             format!("{error} Recovery commit is unconfirmed; further recovery commands are blocked and outstanding recovery ownership is retained.")
         });
         return Err(error.clone());
@@ -365,9 +364,21 @@ fn commit_recovery_entry(
     Ok(())
 }
 
-fn retain_pending_recovery(runtime: &mut RecoveryRuntime) {
-    runtime.transport.failed.get_or_insert_with(|| {
-        "Mutation recovery is unresolved; further recovery commands are blocked and the acknowledged intent remains pending for helper recovery.".to_owned()
+fn retain_pending_recovery(
+    runtime: &mut RecoveryRuntime,
+    id: u64,
+    entry: &RecoveryEntry,
+    reason: &str,
+    report: impl FnOnce(String),
+) {
+    runtime.transport.block(|| {
+        // Keep the first failure even if later blocked requests fill the Action Log.
+        // Do not serialize the journal entry, which includes executable paths.
+        report(format!(
+            "Intent {id}, {}. {reason}",
+            entry.diagnostic_target()
+        ));
+        MUTATION_RECOVERY_BLOCKED.to_owned()
     });
 }
 
@@ -377,42 +388,42 @@ impl Drop for RecoveryIntent {
             if let Some(runtime) = self.runtime.as_mut().and_then(|runtime| runtime.as_mut()) {
                 let _ = runtime
                     .transport
-                    .send(&RecoveryCommand::Cancel { id: self.id });
+                    .send(RecoveryCommand::Cancel { id: self.id });
             }
         }
     }
 }
 
 impl RecoveryEntry {
-    fn key(&self) -> String {
+    fn diagnostic_target(&self) -> String {
         match self {
             Self::Process {
                 identity, expected, ..
-            } => process_recovery_key(identity.id, identity.creation_time, expected),
+            } => {
+                let property = match expected {
+                    ProcessValue::PriorityClass(_) => "Process Priority",
+                    ProcessValue::PowerThrottling { .. } => "Efficiency Mode",
+                    ProcessValue::Affinity(_) => "Processor Affinity (Hard)",
+                    ProcessValue::CpuSets(_) => "CPU Sets (Soft)",
+                    ProcessValue::DynamicPriorityBoostDisabled(_) => "Dynamic Priority Boost",
+                    ProcessValue::IoPriority(_) => "I/O Priority",
+                    ProcessValue::GpuPriority(_) => "GPU Priority",
+                    ProcessValue::MemoryPriority(_) => "Memory Priority",
+                };
+                format!("{property}, PID {}", identity.id)
+            }
             Self::ThreadPriority {
-                process,
-                thread_id,
-                thread_creation_time,
-                ..
-            } => thread_recovery_key(
-                process.id,
-                process.creation_time,
-                *thread_id,
-                *thread_creation_time,
-            ),
+                process, thread_id, ..
+            } => {
+                format!("Thread Priority, PID {}, TID {thread_id}", process.id)
+            }
             Self::ThreadSuspension {
-                process,
-                thread_id,
-                thread_creation_time,
-                ..
-            } => thread_suspension_recovery_key(
-                process.id,
-                process.creation_time,
-                *thread_id,
-                *thread_creation_time,
-            ),
-            Self::PowerPlan { .. } => "power_plan".to_owned(),
-            Self::SuspendedJob { name, .. } => format!("job:{name}"),
+                process, thread_id, ..
+            } => {
+                format!("Thread suspension, PID {}, TID {thread_id}", process.id)
+            }
+            Self::SuspendedJob { process, .. } => format!("Suspended job, PID {}", process.id),
+            Self::PowerPlan { .. } => "Power Plan Control".to_owned(),
         }
     }
 
@@ -422,30 +433,6 @@ impl RecoveryEntry {
             _ => None,
         }
     }
-}
-
-fn process_recovery_key(process_id: u32, creation_time: u64, value: &ProcessValue) -> String {
-    format!("process:{process_id}:{creation_time}:{}", value.kind())
-}
-
-fn thread_recovery_key(
-    process_id: u32,
-    process_creation_time: u64,
-    thread_id: u32,
-    thread_creation_time: u64,
-) -> String {
-    format!("thread:{process_id}:{process_creation_time}:{thread_id}:{thread_creation_time}")
-}
-
-fn thread_suspension_recovery_key(
-    process_id: u32,
-    process_creation_time: u64,
-    thread_id: u32,
-    thread_creation_time: u64,
-) -> String {
-    format!(
-        "thread_suspension:{process_id}:{process_creation_time}:{thread_id}:{thread_creation_time}"
-    )
 }
 
 pub(crate) fn with_watchdog_handoff<T>(work: impl FnOnce() -> T) -> std::io::Result<T> {
@@ -498,7 +485,7 @@ pub(crate) fn run_watchdog_if_requested() -> bool {
 }
 
 fn run_watchdog_loop(
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
     mut authorize: impl FnMut(&RecoveryCommand) -> Result<(), String>,
     mut cleanup: impl FnMut(bool) -> Result<(), String>,
@@ -506,10 +493,16 @@ fn run_watchdog_loop(
     let mut entries = Vec::new();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
-    for line in input.lines() {
-        let result = line
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = input.read_line(&mut line);
+        if matches!(read, Ok(0)) {
+            break;
+        }
+        let result = read
             .map_err(|error| format!("Failed to read recovery command: {error}"))
-            .and_then(|line| {
+            .and_then(|_| {
                 serde_json::from_str::<RecoveryCommand>(&line)
                     .map_err(|error| format!("Invalid recovery command: {error}"))
             })
@@ -517,17 +510,14 @@ fn run_watchdog_loop(
                 authorize(&command)?;
                 apply_watchdog_command(command, &mut entries, &mut pending, &mut jobs)
             });
-        let response = match result {
-            Ok(()) => "ok".to_owned(),
+        let sent = match result {
+            Ok(()) => output.write_all(b"ok\n"),
             Err(error) => {
                 super::diagnostics::error("recovery.protocol.rejected", &error);
-                format!("error:{error}")
+                writeln!(output, "error:{error}")
             }
         };
-        if writeln!(output, "{response}")
-            .and_then(|()| output.flush())
-            .is_err()
-        {
+        if sent.and_then(|()| output.flush()).is_err() {
             break;
         }
     }
@@ -577,7 +567,7 @@ fn apply_watchdog_command_with_open_job(
             if let Some(index) = pending.iter().position(|(candidate, _)| *candidate == id) {
                 let (_, entry) = pending.remove(index);
                 if let Some((name, _)) = entry.job_name_and_access() {
-                    let key = format!("job:{name}");
+                    let key = RecoveryKey::SuspendedJob(name);
                     if !entries.iter().any(|entry| entry.key() == key)
                         && !pending.iter().any(|(_, entry)| entry.key() == key)
                     {
@@ -591,7 +581,11 @@ fn apply_watchdog_command_with_open_job(
             creation_time,
             value,
         } => {
-            let key = process_recovery_key(process_id, creation_time, &value);
+            let key = RecoveryKey::Process {
+                process_id,
+                creation_time,
+                property: std::mem::discriminant(&value),
+            };
             entries.retain(|entry| entry.key() != key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
@@ -601,12 +595,12 @@ fn apply_watchdog_command_with_open_job(
             thread_id,
             thread_creation_time,
         } => {
-            let key = thread_recovery_key(
+            let key = RecoveryKey::ThreadPriority {
                 process_id,
                 process_creation_time,
                 thread_id,
                 thread_creation_time,
-            );
+            };
             entries.retain(|entry| entry.key() != key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
@@ -616,12 +610,12 @@ fn apply_watchdog_command_with_open_job(
             thread_id,
             thread_creation_time,
         } => {
-            let key = thread_suspension_recovery_key(
+            let key = RecoveryKey::ThreadSuspension {
                 process_id,
                 process_creation_time,
                 thread_id,
                 thread_creation_time,
-            );
+            };
             entries.retain(|entry| entry.key() != key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
@@ -630,7 +624,7 @@ fn apply_watchdog_command_with_open_job(
             pending.retain(|(_, entry)| !matches!(entry, RecoveryEntry::PowerPlan { .. }));
         }
         RecoveryCommand::ForgetJob { name } => {
-            let key = format!("job:{name}");
+            let key = RecoveryKey::SuspendedJob(&name);
             entries.retain(|entry| entry.key() != key);
             pending.retain(|(_, entry)| entry.key() != key);
             jobs.remove(&name);
@@ -639,19 +633,8 @@ fn apply_watchdog_command_with_open_job(
     Ok(())
 }
 
-// Pending intents may or may not have executed. Keep their edges and the committed
-// boundary intact so recovery can recognize either outcome without losing a baseline.
-fn append_pending_intents(
-    entries: &mut Vec<RecoveryEntry>,
-    pending: Vec<(u64, RecoveryEntry)>,
-) -> usize {
-    let committed_len = entries.len();
-    entries.extend(pending.into_iter().map(|(_, entry)| entry));
-    committed_len
-}
-
-fn recover_with_retry_using(
-    mut recover: impl FnMut(&mut JournalReplay) -> Result<(), String>,
+fn recover_with_retry_using<'a>(
+    mut recover: impl FnMut(&mut JournalReplay<'a>) -> Result<(), String>,
     mut cleanup: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut replay = JournalReplay::default();
@@ -712,24 +695,6 @@ impl RecoveryClient {
     }
 }
 
-pub(crate) fn shutdown_runtime_and_recovery(
-    runtime: &crate::runtime::automation::RuntimeHandle,
-    recovery: Option<&Mutex<RecoveryClient>>,
-) -> Result<(), String> {
-    let runtime = runtime.shutdown();
-    // Try the helper even when local cleanup failed. Its journal covers only managed changes.
-    let helper = recovery.map_or(Ok(()), |recovery| {
-        recovery
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .finish()
-    });
-    match (runtime, helper) {
-        (Err(runtime), Err(helper)) => Err(format!("{runtime} {helper}")),
-        (runtime, helper) => runtime.and(helper),
-    }
-}
-
 fn finish_recovery_runtime(mut runtime: RecoveryRuntime) -> Result<(), String> {
     drop(runtime.transport);
     wait_for_watchdog(&mut runtime.child, Duration::from_secs(5))
@@ -767,22 +732,29 @@ impl Drop for RecoveryClient {
 fn initialize_inner() -> Result<(), String> {
     let (child, stdin, stdout) = spawn_watchdog()?;
     let watchdog_id = child.id();
-    let runtime = RecoveryRuntime {
+    let mut runtime = RecoveryRuntime {
         child,
         transport: RecoveryTransport::start(stdin, stdout, Duration::from_secs(2))?,
         entries: Vec::new(),
         next_intent_id: 1,
     };
-    RUNTIME
+    let mut current = RUNTIME
         .lock()
-        .map_err(|_| "Crash recovery state is poisoned.".to_owned())?
-        .replace(runtime);
+        .map_err(|_| "Crash recovery state is poisoned.".to_owned())?;
+    RECOVERY_COMMANDS_BLOCKED.store(false, Ordering::Relaxed);
+    runtime.transport.blocked = Some(&RECOVERY_COMMANDS_BLOCKED);
+    current.replace(runtime);
     WATCHDOG_PROCESS_ID.store(watchdog_id, Ordering::Relaxed);
     Ok(())
 }
 
 pub(crate) fn startup_error() -> Option<String> {
     STARTUP_ERROR.get().cloned()
+}
+
+/// Scheduling must not wait on a busy journal. The transport enforces the block.
+pub(crate) fn recovery_commands_blocked() -> bool {
+    RECOVERY_COMMANDS_BLOCKED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn recovery_helper_has_exited() -> bool {
@@ -798,7 +770,7 @@ pub(crate) fn record_process_change(
     original: ProcessValue,
     expected: ProcessValue,
 ) -> Result<RecoveryIntent, String> {
-    if original.kind() != expected.kind() {
+    if std::mem::discriminant(&original) != std::mem::discriminant(&expected) {
         return Err("Recovery values describe different process properties.".to_owned());
     }
     if original == expected {
@@ -869,7 +841,7 @@ pub(crate) fn forget_power_plan_changes() -> Result<(), String> {
         #[cfg(not(test))]
         return Err("The external recovery watchdog is unavailable.".to_owned());
     };
-    runtime.transport.send(&RecoveryCommand::ForgetPowerPlan)?;
+    runtime.transport.send(RecoveryCommand::ForgetPowerPlan)?;
     runtime
         .entries
         .retain(|entry| !matches!(entry, RecoveryEntry::PowerPlan { .. }));
@@ -912,10 +884,10 @@ fn forget_job(name: &str) -> Result<(), String> {
         #[cfg(not(test))]
         return Err("The external recovery watchdog is unavailable.".to_owned());
     };
-    runtime.transport.send(&RecoveryCommand::ForgetJob {
+    runtime.transport.send(RecoveryCommand::ForgetJob {
         name: name.to_owned(),
     })?;
-    let key = format!("job:{name}");
+    let key = RecoveryKey::SuspendedJob(name);
     runtime.entries.retain(|entry| entry.key() != key);
     Ok(())
 }
@@ -996,18 +968,18 @@ pub(crate) fn forget_thread_priority_change(
     };
     runtime
         .transport
-        .send(&RecoveryCommand::ForgetThreadPriority {
+        .send(RecoveryCommand::ForgetThreadPriority {
             process_id,
             process_creation_time,
             thread_id,
             thread_creation_time,
         })?;
-    let key = thread_recovery_key(
+    let key = RecoveryKey::ThreadPriority {
         process_id,
         process_creation_time,
         thread_id,
         thread_creation_time,
-    );
+    };
     runtime.entries.retain(|entry| entry.key() != key);
     Ok(())
 }
@@ -1029,18 +1001,18 @@ pub(crate) fn forget_thread_suspension(
     };
     runtime
         .transport
-        .send(&RecoveryCommand::ForgetThreadSuspension {
+        .send(RecoveryCommand::ForgetThreadSuspension {
             process_id,
             process_creation_time,
             thread_id,
             thread_creation_time,
         })?;
-    let key = thread_suspension_recovery_key(
+    let key = RecoveryKey::ThreadSuspension {
         process_id,
         process_creation_time,
         thread_id,
         thread_creation_time,
-    );
+    };
     runtime.entries.retain(|entry| entry.key() != key);
     Ok(())
 }
@@ -1068,12 +1040,16 @@ fn forget_process_change_in(
     creation_time: u64,
     value: ProcessValue,
 ) -> Result<(), String> {
-    runtime.transport.send(&RecoveryCommand::ForgetProcess {
+    let key = RecoveryKey::Process {
         process_id,
         creation_time,
-        value: value.clone(),
+        property: std::mem::discriminant(&value),
+    };
+    runtime.transport.send(RecoveryCommand::ForgetProcess {
+        process_id,
+        creation_time,
+        value,
     })?;
-    let key = process_recovery_key(process_id, creation_time, &value);
     runtime.entries.retain(|entry| entry.key() != key);
     Ok(())
 }
@@ -1096,7 +1072,7 @@ fn record_entry(entry: RecoveryEntry) -> Result<RecoveryIntent, String> {
         .ok_or_else(|| "Crash recovery state disappeared.".to_owned())?;
     let id = state.next_intent_id;
     state.next_intent_id = state.next_intent_id.wrapping_add(1).max(1);
-    state.transport.send(&RecoveryCommand::Begin {
+    state.transport.send(RecoveryCommand::Begin {
         id,
         entry: entry.clone(),
     })?;
@@ -1105,69 +1081,6 @@ fn record_entry(entry: RecoveryEntry) -> Result<RecoveryIntent, String> {
         id,
         entry: Some(entry),
     })
-}
-
-fn compact_or_push(entries: &mut Vec<RecoveryEntry>, entry: RecoveryEntry) {
-    let key = entry.key();
-    if let Some(index) = entries.iter().rposition(|previous| previous.key() == key) {
-        let mut compacted = true;
-        let remove = match (&mut entries[index], &entry) {
-            (
-                RecoveryEntry::Process {
-                    original: baseline,
-                    expected: prior,
-                    ..
-                },
-                RecoveryEntry::Process {
-                    original, expected, ..
-                },
-            ) if prior == original => {
-                *prior = expected.clone();
-                baseline == prior
-            }
-            (
-                RecoveryEntry::ThreadPriority {
-                    original: baseline,
-                    expected: prior,
-                    ..
-                },
-                RecoveryEntry::ThreadPriority {
-                    original, expected, ..
-                },
-            ) if prior == original => {
-                *prior = *expected;
-                baseline == prior
-            }
-            (RecoveryEntry::ThreadSuspension { .. }, RecoveryEntry::ThreadSuspension { .. }) => {
-                return
-            }
-            (
-                RecoveryEntry::PowerPlan {
-                    original_guid: baseline,
-                    expected_guid: prior,
-                },
-                RecoveryEntry::PowerPlan {
-                    original_guid,
-                    expected_guid,
-                },
-            ) if prior.eq_ignore_ascii_case(original_guid) => {
-                *prior = expected_guid.clone();
-                baseline.eq_ignore_ascii_case(prior)
-            }
-            (RecoveryEntry::SuspendedJob { .. }, RecoveryEntry::SuspendedJob { .. }) => return,
-            _ => {
-                compacted = false;
-                false
-            }
-        };
-        if compacted {
-            if remove {
-                entries.remove(index);
-            }
-            return;
-        }
-    }
-    entries.push(entry);
 }
 
 #[cfg(test)]
@@ -1179,8 +1092,8 @@ fn recover_journal(entries: &[RecoveryEntry]) -> Result<(), String> {
 }
 
 #[derive(Default)]
-struct JournalReplay {
-    resolved: HashSet<String>,
+struct JournalReplay<'a> {
+    resolved: HashSet<RecoveryKey<'a>>,
     unconfirmed: Vec<String>,
     power_plan_unresolved: bool,
 }
@@ -1197,17 +1110,17 @@ impl From<String> for ReplayError {
     }
 }
 
-fn recover_journal_keys(
-    entries: &[RecoveryEntry],
-    replay: &mut JournalReplay,
-    mut recover: impl FnMut(&RecoveryEntry, &str) -> Result<(), ReplayError>,
+fn recover_journal_keys<'a>(
+    entries: &'a [RecoveryEntry],
+    replay: &mut JournalReplay<'a>,
+    mut recover: impl FnMut(&RecoveryEntry, RecoveryKey<'a>) -> Result<(), ReplayError>,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut retry_keys = Vec::new();
     for entry in entries.iter().rev() {
         let key = entry.key();
-        if replay.resolved.insert(key.clone()) {
-            let outcome = recover(entry, &key);
+        if replay.resolved.insert(key) {
+            let outcome = recover(entry, key);
             if matches!(entry, RecoveryEntry::PowerPlan { .. }) {
                 replay.power_plan_unresolved = outcome.is_err();
             }
@@ -1238,7 +1151,7 @@ fn recover_journal_keys(
 
 fn recover_entry(
     entry: &RecoveryEntry,
-    key: &str,
+    key: RecoveryKey<'_>,
     entries: &[RecoveryEntry],
     committed_len: usize,
     jobs: &HashMap<String, WinHandle>,
@@ -1273,7 +1186,7 @@ fn recover_entry(
             *original_suspend_count,
             *expected_suspend_count,
         ),
-        RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(key, entries, committed_len),
+        RecoveryEntry::PowerPlan { .. } => recover_power_plan_key(entries, committed_len),
         RecoveryEntry::SuspendedJob { name, .. } => {
             let handle = jobs.get(name).ok_or_else(|| {
                 ReplayError::UnconfirmedOwnershipLost(format!(
@@ -1286,7 +1199,7 @@ fn recover_entry(
 }
 
 fn recover_process_key(
-    key: &str,
+    key: RecoveryKey<'_>,
     identity: &ProcessIdentity,
     value_kind: &ProcessValue,
     entries: &[RecoveryEntry],
@@ -1336,35 +1249,22 @@ fn replay_verified_property<T: PartialEq + std::fmt::Debug>(
     }
 }
 
-fn unwind_process_value(
-    key: &str,
-    current: &ProcessValue,
-    entries: &[RecoveryEntry],
-    committed_len: usize,
-) -> ProcessValue {
-    let mut desired = current.clone();
-    for (index, entry) in entries
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, entry)| entry.key() == key)
-    {
-        if let RecoveryEntry::Process {
-            original, expected, ..
-        } = entry
-        {
-            if *expected == desired {
-                desired = original.clone();
-            } else if index < committed_len || *original != desired {
-                break;
-            }
-        }
+fn recovery_thread_open_failure(
+    thread_id: u32,
+    error: u32,
+    confirmed_stale: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    match error {
+        ERROR_INVALID_PARAMETER => Ok(()),
+        windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED if confirmed_stale() => Ok(()),
+        _ => Err(format!(
+            "OpenThread({thread_id}) failed with error {error}."
+        )),
     }
-    desired
 }
 
 fn recover_thread_key(
-    key: &str,
+    key: RecoveryKey<'_>,
     process: &ProcessIdentity,
     thread_id: u32,
     expected_creation_time: u64,
@@ -1385,12 +1285,14 @@ fn recover_thread_key(
         )
     };
     if handle.is_null() {
-        return match last_error() {
-            ERROR_INVALID_PARAMETER => Ok(()),
-            error => Err(ReplayError::Retryable(format!(
-                "OpenThread({thread_id}) failed with error {error}."
-            ))),
-        };
+        return recovery_thread_open_failure(thread_id, last_error(), || {
+            crate::platform::windows::thread_priority::denied_thread_is_stale(
+                process.id,
+                thread_id,
+                expected_creation_time,
+            )
+        })
+        .map_err(ReplayError::Retryable);
     }
     let thread = WinHandle::new(handle);
     if thread_creation_time(thread.raw())? != expected_creation_time {
@@ -1445,33 +1347,6 @@ fn recover_thread_key(
         }
     }
     result
-}
-
-fn unwind_thread_priority(
-    key: &str,
-    current: i32,
-    entries: &[RecoveryEntry],
-    committed_len: usize,
-) -> i32 {
-    let mut desired = current;
-    for (index, entry) in entries
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, entry)| entry.key() == key)
-    {
-        if let RecoveryEntry::ThreadPriority {
-            original, expected, ..
-        } = entry
-        {
-            if *expected == desired {
-                desired = *original;
-            } else if index < committed_len || *original != desired {
-                break;
-            }
-        }
-    }
-    desired
 }
 
 fn should_resume_thread_suspension(original: u16, expected: u16, current: u16) -> bool {
@@ -1564,12 +1439,10 @@ fn recoverable_thread_suspension_result<T>(
 }
 
 fn recover_power_plan_key(
-    key: &str,
     entries: &[RecoveryEntry],
     committed_len: usize,
 ) -> Result<(), ReplayError> {
     recover_power_plan_key_with(
-        key,
         entries,
         committed_len,
         || active_plan().map(|plan| plan.guid),
@@ -1578,14 +1451,13 @@ fn recover_power_plan_key(
 }
 
 fn recover_power_plan_key_with(
-    key: &str,
     entries: &[RecoveryEntry],
     committed_len: usize,
     mut active_guid: impl FnMut() -> Result<String, String>,
     mut activate: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), ReplayError> {
     let current = active_guid()?;
-    let desired = unwind_power_plan_guid(key, &current, entries, committed_len);
+    let desired = unwind_power_plan_guid(&current, entries, committed_len);
     if desired.eq_ignore_ascii_case(&current) || !active_guid()?.eq_ignore_ascii_case(&current) {
         return Ok(());
     }
@@ -1602,34 +1474,6 @@ fn recover_power_plan_key_with(
             "{error} Recovery stopped for the active power plan."
         )))
     }
-}
-
-fn unwind_power_plan_guid(
-    key: &str,
-    current: &str,
-    entries: &[RecoveryEntry],
-    committed_len: usize,
-) -> String {
-    let mut desired = current.to_owned();
-    for (index, entry) in entries
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, entry)| entry.key() == key)
-    {
-        if let RecoveryEntry::PowerPlan {
-            original_guid,
-            expected_guid,
-        } = entry
-        {
-            if expected_guid.eq_ignore_ascii_case(&desired) {
-                desired = original_guid.clone();
-            } else if index < committed_len || !original_guid.eq_ignore_ascii_case(&desired) {
-                break;
-            }
-        }
-    }
-    desired
 }
 
 fn query_process_value(handle: HANDLE, kind: &ProcessValue) -> Result<ProcessValue, String> {
@@ -2004,115 +1848,6 @@ fn spawn_watchdog() -> Result<(Child, ChildStdin, BufReader<ChildStdout>), Strin
         .take()
         .ok_or_else(|| "The recovery watchdog stdout pipe is unavailable.".to_owned())?;
     Ok((child, stdin, BufReader::new(stdout)))
-}
-
-#[derive(Debug)]
-enum RecoveryTransportError {
-    Rejected(String),
-    Uncertain(String),
-}
-
-type RecoveryRequest = (
-    RecoveryCommand,
-    mpsc::SyncSender<Result<(), RecoveryTransportError>>,
-);
-
-#[derive(Debug)]
-struct RecoveryTransport {
-    requests: mpsc::Sender<RecoveryRequest>,
-    failed: Option<String>,
-    timeout: Duration,
-}
-
-impl RecoveryTransport {
-    fn start(
-        mut stdin: impl Write + Send + 'static,
-        mut stdout: impl BufRead + Send + 'static,
-        timeout: Duration,
-    ) -> Result<Self, String> {
-        let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
-        std::thread::Builder::new()
-            .name("recovery-transport".into())
-            .spawn(move || {
-                for (command, response) in incoming {
-                    let result = send_command(&mut stdin, &mut stdout, &command);
-                    let _ = response.send(result);
-                }
-                // Keep the pipes open after an uncertain reply until the runtime ends.
-                // Closing stdin earlier could start recovery while controllers still own changes.
-            })
-            .map_err(|error| format!("Failed to start recovery transport: {error}"))?;
-        Ok(Self {
-            requests,
-            failed: None,
-            timeout,
-        })
-    }
-
-    fn send(&mut self, command: &RecoveryCommand) -> Result<(), String> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        let (response, received) = mpsc::sync_channel(1);
-        let result = if self.requests.send((command.clone(), response)).is_err() {
-            Err(RecoveryTransportError::Uncertain(
-                "Recovery transport stopped.".into(),
-            ))
-        } else {
-            match received.recv_timeout(self.timeout) {
-                Ok(result) => result,
-                Err(error) => Err(RecoveryTransportError::Uncertain(format!(
-                    "Recovery watchdog acknowledgement unavailable: {error}"
-                ))),
-            }
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(RecoveryTransportError::Rejected(error)) => Err(error),
-            Err(RecoveryTransportError::Uncertain(error)) => {
-                let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
-                self.failed = Some(error.clone());
-                super::diagnostics::error("recovery.transport.uncertain", &error);
-                Err(error)
-            }
-        }
-    }
-}
-
-fn send_command(
-    stdin: &mut impl Write,
-    stdout: &mut impl BufRead,
-    command: &RecoveryCommand,
-) -> Result<(), RecoveryTransportError> {
-    let bytes = serde_json::to_vec(command).map_err(|error| {
-        RecoveryTransportError::Rejected(format!(
-            "Failed to serialize crash recovery state: {error}"
-        ))
-    })?;
-    stdin
-        .write_all(&bytes)
-        .and_then(|()| stdin.write_all(b"\n"))
-        .and_then(|()| stdin.flush())
-        .map_err(|error| {
-            RecoveryTransportError::Uncertain(format!(
-                "Failed to update the recovery watchdog: {error}"
-            ))
-        })?;
-    let mut response = String::new();
-    stdout.read_line(&mut response).map_err(|error| {
-        RecoveryTransportError::Uncertain(format!(
-            "Failed to read the recovery watchdog response: {error}"
-        ))
-    })?;
-    match response.trim_end() {
-        "ok" => Ok(()),
-        response if response.starts_with("error:") => {
-            Err(RecoveryTransportError::Rejected(response[6..].to_owned()))
-        }
-        response => Err(RecoveryTransportError::Uncertain(format!(
-            "Invalid recovery watchdog response: {response}"
-        ))),
-    }
 }
 
 fn nt_success(status: i32, operation: &str) -> Result<(), String> {

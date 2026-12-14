@@ -527,6 +527,13 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         self.current_guid.as_deref()
     }
 
+    pub(crate) fn cpu_load_rule_index(&self) -> Option<usize> {
+        self.last_decision
+            .as_ref()
+            .filter(|decision| decision.state == DecisionState::ByCpuLoad)
+            .and_then(|decision| decision.rule_index)
+    }
+
     pub(crate) fn status(&self) -> PowerPlanStatus {
         let adaptive_target = self
             .current_guid

@@ -1,6 +1,359 @@
 use super::*;
 use crate::config::AdaptiveEngineProcessSettings;
 
+fn observed_process(id: u32) -> ProcessInfo {
+    ProcessInfo {
+        id,
+        creation_time: Some(u64::from(id)),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: format!("{id}.exe"),
+        image_path: Some(PathBuf::from(format!(r"C:\Apps\{id}.exe"))),
+    }
+}
+
+#[test]
+fn foreground_zone_members_match_catalog_order_and_generation() {
+    let catalog = [
+        observed_process(20),
+        observed_process(80),
+        observed_process(10),
+        ProcessInfo {
+            creation_time: Some(99),
+            ..observed_process(20)
+        },
+    ];
+    let group = BTreeSet::from([10, 20, 30]);
+    let members = foreground_zone_processes(&catalog, &group);
+    assert_eq!(
+        members
+            .iter()
+            .map(|p| (p.id, p.creation_time))
+            .collect::<Vec<_>>(),
+        [(10, Some(10)), (20, Some(99))]
+    );
+    assert!(foreground_zone_processes(&catalog, &BTreeSet::new()).is_empty());
+    assert!(foreground_zone_processes(&[], &group).is_empty());
+}
+
+#[test]
+fn restraint_catalog_keeps_role_protections_and_service_guards_independent() {
+    use AdaptiveEngineProcessTier::{Background, Focused, VisibleWindow};
+    let settings = AdaptiveEngineProcessSettings {
+        protect_focused_app: false,
+        protect_focused_children: true,
+        ..Default::default()
+    };
+    let catalog = [
+        observed_process(41),
+        observed_process(43),
+        observed_process(45),
+        observed_process(47),
+        observed_process(49),
+        observed_process(51),
+        observed_process(53),
+        ProcessInfo {
+            session_id: None,
+            ..observed_process(55)
+        },
+        ProcessInfo {
+            session_id: Some(0),
+            ..observed_process(57)
+        },
+        ProcessInfo {
+            is_service_account: Some(true),
+            ..observed_process(59)
+        },
+        ProcessInfo {
+            is_critical: None,
+            ..observed_process(61)
+        },
+        ProcessInfo {
+            can_set_information: false,
+            ..observed_process(63)
+        },
+    ];
+    let services = BTreeSet::from([53]);
+    let mut eligibility = ProcessEligibility {
+        process_guard: &ProcessGuardSettings::default(),
+        current_process_id: 49,
+        current_session_id: 1,
+        excluded_process_id: Some(51),
+        allow_cross_session_process_control: true,
+        explicit_cpu_allocation_rules: &[],
+        exclusions: &ProcessExclusions::new(&settings),
+        service_process_ids: Some(&services),
+    };
+    let tiers = |rules: &ProcessEligibility<'_>, pressure| {
+        rules
+            .restraint_catalog(
+                &catalog,
+                41,
+                &BTreeSet::from([41, 43]),
+                &BTreeSet::from([41, 45]),
+                pressure,
+            )
+            .into_iter()
+            .map(|(id, (_, tier))| (id, tier))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tiers(&eligibility, true),
+        [(41, Focused), (45, VisibleWindow), (47, Background)]
+    );
+    assert_eq!(
+        tiers(&eligibility, false),
+        [(45, VisibleWindow), (47, Background)]
+    );
+    eligibility.service_process_ids = None;
+    assert_eq!(
+        tiers(&eligibility, false),
+        [
+            (45, VisibleWindow),
+            (47, Background),
+            (53, Background),
+            (55, Background),
+            (57, Background),
+            (59, Background),
+        ]
+    );
+}
+
+#[test]
+fn missing_placement_selection_cancels_the_hold_before_preflight() {
+    let mut samples = AdaptiveCpuObservations::new(AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        restraint_priority: AdaptiveRestraintPriority::ProcessorPlacementOnly,
+        maximum_restrained_apps: 2,
+        ..Default::default()
+    });
+    assert!(samples.sample(0, 0).is_none());
+    samples
+        .manager
+        .tracked_processes
+        .get_mut(&42)
+        .unwrap()
+        .pressure_restraint = PressureRestraintEpisode {
+        hot_since: Some(samples.started_at),
+        selected_since: Some(samples.started_at),
+        below_since: None,
+    };
+    let candidate = ProcessControlTarget::automatic(
+        42,
+        "worker.exe".to_owned(),
+        PathBuf::from(samples.path),
+        samples.creation_time,
+    );
+    let mut failures = PriorityFailures::default();
+    let result = samples.manager.reconcile_restraint(
+        RestraintPass {
+            settings: &samples.settings,
+            explicit_cpu_allocation_rules: &[],
+            allow_cross_session_process_control: false,
+            restraint_idle_pause: None,
+            priority_efficiency_controller: &mut PriorityEfficiencyController::default(),
+            cpu_allocation_coordinator: &mut CpuAllocationCoordinator::default(),
+            action_log: &mut ActionLog::default(),
+            failures: &mut failures,
+        },
+        vec![(500, samples.started_at, candidate)],
+        None,
+        vec![],
+    );
+    assert_eq!(result.placement_limit, Some(2));
+    assert!(result.placement_attempts.is_empty() && result.cpu_allocation_targets.is_empty());
+    assert_eq!(result.skipped_processes, 0);
+    assert_eq!(failures.count, 0);
+    let episode = &samples.manager.tracked_processes[&42].pressure_restraint;
+    assert!(episode.hot_since.is_none() && episode.selected_since.is_none());
+}
+
+#[test]
+fn zone_status_distinguishes_fallback_from_failed_restoration() {
+    let mut generation = cpu_allocation::CpuAllocationGeneration {
+        snapshot: Default::default(),
+        zone_counts: None,
+        fallback_count: 3,
+        zone_failure: cpu_allocation::ZoneAllocationFailure::Overridden,
+    };
+    let mut zones = DynamicResourceZoneSnapshot {
+        foreground_processors: 4,
+        background_processors: 2,
+        ..Default::default()
+    };
+    zones.record_allocation(&generation, true, true);
+    assert_eq!(zones.status, ZoneStatus::Overridden);
+    assert_eq!(zones.reason, "zone_foreground_unavailable");
+    assert_eq!(zones.background_limit_targets, 3);
+    assert_eq!(
+        (zones.foreground_processors, zones.background_processors),
+        (0, 0)
+    );
+    generation.snapshot.failed_processes = 1;
+    zones.record_allocation(&generation, true, true);
+    assert_eq!(zones.status, ZoneStatus::Degraded);
+    assert_eq!(zones.reason, "zone_retry");
+}
+
+#[test]
+fn quiet_pressure_skips_foreground_and_hot_pressure_requires_visibility() {
+    let settings = AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        pressure_source: AdaptivePressureSource::System,
+        dynamic_resource_zones_enabled: false,
+        foreground_or_system_cpu_threshold_percent: 70,
+        ..Default::default()
+    };
+    let exclusions = ProcessExclusions::new(&settings);
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let coordinator = CpuAllocationCoordinator::default();
+    let mut quiet = CycleObservations::with_processes(Vec::new())
+        .with_foreground_source(|| panic!("quiet pass should not request a foreground sample"))
+        .with_visible_window_source(|| panic!("quiet pass should not request visibility"));
+    let observed = manager
+        .observe_pressure(&exclusions, 42, Some(10.0), &coordinator, &mut quiet)
+        .unwrap();
+    assert!(observed.background_catalog.is_none());
+    assert!(observed.foreground_group.is_empty());
+
+    let mut hot = CycleObservations::with_processes(vec![observed_process(42)])
+        .with_foreground_source(|| Some(42))
+        .with_visible_window_source(|| None);
+    assert!(matches!(
+        manager.observe_pressure(&exclusions, 42, Some(95.0), &coordinator, &mut hot),
+        Err(("visible windows are unavailable", None))
+    ));
+}
+
+#[test]
+fn sampling_forgets_excluded_visible_and_reused_processes() {
+    use AdaptiveEngineProcessTier::{Background, VisibleWindow};
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let priority = PriorityEfficiencyController::default();
+    let allocation = CpuAllocationCoordinator::default();
+    let mut settings = AdaptiveEngineProcessSettings::default();
+    let catalog = [
+        observed_process(41),
+        observed_process(42),
+        observed_process(43),
+        observed_process(44),
+    ];
+    let mut pass = |settings: &AdaptiveEngineProcessSettings,
+                    entries: &[(usize, AdaptiveEngineProcessTier)],
+                    reused_pid: Option<u32>| {
+        let mut processes = entries
+            .iter()
+            .map(|&(index, tier)| {
+                let process = &catalog[index];
+                (process.id, (process, tier))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut reads = Vec::new();
+        manager.sample_candidates(
+            CandidateRules {
+                settings,
+                process_guard: &ProcessGuardSettings::default(),
+                explicit_cpu_allocation_rules: &[],
+                exact_paths_required: !settings.custom_rules.is_empty(),
+                independent_placement_applies: true,
+                audio_process_ids: None,
+            },
+            &mut processes,
+            &mut BTreeMap::new(),
+            &priority,
+            &allocation,
+            |id| {
+                reads.push(id);
+                let generation = if Some(id) == reused_pid {
+                    91
+                } else {
+                    u64::from(id)
+                };
+                Some((
+                    ProcessCpuSample {
+                        sampled_at: Instant::now(),
+                        cpu_time_100ns: 1,
+                    },
+                    generation,
+                ))
+            },
+        );
+        (
+            reads,
+            manager
+                .tracked_processes
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        pass(
+            &settings,
+            &[(2, Background), (0, Background), (1, Background)],
+            None
+        ),
+        (vec![41, 42, 43], vec![41, 42, 43])
+    );
+    settings
+        .custom_rules
+        .push(crate::config::AdaptiveEngineExclusionRule::exact_path(
+            r"C:\Apps\43.exe",
+        ));
+    assert_eq!(
+        pass(
+            &settings,
+            &[
+                (1, VisibleWindow),
+                (0, Background),
+                (3, Background),
+                (2, Background)
+            ],
+            Some(41)
+        ),
+        (vec![41, 44], vec![44])
+    );
+}
+
+#[test]
+fn placement_skips_unused_load_and_reports_missing_zone_topology() {
+    let mut settings = AdaptiveEngineProcessSettings {
+        cpu_allocation_method: CpuAllocationMethod::ReduceAffinity,
+        background_processor_selection: BackgroundProcessorSelection::LeastUsed,
+        ..Default::default()
+    };
+    let limit_only = PlacementPolicies {
+        limit: true,
+        zones: false,
+    };
+    assert!(!limit_only.needs_load(&settings));
+    settings.cpu_allocation_method = CpuAllocationMethod::CpuSetsSoft;
+    assert!(limit_only.needs_load(&settings));
+    settings
+        .dynamic_resource_zone_settings
+        .background_processor_selection = BackgroundProcessorSelection::AllCoresNoSmt;
+    let zones_only = PlacementPolicies {
+        limit: false,
+        zones: true,
+    };
+    assert!(!zones_only.needs_load(&settings));
+    let mut status = DynamicResourceZoneSnapshot::default();
+    let selections = AdaptiveEngineProcessManager::default().placement_selections(
+        &settings,
+        Some(Err("topology missing")),
+        zones_only,
+        false,
+        &mut status,
+    );
+    assert!(selections.limit.is_none() && selections.zones.is_none());
+    assert_eq!(selections.error.as_deref(), Some("topology missing"));
+    assert_eq!(status.status, ZoneStatus::Unavailable);
+}
+
 #[test]
 fn repeated_failures_suppress_future_adaptive_engine_process_attempts_once() {
     let mut manager = AdaptiveEngineProcessManager::default();
@@ -374,6 +727,152 @@ fn adaptive_engine_process_selects_highest_scored_candidates() {
 
     assert_eq!(selected.len(), usize::from(max_targeted));
     assert!(!selected.iter().any(|candidate| candidate.process_id == 0));
+}
+
+#[test]
+fn background_placement_ranking_matches_full_order_at_each_cap() {
+    for scores in [
+        vec![700; 64],
+        (0..64).collect(),
+        (0..64).rev().collect(),
+        (0..64).map(|id| (id * 19) % 7).collect(),
+        // A sorted prefix alone is insufficient when the last row outranks it.
+        [vec![200; 63], vec![900]].concat(),
+    ] {
+        let mut expected = (0..scores.len()).collect::<Vec<_>>();
+        expected.sort_by_key(|&id| (Reverse(scores[id]), id));
+        for cap in [0, 1, 4, 8, 31, 32, 33, 64, 80] {
+            let candidates = scores
+                .iter()
+                .enumerate()
+                .map(|(id, &score)| AdaptiveEngineProcessCandidate {
+                    process_id: id as u32,
+                    decision: AdaptiveEngineProcessDecision::LimitProcessors,
+                    score,
+                    usage_tenths: Some(score as u16),
+                })
+                .collect();
+            let selected = select_adaptive_engine_process_candidates(candidates, cap, true, None);
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|c| c.process_id as usize)
+                    .collect::<Vec<_>>(),
+                expected[..usize::from(cap.max(1)).min(expected.len())],
+                "cap {cap}, scores {scores:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn background_placement_uses_current_sample_identity_and_preserves_cooldown() {
+    let mut samples = AdaptiveCpuObservations::new(AdaptiveEngineProcessSettings {
+        limit_background_processors_enabled: true,
+        background_app_cpu_threshold_percent: 70,
+        ..Default::default()
+    });
+    assert!(samples.sample(0, 0).is_none());
+    let candidate = samples.sample(1, 10_000_000).unwrap();
+    let process = ProcessInfo {
+        id: 42,
+        name: "worker.exe".into(),
+        creation_time: Some(samples.creation_time),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        image_path: None,
+    };
+    let limit = crate::cpu_topology::test_selection(0b11);
+    let zone = crate::cpu_topology::test_selection(0b01);
+    let tracked = &mut samples.manager.tracked_processes;
+    let mut cooling = tracked[&42].clone();
+    cooling.selected = true;
+    cooling.below_since = Some(samples.started_at);
+    tracked.insert(43, cooling);
+    let plan = |process: &ProcessInfo, tracked: &mut BTreeMap<_, _>, candidate| {
+        plan_background_placement(
+            &samples.settings,
+            vec![candidate],
+            &BTreeMap::from([(process.id, (process, samples.tier))]),
+            tracked,
+            Some(&limit),
+            Some(&zone),
+        )
+    };
+    let placement = plan(&process, tracked, candidate);
+    assert_eq!(placement.limits.len(), 1);
+    assert_eq!(placement.zones.len(), 1);
+    assert_eq!(placement.limits[0].selection, limit);
+    assert_eq!(placement.zones[0].selection, zone);
+    for target in [&placement.limits[0], &placement.zones[0]] {
+        assert_eq!(target.process_id, 42);
+        assert_eq!(target.creation_time, samples.creation_time);
+        assert_eq!(target.executable_path, samples.path);
+    }
+    assert!(tracked[&42].selected);
+    let reused = ProcessInfo {
+        creation_time: Some(samples.creation_time + 1),
+        ..process
+    };
+    let candidate = adaptive_engine_process_candidate(
+        42,
+        &tracked[&42],
+        AdaptiveEngineProcessDecision::LimitProcessors,
+    );
+    let stale = plan(&reused, tracked, candidate);
+    assert!(stale.limits.is_empty() && stale.zones.is_empty());
+    assert!(!tracked[&42].selected);
+    assert!(tracked[&43].selected);
+    assert_eq!(tracked[&43].below_since, Some(samples.started_at));
+}
+
+#[test]
+fn restraint_limit_counts_accepted_targets_and_preserves_exact_samples() {
+    let now = Instant::now();
+    let candidates = || {
+        [
+            (1, 700, true),
+            (2, 800, false),
+            (3, 750, false),
+            (4, 710, false),
+        ]
+        .into_iter()
+        .map(|(id, usage, selected)| {
+            (
+                candidate_score(usage, selected),
+                now + Duration::from_millis(u64::from(id)),
+                ProcessControlTarget::automatic(
+                    id,
+                    "worker.exe".into(),
+                    PathBuf::from(r"C:\Apps\worker.exe"),
+                    100 + u64::from(id),
+                ),
+            )
+        })
+        .collect()
+    };
+    let mut visited = Vec::new();
+    let selected = select_restraint_candidates(candidates(), Some(1), |target| {
+        visited.push(target.id);
+        target.id != 2
+    });
+    assert_eq!(visited, [2, 1]);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].0, now + Duration::from_millis(1));
+    assert_eq!(selected[0].1.id, 1);
+    assert_eq!(selected[0].1.creation_time, 101);
+    let placement = select_restraint_candidates(candidates(), None, |_| true);
+    assert_eq!(
+        placement
+            .iter()
+            .map(|(_, target)| target.id)
+            .collect::<Vec<_>>(),
+        [2, 1, 3, 4],
+    );
 }
 
 #[test]

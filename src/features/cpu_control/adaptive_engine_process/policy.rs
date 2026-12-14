@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::priority_control::skip_priority_target;
 
 pub(super) fn percent_tenths(usage: f32) -> u16 {
     (usage.clamp(0.0, 100.0) * 10.0).round() as u16
@@ -22,8 +23,7 @@ pub(crate) fn focus_process_priority_eligible(
 ) -> bool {
     let process_name = process_name.trim();
     !process_name.is_empty()
-        && process_id != 0
-        && process_id != current_process_id
+        && !skip_priority_target(process_id, current_process_id)
         && !process_guard.excludes(process_name)
         && process_session_id(process_id) == Some(current_session_id)
 }
@@ -36,8 +36,7 @@ pub(super) fn should_skip_process(
     focus_protected: bool,
     excluded_process_id: Option<u32>,
 ) -> bool {
-    process_id == 0
-        || process_id == current_process_id
+    skip_priority_target(process_id, current_process_id)
         || excluded_process_id == Some(process_id)
         || process_guard.excludes(process_name)
         || focus_protected
@@ -142,13 +141,15 @@ pub(super) fn adaptive_engine_process_candidate(
         process_id,
         decision,
         usage_tenths: process.last_usage_tenths,
-        score: u32::from(process.last_usage_tenths.unwrap_or_default())
-            + if process.selected {
-                SELECTION_STICKINESS_TENTHS
-            } else {
-                0
-            },
+        score: candidate_score(
+            process.last_usage_tenths.unwrap_or_default(),
+            process.selected,
+        ),
     }
+}
+
+pub(super) fn candidate_score(usage_tenths: u16, selected: bool) -> u32 {
+    u32::from(usage_tenths) + u32::from(selected) * SELECTION_STICKINESS_TENTHS
 }
 
 pub(super) fn select_adaptive_engine_process_candidates(
@@ -164,14 +165,111 @@ pub(super) fn select_adaptive_engine_process_candidates(
                 fresh_background_competition(candidate.usage_tenths, threshold)
             })
     });
-    candidates.sort_by(|left, right| {
+    // The process catalog supplies one candidate per PID, so ties have a total
+    // order. Only the selected prefix needs to be ordered for placement.
+    let rank = |left: &AdaptiveEngineProcessCandidate, right: &AdaptiveEngineProcessCandidate| {
         right
             .score
             .cmp(&left.score)
             .then_with(|| left.process_id.cmp(&right.process_id))
-    });
-    candidates.truncate(usize::from(maximum_restrained_apps.max(1)));
+    };
+    let limit = usize::from(maximum_restrained_apps.max(1));
+    if candidates.len() <= 2 * limit {
+        candidates.sort_unstable_by(rank);
+    } else if !candidates.is_sorted_by(|a, b| rank(a, b).is_le()) {
+        if candidates.is_sorted_by(|a, b| rank(a, b).is_ge()) {
+            candidates.reverse();
+        } else {
+            let (winners, _, _) = candidates.select_nth_unstable_by(limit, rank);
+            winners.sort_unstable_by(rank);
+        }
+    }
+    candidates.truncate(limit);
     candidates
+}
+
+#[derive(Default)]
+pub(super) struct BackgroundPlacement {
+    pub(super) limits: Vec<CpuAllocationTarget>,
+    pub(super) zones: Vec<CpuAllocationTarget>,
+}
+
+pub(super) fn plan_background_placement(
+    settings: &AdaptiveEngineProcessSettings,
+    candidates: Vec<AdaptiveEngineProcessCandidate>,
+    processes: &BTreeMap<u32, (&ProcessInfo, AdaptiveEngineProcessTier)>,
+    tracked: &mut BTreeMap<u32, AdaptiveEngineProcessProcess>,
+    limit: Option<&CpuSelection>,
+    zone: Option<&CpuSelection>,
+) -> BackgroundPlacement {
+    let threshold = settings.background_app_cpu_threshold_percent;
+    let selected = select_adaptive_engine_process_candidates(
+        candidates,
+        settings.maximum_restrained_apps,
+        limit.is_some(),
+        zone.map(|_| threshold),
+    );
+    // Scoring has consumed the previous selection. Keep the cooldown clock for
+    // recovering processes and mark this pass's winners directly below.
+    for state in tracked.values_mut() {
+        if state.active_since.is_some() && state.below_since.is_none() {
+            state.selected = false;
+        }
+    }
+    let mut placement = BackgroundPlacement::default();
+    for candidate in selected {
+        let Some((process, _)) = processes.get(&candidate.process_id) else {
+            continue;
+        };
+        let Some(state) = tracked.get_mut(&candidate.process_id) else {
+            continue;
+        };
+        // The CPU sample stored this pass's verified path. Never pair it with
+        // another generation of the same PID.
+        if process.creation_time != Some(state.creation_time) {
+            continue;
+        }
+        state.selected = true;
+        let target = |mode, selection: &CpuSelection| CpuAllocationTarget {
+            process_id: candidate.process_id,
+            process_name: process.name.clone(),
+            executable_path: state.executable_path.clone(),
+            mode,
+            selection: selection.clone(),
+            creation_time: state.creation_time,
+        };
+        if let Some(selection) =
+            limit.filter(|_| candidate.decision == AdaptiveEngineProcessDecision::LimitProcessors)
+        {
+            placement
+                .limits
+                .push(target(cpu_allocation_method(settings), selection));
+        }
+        if let Some(selection) =
+            zone.filter(|_| fresh_background_competition(candidate.usage_tenths, threshold))
+        {
+            placement
+                .zones
+                .push(target(CpuAllocationMode::SoftCpuSets, selection));
+        }
+    }
+    placement
+}
+
+pub(super) fn select_restraint_candidates(
+    mut candidates: Vec<(u32, Instant, ProcessControlTarget)>,
+    priority_limit: Option<usize>,
+    mut eligible: impl FnMut(&ProcessControlTarget) -> bool,
+) -> Vec<(Instant, ProcessControlTarget)> {
+    // A rejected preflight must leave the slot available to the next candidate.
+    // Placement-only restraints are capped later by the allocation coordinator.
+    candidates.sort_unstable_by_key(|(score, _, target)| (Reverse(*score), target.id));
+    candidates
+        .into_iter()
+        .filter(|(_, _, target)| eligible(target))
+        .take(priority_limit.unwrap_or(usize::MAX))
+        .map(|(_, sampled_at, target)| (sampled_at, target))
+        .collect()
 }
 
 pub(super) fn saved_processor_selection_error(

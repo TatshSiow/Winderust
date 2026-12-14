@@ -423,6 +423,32 @@ mod tests {
     }
 
     #[test]
+    fn informational_skips_use_the_info_filter_and_skipped_label_in_both_languages() {
+        crate::ui::test_both_languages(|language| {
+            let mut log = Log::new(Arc::from([
+                entry(1, "Informational.exe", ActionLogResult::SkippedInfo),
+                entry(2, "Warning.exe", ActionLogResult::Skipped),
+            ]));
+            let mut context = Context::new(Theme::dark());
+            context.set_locale(crate::ui::locale(language));
+            let mut surface = Offscreen::new(1080.0, 430.0, 1.0).expect("log surface");
+            let visible = |context: &Context, text: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
+            };
+            log.editor.levels = vec![ActionLogLevel::Information];
+            context.frame(&mut surface, &mut log);
+            assert!(visible(&context, "Informational.exe"));
+            assert!(visible(&context, "INFO"));
+            assert!(visible(&context, &t!("action_log.skipped")));
+            assert!(!visible(&context, "Warning.exe"));
+        });
+    }
+
+    #[test]
     fn feature_link_opens_matching_history_from_the_first_row() {
         let mut entries = (1..=30)
             .map(|pid| ActionLogEntry {

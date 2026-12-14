@@ -71,6 +71,41 @@ pub(crate) fn open_thread(thread_id: u32) -> Result<ThreadHandle, ThreadPriority
     )
 }
 
+/// Only for a denied reopen of an already tracked thread. Never grant a mutation
+/// handle or infer that the original thread exited from the denial itself.
+pub(crate) fn denied_thread_is_stale(
+    process_id: u32,
+    thread_id: u32,
+    expected_creation_time: u64,
+) -> bool {
+    let observed = open_thread_with_access(
+        thread_id,
+        THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE,
+    )
+    .and_then(|thread| {
+        ensure_active(&thread)?;
+        Ok(owner_process_id(&thread)? != process_id
+            || creation_time(&thread)? != expected_creation_time)
+    });
+    match observed {
+        Ok(stale) => stale,
+        Err(ThreadPriorityError::ThreadExited) => true,
+        // A replacement may deny even query access. Only a positive owner
+        // mismatch in a complete, fresh snapshot can settle that case.
+        Err(_) => snapshot_shows_other_owner(process_id, thread_id),
+    }
+}
+
+fn snapshot_shows_other_owner(process_id: u32, thread_id: u32) -> bool {
+    let mut other_owner = false;
+    let complete = visit_threads(|ids| {
+        if ids.thread_id == thread_id {
+            other_owner = ids.process_id != 0 && ids.process_id != process_id;
+        }
+    });
+    complete.is_ok() && other_owner
+}
+
 pub(crate) fn query_thread_for_process(
     thread_id: u32,
     process_id: u32,
@@ -90,7 +125,7 @@ fn open_thread_with_access(
     thread_id: u32,
     access: u32,
 ) -> Result<ThreadHandle, ThreadPriorityError> {
-    // SAFETY: thread_id came from a current Toolhelp snapshot and the handle is not inheritable.
+    // SAFETY: thread_id is a candidate from discovery or recovery. The handle is not inheritable.
     let handle = unsafe { OpenThread(access, 0, thread_id) };
     if handle.is_null() {
         return Err(capture_thread_error("OpenThread", thread_id));
@@ -209,6 +244,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn denied_reopen_only_retires_a_different_owner_or_generation() {
+        // SAFETY: reads only the calling thread's identifier.
+        let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        let pid = std::process::id();
+        let thread =
+            open_thread_with_access(tid, THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE)
+                .unwrap();
+        let created = creation_time(&thread).unwrap();
+        assert!(!denied_thread_is_stale(pid, tid, created));
+        assert!(denied_thread_is_stale(pid, tid, created ^ 1));
+        assert!(denied_thread_is_stale(pid ^ 1, tid, created));
+        assert!(!snapshot_shows_other_owner(pid, tid));
+        assert!(snapshot_shows_other_owner(pid ^ 1, tid));
+        assert!(!snapshot_shows_other_owner(pid, 0));
+    }
+
+    #[test]
     fn retained_handle_errors_require_positive_exit_evidence() {
         // SAFETY: reads the calling thread ID only.
         let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
@@ -258,10 +310,14 @@ mod tests {
             id_tx.send(id).unwrap();
             let _ = stop_rx.recv();
         });
-        let handle = open_thread(id_rx.recv().unwrap()).unwrap();
+        let tid = id_rx.recv().unwrap();
+        let handle = open_thread(tid).unwrap();
+        let created = creation_time(&handle).unwrap();
         assert_eq!(ensure_active(&handle), Ok(()));
+        assert!(!denied_thread_is_stale(std::process::id(), tid, created));
         drop(stop_tx);
         worker.join().unwrap();
+        assert!(denied_thread_is_stale(std::process::id(), tid, created));
         assert_eq!(
             ensure_active(&handle),
             Err(ThreadPriorityError::ThreadExited)
