@@ -22,7 +22,7 @@ use crate::{
     rules::{decision_engine::matching_by_focus_rules, DecisionState},
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
-        job::refresh_due,
+        job::{refresh_due, Job},
         notifications,
         table::{
             app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column,
@@ -36,9 +36,8 @@ use crate::{
 };
 
 use super::{
-    apply_rule_action, plan_choices, plan_field, receive, rule_editor, rule_name_label,
-    rule_table_actions, visible_rule_name, Editor, RuleDraft, RuleTab, RuleTableStatus, PREVIEW,
-    RULE_EDITOR,
+    apply_rule_action, plan_choices, plan_field, rule_editor, rule_name_label, rule_table_actions,
+    visible_rule_name, Editor, RuleDraft, RuleTab, RuleTableStatus, PREVIEW, RULE_EDITOR,
 };
 
 impl Editor {
@@ -201,14 +200,12 @@ impl Editor {
     }
 }
 
-type FocusResult = Result<Vec<FocusMatch>, String>;
-
 #[derive(Default)]
 pub(super) struct FocusPreview {
     input: String,
     checked_path: Option<PathBuf>,
-    result: Option<FocusResult>,
-    reading: Option<Receiver<FocusResult>>,
+    result: Option<Result<Vec<FocusMatch>, String>>,
+    reading: Job<Vec<FocusMatch>>,
 }
 
 struct FocusMatch {
@@ -227,8 +224,7 @@ impl FocusPreview {
         open: bool,
     ) {
         let path = process_rules::power_rule_path(&self.input).map(Path::new);
-        if let Some(result) = self.reading.as_ref().filter(|_| open).and_then(receive) {
-            self.reading = None;
+        if let Some(result) = open.then(|| self.reading.take()).flatten() {
             if let Some(error) = result
                 .as_ref()
                 .err()
@@ -244,34 +240,23 @@ impl FocusPreview {
             }
             return;
         };
-        if open && self.checked_path.as_deref() != Some(path) && self.reading.is_none() {
-            let (send, read) = mpsc::channel();
-            let checked = path.to_path_buf();
-            let candidate = checked.clone();
+        if open && self.checked_path.as_deref() != Some(path) && !self.reading.pending() {
+            let candidate = path.to_path_buf();
             let guard = guard.clone();
             let settings = settings.clone();
-            let wake = ui.waker();
-            self.checked_path = Some(checked);
+            self.checked_path = Some(candidate.clone());
             self.result = None;
-            match thread::Builder::new()
-                .name("winderust-focus-preview".into())
-                .spawn(move || {
-                    let matches = matching_by_focus_rules(&settings, &guard, &candidate)
-                        .map(|(index, rule, plan)| FocusMatch {
-                            index,
-                            rule: rule.selector.value().to_owned(),
-                            plan: plan.to_owned(),
-                        })
-                        .collect();
-                    if send.send(Ok(matches)).is_ok() {
-                        wake.wake();
-                    }
-                }) {
-                Ok(_) => self.reading = Some(read),
-                Err(error) => {
-                    notifications::warning(ui, t!("by_focus.preview_failed", error = error));
-                    self.result = Some(Err(error.to_string()));
-                }
+            if let Err(error) = self.reading.start(ui, move || {
+                Ok(matching_by_focus_rules(&settings, &guard, &candidate)
+                    .map(|(index, rule, plan)| FocusMatch {
+                        index,
+                        rule: rule.selector.value().to_owned(),
+                        plan: plan.to_owned(),
+                    })
+                    .collect())
+            }) {
+                notifications::warning(ui, t!("by_focus.preview_failed", error = error));
+                self.result = Some(Err(error));
             }
         }
         let path_matches = self.checked_path.as_deref() == Some(path);

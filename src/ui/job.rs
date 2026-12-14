@@ -66,7 +66,9 @@ impl<T: Send + 'static> Job<T> {
         let result = match self.0.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(RuntimeCommandError::WorkerExited.to_string()),
+            Err(TryRecvError::Disconnected) => {
+                Err(rust_i18n::t!("common.unavailable").into_owned())
+            }
         };
         self.0 = None;
         Some(result)

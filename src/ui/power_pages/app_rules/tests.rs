@@ -114,15 +114,17 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
 
         for failed in [false, true] {
             if focus {
-                app.0.focus_preview.result = Some(if failed {
-                    Err("The rule preview is unavailable.".into())
-                } else {
-                    Ok(vec![FocusMatch {
-                        index: 0,
-                        rule: path.into(),
-                        plan: "plan".into(),
-                    }])
-                });
+                let (send, read) = mpsc::channel();
+                app.0.focus_preview.reading = Job::from_receiver(read);
+                if !failed {
+                    assert!(send
+                        .send(Ok(vec![FocusMatch {
+                            index: 0,
+                            rule: path.into(),
+                            plan: "plan".into(),
+                        }]))
+                        .is_ok());
+                }
             } else {
                 app.0.running_preview.as_mut().expect("preview").last = Some(if failed {
                     Err("The rule preview is unavailable.".into())
@@ -141,7 +143,17 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
             }
             surface.invalidate();
             context.frame(&mut surface, &mut app);
-            if !focus && !failed {
+            if focus {
+                let result = app.0.focus_preview.result.as_ref().expect("completed read");
+                if failed {
+                    assert_eq!(
+                        result.as_ref().err().map(String::as_str),
+                        Some(t!("common.unavailable").as_ref())
+                    );
+                } else {
+                    assert!(result.as_ref().is_ok_and(|matches| matches[0].rule == path));
+                }
+            } else if !failed {
                 let tree = context.accessibility();
                 let headings = tree
                     .nodes

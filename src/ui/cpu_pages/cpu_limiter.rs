@@ -865,7 +865,7 @@ mod tests {
                         .nodes
                         .iter()
                         .find(|(_, node)| {
-                            node.role() == Role::TextInput && node.label() == Some(&label)
+                            node.role() == Role::SpinButton && node.label() == Some(&label)
                         })
                         .expect("CPU time draft input");
                     assert!(context.accessibility_action(ActionRequest {
@@ -890,7 +890,7 @@ mod tests {
                     assert_eq!(save_button.is_disabled(), !valid);
                     assert_eq!(compact_dialog_geometry(&context), geometry);
                     assert!(tree.nodes.iter().any(|(_, node)| {
-                        node.role() == Role::TextInput
+                        node.role() == Role::SpinButton
                             && node.label() == Some(&label)
                             && node.value() == Some(displayed)
                     }));
@@ -1067,7 +1067,7 @@ mod tests {
                 .nodes
                 .iter()
                 .find(|(_, node)| {
-                    node.role() == Role::TextInput && node.label() == Some(label.as_str())
+                    node.role() == Role::SpinButton && node.label() == Some(label.as_str())
                 })
                 .expect("affinity trigger input");
             assert!(!tree.nodes.iter().any(|(_, node)| {
@@ -1145,7 +1145,7 @@ mod tests {
                     .nodes
                     .iter()
                     .find(|(_, node)| {
-                        node.role() == Role::TextInput && node.label() == Some(&label)
+                        node.role() == Role::SpinButton && node.label() == Some(&label)
                     })
                     .expect("CPU Limiter Setup numeric entry");
                 assert!(context.accessibility_action(ActionRequest {
@@ -1164,7 +1164,7 @@ mod tests {
                     expected,
                 );
                 assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-                    node.role() == Role::TextInput
+                    node.role() == Role::SpinButton
                         && node.label() == Some(&label)
                         && node.value() == Some(display)
                 }));

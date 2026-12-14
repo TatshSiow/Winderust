@@ -115,7 +115,10 @@ impl PreviewList {
         let pid = t!("process_list.pid");
         let columns = [
             TableColumn::new(&name).sortable(),
-            TableColumn::new(&pid).sortable().w(104).align(Align::End),
+            TableColumn::new(&pid)
+                .sortable()
+                .w(104.0 * ui.theme().text_scale)
+                .align(Align::End),
         ];
         let rows = TableRows::all(self.matches.len()).sorted(ui, |index, column| {
             let process = &processes[self.matches[index]];
@@ -131,6 +134,7 @@ impl PreviewList {
             ui.table(&columns, self.matches.len())
                 .row_height(ROW_HEIGHT)
                 .sort(&mut sort)
+                .scrollbar_gutter()
                 .h_fill()
                 .show(|row, index| {
                     let process = &processes[self.matches[rows.index(index)]];

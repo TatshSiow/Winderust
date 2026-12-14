@@ -1,8 +1,7 @@
 use std::{
     borrow::Cow,
     ops::RangeInclusive,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
+    sync::mpsc::{Receiver, TryRecvError},
 };
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
@@ -29,7 +28,8 @@ use crate::{
 };
 
 use super::{
-    inputs::{restrict_unsigned, step_button},
+    inputs::draft_stepper,
+    job::Job,
     notifications::{self, Observed},
     rule_picker::{MatchPreview, PathField},
     rule_table,
@@ -63,10 +63,11 @@ pub(super) enum Action {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    load: Option<Receiver<Result<Vec<PowerPlan>, String>>>,
+    load: Job<Vec<PowerPlan>>,
     plans: Vec<PowerPlan>,
-    catalog_loaded: bool,
+    catalog_requested: bool,
     loading_failed: bool,
+    window_focused: bool,
     checked_active_guid: Option<String>,
     switching: Option<Receiver<Result<(), RuntimeCommandError>>>,
     active_plan_error: Observed,
@@ -89,15 +90,61 @@ impl Editor {
         self.switching.is_some()
     }
 
-    pub(super) fn poll_switch(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn invalidate_catalog(&mut self) {
+        self.catalog_requested = false;
+    }
+
+    pub(super) fn update(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) {
+        let focused = ui.window_focused();
+        if focused && !self.window_focused {
+            self.invalidate_catalog();
+        }
+        self.window_focused = focused;
+        let current = status.current_guid.as_deref();
+        let changed = match (self.checked_active_guid.as_deref(), current) {
+            (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
+            (old, new) => old != new,
+        };
+        if changed {
+            self.checked_active_guid = status.current_guid.clone();
+            if self.load.pending()
+                || current.is_some_and(|guid| {
+                    !self
+                        .plans
+                        .iter()
+                        .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
+                })
+            {
+                self.invalidate_catalog();
+            }
+        }
         if let Some(result) = self.switching.as_ref().and_then(receive_switch) {
             self.switching = None;
             match result {
                 Ok(()) => {
-                    self.load_plans(ui);
+                    self.invalidate_catalog();
                     notifications::success(ui, &t!("power_plan_control.switched"));
                 }
                 Err(error) => notifications::error(ui, error),
+            }
+        }
+        // A refocus or plan change invalidates even a result waiting in the channel.
+        let result = self.load.take().filter(|_| self.catalog_requested);
+        if !changed && result.is_none() {
+            return;
+        }
+        match result {
+            Some(Ok(plans)) => self.plans = plans,
+            Some(Err(error)) => {
+                diagnostics::error("power.list.load_failed", &error);
+                self.loading_failed = true;
+                notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
+            }
+            None => {}
+        }
+        if let Some(current) = current {
+            for plan in &mut self.plans {
+                plan.active = plan.guid.eq_ignore_ascii_case(current);
             }
         }
     }
@@ -147,7 +194,7 @@ impl Editor {
             self.reset_rule_drafts();
             self.reset_preview();
         }
-        self.poll_catalog(ui, &status.power_plan_status);
+        self.ensure_catalog(ui);
         if self.loading_failed && ui.button(t!("settings.refresh")).outline().clicked() {
             self.load_plans(ui);
         }
@@ -179,77 +226,23 @@ impl Editor {
         ui: &mut Ui<'_>,
         status: &PowerPlanStatus,
     ) -> String {
-        current_plan_name(status, self.catalog(ui, status))
+        self.ensure_catalog(ui);
+        current_plan_name(status, &self.plans)
     }
 
-    pub(super) fn catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) -> &[PowerPlan] {
-        self.poll_catalog(ui, status);
-        &self.plans
-    }
-
-    fn poll_catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) {
-        if let Some(result) = self.load.as_ref().and_then(receive) {
-            self.load = None;
-            match result {
-                Ok(plans) => {
-                    self.plans = plans;
-                    self.catalog_loaded = true;
-                }
-                Err(error) => {
-                    diagnostics::error("power.list.load_failed", &error);
-                    self.loading_failed = true;
-                    notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
-                }
-            }
-        }
-        if let Some(current) = &status.current_guid {
-            // A load can finish after the runtime has already verified a plan transition.
-            for plan in &mut self.plans {
-                plan.active = plan.guid.eq_ignore_ascii_case(current);
-            }
-        }
-        if self.catalog_refresh_needed(status.current_guid.as_deref()) {
+    fn ensure_catalog(&mut self, ui: &mut Ui<'_>) {
+        if !self.catalog_requested && !self.load.pending() {
             self.load_plans(ui);
         }
     }
 
-    fn catalog_refresh_needed(&mut self, current_guid: Option<&str>) -> bool {
-        if self.load.is_some() {
-            return false;
-        }
-        let missing_active_plan = current_guid.is_some_and(|guid| {
-            if self
-                .checked_active_guid
-                .as_deref()
-                .is_some_and(|checked| checked.eq_ignore_ascii_case(guid))
-            {
-                return false;
-            }
-            self.checked_active_guid = Some(guid.to_owned());
-            !self
-                .plans
-                .iter()
-                .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        });
-        missing_active_plan || (!self.catalog_loaded && !self.loading_failed)
-    }
-
     fn load_plans(&mut self, ui: &mut Ui<'_>) {
+        self.catalog_requested = true;
         self.loading_failed = false;
-        let (sender, receiver) = mpsc::channel();
-        let waker = ui.waker();
-        match thread::Builder::new()
-            .name("winderust-cpui-power-plans".into())
-            .spawn(move || {
-                let _ = sender.send(power::list_plans());
-                waker.wake();
-            }) {
-            Ok(_) => self.load = Some(receiver),
-            Err(error) => {
-                diagnostics::error("power.list.start_failed", &error);
-                self.loading_failed = true;
-                notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
-            }
+        if let Err(error) = self.load.start(ui, power::list_plans) {
+            diagnostics::error("power.list.start_failed", &error);
+            self.loading_failed = true;
+            notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
         }
     }
 
@@ -329,7 +322,7 @@ impl Editor {
 
                 let mut selected = active.map(str::to_owned);
                 let disabled = self.switching.is_some()
-                    || self.load.is_some()
+                    || self.load.pending()
                     || self.loading_failed
                     || !has_other_plans;
                 let label = t!("common.current_power_plan");
@@ -339,7 +332,7 @@ impl Editor {
                     .then(|| t!("power_plan_control.switching"));
                 let mut choices = plan_choices(&self.plans, selected.as_ref(), true);
                 if disabled && selected.is_none() {
-                    choices[0].1 = t!(if self.load.is_some() {
+                    choices[0].1 = t!(if self.load.pending() {
                         "common.loading"
                     } else {
                         "common.unavailable"
@@ -808,16 +801,6 @@ fn switch_error(error: RuntimeCommandError) -> String {
     t!(key).into_owned()
 }
 
-fn receive<T, E: std::fmt::Display>(
-    receiver: &Receiver<Result<T, E>>,
-) -> Option<Result<T, String>> {
-    match receiver.try_recv() {
-        Ok(result) => Some(result.map_err(|error| error.to_string())),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(t!("common.unavailable").into_owned())),
-    }
-}
-
 fn slider_value(
     ui: &mut Ui<'_>,
     label: &str,
@@ -836,21 +819,7 @@ fn slider_value(
             if ui.slider(value, range.clone()).aria_label(label).changed() {
                 raw = value.to_string();
             }
-            if step_button(ui, false, *value > *range.start()) {
-                raw = value
-                    .saturating_sub(step)
-                    .clamp(*range.start(), *range.end())
-                    .to_string();
-            }
-            restrict_unsigned(ui, &mut raw, &range, |ui, text| {
-                ui.text_input(text).w(72).aria_label(label).response()
-            });
-            if step_button(ui, true, *value < *range.end()) {
-                raw = value
-                    .saturating_add(step)
-                    .clamp(*range.start(), *range.end())
-                    .to_string();
-            }
+            draft_stepper(ui, &mut raw, Some(*value), &range, step, label, 72);
             update_number(value, &range, invalid, raw);
         });
 }

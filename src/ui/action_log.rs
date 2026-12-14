@@ -313,11 +313,14 @@ impl Editor {
             AFFECTED_PROCESSES,
             t!("action_log.affected_processes", count = self.affected.len()),
             |ui, open| {
-                ui.scroll().w_fill().max_h(240).gap(4).children(|ui| {
-                    for process in &self.affected {
-                        process_label(ui, process);
-                    }
-                });
+                let height = ui.theme().row_height * self.affected.len() as f32;
+                let list = ui.list(self.affected.len());
+                let list = if height > 240.0 {
+                    list.h(240).scrollbar_gutter()
+                } else {
+                    list.h(height)
+                };
+                list.show(|ui, row| process_label(ui, &self.affected[row]));
                 if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) && open
                 {
                     ui.close_dialog(AFFECTED_PROCESSES);
@@ -696,34 +699,31 @@ mod tests {
 
     #[test]
     fn compact_log_can_scroll_to_process_groups_and_open_details() {
-        let mut log = Log::new(Arc::from([
-            entry(1, "One.exe", ActionLogResult::Failed),
-            entry(2, "Two.exe", ActionLogResult::Failed),
-        ]));
-        let mut surface = Offscreen::new(560.0, 430.0, 1.0).expect("log surface");
-        let mut context = Context::new(Theme::dark());
-        context.frame(&mut surface, &mut log);
-        context.input.pointer = Some((300.0, 80.0));
-        context.input.scroll_x = TABLE_WIDTH;
-        context.frame(&mut surface, &mut log);
+        use cpui_test::{Harness, Setup};
 
-        let tree = context.accessibility();
-        let label = t!("action_log.affected_processes", count = 2);
-        let (id, node) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&label))
-            .expect("group details control");
-        assert!(node
-            .bounds()
-            .is_some_and(|bounds| bounds.x0 >= 0.0 && bounds.x1 <= 560.0));
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: *id,
-            data: None,
-        }));
-        context.frame(&mut surface, &mut log);
-        assert_eq!(log.editor.affected, ["Two.exe (2)", "One.exe (1)"]);
+        for count in [2, 512] {
+            let entries = (1..=count)
+                .map(|pid| entry(pid, "Worker.exe", ActionLogResult::Failed))
+                .collect();
+            let mut test = Harness::with(Setup::new().size(560, 430), Log::new(entries));
+            test.scroll_at((300.0, 80.0), TABLE_WIDTH, 0.0);
+            let label = t!("action_log.affected_processes", count = count);
+            let button = test.get(Role::Button, &label).rect();
+            assert!(button.x >= 0.0 && button.x + button.w <= 560.0);
+            test.click(Role::Button, &label);
+            let first = test.get(Role::Label, &format!("Worker.exe ({count})"));
+            let close = t!("common.close");
+            let footer = test.get(Role::Button, &close).rect();
+            let last = "Worker.exe (1)";
+            if count > 2 {
+                assert!(test.find(Role::Label, last).is_none());
+                test.scroll_at(first.center(), 0.0, 100_000.0);
+                assert_eq!(test.get(Role::Button, &close).rect(), footer);
+            }
+            let row = test.get(Role::Label, last).rect();
+            assert!(row.y + row.h <= footer.y);
+            test.click(Role::Button, &close);
+            assert!(test.find(Role::Dialog, &label).is_none());
+        }
     }
 }

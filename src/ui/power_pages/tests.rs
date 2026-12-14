@@ -145,12 +145,12 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 data: Some(ActionData::Value(text.into())),
             }));
         };
-        let enter_text = |context: &mut Context, label: &str, text: &str| {
+        let enter_text = |context: &mut Context, role, label: &str, text: &str| {
             let tree = context.accessibility();
             let (id, _) = tree
                 .nodes
                 .iter()
-                .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
                 .unwrap_or_else(|| panic!("missing {label} field"));
             set_value(context, *id, text);
         };
@@ -180,7 +180,12 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 data: None,
             }));
         };
-        enter_text(&mut context, &t!("common.rule_name"), "Power schedule");
+        enter_text(
+            &mut context,
+            Role::TextInput,
+            &t!("common.rule_name"),
+            "Power schedule",
+        );
         context.frame(&mut surface, &mut app);
         let threshold = format!("{} (%)", t!("by_cpu_load.threshold"));
         let start = t!("by_time.start");
@@ -257,7 +262,7 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
             context.frame(&mut surface, &mut app);
             context.input.push_key(Key::Backspace);
         } else {
-            enter_text(&mut context, &threshold, "");
+            enter_text(&mut context, Role::SpinButton, &threshold, "");
         }
         context.frame(&mut surface, &mut app);
         assert_eq!(dialog_bounds(&context, &add), opened);
@@ -272,7 +277,7 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                     .nodes
                     .into_iter()
                     .find(|(_, node)| {
-                        node.role() == Role::TextInput && node.label() == Some(&release)
+                        node.role() == Role::SpinButton && node.label() == Some(&release)
                     })
                     .and_then(|(_, node)| node.value().map(str::to_owned))
             };
@@ -287,7 +292,7 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
                 &crate::ui::widgets::tab_label(t!("common.setup"), true),
             );
             context.frame(&mut surface, &mut app);
-            enter_text(&mut context, &threshold, "60");
+            enter_text(&mut context, Role::SpinButton, &threshold, "60");
         }
         context.frame(&mut surface, &mut app);
         assert_eq!(dialog_bounds(&context, &add), opened);
@@ -342,6 +347,7 @@ fn active_plan_label_tracks_runtime_when_catalog_flags_are_stale() {
     struct Catalog(Editor, PowerPlanStatus, String);
     impl App for Catalog {
         fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.update(ui, &self.1);
             self.2 = self.0.current_plan_label(ui, &self.1);
         }
     }
@@ -361,7 +367,8 @@ fn active_plan_label_tracks_runtime_when_catalog_flags_are_stale() {
                 managed_adaptive: false,
             },
         ],
-        catalog_loaded: true,
+        catalog_requested: true,
+        window_focused: true,
         ..Default::default()
     };
     let mut fixture = Catalog(editor, PowerPlanStatus::default(), String::new());
@@ -379,26 +386,62 @@ fn active_plan_label_tracks_runtime_when_catalog_flags_are_stale() {
 }
 
 #[test]
-fn catalog_refreshes_once_for_a_new_active_plan_after_pending_load() {
-    let mut editor = Editor {
-        plans: vec![PowerPlan {
-            guid: "catalogued".into(),
-            name: "Existing plan".into(),
-            active: true,
-            managed_adaptive: false,
-        }],
-        catalog_loaded: true,
+fn catalog_discards_reads_after_refocus_or_an_active_plan_change() {
+    struct Catalog(Editor, PowerPlanStatus);
+    impl cpui::App for Catalog {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.update(ui, &self.1);
+        }
+    }
+    let plan = |guid: &str| PowerPlan {
+        guid: guid.into(),
+        name: guid.into(),
+        active: false,
+        managed_adaptive: false,
+    };
+    let editor = Editor {
+        plans: vec![plan("A"), plan("B")],
+        catalog_requested: true,
+        window_focused: true,
         ..Default::default()
     };
-    assert!(!editor.catalog_refresh_needed(Some("CATALOGUED")));
+    let mut test = cpui_test::Harness::new(Catalog(editor, PowerPlanStatus::default()));
+    test.ctx.set_window_focused(false);
+    test.app.1.current_guid = Some("A".into());
+    test.frame();
+    assert!(test.app.0.catalog_requested);
+    let pending = |editor: &mut Editor| {
+        let (send, receive) = std::sync::mpsc::channel();
+        editor.load = Job::from_receiver(receive);
+        editor.catalog_requested = true;
+        send
+    };
+    let send = pending(&mut test.app.0);
+    test.ctx.set_window_focused(true);
+    test.frame();
+    assert!(!test.app.0.catalog_requested && test.app.0.load.pending());
+    send.send(Ok(vec![plan("stale")])).unwrap();
+    test.frame();
+    assert!(!test.app.0.catalog_requested && !test.app.0.load.pending());
+    assert_eq!(test.app.0.plans[0].name, "A");
 
-    let (_sender, pending) = mpsc::channel();
-    editor.load = Some(pending);
-    assert!(!editor.catalog_refresh_needed(Some("new-plan")));
-    editor.load = None;
+    let send = pending(&mut test.app.0);
+    send.send(Ok(vec![plan("stale")])).unwrap();
+    test.app.1.current_guid = Some("B".into());
+    test.frame();
+    assert!(!test.app.0.catalog_requested && test.app.0.plans[1].active);
 
-    assert!(editor.catalog_refresh_needed(Some("new-plan")));
-    assert!(!editor.catalog_refresh_needed(Some("NEW-PLAN")));
-    assert!(!editor.catalog_refresh_needed(Some("catalogued")));
-    assert!(editor.catalog_refresh_needed(Some("new-plan")));
+    let send = pending(&mut test.app.0);
+    send.send(Ok(vec![plan("B")])).unwrap();
+    test.frame();
+    assert!(test.app.0.catalog_requested);
+    test.app.1.current_guid = Some("new".into());
+    test.frame();
+    assert!(!test.app.0.catalog_requested);
+    let send = pending(&mut test.app.0);
+    test.app.1.current_guid = Some("NEW".into());
+    send.send(Ok(vec![plan("new")])).unwrap();
+    test.frame();
+    assert!(test.app.0.catalog_requested && test.app.0.plans[0].active);
+    assert_eq!(test.app.0.plans[0].name, "new");
 }

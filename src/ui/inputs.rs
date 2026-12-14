@@ -127,7 +127,7 @@ pub(super) fn percentage_input(
     .1
 }
 
-pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
+fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> bool {
     let locale = ui.locale();
     let (label, icon) = if increase {
         (locale.increase, IconName::Plus)
@@ -141,6 +141,26 @@ pub(super) fn step_button(ui: &mut Ui<'_>, increase: bool, enabled: bool) -> boo
         .tooltip(label)
         .disabled(!enabled)
         .clicked()
+}
+
+fn spin_input<N: cpui::Num + Ord + FromStr + ToString>(
+    ui: &mut Ui<'_>,
+    raw: &mut String,
+    value: Option<N>,
+    range: &RangeInclusive<N>,
+    label: &str,
+    width: i32,
+) -> (Response, bool) {
+    restrict_unsigned(ui, raw, range, |ui, raw| {
+        ui.text_input(raw)
+            .w(width)
+            .aria_label(label)
+            .aria_role(Role::SpinButton)
+            .when_some(value, |input, value| {
+                input.aria_range(value.to_f64(), range.start().to_f64(), range.end().to_f64())
+            })
+            .response()
+    })
 }
 
 pub(super) fn percentage_number_input(
@@ -172,14 +192,7 @@ pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
             *value = cpui::Num::clamp_to(before.offset(step, false), min, max);
             raw = value.to_string();
         }
-        let (response, changed) = restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
-            ui.text_input(raw)
-                .w(width)
-                .aria_label(label)
-                .aria_role(Role::SpinButton)
-                .aria_range(value.to_f64(), min.to_f64(), max.to_f64())
-                .response()
-        });
+        let (response, changed) = spin_input(ui, &mut raw, Some(*value), &range, label, width);
         if changed {
             if let Ok(typed) = raw.parse::<N>() {
                 if range.contains(&typed) {
@@ -245,24 +258,36 @@ pub(super) fn stepper(
     allowed: &RangeInclusive<u64>,
     label: &str,
 ) -> bool {
-    let value = text.parse::<u64>().ok().filter(|n| allowed.contains(n));
-    ui.row().gap(4).items_center().children(|ui| {
-        let decrease = value.filter(|n| n > allowed.start()).map(|n| n - 1);
-        let clicked = step_button(ui, false, decrease.is_some());
-        let decrease = decrease.filter(|_| clicked);
-        let (_, edited) = restrict_unsigned(ui, text, allowed, |ui, text| {
-            ui.text_input(text).aria_label(label).w(80).response()
-        });
-        let increase = value.filter(|n| n < allowed.end()).map(|n| n + 1);
-        let clicked = step_button(ui, true, increase.is_some());
-        let increase = increase.filter(|_| clicked);
-        if let Some(next) = decrease.or(increase) {
-            *text = next.to_string();
-            true
-        } else {
-            edited
-        }
-    })
+    ui.row()
+        .gap(4)
+        .items_center()
+        .children(|ui| draft_stepper(ui, text, None, allowed, 1, label, 80))
+}
+
+pub(super) fn draft_stepper<N: cpui::Num + Ord + FromStr + ToString>(
+    ui: &mut Ui<'_>,
+    raw: &mut String,
+    previous: Option<N>,
+    range: &RangeInclusive<N>,
+    step: N,
+    label: &str,
+    width: i32,
+) -> bool {
+    let (min, max) = (*range.start(), *range.end());
+    let draft = raw.parse::<N>().ok().filter(|n| range.contains(n));
+    let value = draft.or(previous);
+    let decrease = step_button(ui, false, value.is_some_and(|n| n > min));
+    let (response, edited) = spin_input(ui, raw, draft, range, label, width);
+    let increase = step_button(ui, true, value.is_some_and(|n| n < max));
+    let up = increase || draft.is_some_and(|n| n < max && ui.key_pressed_on(&response, Key::Up));
+    let down =
+        decrease || draft.is_some_and(|n| n > min && ui.key_pressed_on(&response, Key::Down));
+    if let Some(value) = value.filter(|_| up || down) {
+        *raw = value.offset(step, up).clamp(min, max).to_string();
+        ui.request_repaint();
+        return true;
+    }
+    edited
 }
 
 #[cfg(test)]
@@ -347,13 +372,11 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_input_applies_bounds_without_blocking_multidigit_entry() {
+    fn stepper_respects_bounds_and_partial_drafts_for_typing_and_stepping() {
         struct BoundedField(String);
         impl App for BoundedField {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                restrict_unsigned(ui, &mut self.0, &(250_u64..=900), |ui, raw| {
-                    ui.text_input(raw).aria_label("Interval").response()
-                });
+                stepper(ui, &mut self.0, &(250..=900), "Interval");
                 ui.button("Next");
             }
         }
@@ -372,6 +395,10 @@ mod tests {
                 .0
         };
         let (input, next) = (id("Interval"), id("Next"));
+        let tree = context.accessibility();
+        let spin = &tree.nodes.iter().find(|(id, _)| *id == input).unwrap().1;
+        assert_eq!(spin.role(), Role::SpinButton);
+        assert!(spin.supports_action(Action::Increment) && spin.supports_action(Action::Decrement));
         let action = |context: &mut Context, id, action, data| {
             assert!(context.accessibility_action(ActionRequest {
                 action,
@@ -398,11 +425,20 @@ mod tests {
         context.frame(&mut surface, &mut app);
         set(&mut context, "");
         context.frame(&mut surface, &mut app);
+        context.input.keys.push(Key::Up);
+        context.frame(&mut surface, &mut app);
+        assert!(app.0.is_empty());
         for (key, displayed) in [('4', "4"), ('0', "40"), ('0', "400")] {
             context.input.text.push(key);
             context.frame(&mut surface, &mut app);
             assert_eq!(app.0, displayed);
         }
+        action(&mut context, input, Action::Increment, None);
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0, "401");
+        context.input.keys.push(Key::Down);
+        context.frame(&mut surface, &mut app);
+        assert_eq!(app.0, "400");
 
         set(&mut context, "40");
         context.frame(&mut surface, &mut app);

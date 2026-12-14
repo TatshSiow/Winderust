@@ -1219,7 +1219,7 @@ mod tests {
                 .nodes
                 .iter()
                 .find(|(_, node)| {
-                    node.role() == Role::TextInput && node.label() == Some(system.as_str())
+                    node.role() == Role::SpinButton && node.label() == Some(system.as_str())
                 })
                 .expect("System CPU threshold entry");
             assert!(context.accessibility_action(ActionRequest {
@@ -1283,7 +1283,7 @@ mod tests {
                 .nodes
                 .iter()
                 .find(|(_, node)| {
-                    node.role() == Role::TextInput
+                    node.role() == Role::SpinButton
                         && labels
                             .iter()
                             .any(|label| node.label() == Some(label.as_ref()))

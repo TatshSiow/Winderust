@@ -101,10 +101,14 @@ impl RuleDetails {
         add_height: Option<f32>,
         form: impl FnOnce(&mut Ui<'_>) -> bool,
     ) -> bool {
+        // Reserve the title, two-line rule target and footer at the current text scale.
+        let available = ui.window_size().1 - 112.0 - 96.0 * ui.theme().text_scale;
         let validation = if let Some(height) = add_height {
+            let height = height.min(available.max(100.0));
             Some(ui.scroll().w_fill().h(height).gap(8).children(form))
         } else {
-            let height = rule_editor_body_height(ui);
+            let height = rule_editor_body_height(ui)
+                .min((available - ui.theme().control_height - 16.0).max(100.0));
             let tabs = [
                 (false, t!("common.setup")),
                 (true, t!("common.preview_matches")),
@@ -792,12 +796,12 @@ impl Editor {
                     quick_edit_popover(ui, &trigger, |ui| {
                         let mut edited = rule.clone();
                         edited.arguments = ui.local("arguments", || rule.arguments.clone());
-                        ui.text(&arguments);
-                        ui.text_input(&mut edited.arguments)
-                            .aria_label(&arguments)
-                            .autofocus()
-                            .clearable()
-                            .w_fill();
+                        ui.field(&arguments).children(|ui| {
+                            ui.text_input(&mut edited.arguments)
+                                .autofocus()
+                                .clearable()
+                                .w_fill();
+                        });
                         let valid = edited.validate().is_ok();
                         if !valid {
                             ui.alert(t!("keep_running.invalid")).danger();
@@ -915,30 +919,28 @@ impl Editor {
                 let current_valid = details.valid.unwrap_or_default();
                 let valid = details.view(ui, open, &target, height, |ui| {
                     if needs_launch_path {
-                        let label = t!("keep_running.launch_path");
-                        ui.text(&label);
-                        restrict(
-                            ui,
-                            rule.launch_path.get_or_insert_with(String::new),
-                            InputFormat::ExecutablePath,
-                            |ui, text| {
-                                ui.text_input(text)
-                                    .aria_label(&label)
-                                    .placeholder(t!("common.executable_path"))
-                                    .clearable()
-                                    .w_fill()
-                                    .response()
-                            },
-                        );
-                        ui.text(t!("keep_running.launch_path_help")).muted();
+                        ui.field(t!("keep_running.launch_path"))
+                            .description(t!("keep_running.launch_path_help"))
+                            .children(|ui| {
+                                restrict(
+                                    ui,
+                                    rule.launch_path.get_or_insert_with(String::new),
+                                    InputFormat::ExecutablePath,
+                                    |ui, text| {
+                                        ui.text_input(text)
+                                            .placeholder(t!("common.executable_path"))
+                                            .clearable()
+                                            .w_fill()
+                                            .response()
+                                    },
+                                );
+                            });
                     }
-                    let label = t!("keep_running.arguments");
-                    ui.text(&label);
-                    ui.text_input(&mut rule.arguments)
-                        .aria_label(&label)
-                        .clearable()
-                        .w_fill();
-                    ui.text(t!("keep_running.launch_help")).muted();
+                    ui.field(t!("keep_running.arguments"))
+                        .description(t!("keep_running.launch_help"))
+                        .children(|ui| {
+                            ui.text_input(&mut rule.arguments).clearable().w_fill();
+                        });
                     let valid = if open {
                         let path = rule.launch_executable();
                         let guarded = settings.global().advanced.process_guard.excludes(path)
@@ -1539,7 +1541,7 @@ mod tests {
         let mut keep = KeepRunningRule::with_selector(selector);
         keep.launch_path = Some(path.into());
         for index in [None, Some(0)] {
-            for (page, dialog, draft, label, invalid, malformed, valid) in [
+            for (page, dialog, draft, role, label, invalid, malformed, valid) in [
                 (
                     Page::KeepRunning,
                     KEEP_RUNNING_DIALOG,
@@ -1551,6 +1553,7 @@ mod tests {
                         }),
                         ..Editor::default()
                     },
+                    Role::TextInput,
                     "keep_running.launch_path",
                     "relative.exe",
                     r"C:\Apps\worker?.exe",
@@ -1568,6 +1571,7 @@ mod tests {
                         }),
                         ..Editor::default()
                     },
+                    Role::SpinButton,
                     "instance_limits.maximum",
                     "",
                     "2x",
@@ -1602,12 +1606,21 @@ mod tests {
                 let frame = control(&context, Role::Dialog, &title).1.bounds().unwrap();
                 let footer = control(&context, Role::Button, &action).1.bounds().unwrap();
                 assert!(frame.y0 >= 16.0 && footer.y1 <= 454.0);
+                if page == Page::KeepRunning {
+                    for (label, help) in [
+                        ("keep_running.launch_path", "keep_running.launch_path_help"),
+                        ("keep_running.arguments", "keep_running.launch_help"),
+                    ] {
+                        let field = control(&context, Role::TextInput, &t!(label)).1;
+                        assert_eq!(field.description(), Some(t!(help).as_ref()));
+                    }
+                }
                 for (text, displayed, disabled) in [
                     (invalid, invalid, true),
                     (malformed, invalid, true),
                     (valid, valid, false),
                 ] {
-                    let input = control(&context, Role::TextInput, &t!(label)).0;
+                    let input = control(&context, role, &t!(label)).0;
                     assert!(context.accessibility_action(ActionRequest {
                         action: Action::SetValue,
                         target_tree: TreeId::ROOT,
@@ -1619,7 +1632,7 @@ mod tests {
                         context.frame(&mut surface, &mut form);
                     }
                     assert_eq!(
-                        control(&context, Role::TextInput, &t!(label)).1.value(),
+                        control(&context, role, &t!(label)).1.value(),
                         Some(displayed)
                     );
                     assert_eq!(
@@ -1650,6 +1663,10 @@ mod tests {
                         }
                     }
                 }
+                context.set_text_scale(cpui::TextScale::Fixed(2.25));
+                context.frame(&mut surface, &mut form);
+                let footer = control(&context, Role::Button, &action).1.bounds().unwrap();
+                assert!(footer.y1 <= 454.0);
             }
         }
     }

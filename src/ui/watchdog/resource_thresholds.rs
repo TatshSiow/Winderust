@@ -1015,7 +1015,7 @@ mod tests {
         context.frame(&mut surface, &mut fixture);
 
         let warning_label = format!("{warning} (%)");
-        invoke(&mut context, Role::TextInput, &warning_label, Some("95"));
+        invoke(&mut context, Role::SpinButton, &warning_label, Some("95"));
         context.frame(&mut surface, &mut fixture);
         let order_error = t!(
             "resource_thresholds.critical_above_warning",
@@ -1056,17 +1056,17 @@ mod tests {
         context.frame(&mut surface, &mut fixture);
         check(&context, Some(&order_error), true);
 
-        invoke(&mut context, Role::TextInput, &warning_label, Some("101"));
+        invoke(&mut context, Role::SpinButton, &warning_label, Some("101"));
         context.frame(&mut surface, &mut fixture);
         assert_eq!(fixture.0.fields[1].warning, "100");
         check(&context, Some(&order_error), true);
 
-        invoke(&mut context, Role::TextInput, &warning_label, Some("0"));
+        invoke(&mut context, Role::SpinButton, &warning_label, Some("0"));
         context.frame(&mut surface, &mut fixture);
         assert_eq!(fixture.0.validated().unwrap().memory.warning.threshold, 1);
         check(&context, None, false);
 
-        invoke(&mut context, Role::TextInput, &warning_label, Some(""));
+        invoke(&mut context, Role::SpinButton, &warning_label, Some(""));
         context.frame(&mut surface, &mut fixture);
         check(
             &context,
@@ -1078,7 +1078,7 @@ mod tests {
             true,
         );
 
-        invoke(&mut context, Role::TextInput, &warning_label, Some("80"));
+        invoke(&mut context, Role::SpinButton, &warning_label, Some("80"));
         context.frame(&mut surface, &mut fixture);
         check(&context, None, false);
         assert_eq!(fixture.0.validated().unwrap().memory.warning.threshold, 80);
@@ -1140,11 +1140,13 @@ mod tests {
             &format!("{} (%)", t!("resource_thresholds.memory_critical")),
         ] {
             assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-                node.role() == Role::TextInput && node.label() == Some(field) && !node.is_disabled()
+                node.role() == Role::SpinButton
+                    && node.label() == Some(field)
+                    && !node.is_disabled()
             }));
         }
 
-        invoke(&mut context, Role::TextInput, &warning, Some(""));
+        invoke(&mut context, Role::SpinButton, &warning, Some(""));
         context.frame(&mut surface, &mut fixture);
         assert!(fixture.0.validated().is_some());
         invoke(&mut context, Role::Switch, &monitor, None);
@@ -1153,7 +1155,7 @@ mod tests {
         assert!(fixture.0.fields[1].warning.is_empty());
         assert!(fixture.0.validated().is_none());
 
-        invoke(&mut context, Role::TextInput, &warning, Some("35"));
+        invoke(&mut context, Role::SpinButton, &warning, Some("35"));
         context.frame(&mut surface, &mut fixture);
         assert_eq!(fixture.0.validated().unwrap().memory.warning.threshold, 35);
     }

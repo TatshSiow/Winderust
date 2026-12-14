@@ -111,6 +111,8 @@ In compact windows, use Select controls for workspace, page, editor view, and po
 - Put labels and units left, controls right. Stack labels above controls when narrow. Use sliders with minus/plus
   icons and editable values for percentages and exploratory ranges, steppers for integers and numeric fields for
   decimals. Match button and field heights, neutral fills and outlines. Reflect disabled values.
+- Expose steppers as spin buttons. Up, Down and accessibility actions use the same increments as the buttons.
+  Keep incomplete drafts intact when stepping with the keyboard.
 - Enforce bounds on typing and paste, including the 100% ceiling. Allow incomplete numeric, time and color values
   and below-minimum prefixes until Enter or blur. Reject invalid characters while preserving Unicode and supported
   executable wildcards. Group endpoints and validate relationships beside the pair.
@@ -375,6 +377,7 @@ Place live status and recent activity below the charts. Give Action Log its full
   marking active filters. Combine search and immediate Level/Feature filters before grouping. Reset to first row.
 - Adaptive Engine View Log clears search, selects that feature and all recorded levels, preserves sort and Capture
   Mode and starts at row one. Dashboard opens all features.
+- Virtualize long Affected processes lists and keep Close visible while scrolling.
 - Group filters under Filters. Recording applies saved Capture Mode to future entries. Export CSV includes the
   whole snapshot. Confirm Clear Log before removing entries and summaries. Keep shortcuts in navigation and Search.
 

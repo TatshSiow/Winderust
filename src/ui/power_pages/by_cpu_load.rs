@@ -337,7 +337,7 @@ mod tests {
     fn power_intervals_bound_edits_before_updating_settings() {
         use cpui::{
             accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
-            App, Context, Locale, Offscreen, Theme,
+            App, Context, Key, Locale, Offscreen, Theme,
         };
 
         struct Intervals {
@@ -378,10 +378,21 @@ mod tests {
         assert_eq!(app.polling, CHECK_INTERVAL_MAX_MS + 1);
         assert!(app.polling_draft.is_none());
         let duration = format!("{} (s)", t!("by_cpu_load.duration"));
-        for (label, typed, expected) in [
-            ("Polling interval", "12", CHECK_INTERVAL_MIN_MS),
-            ("Polling interval", "60001", CHECK_INTERVAL_MAX_MS),
+        for (role, label, typed, expected) in [
             (
+                Role::SpinButton,
+                "Polling interval",
+                "12",
+                CHECK_INTERVAL_MIN_MS,
+            ),
+            (
+                Role::SpinButton,
+                "Polling interval",
+                "60001",
+                CHECK_INTERVAL_MAX_MS,
+            ),
+            (
+                Role::TextInput,
                 &duration,
                 "184467440737095516160",
                 ByCpuLoadRule::MAX_DURATION_SECONDS,
@@ -392,7 +403,7 @@ mod tests {
                     .accessibility()
                     .nodes
                     .into_iter()
-                    .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(label))
+                    .find(|(_, node)| node.role() == role && node.label() == Some(label))
                     .expect("interval text field")
             };
             let (id, _) = input(&context);
@@ -415,6 +426,21 @@ mod tests {
                 input(&context).1.value(),
                 Some(expected.to_string().as_str())
             );
+            if expected == CHECK_INTERVAL_MAX_MS && role == Role::SpinButton {
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::Focus,
+                    target_tree: TreeId::ROOT,
+                    target_node: id,
+                    data: None,
+                }));
+                context.frame(&mut surface, &mut app);
+                context.input.keys.push(Key::Down);
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.polling, CHECK_INTERVAL_MAX_MS - 250);
+                context.input.keys.push(Key::Up);
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.polling, CHECK_INTERVAL_MAX_MS);
+            }
         }
 
         for locale in [Locale::en(), Locale::zh_tw()] {

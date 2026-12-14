@@ -184,7 +184,7 @@ impl App for Workspace {
         }
         let window_events = self.refresh(ui);
         self.settings_pages.update(ui, &mut self.settings);
-        self.power_pages.poll_switch(ui);
+        self.power_pages.update(ui, &self.status.power_plan_status);
         self.interrupt_timing.poll(ui);
         self.watchdog.poll_actions(ui);
         self.processes.poll_action(ui);
@@ -559,6 +559,7 @@ impl Workspace {
         self.reader.park();
         self.metrics_reader.park();
         self.processes.clear_snapshot();
+        self.power_pages.invalidate_catalog();
     }
 
     fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
