@@ -587,69 +587,35 @@ fn process_exit_and_pid_reuse_drop_the_old_identity() {
 }
 
 #[test]
-fn begin_failure_blocks_the_mutation() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::Begin);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
+fn failed_policy_changes_leave_the_original_state_unmanaged() {
+    for failure in [
+        FakeFailure::Begin,
+        FakeFailure::Apply,
+        FakeFailure::VerificationQuery,
+    ] {
+        let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
+        platform.fail_next(failure);
+        let mut controller = DynamicPriorityBoostController::with_platform(platform);
+        let policy = claim(
+            ControlOwner::DynamicPriorityBoost,
+            DynamicPriorityBoostState::Disabled,
+        );
 
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
-}
-
-#[test]
-fn apply_failure_compensates_and_cancels_the_intent() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::Apply);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
-
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
-}
-
-#[test]
-fn verification_failure_compensates() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::VerificationQuery);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
-
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
+        assert!(
+            controller.apply_policy_claim(policy, true).is_err(),
+            "{failure:?}"
+        );
+        assert!(
+            controller.platform.failures.is_empty(),
+            "missed {failure:?}"
+        );
+        assert_eq!(
+            controller.platform.processes[&42].state,
+            DynamicPriorityBoostState::Enabled,
+            "{failure:?}"
+        );
+        assert!(!controller.has_managed_state(), "{failure:?}");
+    }
 }
 
 #[test]

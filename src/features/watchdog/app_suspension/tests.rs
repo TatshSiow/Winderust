@@ -1098,111 +1098,44 @@ fn suspension_lifecycle_keeps_intent_above_delay_unless_manual_freeze() {
 }
 
 #[test]
-fn suspension_lifecycle_uses_background_grace_before_ready() {
-    let mut manager = AppSuspensionManager::default();
-    let mut controller = SuspensionController::default();
-    let now = Instant::now();
+fn suspension_lifecycle_tracks_background_grace_by_executable_path() {
+    use SuspensionLifecycleState::{BackgroundGrace, ReadyToSuspend};
 
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            7,
-            &target_process("chat.exe", r"C:\Apps\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::BackgroundGrace
-    );
-    manager
-        .tracked
-        .get_mut(r"C:\Apps\chat.exe")
-        .unwrap()
-        .background_since = now.checked_sub(Duration::from_secs(11)).unwrap();
-
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            7,
-            &target_process("chat.exe", r"C:\Apps\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::ReadyToSuspend
-    );
-}
-
-#[test]
-fn suspension_lifecycle_shares_background_grace_by_executable_path() {
-    let mut manager = AppSuspensionManager::default();
-    let mut controller = SuspensionController::default();
-    let now = Instant::now();
-
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            7,
-            &target_process("chat.exe", r"C:\Apps\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::BackgroundGrace
-    );
-    manager
-        .tracked
-        .get_mut(r"C:\Apps\chat.exe")
-        .unwrap()
-        .background_since = now.checked_sub(Duration::from_secs(11)).unwrap();
-
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            8,
-            &target_process("CHAT.EXE", r"C:\Apps\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::ReadyToSuspend
-    );
-}
-
-#[test]
-fn suspension_lifecycle_separates_same_named_executables() {
-    let mut manager = AppSuspensionManager::default();
-    let mut controller = SuspensionController::default();
-    let now = Instant::now();
-
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            7,
-            &target_process("chat.exe", r"C:\Apps\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::BackgroundGrace
-    );
-    manager
-        .tracked
-        .get_mut(r"C:\Apps\chat.exe")
-        .unwrap()
-        .background_since = now.checked_sub(Duration::from_secs(11)).unwrap();
-
-    assert_eq!(
-        manager.suspension_lifecycle_state(
-            &mut controller,
-            8,
-            &target_process("chat.exe", r"C:\Other\chat.exe"),
-            now,
-            Duration::from_secs(10),
-            false,
-        ),
-        SuspensionLifecycleState::BackgroundGrace
-    );
+    let original = r"C:\Apps\chat.exe";
+    let delay = Duration::from_secs(10);
+    for (pid, name, path, expected) in [
+        (7, "chat.exe", original, ReadyToSuspend),
+        (8, "CHAT.EXE", original, ReadyToSuspend),
+        (8, "chat.exe", r"C:\Other\chat.exe", BackgroundGrace),
+    ] {
+        let mut manager = AppSuspensionManager::default();
+        let mut controller = SuspensionController::default();
+        let start = Instant::now();
+        assert_eq!(
+            manager.suspension_lifecycle_state(
+                &mut controller,
+                7,
+                &target_process("chat.exe", original),
+                start,
+                delay,
+                false,
+            ),
+            BackgroundGrace,
+            "initial grace before PID {pid}, {path}"
+        );
+        assert_eq!(
+            manager.suspension_lifecycle_state(
+                &mut controller,
+                pid,
+                &target_process(name, path),
+                start + Duration::from_secs(11),
+                delay,
+                false,
+            ),
+            expected,
+            "PID {pid}, {name}, {path}"
+        );
+    }
 }
 
 #[test]
@@ -1641,148 +1574,34 @@ fn network_process_names_with_activity_ignores_first_socket_after_baseline() {
 }
 
 #[test]
-fn network_process_names_with_activity_detects_tcp_byte_counter_increase() {
-    let previous = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let current = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 11,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert_eq!(names, BTreeSet::from(["chrome.exe".to_owned()]));
-}
-
-#[test]
-fn network_process_names_with_activity_respects_download_threshold() {
-    let previous = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let current = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 14,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let thresholds = network_thresholds("chrome.exe", 5, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_ignores_outbound_only_counter_increase() {
-    let previous = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let current = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 6,
-            }),
-        )],
-    );
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_detects_upload_when_threshold_enabled() {
-    let previous = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let current = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 9,
-            }),
-        )],
-    );
-    let thresholds = network_thresholds("chrome.exe", 0, 4);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert_eq!(names, BTreeSet::from(["chrome.exe".to_owned()]));
-}
-
-#[test]
-fn network_process_names_with_activity_treats_zero_thresholds_as_any_activity() {
-    let previous = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 5,
-            }),
-        )],
-    );
-    let current = network_snapshot(
-        "chrome.exe",
-        &[(
-            "tcp4:1:2:3:4",
-            Some(NetworkActivityCounters {
-                bytes_in: 10,
-                bytes_out: 6,
-            }),
-        )],
-    );
-    let thresholds = network_thresholds("chrome.exe", 0, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert_eq!(names, BTreeSet::from(["chrome.exe".to_owned()]));
+fn network_process_names_with_activity_applies_tcp_thresholds_by_direction() {
+    let snapshot = |bytes_in, bytes_out| {
+        network_snapshot(
+            "chrome.exe",
+            &[(
+                "tcp4:1:2:3:4",
+                Some(NetworkActivityCounters {
+                    bytes_in,
+                    bytes_out,
+                }),
+            )],
+        )
+    };
+    let active = BTreeSet::from(["chrome.exe".to_owned()]);
+    let idle = BTreeSet::new();
+    for (case, (bytes_in, bytes_out), (download, upload), expected) in [
+        ("download at threshold", (11, 5), (1, 0), &active),
+        ("download below threshold", (14, 5), (5, 0), &idle),
+        ("upload ignored", (10, 6), (1, 0), &idle),
+        ("upload at threshold", (10, 9), (0, 4), &active),
+        ("any activity", (10, 6), (0, 0), &active),
+    ] {
+        let previous = snapshot(10, 5);
+        let current = snapshot(bytes_in, bytes_out);
+        let thresholds = network_thresholds("chrome.exe", download, upload);
+        let names = network_process_names_with_activity(&previous, &current, &thresholds);
+        assert_eq!(&names, expected, "{case}");
+    }
 }
 
 #[test]

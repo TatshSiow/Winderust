@@ -55,8 +55,7 @@ fn sleep_prevention_is_opt_in_and_round_trips_shared_policy() {
     let mut settings = Settings::default();
     assert!(!settings.sleep_prevention.enabled);
     assert!(settings.sleep_prevention.rules.is_empty());
-    assert!(!settings.battery_profile().sleep_prevention.enabled);
-    settings.battery_profile_mut();
+    assert!(!settings.battery_profile_mut().sleep_prevention.enabled);
     settings.sleep_prevention.enabled = true;
     settings.sleep_prevention.rules.push(SleepPreventionRule {
         enabled: true,

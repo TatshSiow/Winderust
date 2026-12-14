@@ -1133,7 +1133,7 @@ mod tests {
         threads: BTreeMap<u32, FakeThread>,
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum FakeFailure {
         IdentityUnavailable,
         Inventory,
@@ -2323,26 +2323,29 @@ mod tests {
     }
 
     #[test]
-    fn begin_failure_does_not_leave_untracked_mutations() {
-        let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
-        platform.fail_next(FakeFailure::Begin);
-        let mut controller = ThreadPriorityController::with_platform(platform);
-        assert!(controller
-            .apply_policy_claim(
-                &mut ThreadInventory::default(),
-                claim(
-                    ControlOwner::ThreadPriority,
-                    ProcessThreadPrioritySetting::BelowNormal,
-                    ThreadPriorityPreservation::Exact,
-                ),
-                true,
-            )
-            .is_err());
-        assert_eq!(
-            controller.platform.process.threads[&100].priority,
-            THREAD_PRIORITY_NORMAL
-        );
-        assert!(!controller.has_managed_state());
+    fn failed_thread_priority_changes_leave_the_original_priority_unmanaged() {
+        for failure in [FakeFailure::Begin, FakeFailure::Apply, FakeFailure::Verify] {
+            let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
+            platform.fail_next(failure);
+            let mut controller = ThreadPriorityController::with_platform(platform);
+            let policy = claim(
+                ControlOwner::ThreadPriority,
+                ProcessThreadPrioritySetting::BelowNormal,
+                ThreadPriorityPreservation::Exact,
+            );
+            let result =
+                controller.apply_policy_claim(&mut ThreadInventory::default(), policy, true);
+            assert!(result.is_err(), "{failure:?}");
+            assert!(
+                controller.platform.failures.is_empty(),
+                "missed {failure:?}"
+            );
+            assert_eq!(
+                controller.platform.process.threads[&100].priority, THREAD_PRIORITY_NORMAL,
+                "{failure:?}"
+            );
+            assert!(!controller.has_managed_state(), "{failure:?}");
+        }
     }
 
     #[test]
@@ -2490,30 +2493,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_failure_compensates_and_cancels_the_intent() {
-        let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
-        platform.fail_next(FakeFailure::Apply);
-        let mut controller = ThreadPriorityController::with_platform(platform);
-
-        assert!(controller
-            .apply_policy_claim(
-                &mut ThreadInventory::default(),
-                claim(
-                    ControlOwner::ThreadPriority,
-                    ProcessThreadPrioritySetting::BelowNormal,
-                    ThreadPriorityPreservation::Exact,
-                ),
-                true,
-            )
-            .is_err());
-        assert_eq!(
-            controller.platform.process.threads[&100].priority,
-            THREAD_PRIORITY_NORMAL
-        );
-        assert!(!controller.has_managed_state());
-    }
-
-    #[test]
     fn failed_compensation_keeps_uncertain_state_for_later_release() {
         let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
         platform.fail_next(FakeFailure::Apply);
@@ -2534,28 +2513,6 @@ mod tests {
         assert!(controller.has_managed_state());
         assert!(controller.release_all_policy().failures.is_empty());
         assert!(!controller.has_managed_state());
-    }
-
-    #[test]
-    fn verification_failure_compensates() {
-        let mut platform = FakePlatform::new(&[THREAD_PRIORITY_NORMAL]);
-        platform.fail_next(FakeFailure::Verify);
-        let mut controller = ThreadPriorityController::with_platform(platform);
-        assert!(controller
-            .apply_policy_claim(
-                &mut ThreadInventory::default(),
-                claim(
-                    ControlOwner::ThreadPriority,
-                    ProcessThreadPrioritySetting::BelowNormal,
-                    ThreadPriorityPreservation::Exact,
-                ),
-                true,
-            )
-            .is_err());
-        assert_eq!(
-            controller.platform.process.threads[&100].priority,
-            THREAD_PRIORITY_NORMAL
-        );
     }
 
     #[test]

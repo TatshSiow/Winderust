@@ -100,6 +100,9 @@ fn assert_rejected_without_rewriting_settings(path: &Path, invalid: &Settings) {
     let error = write_toml_settings(path, invalid).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(fs::read_to_string(path).unwrap(), original);
+    let export_error = export_toml_to(path, invalid).unwrap_err();
+    assert!(export_error.contains(&error.to_string()), "{export_error}");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
 
     let invalid = toml::to_string_pretty(invalid).unwrap();
     fs::write(path, &invalid).unwrap();
@@ -258,6 +261,7 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
         "winderust-instance-limits-{}.toml",
         std::process::id()
     ));
+    fs::write(&path, "original settings").unwrap();
     for invalid in 0..3 {
         let mut settings = Settings::default();
         let mut rule = crate::config::InstanceLimitsRule::new(r"C:\Apps\app.exe".into());
@@ -267,15 +271,7 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
             _ => settings.instance_limits.rules.push(rule.clone()),
         }
         settings.instance_limits.rules.push(rule);
-        let raw = toml::to_string(&settings).unwrap();
-        fs::write(&path, &raw).unwrap();
-        assert!(load_from_path(&path).is_err());
-        assert!(import_toml_from(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
-        fs::write(&path, "original settings").unwrap();
-        assert!(write_toml_settings(&path, &settings).is_err());
-        assert!(export_toml_to(&path, &settings).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original settings");
+        assert_rejected_without_rewriting_settings(&path, &settings);
     }
     fs::remove_file(path).unwrap();
 }
@@ -286,6 +282,7 @@ fn keep_running_launch_validation_guards_load_import_save_and_export() {
         "winderust-keep-running-{}.toml",
         std::process::id()
     ));
+    fs::write(&path, "original settings").unwrap();
     for invalid in 0..4 {
         let mut settings = Settings::default();
         let mut rule = crate::config::KeepRunningRule::new(r"C:\Apps\test.exe".into());
@@ -296,15 +293,7 @@ fn keep_running_launch_validation_guards_load_import_save_and_export() {
             _ => settings.keep_running.rules.push(rule.clone()),
         }
         settings.keep_running.rules.push(rule);
-        let raw = toml::to_string(&settings).unwrap();
-        fs::write(&path, &raw).unwrap();
-        assert!(load_from_path(&path).is_err());
-        assert!(import_toml_from(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
-        fs::write(&path, "original settings").unwrap();
-        assert!(write_toml_settings(&path, &settings).is_err());
-        assert!(export_toml_to(&path, &settings).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original settings");
+        assert_rejected_without_rewriting_settings(&path, &settings);
     }
     fs::remove_file(path).unwrap();
 }
@@ -315,6 +304,9 @@ fn app_suspension_delay_limits_apply_to_the_shared_policy_before_io() {
         "winderust-suspension-delay-{}.toml",
         std::process::id()
     ));
+    let mut settings = Settings::default();
+    settings.battery_profile_mut();
+    let base = toml::Value::try_from(&settings).unwrap();
     for battery in [false, true] {
         for (field, maximum) in [
             ("background_delay_seconds", 86_400),
@@ -324,9 +316,7 @@ fn app_suspension_delay_limits_apply_to_the_shared_policy_before_io() {
             ("audio_wake_duration_seconds", 3600),
         ] {
             for seconds in [0, 1, maximum, maximum + 1] {
-                let mut settings = Settings::default();
-                settings.battery_profile_mut();
-                let mut value = toml::Value::try_from(&settings).unwrap();
+                let mut value = base.clone();
                 let profile = if battery {
                     &mut value["on_battery"]
                 } else {
@@ -334,33 +324,26 @@ fn app_suspension_delay_limits_apply_to_the_shared_policy_before_io() {
                 };
                 profile["app_suspension"][field] = seconds.into();
                 let raw = toml::to_string(&value).unwrap();
-                fs::write(&path, &raw).unwrap();
-                let valid = battery || (1..=maximum).contains(&seconds);
-                assert_eq!(
-                    load_from_path(&path).is_ok(),
-                    valid,
-                    "{battery}/{field}/{seconds}"
-                );
-                assert_eq!(
-                    import_toml_from(&path).is_ok(),
-                    valid,
-                    "{battery}/{field}/{seconds}"
-                );
-                assert_eq!(fs::read_to_string(&path).unwrap(), raw);
-
-                let settings: Settings = value.try_into().unwrap();
-                fs::write(&path, "existing settings").unwrap();
-                let result = export_toml_to(&path, &settings);
-                assert_eq!(result.is_ok(), valid, "{battery}/{field}/{seconds}");
-                if !valid {
-                    assert!(result.unwrap_err().contains(field));
-                    assert_eq!(fs::read_to_string(&path).unwrap(), "existing settings");
-                    assert!(write_toml_settings(&path, &settings).is_err());
-                    assert_eq!(fs::read_to_string(&path).unwrap(), "existing settings");
+                let result = parse_toml_settings(&path, &raw);
+                if battery || (1..=maximum).contains(&seconds) {
+                    assert!(result.is_ok(), "{battery}/{field}/{seconds}");
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(field), "{field}/{seconds}: {error}");
                 }
             }
         }
     }
+
+    settings
+        .battery_profile_mut()
+        .app_suspension
+        .background_delay_seconds = 0;
+    export_toml_to(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+    assert_eq!(import_toml_from(&path).unwrap(), settings);
+    settings.app_suspension.background_delay_seconds = 0;
+    assert_rejected_without_rewriting_settings(&path, &settings);
     fs::remove_file(path).unwrap();
 }
 

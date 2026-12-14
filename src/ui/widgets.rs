@@ -580,6 +580,7 @@ pub(super) fn power_profile_options(
 #[cfg(test)]
 mod tests {
     use cpui::Theme;
+    use cpui_test::{Harness, Setup};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -608,44 +609,21 @@ mod tests {
 
         let label = t!("power_source.on_battery");
         for compact in [false, true] {
-            let mut theme = Theme::dark();
-            theme.motion = 0.0;
-            let mut context = cpui::Context::new(theme);
-            let mut surface = cpui::Offscreen::new(560.0, 220.0, 1.0).unwrap();
-            let mut profiles = Profiles {
-                selected: PluggedIn,
-                compact,
-                status: PowerSourceStatus::default(),
-            };
+            let mut profiles = Harness::with(
+                Setup::new()
+                    .size(560, 220)
+                    .theme(Theme::dark())
+                    .fonts(cpui::FontSet::default()),
+                Profiles {
+                    selected: PluggedIn,
+                    compact,
+                    status: PowerSourceStatus::default(),
+                },
+            );
             let role = if compact {
                 Role::ListBoxOption
             } else {
                 Role::RadioButton
-            };
-            let control = |context: &cpui::Context, role, label: Option<&str>| {
-                context
-                    .accessibility()
-                    .nodes
-                    .into_iter()
-                    .find(|(_, node)| {
-                        node.role() == role && label.is_none_or(|label| node.label() == Some(label))
-                    })
-                    .map(|(_, node)| node)
-                    .expect("power source control")
-            };
-            let click = |context: &mut cpui::Context,
-                         surface: &mut cpui::Offscreen,
-                         profiles: &mut Profiles,
-                         node: cpui::accesskit::Node| {
-                let bounds = node.bounds().expect("visible power source control");
-                context.input.pointer = Some((
-                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
-                ));
-                (context.input.pressed, context.input.down) = (true, true);
-                context.frame(surface, profiles);
-                (context.input.released, context.input.down) = (true, false);
-                context.frame(surface, profiles);
             };
             for (status, expected) in [
                 (PowerSourceStatus::default(), OnBattery),
@@ -658,25 +636,22 @@ mod tests {
                     PluggedIn,
                 ),
             ] {
-                profiles.status = status;
-                context.frame(&mut surface, &mut profiles);
+                profiles.app.status = status;
+                profiles.frame();
                 if compact {
-                    let select = control(&context, Role::ComboBox, None);
-                    click(&mut context, &mut surface, &mut profiles, select);
+                    let select = profiles.only(Role::ComboBox);
+                    assert!(select.node.bounds().is_some());
+                    profiles.click_at(select.center());
                 }
-                let battery = control(&context, role, Some(&label));
-                assert_eq!(battery.is_disabled(), status.no_system_battery);
-                click(&mut context, &mut surface, &mut profiles, battery);
-                assert_eq!(profiles.selected, expected);
+                let battery = profiles.get(role, &label);
+                assert!(battery.node.bounds().is_some());
+                assert_eq!(battery.node.is_disabled(), status.no_system_battery);
+                profiles.click_at(battery.center());
+                assert_eq!(profiles.app.selected, expected);
                 if compact && status.no_system_battery {
-                    assert!(control(&context, role, Some(&label)).is_disabled());
-                    context.input.push_key(cpui::Key::Escape);
-                    context.frame(&mut surface, &mut profiles);
-                    assert!(!context
-                        .accessibility()
-                        .nodes
-                        .iter()
-                        .any(|(_, node)| node.role() == role));
+                    assert!(profiles.get(role, &label).node.is_disabled());
+                    profiles.key(cpui::Key::Escape);
+                    assert!(profiles.all(role).is_empty());
                 }
             }
         }
@@ -698,7 +673,7 @@ mod tests {
         let invalid = power_profile_options(Some(true), [false, true]);
         assert_eq!(invalid[0], labels[0]);
         assert_eq!(invalid[1].0, labels[1].0);
-        assert_eq!(invalid[1].1, tab_label(&labels[1].1, true));
+        assert_eq!(invalid[1].1, format!("{} ❗", labels[1].1));
     }
 
     #[test]
@@ -999,31 +974,21 @@ mod tests {
             }
         }
 
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut fixture = Fixture(false);
-        let mut surface = cpui::Offscreen::new(360.0, 120.0, 1.0).expect("toggle card surface");
-        let mut context = cpui::Context::new(theme);
-        context.frame(&mut surface, &mut fixture);
-        let tree = context.accessibility();
-        let mut switches = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == Role::Switch);
-        let (_, switch) = switches.next().expect("card switch");
-        assert_eq!(switch.label(), Some("Enable feature"));
-        assert!(switches.next().is_none());
-        let bounds = switch.bounds().expect("switch bounds");
-        let center_y = ((bounds.y0 + bounds.y1) / 2.0) as f32;
-        let center_x = ((bounds.x0 + bounds.x1) / 2.0) as f32;
-        for (x, expected) in [(14.0, true), (center_x, false)] {
-            context.input.pointer = Some((x, center_y));
-            (context.input.pressed, context.input.down) = (true, true);
-            context.frame(&mut surface, &mut fixture);
-            (context.input.released, context.input.down) = (true, false);
-            context.frame(&mut surface, &mut fixture);
-            assert_eq!(fixture.0, expected);
-        }
+        let mut card = Harness::with(
+            Setup::new()
+                .size(360, 120)
+                .theme(Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Fixture(false),
+        );
+        let switch = card.only(Role::Switch);
+        assert_eq!(switch.name(), Some("Enable feature"));
+        assert!(switch.node.bounds().is_some());
+        let center = switch.center();
+        card.click_at((14.0, center.1));
+        assert!(card.app.0);
+        card.click_at(center);
+        assert!(!card.app.0);
     }
 
     #[test]
@@ -1045,57 +1010,34 @@ mod tests {
             }
         }
 
-        let mut fixture = Fixture(None);
-        let mut surface = cpui::Offscreen::new(430.0, 250.0, 1.0).expect("preset select surface");
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        context.frame(&mut surface, &mut fixture);
-
-        let tree = context.accessibility();
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.role() == Role::ComboBox
-                && node.label() == Some("Preset")
-                && node.value() == Some("Custom tuning")
-        }));
-        let fallback = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Label && node.value() == Some("Custom tuning"))
-            .and_then(|(_, node)| node.bounds())
-            .expect("visible fallback label");
-
-        let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, bounds| {
-            let bounds: cpui::accesskit::Rect = bounds;
-            context.input.pointer = Some((
-                ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                ((bounds.y0 + bounds.y1) / 2.0) as f32,
-            ));
-            (context.input.pressed, context.input.down) = (true, true);
-            context.frame(&mut surface, fixture);
-            (context.input.released, context.input.down) = (true, false);
-            context.frame(&mut surface, fixture);
-        };
-        click(&mut context, &mut fixture, fallback);
-        assert_eq!(fixture.0, None);
-
-        let tree = context.accessibility();
-        let options: Vec<_> = tree
-            .nodes
-            .iter()
-            .filter_map(|(_, node)| (node.role() == Role::ListBoxOption).then_some(node))
-            .collect();
-        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
-        assert_eq!(labels, ["Balanced", "My saved preset"]);
-        click(
-            &mut context,
-            &mut fixture,
-            options[1].bounds().expect("saved preset option"),
+        let mut preset = Harness::with(
+            Setup::new()
+                .size(430, 250)
+                .theme(Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Fixture(None),
         );
-        assert_eq!(fixture.0, Some(1));
-        context.frame(&mut surface, &mut fixture);
-        assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-            node.role() == Role::ComboBox && node.value() == Some("My saved preset")
-        }));
+        assert_eq!(
+            preset.get(Role::ComboBox, "Preset").node.value(),
+            Some("Custom tuning")
+        );
+        let fallback = preset.get(Role::Label, "Custom tuning");
+        assert_eq!(fallback.node.value(), Some("Custom tuning"));
+        assert!(fallback.node.bounds().is_some());
+        preset.click_at(fallback.center());
+        assert_eq!(preset.app.0, None);
+
+        let options = preset.all(Role::ListBoxOption);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].name(), Some("Balanced"));
+        assert_eq!(options[1].name(), Some("My saved preset"));
+        assert!(options[1].node.bounds().is_some());
+        preset.click(Role::ListBoxOption, "My saved preset");
+        assert_eq!(preset.app.0, Some(1));
+        preset.frame();
+        assert_eq!(
+            preset.get(Role::ComboBox, "Preset").node.value(),
+            Some("My saved preset")
+        );
     }
 }

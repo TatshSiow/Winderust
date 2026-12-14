@@ -665,43 +665,29 @@ fn pid_reuse_relinquishes_the_old_identity_before_applying_the_new_claim() {
 }
 
 #[test]
-fn begin_failure_leaves_the_process_and_controller_unmanaged() {
-    let mut platform = platform_with(7, 1, 5);
-    platform.fail_next_begin = true;
-    let mut controller = MemoryPriorityController::with_platform(platform);
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                7,
-                1,
-                ControlOwner::MemoryPriority,
-                ProcessMemoryPriority::Low,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(controller.platform.processes[&7].value, 5);
-    assert!(!controller.has_managed_state());
-}
-
-#[test]
-fn apply_failure_compensates_to_the_original_value() {
-    let mut platform = platform_with(7, 1, 5);
-    platform.fail_next_apply = true;
-    let mut controller = MemoryPriorityController::with_platform(platform);
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                7,
-                1,
-                ControlOwner::MemoryPriority,
-                ProcessMemoryPriority::Low,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(controller.platform.processes[&7].value, 5);
-    assert!(!controller.has_managed_state());
+fn failed_memory_priority_changes_leave_the_original_priority_unmanaged() {
+    for (stage, fail_begin) in [("begin", true), ("apply", false)] {
+        let mut platform = platform_with(7, 1, 5);
+        platform.fail_next_begin = fail_begin;
+        platform.fail_next_apply = !fail_begin;
+        let mut controller = MemoryPriorityController::with_platform(platform);
+        let policy = claim(
+            7,
+            1,
+            ControlOwner::MemoryPriority,
+            ProcessMemoryPriority::Low,
+        );
+        assert!(
+            controller.apply_policy_claim(policy, true).is_err(),
+            "{stage}"
+        );
+        assert!(
+            !controller.platform.fail_next_begin && !controller.platform.fail_next_apply,
+            "missed {stage}"
+        );
+        assert_eq!(controller.platform.processes[&7].value, 5, "{stage}");
+        assert!(!controller.has_managed_state(), "{stage}");
+    }
 }
 
 #[test]

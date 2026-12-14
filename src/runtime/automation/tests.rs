@@ -8,6 +8,7 @@ use crate::config::{
     CpuLimiterRule, ExecutableSelector, ProcessRuleMode, ProcessThreadPrioritySetting,
     TimerResolutionRule, WeekdaySetting,
 };
+use crate::tests::{assert_source_call_order, source_scope};
 
 mod instance_limits_native;
 mod keep_running_native;
@@ -349,35 +350,6 @@ fn app_suspension_rule(executable_path: &str) -> AppSuspensionRule {
         network_download_threshold_unit: Default::default(),
         network_upload_threshold_bytes: 0,
         network_upload_threshold_unit: Default::default(),
-    }
-}
-
-// These scoped source assertions lock runtime ordering and ownership boundaries that span
-// multiple managers.
-fn source_scope<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let body_start = source
-        .find(start)
-        .expect("characterized function body should have its start marker");
-    let body = &source[body_start..];
-    let body_end = body
-        .find(end)
-        .expect("characterized function body should have its end marker");
-    &body[..body_end]
-}
-
-fn assert_source_call_order(source: &str, start: &str, end: &str, calls: &[&str]) {
-    let body = source_scope(source, start, end);
-
-    let mut previous = 0;
-    for call in calls {
-        let index = body
-            .find(call)
-            .unwrap_or_else(|| panic!("characterized function body should call {call}"));
-        assert!(
-            index >= previous,
-            "{call} should follow the preceding feature operation"
-        );
-        previous = index;
     }
 }
 
@@ -877,43 +849,60 @@ fn process_termination_request_starts_worker_and_replies() {
     automation.shutdown().expect("shutdown");
 }
 
-#[test]
-fn manual_dynamic_priority_boost_request_starts_worker_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
-        .expect("request should queue");
-    let batch = receiver
+#[track_caller]
+fn assert_no_action_targets(request: Result<ProcessControlActionReceiver, RuntimeCommandError>) {
+    let batch = request
+        .expect("request should queue")
         .recv_timeout(Duration::from_secs(2))
         .expect("worker should reply")
         .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
+    assert_eq!(
+        batch.into_process_list_result(),
+        Err(t!("process_list.no_action_targets").into_owned())
+    );
 }
 
 #[test]
-fn manual_process_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+fn manual_process_actions_start_the_worker_and_reply_for_empty_targets() {
+    #[track_caller]
+    fn check(
+        request: impl FnOnce(
+            &RuntimeHandle,
+        ) -> Result<ProcessControlActionReceiver, RuntimeCommandError>,
+    ) {
+        let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+        assert_no_action_targets(request(&runtime));
+        runtime.shutdown().expect("shutdown");
+    }
 
-    let receiver = automation
-        .request_process_priority_action(Vec::new(), ProcessPrioritySetting::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
+    check(|runtime| {
+        runtime
+            .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
+    });
+    check(|runtime| runtime.request_efficiency_mode_action(Vec::new(), true));
+    check(|runtime| {
+        runtime.request_thread_priority_action(Vec::new(), ProcessThreadPrioritySetting::Normal)
+    });
+    check(|runtime| runtime.request_io_priority_action(Vec::new(), ProcessIoPriority::Normal));
+    check(|runtime| runtime.request_gpu_priority_action(Vec::new(), ProcessGpuPriority::Normal));
+    check(|runtime| {
+        runtime.request_memory_priority_action(Vec::new(), ProcessMemoryPriority::Normal)
+    });
+    check(|runtime| runtime.request_app_suspension_process_action(Vec::new(), true));
+}
 
-    assert!(batch.into_process_list_result().is_err());
+#[test]
+fn empty_process_priority_request_leaves_no_override_to_restore() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let priority = ProcessPrioritySetting::Normal;
+    assert_no_action_targets(runtime.request_process_priority_action(Vec::new(), priority));
 
-    let receiver = automation
+    let result = runtime
         .request_restore_process_list_setting(
             Vec::new(),
-            ProcessListSetting::ProcessPriority(ProcessPrioritySetting::Normal),
+            ProcessListSetting::ProcessPriority(priority),
         )
-        .expect("restore should queue");
-    let result = receiver
+        .expect("restore should queue")
         .recv_timeout(Duration::from_secs(2))
         .expect("worker should reply");
     assert!(matches!(
@@ -921,104 +910,7 @@ fn manual_process_priority_request_uses_the_shared_worker_queue_and_replies() {
         Err(RuntimeCommandError::InvalidRequest(message))
             if message == t!("process_list.no_override_to_restore")
     ));
-
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_efficiency_mode_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_efficiency_mode_action(Vec::new(), true)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_thread_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_thread_priority_action(Vec::new(), ProcessThreadPrioritySetting::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_io_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_io_priority_action(Vec::new(), ProcessIoPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_gpu_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_gpu_priority_action(Vec::new(), ProcessGpuPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_memory_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_memory_priority_action(Vec::new(), ProcessMemoryPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_app_suspension_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_app_suspension_process_action(Vec::new(), true)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
+    runtime.shutdown().expect("shutdown");
 }
 
 #[test]
@@ -1083,147 +975,78 @@ fn process_control_command_queue_is_bounded_and_drained_on_shutdown() {
 }
 
 #[test]
-fn process_control_queue_preserves_cross_property_fifo_order() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-    let (priority_result, _priority_receiver) = sync_channel(1);
-    let (efficiency_result, _efficiency_receiver) = sync_channel(1);
-    let (boost_result, _boost_receiver) = sync_channel(1);
-    let (thread_result, _thread_receiver) = sync_channel(1);
-    let (io_result, _io_receiver) = sync_channel(1);
-    let (gpu_result, _gpu_receiver) = sync_channel(1);
-    let (memory_result, _memory_receiver) = sync_channel(1);
-    let (app_suspension_result, _app_suspension_receiver) = sync_channel(1);
-    let (app_suspension_path_result, _app_suspension_path_receiver) = sync_channel(1);
-    let (memory_trim_result, _memory_trim_receiver) = sync_channel(1);
-    let (termination_result, _termination_receiver) = sync_channel(1);
-    {
-        let mut state = lock_unpoisoned(&automation.shared.state);
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::ProcessPriority {
-                targets: Vec::new(),
-                priority: ProcessPrioritySetting::Normal,
-                result: priority_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::EfficiencyMode {
-                targets: Vec::new(),
-                enabled: true,
-                result: efficiency_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::DynamicPriorityBoost {
-                targets: Vec::new(),
-                state: DynamicPriorityBoostState::Enabled,
-                result: boost_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::ThreadPriority {
-                targets: Vec::new(),
-                priority: ProcessThreadPrioritySetting::Normal,
-                result: thread_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::IoPriority {
-                targets: Vec::new(),
-                priority: ProcessIoPriority::Normal,
-                result: io_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::GpuPriority {
-                targets: Vec::new(),
-                priority: ProcessGpuPriority::Normal,
-                result: gpu_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::MemoryPriority {
-                targets: Vec::new(),
-                priority: ProcessMemoryPriority::Normal,
-                result: memory_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::AppSuspension {
-                targets: Vec::new(),
-                suspend: true,
-                result: app_suspension_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::AppSuspensionPathAction {
-                executable_path: r"C:\Apps\app.exe".to_owned(),
-                freeze: true,
-                result: app_suspension_path_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::MemoryTrim {
-                result: memory_trim_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::StopProcesses {
-                targets: Vec::new(),
-                result: termination_result,
-            });
-    }
+fn automation_snapshot_drains_process_commands_once_in_fifo_order() {
+    use ProcessControlCommand::*;
 
-    let snapshot = automation_snapshot(&automation.shared).expect("runtime should be active");
-    let commands = snapshot
+    let shared = shared_automation_state(Settings::default());
+    let commands = [
+        ProcessPriority {
+            targets: Vec::new(),
+            priority: ProcessPrioritySetting::Normal,
+            result: sync_channel(1).0,
+        },
+        EfficiencyMode {
+            targets: Vec::new(),
+            enabled: true,
+            result: sync_channel(1).0,
+        },
+        DynamicPriorityBoost {
+            targets: Vec::new(),
+            state: DynamicPriorityBoostState::Enabled,
+            result: sync_channel(1).0,
+        },
+        ThreadPriority {
+            targets: Vec::new(),
+            priority: ProcessThreadPrioritySetting::Normal,
+            result: sync_channel(1).0,
+        },
+        IoPriority {
+            targets: Vec::new(),
+            priority: ProcessIoPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        GpuPriority {
+            targets: Vec::new(),
+            priority: ProcessGpuPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        MemoryPriority {
+            targets: Vec::new(),
+            priority: ProcessMemoryPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        AppSuspension {
+            targets: Vec::new(),
+            suspend: true,
+            result: sync_channel(1).0,
+        },
+        AppSuspensionPathAction {
+            executable_path: r"C:\Apps\app.exe".to_owned(),
+            freeze: true,
+            result: sync_channel(1).0,
+        },
+        MemoryTrim {
+            result: sync_channel(1).0,
+        },
+        StopProcesses {
+            targets: Vec::new(),
+            result: sync_channel(1).0,
+        },
+    ];
+    let expected = commands.each_ref().map(std::mem::discriminant);
+    shared
+        .lock_state()
         .process_control_commands
-        .into_iter()
+        .extend(commands);
+
+    let snapshot = automation_snapshot(&shared).expect("active runtime");
+    let received = snapshot
+        .process_control_commands
+        .iter()
+        .map(std::mem::discriminant)
         .collect::<Vec<_>>();
-    assert!(matches!(
-        commands.first(),
-        Some(ProcessControlCommand::ProcessPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(1),
-        Some(ProcessControlCommand::EfficiencyMode { .. })
-    ));
-    assert!(matches!(
-        commands.get(2),
-        Some(ProcessControlCommand::DynamicPriorityBoost { .. })
-    ));
-    assert!(matches!(
-        commands.get(3),
-        Some(ProcessControlCommand::ThreadPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(4),
-        Some(ProcessControlCommand::IoPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(5),
-        Some(ProcessControlCommand::GpuPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(6),
-        Some(ProcessControlCommand::MemoryPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(7),
-        Some(ProcessControlCommand::AppSuspension { .. })
-    ));
-    assert!(matches!(
-        commands.get(8),
-        Some(ProcessControlCommand::AppSuspensionPathAction { .. })
-    ));
-    assert!(matches!(
-        commands.get(9),
-        Some(ProcessControlCommand::MemoryTrim { .. })
-    ));
-    assert!(matches!(
-        commands.get(10),
-        Some(ProcessControlCommand::StopProcesses { .. })
-    ));
-    automation.shutdown().expect("shutdown");
+    assert_eq!(received, expected);
+    assert!(shared.lock_state().process_control_commands.is_empty());
 }
 
 #[test]
@@ -2941,33 +2764,29 @@ fn automation_worker_runs_for_enabled_memory_trim() {
 }
 
 #[test]
-fn adaptive_engine_process_behaviours_independently_drive_polling() {
-    let mut settings = Settings::default();
-    settings.adaptive_engine.enabled = true;
-    settings.adaptive_engine_process.process_priority_enabled = false;
-    settings
-        .adaptive_engine_process
-        .background_efficiency_enabled = false;
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
+fn adaptive_engine_process_polling_requires_the_engine_and_a_cpu_policy() {
+    for priority_and_efficiency in [false, true] {
+        for (pressure, limit) in [(false, false), (true, false), (false, true)] {
+            let mut settings = Settings::default();
+            settings.general.enabled = true;
+            let policies = &mut settings.adaptive_engine_process;
+            policies.process_priority_enabled = priority_and_efficiency;
+            policies.background_efficiency_enabled = priority_and_efficiency;
+            policies.cpu_pressure_restraint_enabled = pressure;
+            policies.limit_background_processors_enabled = limit;
 
-    assert!(!adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = true;
-
-    assert!(adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
-    settings
-        .adaptive_engine_process
-        .limit_background_processors_enabled = true;
-
-    assert!(adaptive_engine_process_required(&settings));
+            assert!(
+                !adaptive_engine_process_required(&settings),
+                "engine disabled"
+            );
+            settings.adaptive_engine.enabled = true;
+            assert_eq!(
+                adaptive_engine_process_required(&settings),
+                pressure || limit,
+                "priority/efficiency={priority_and_efficiency}, pressure={pressure}, limit={limit}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -3541,27 +3360,6 @@ fn workload_reaction_interval_is_independent_from_adaptive_power_sampling() {
     );
 }
 
-#[test]
-fn adaptive_engine_process_requires_adaptive_engine() {
-    let mut settings = Settings::default();
-    settings.general.enabled = true;
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = true;
-
-    assert!(!adaptive_engine_process_required(&settings));
-
-    settings.adaptive_engine.enabled = true;
-    assert!(adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
-    settings
-        .adaptive_engine_process
-        .limit_background_processors_enabled = true;
-    assert!(adaptive_engine_process_required(&settings));
-}
 #[test]
 fn automation_feature_execution_order_is_characterized() {
     assert_source_call_order(
