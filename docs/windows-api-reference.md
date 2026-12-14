@@ -18,6 +18,11 @@ compatibility-sensitive boundaries; routine window rendering and infrastructure 
 
 ## Maintenance contract
 
+The `windows-sys` bindings expose two Windows flags as bytes. Treat zero as false and any nonzero value as true
+for [TCP collection](windows-suspension.md#app-suspension) in `src/features/watchdog/app_suspension/wake_activity.rs`
+and daylight saving disablement in `src/platform/windows/local_clock.rs`. Enable `Win32_System_Com` explicitly
+for [executable properties](windows-metrics.md#executable-properties) in `src/foreground/process_list.rs`.
+
 - Keep each product surface mapped to its current implementation entry point.
 - Link directly to Microsoft Learn API pages when they exist; use topic pages only for behavior shared by several
   calls.

@@ -427,7 +427,7 @@ pub(super) fn tcp6_connection_activity(
 
 pub(super) fn enable_tcp4_data_stats(row: &MIB_TCPROW_LH) {
     let rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: true,
+        EnableCollection: 1,
     };
     // SAFETY: row and rw are fully initialized for the synchronous call and the supplied size
     // matches TCP_ESTATS_DATA_RW_v0.
@@ -445,7 +445,7 @@ pub(super) fn enable_tcp4_data_stats(row: &MIB_TCPROW_LH) {
 
 pub(super) fn enable_tcp6_data_stats(row: &MIB_TCP6ROW) {
     let rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: true,
+        EnableCollection: 1,
     };
     // SAFETY: row and rw are fully initialized for the synchronous call and the supplied size
     // matches TCP_ESTATS_DATA_RW_v0.
@@ -465,11 +465,11 @@ fn read_tcp_data_stats(
     read: impl FnOnce(&mut TCP_ESTATS_DATA_RW_v0, &mut TCP_ESTATS_DATA_ROD_v0) -> u32,
 ) -> Option<NetworkActivityCounters> {
     let mut rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: false,
+        EnableCollection: 0,
     };
     let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
     // Windows can report success with undefined counters when collection is disabled.
-    if read(&mut rw, &mut rod) != NO_ERROR || !rw.EnableCollection {
+    if read(&mut rw, &mut rod) != NO_ERROR || rw.EnableCollection == 0 {
         return None;
     }
     Some(NetworkActivityCounters {
@@ -810,9 +810,10 @@ mod tests {
             bytes_out: 56,
         };
         for (status, enabled, expected) in [
-            (NO_ERROR, false, None),
-            (ERROR_ACCESS_DENIED, true, None),
-            (NO_ERROR, true, Some(counters)),
+            (NO_ERROR, 0, None),
+            (ERROR_ACCESS_DENIED, 1, None),
+            (NO_ERROR, 1, Some(counters)),
+            (NO_ERROR, u8::MAX, Some(counters)),
         ] {
             let actual = read_tcp_data_stats(|rw, rod| {
                 rw.EnableCollection = enabled;
