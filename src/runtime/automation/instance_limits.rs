@@ -104,6 +104,8 @@ impl RuntimeCore {
         // Native queries use one fresh catalog and never hold the shared intake mutex.
         let observed =
             instance_limits::collect_selectors(&selectors, &settings.advanced.process_guard);
+        #[cfg(test)]
+        super::tests::idle_profile::record_scan(&observed);
         if observed.len() == enabled.len() {
             for ((index, _), count) in enabled.into_iter().zip(observed) {
                 counts[index] = count;

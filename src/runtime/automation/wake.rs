@@ -24,6 +24,8 @@ pub(super) fn wait_for_wake(
             .wait(state)
             .map_err(std::sync::PoisonError::into_inner),
     };
+    #[cfg(test)]
+    super::tests::idle_profile::record_wake();
     match state {
         Ok(state) => state.stop_requested,
         Err(mut state) => {
