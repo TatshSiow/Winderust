@@ -42,3 +42,7 @@ The [feature map](features.md) links each page to its implementation and API evi
   `src/foreground/process_list.rs`, `src/control/process_termination.rs` and
   `src/platform/windows/process_termination.rs`.
 - [Crash recovery](windows-automation.md#crash-recovery-watchdog) through `src/backend/crash_recovery.rs`.
+- CPUI handles [monitor scaling](windows-desktop.md#mixed-dpi-window-geometry) for
+  [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged).
+  Winderust checks [tray restoration](windows-desktop.md#tray-restoration) in
+  `src/ui/lifecycle.rs` and moves offscreen windows through `src/platform/windows/window_dpi.rs`.

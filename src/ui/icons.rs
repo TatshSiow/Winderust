@@ -1,8 +1,16 @@
 use std::{path::Path, sync::LazyLock};
 
-use cpui::{Bitmap, Color, IconName};
+use cpui::{accesskit::Role, Bitmap, Color, IconName, Rect, Ui};
 
 use crate::application::navigation::Page;
+
+// CPUI routes icon presses to ancestors. A control behind the icon is a sibling instead.
+pub(super) fn overlay_icon(ui: &mut Ui<'_>, icon: IconName, size: f32, color: Color) {
+    ui.canvas(size, size)
+        .pointer_events_none()
+        .aria_role(Role::GenericContainer)
+        .paint(|p| p.icon(icon, Rect::new(0.0, 0.0, size, size), color));
+}
 
 pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
     let pixels = crate::process_icon::load_process_icon(path)?;

@@ -7,6 +7,7 @@ use crate::application::{
     priority_control::Kind,
     process_list_values::{is_default, CurrentControls},
 };
+use crate::ui::icons::overlay_icon;
 
 use super::actions::{priority_label, Action, PRIORITY_KINDS};
 
@@ -497,7 +498,12 @@ fn panel(
                                                 // Hold the leading space even when this choice has no checkmark.
                                                 ui.row().w(theme.font_size + 2.0).children(|ui| {
                                                     if item.current == Some(true) {
-                                                        ui.icon(IconName::Check);
+                                                        overlay_icon(
+                                                            ui,
+                                                            IconName::Check,
+                                                            theme.font_size + 2.0,
+                                                            theme.foreground,
+                                                        );
                                                     }
                                                 });
                                                 ui.text(&item.label)
@@ -511,18 +517,18 @@ fn panel(
                                         } else {
                                             IconName::ChevronRight
                                         };
-                                        // A disabled ghost icon keeps the menu row's full hit target.
-                                        ui.button("")
-                                            .small()
-                                            .ghost()
-                                            .icon(chevron)
-                                            .icon_only()
-                                            .tooltip(&item.label)
-                                            .aria_role(Role::GenericContainer)
-                                            .disabled(true)
+                                        ui.row()
                                             .justify_self_end()
                                             .self_center()
-                                            .offset(-4, 0);
+                                            .pr(row_style.padding.right)
+                                            .children(|ui| {
+                                                overlay_icon(
+                                                    ui,
+                                                    chevron,
+                                                    theme.font_size_sm + 2.0,
+                                                    theme.muted_foreground,
+                                                );
+                                            });
                                     }
                                     response
                                 })
@@ -635,6 +641,16 @@ mod tests {
                     && node.label() == Some(enabled.as_ref())
                     && node.value() == Some(active.as_ref())
             }));
+
+            context.input.pointer = Some((
+                (row.x0 as f32 + item.padding.left) + (theme.font_size + 2.0) * 0.5,
+                ((row.y0 + row.y1) * 0.5) as f32,
+            ));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut app);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), Some(Action::RestoreEfficiency(true)));
 
             let before = surface.snapshot().pixels.clone();
             app.current.efficiency_mode = Some(false);

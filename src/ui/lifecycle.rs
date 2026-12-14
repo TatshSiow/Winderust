@@ -126,9 +126,6 @@ impl Lifecycle {
             if !install_window_subclass(hwnd, ui.waker()) {
                 input_error = Some("Failed to attach native window events.".into());
             }
-            if let Err(error) = window_dpi::install(hwnd) {
-                crate::backend::diagnostics::error("ui.window.dpi_install_failed", &error);
-            }
             if let Err(error) = tray::set_window_icon(hwnd) {
                 crate::backend::diagnostics::error("ui.window.icon_failed", &error);
             }

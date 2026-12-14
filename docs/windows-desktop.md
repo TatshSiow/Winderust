@@ -44,7 +44,7 @@ on Winit's DPI-aware UI thread. A wholly off-screen window is moved to the neare
 monitor's work-area origin from [GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
 [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 uses `SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`. Visible placements and window dimensions
-remain unchanged. CPUI checks after bringing the existing window back from the tray, once Windows
+remain unchanged. `src/ui/lifecycle.rs` checks the existing window on tray restore when Windows
 reports it as restored. Failures are reported. No undocumented Windows contract is used.
 
 `src/backend/tray.rs` owns a hidden native top-level window and message thread independently of
@@ -80,7 +80,7 @@ the workspace leaves registration intact. Windows controls foreground activation
 `src/ui/lifecycle.rs` gets the window's HWND from CPUI's `Ui::window_handle`.
 Tray and duplicate-launch restore requests signal CPUI's waker. The CPUI update
 callback drains the requests while the workspace window is hidden or minimized.
-[`AppControl`](https://docs.rs/cpui/0.2.0/cpui/struct.AppControl.html) hides the native
+[`AppControl`](https://docs.rs/cpui/0.3.0/cpui/struct.AppControl.html) hides the native
 window and restores and focuses the same window. Start minimized verifies the
 tray registration before leaving the window hidden.
 
@@ -225,31 +225,26 @@ no shell command or parameters, and reports return codes at or below 32 as failu
 
 ## Mixed-DPI window geometry
 
-`src/platform/windows/window_dpi.rs::install` installs a UI-thread
-[SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
-callback when `src/ui/lifecycle.rs` acquires its native window. During
+[CPUI's Windows scaling handler](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/rescale.rs)
+owns monitor transitions. During
 [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged),
-it forwards the message through DefSubclassProc so Winit updates its DPI and
-emits events. For a restored window, nested
+it applies the suggested position to Winit's first resize through
 [WM_WINDOWPOSCHANGING](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanging)
-messages use the suggested outer dimensions for same-window resizes, including
-CPUI's frame adjustment. A resize that also moves the window uses the suggested
-position. CPUI handles maximized windows and the taskbar work area. The DPI scope
-restores its predecessor after forwarding and WM_NCDESTROY removes the callback.
-
-This application workaround addresses [Winit 0.30.13 mixed-DPI growth issue #4600](https://github.com/rust-windowing/winit/issues/4600). It relies on that version's synchronous SetWindowPos call during DPI processing, including WM_WINDOWPOSCHANGING delivery; it does not access Winit internals or change upstream sources. Reassess the workaround when upgrading Winit. All native APIs are documented; no undocumented Windows contract is introduced.
-
+to avoid [Winit's old-monitor feedback loop](https://github.com/rust-windowing/winit/issues/4600).
+CPUI adds the sizing frame to the scaled client size once for restored windows and uses the
+full suggested rectangle for maximized windows. Applying outer dimensions in Winderust
+before CPUI handles the resize would count the restored frame twice.
 
 ## Themed window chrome
 
-`src/ui/workspace.rs` uses CPUI 0.2's `Options::decorations(false)` for the
-custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/frame.rs)
+`src/ui/workspace.rs` uses CPUI's `Options::decorations(false)` for the
+custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/frame.rs)
 handles the native resize border and uses the current monitor's work area when
-maximized. Winderust retains its separate restored-window DPI workaround above.
+maximized.
 
 Winderust uses CPUI's `Ui::maximize_button` for the Windows 11
 [Snap Layouts hit target](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu).
-[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.2.0/crates/cpui/src/platform/windows/caption.rs)
+[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/caption.rs)
 returns `HTMAXBUTTON` during
 [WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest).
 The caption's Close button calls `Ui::request_close`, which routes through

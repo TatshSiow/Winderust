@@ -1819,13 +1819,24 @@ mod tests {
                     context.frame(&mut window, &mut app);
                     let tree = context.accessibility();
                     let bounds = |role, label: &str| {
-                        tree.nodes
+                        let rect = tree
+                            .nodes
                             .iter()
                             .find(|(_, node)| node.role() == role && node.label() == Some(label))
                             .and_then(|(_, node)| node.bounds())
-                            .expect("visible title bar control")
+                            .expect("visible title bar control");
+                        assert!(
+                            context.title_bar_widget_at(
+                                rect.x0.midpoint(rect.x1) as f32,
+                                rect.y0.midpoint(rect.y1) as f32,
+                            ),
+                            "{label} must receive pointer input at {width}px, scale {scale}"
+                        );
+                        rect
                     };
                     let search = bounds(Role::TextInput, &t!("dashboard.search_placeholder"));
+                    let title_midline = search.y0.midpoint(search.y1) as f32;
+                    assert!(!context.title_bar_widget_at(6.0, title_midline));
                     assert!(search.x1 > search.x0, "{width}px at {scale}: {search:?}");
                     let scaled_theme = theme.with_text_scale(scale);
                     let icon_and_gap =
