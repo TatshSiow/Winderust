@@ -217,7 +217,6 @@ fn test_runtime(mut child: Child) -> Result<RecoveryRuntime, String> {
     Ok(RecoveryRuntime {
         child,
         transport: RecoveryTransport::start(stdin, BufReader::new(stdout), Duration::from_secs(2))?,
-        entries: Vec::new(),
         next_intent_id: 1,
     })
 }
@@ -277,6 +276,20 @@ fn test_thread_handle(process_id: u32) -> Result<WinHandle, String> {
     Err("No queryable thread was found for the disposable test process.".to_owned())
 }
 
+fn committed(entries: impl IntoIterator<Item = RecoveryEntry>) -> CommittedJournal {
+    let mut journal = CommittedJournal::default();
+    for entry in entries {
+        journal.commit(entry);
+    }
+    journal
+}
+
+impl CommittedJournal {
+    fn ordered(&self) -> Vec<RecoveryEntry> {
+        self.clone().into_entries()
+    }
+}
+
 fn identity() -> ProcessIdentity {
     ProcessIdentity {
         id: 7,
@@ -320,25 +333,30 @@ fn recovery_runtime_finish_reports_helper_exit_code() -> Result<(), String> {
 #[test]
 fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> Result<(), String> {
     for applied in [false, true] {
-        let mut runtime = test_runtime(spawn_test_helper(0)?)?;
+        let runtime = test_runtime(spawn_test_helper(0)?)?;
         let baseline = RecoveryEntry::PowerPlan {
             original_guid: "original".to_owned(),
             expected_guid: "first".to_owned(),
         };
-        runtime.entries.push(baseline.clone());
         let pending_entry = RecoveryEntry::PowerPlan {
             original_guid: "first".to_owned(),
             expected_guid: "second".to_owned(),
         };
-        let mut deferred = DeferredRecoveryIntent {
+        static FIXTURE: Mutex<Option<RecoveryRuntime>> = Mutex::new(None);
+        assert_eq!(RecoveryIntent::noop().defer().id, None);
+        let mut guard = FIXTURE.lock().unwrap();
+        *guard = Some(runtime);
+        let mut deferred = RecoveryIntent {
+            runtime: Some(guard),
             id: 42,
             entry: Some(pending_entry.clone()),
-        };
+        }
+        .defer();
+        let mut runtime = FIXTURE.try_lock().unwrap().take().unwrap();
         let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
         runtime.transport = RecoveryTransport::with_test_channel(requests, Duration::from_secs(1));
-        let helper_baseline = baseline.clone();
         let helper = std::thread::spawn(move || {
-            let mut entries = vec![helper_baseline];
+            let mut entries = committed([baseline]);
             let mut pending = vec![(42, pending_entry)];
             let mut jobs = HashMap::new();
             for rejected in [true, false] {
@@ -374,6 +392,7 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
             ] {
                 apply_watchdog_command(command, &mut entries, &mut pending, &mut jobs).unwrap();
             }
+            let mut entries = entries.into_entries();
             let committed_len = append_pending_intents(&mut entries, pending);
             assert_eq!(
                 unwind_power_plan_guid("third", &entries, committed_len),
@@ -383,15 +402,10 @@ fn deferred_power_intent_resolves_the_exact_id_only_after_acknowledgement() -> R
         assert!(deferred
             .resolve_with_runtime(&mut runtime, applied)
             .is_err());
-        assert!(deferred.entry.is_some());
-        assert_eq!(runtime.entries, [baseline]);
+        assert_eq!(deferred.id, Some(42));
         deferred.resolve_with_runtime(&mut runtime, applied)?;
-        assert!(deferred.entry.is_none());
-        let current = if applied { "second" } else { "first" };
-        assert_eq!(
-            unwind_power_plan_guid(current, &runtime.entries, runtime.entries.len()),
-            "original"
-        );
+        assert_eq!(deferred.id, None);
+        deferred.resolve_with_runtime(&mut runtime, !applied)?;
         helper.join().unwrap();
         finish_recovery_runtime(runtime)?;
     }
@@ -410,12 +424,10 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
         original_guid: "first".to_owned(),
         expected_guid: "second".to_owned(),
     };
-    runtime.entries.push(baseline.clone());
     let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
     static BLOCKED: AtomicBool = AtomicBool::new(false);
     runtime.transport = RecoveryTransport::with_test_channel(requests, Duration::from_secs(1));
     runtime.transport.blocked = Some(&BLOCKED);
-    let helper_transition = transition.clone();
     let helper = std::thread::spawn(move || {
         let (command, response) = incoming.recv().unwrap();
         assert_eq!(command, RecoveryCommand::Commit { id: 42 });
@@ -429,13 +441,13 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
         let mut entries = vec![baseline];
-        let committed_len = append_pending_intents(&mut entries, vec![(42, helper_transition)]);
+        let committed_len = append_pending_intents(&mut entries, vec![(42, transition)]);
         assert_eq!(
             unwind_power_plan_guid("second", &entries, committed_len),
             "original"
         );
     });
-    let commit_error = commit_recovery_entry(&mut runtime, 42, transition).unwrap_err();
+    let commit_error = commit_recovery_entry(&mut runtime, 42).unwrap_err();
     assert!(BLOCKED.load(Ordering::Relaxed));
     assert!(commit_error.contains("further recovery commands are blocked"));
     let later_error = runtime
@@ -450,10 +462,6 @@ fn rejected_generic_commit_blocks_later_mutations_and_preserves_eof_recovery() -
         .unwrap_err();
     assert_eq!(later_error, MUTATION_RECOVERY_BLOCKED);
     assert_eq!(runtime.transport.failed.as_ref(), Some(&commit_error));
-    assert_eq!(
-        unwind_power_plan_guid("second", &runtime.entries, runtime.entries.len()),
-        "original"
-    );
     finish_recovery_runtime(runtime)?;
     helper.join().unwrap();
     Ok(())
@@ -473,7 +481,6 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         original: ProcessValue::PriorityClass(2),
         expected: ProcessValue::PriorityClass(3),
     };
-    runtime.entries.push(baseline.clone());
     let mut diagnostics = Vec::new();
     let cause = "Verification failed. Compensation failed: access denied.";
     static BLOCKED: AtomicBool = AtomicBool::new(false);
@@ -489,7 +496,6 @@ fn retaining_uncertain_compensation_keeps_pending_edges_and_blocks_new_mutations
         diagnostics,
         [format!("Intent 42, Process Priority, PID 7. {cause}")]
     );
-    assert_eq!(runtime.entries.as_slice(), std::slice::from_ref(&baseline));
     assert!(runtime
         .transport
         .send(RecoveryCommand::Begin {
@@ -857,24 +863,68 @@ fn watchdog_attempts_adaptive_cleanup_with_an_empty_journal() {
 }
 
 #[test]
+fn interleaved_commits_keep_global_order_and_distinct_thread_generations() {
+    let thread =
+        |thread_id, thread_creation_time, original, expected| RecoveryEntry::ThreadPriority {
+            process: identity(),
+            thread_id,
+            thread_creation_time,
+            original,
+            expected,
+        };
+    let first = thread(7, 13, 0, 1);
+    let second = thread(9, 10, 0, -1);
+    let reused = thread(7, 14, 0, -2);
+    let process = RecoveryEntry::Process {
+        identity: identity(),
+        original: ProcessValue::PriorityClass(1),
+        expected: ProcessValue::PriorityClass(2),
+    };
+    let mut entries = committed([
+        first.clone(),
+        second.clone(),
+        process.clone(),
+        reused.clone(),
+    ]);
+    // An external change starts a separate segment. Returning to its baseline reveals the first one.
+    entries.commit(thread(7, 13, -2, -1));
+    entries.commit(thread(9, 10, -1, -2));
+    entries.commit(thread(7, 13, -1, -2));
+    assert_eq!(
+        entries.ordered(),
+        [first, thread(9, 10, 0, -2), process.clone(), reused.clone()]
+    );
+    entries.commit(thread(7, 13, 1, 0));
+    entries.forget(process.key());
+    entries.commit(thread(9, 10, -2, 0));
+    entries.commit(second.clone());
+    let mut entries = entries.into_entries();
+    let pending = thread(7, 14, -2, 1);
+    let boundary = append_pending_intents(&mut entries, vec![(99, pending.clone())]);
+    assert_eq!(boundary, 2);
+    assert_eq!(entries, [reused.clone(), second, pending]);
+    for live in [-2, 1] {
+        assert_eq!(
+            unwind_thread_priority(reused.key(), live, &entries, boundary),
+            0
+        );
+    }
+}
+
+#[test]
 fn external_state_break_starts_a_new_recovery_segment() {
-    let mut entries = Vec::new();
-    compact_or_push(
-        &mut entries,
-        RecoveryEntry::Process {
-            identity: identity(),
-            original: ProcessValue::PriorityClass(1),
-            expected: ProcessValue::PriorityClass(2),
-        },
-    );
-    compact_or_push(
-        &mut entries,
-        RecoveryEntry::Process {
-            identity: identity(),
-            original: ProcessValue::PriorityClass(4),
-            expected: ProcessValue::PriorityClass(3),
-        },
-    );
+    let mut entries = CommittedJournal::default();
+    entries.commit(RecoveryEntry::Process {
+        identity: identity(),
+        original: ProcessValue::PriorityClass(1),
+        expected: ProcessValue::PriorityClass(2),
+    });
+    entries.commit(RecoveryEntry::Process {
+        identity: identity(),
+        original: ProcessValue::PriorityClass(4),
+        expected: ProcessValue::PriorityClass(3),
+    });
+    let entries = entries.into_entries();
     assert_eq!(entries.len(), 2);
     let key = entries[0].key();
     assert_eq!(
@@ -955,116 +1005,89 @@ fn every_process_value_kind_compacts_and_returns_to_its_baseline() {
     ];
 
     for (baseline, middle, final_value) in cases {
-        let mut entries = Vec::new();
-        compact_or_push(
-            &mut entries,
-            RecoveryEntry::Process {
-                identity: identity(),
-                original: baseline.clone(),
-                expected: middle.clone(),
-            },
-        );
-        compact_or_push(
-            &mut entries,
-            RecoveryEntry::Process {
-                identity: identity(),
-                original: middle,
-                expected: final_value.clone(),
-            },
-        );
+        let mut entries = CommittedJournal::default();
+        entries.commit(RecoveryEntry::Process {
+            identity: identity(),
+            original: baseline.clone(),
+            expected: middle.clone(),
+        });
+        entries.commit(RecoveryEntry::Process {
+            identity: identity(),
+            original: middle,
+            expected: final_value.clone(),
+        });
         assert_eq!(
-            entries,
+            entries.ordered(),
             vec![RecoveryEntry::Process {
                 identity: identity(),
                 original: baseline.clone(),
                 expected: final_value.clone(),
             }]
         );
-        compact_or_push(
-            &mut entries,
-            RecoveryEntry::Process {
-                identity: identity(),
-                original: final_value,
-                expected: baseline,
-            },
-        );
-        assert!(entries.is_empty());
+        entries.commit(RecoveryEntry::Process {
+            identity: identity(),
+            original: final_value,
+            expected: baseline,
+        });
+        assert!(entries.ordered().is_empty());
     }
 }
 
 #[test]
 fn thread_and_power_plan_changes_compact_to_the_original_baseline() {
-    let mut thread_entries = Vec::new();
-    compact_or_push(
-        &mut thread_entries,
-        RecoveryEntry::ThreadPriority {
-            process: identity(),
-            thread_id: 13,
-            thread_creation_time: 17,
-            original: 0,
-            expected: 1,
-        },
-    );
-    compact_or_push(
-        &mut thread_entries,
-        RecoveryEntry::ThreadPriority {
-            process: identity(),
-            thread_id: 13,
-            thread_creation_time: 17,
-            original: 1,
-            expected: 2,
-        },
-    );
+    let mut thread_entries = CommittedJournal::default();
+    thread_entries.commit(RecoveryEntry::ThreadPriority {
+        process: identity(),
+        thread_id: 13,
+        thread_creation_time: 17,
+        original: 0,
+        expected: 1,
+    });
+    thread_entries.commit(RecoveryEntry::ThreadPriority {
+        process: identity(),
+        thread_id: 13,
+        thread_creation_time: 17,
+        original: 1,
+        expected: 2,
+    });
     assert!(matches!(
-        thread_entries.as_slice(),
+        thread_entries.ordered().as_slice(),
         [RecoveryEntry::ThreadPriority {
             original: 0,
             expected: 2,
             ..
         }]
     ));
-    compact_or_push(
-        &mut thread_entries,
-        RecoveryEntry::ThreadPriority {
-            process: identity(),
-            thread_id: 13,
-            thread_creation_time: 17,
-            original: 2,
-            expected: 0,
-        },
-    );
-    assert!(thread_entries.is_empty());
+    thread_entries.commit(RecoveryEntry::ThreadPriority {
+        process: identity(),
+        thread_id: 13,
+        thread_creation_time: 17,
+        original: 2,
+        expected: 0,
+    });
+    assert!(thread_entries.into_entries().is_empty());
 
-    let mut plan_entries = Vec::new();
-    compact_or_push(
-        &mut plan_entries,
-        RecoveryEntry::PowerPlan {
-            original_guid: "plan-a".to_owned(),
-            expected_guid: "plan-b".to_owned(),
-        },
-    );
-    compact_or_push(
-        &mut plan_entries,
-        RecoveryEntry::PowerPlan {
-            original_guid: "PLAN-B".to_owned(),
-            expected_guid: "plan-c".to_owned(),
-        },
-    );
+    let mut plan_entries = CommittedJournal::default();
+    plan_entries.commit(RecoveryEntry::PowerPlan {
+        original_guid: "plan-a".to_owned(),
+        expected_guid: "plan-b".to_owned(),
+    });
+    plan_entries.commit(RecoveryEntry::PowerPlan {
+        original_guid: "PLAN-B".to_owned(),
+        expected_guid: "plan-c".to_owned(),
+    });
     assert!(matches!(
-        plan_entries.as_slice(),
+        plan_entries.ordered().as_slice(),
         [RecoveryEntry::PowerPlan {
             original_guid,
             expected_guid,
         }] if original_guid == "plan-a" && expected_guid == "plan-c"
     ));
-    compact_or_push(
-        &mut plan_entries,
-        RecoveryEntry::PowerPlan {
-            original_guid: "PLAN-C".to_owned(),
-            expected_guid: "PLAN-A".to_owned(),
-        },
-    );
-    assert!(plan_entries.is_empty());
+    plan_entries.commit(RecoveryEntry::PowerPlan {
+        original_guid: "PLAN-C".to_owned(),
+        expected_guid: "PLAN-A".to_owned(),
+    });
+    assert!(plan_entries.into_entries().is_empty());
 }
 
 #[test]
@@ -1109,7 +1132,7 @@ fn thread_suspension_begin_is_pending_before_mutation_commit() {
         original_suspend_count: 0,
         expected_suspend_count: 1,
     };
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
 
@@ -1124,7 +1147,7 @@ fn thread_suspension_begin_is_pending_before_mutation_commit() {
         |_, _| Err("thread suspension must not open jobs".to_owned()),
     )
     .unwrap();
-    assert!(entries.is_empty());
+    assert!(entries.ordered().is_empty());
     assert_eq!(pending, vec![(1, entry.clone())]);
 
     apply_watchdog_command_with_open_job(
@@ -1135,7 +1158,7 @@ fn thread_suspension_begin_is_pending_before_mutation_commit() {
         |_, _| Err("commit must not open jobs".to_owned()),
     )
     .unwrap();
-    assert_eq!(entries, vec![entry]);
+    assert_eq!(entries.into_entries(), vec![entry]);
     assert!(pending.is_empty());
 }
 
@@ -1150,7 +1173,7 @@ fn record_thread_suspension_rejects_suspend_count_overflow_before_handle_queries
 #[test]
 fn pending_intents_preserve_committed_baselines_at_eof() {
     for (kind, pending_value) in (0..3).flat_map(|kind| [1, 3].map(|value| (kind, value))) {
-        let mut entries = Vec::new();
+        let mut entries = CommittedJournal::default();
         let mut pending = Vec::new();
         let mut jobs = HashMap::new();
         let entry = |original: u32, expected: u32| match kind {
@@ -1184,6 +1207,7 @@ fn pending_intents_preserve_committed_baselines_at_eof() {
         ] {
             apply_watchdog_command(command, &mut entries, &mut pending, &mut jobs).unwrap();
         }
+        let mut entries = entries.into_entries();
         let committed_len = append_pending_intents(&mut entries, pending);
         let key = entries[0].key();
         for (actual, expected) in [(2, 1), (pending_value, 1), (4, 4)] {
@@ -1217,7 +1241,7 @@ fn watchdog_commands_cover_begin_cancel_commit_replacement_and_clean_release() {
         original: ProcessValue::PriorityClass(1),
         expected: ProcessValue::PriorityClass(2),
     };
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
 
@@ -1242,7 +1266,7 @@ fn watchdog_commands_cover_begin_cancel_commit_replacement_and_clean_release() {
     )
     .unwrap();
     assert!(pending.is_empty());
-    assert!(entries.is_empty());
+    assert!(entries.ordered().is_empty());
 
     apply_watchdog_command_with_open_job(
         RecoveryCommand::Begin {
@@ -1263,7 +1287,7 @@ fn watchdog_commands_cover_begin_cancel_commit_replacement_and_clean_release() {
         |_, _| Err("commit must not open jobs".to_owned()),
     )
     .unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.ordered().len(), 1);
 
     let release = RecoveryEntry::Process {
         identity: identity(),
@@ -1289,7 +1313,7 @@ fn watchdog_commands_cover_begin_cancel_commit_replacement_and_clean_release() {
         |_, _| Err("commit must not open jobs".to_owned()),
     )
     .unwrap();
-    assert!(entries.is_empty());
+    assert!(entries.ordered().is_empty());
     assert!(pending.is_empty());
 }
 
@@ -1299,7 +1323,7 @@ fn suspended_job_begin_requires_a_retained_handle_before_acknowledgement() {
         name: "Local\\Winderust.Suspend.test".to_owned(),
         process: identity(),
     };
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
 
@@ -1346,7 +1370,7 @@ fn suspended_job_begin_requires_a_retained_handle_before_acknowledgement() {
         |_, _| Err("commit must not open jobs".to_owned()),
     )
     .unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.ordered().len(), 1);
     apply_watchdog_command_with_open_job(
         RecoveryCommand::ForgetJob {
             name: "Local\\Winderust.Suspend.test".to_owned(),
@@ -1357,7 +1381,7 @@ fn suspended_job_begin_requires_a_retained_handle_before_acknowledgement() {
         |_, _| Err("forget must not open jobs".to_owned()),
     )
     .unwrap();
-    assert!(entries.is_empty());
+    assert!(entries.ordered().is_empty());
     assert!(jobs.is_empty());
 }
 
@@ -1372,7 +1396,7 @@ fn forget_power_plan_removes_committed_and_pending_edges_without_other_ownership
         original_guid: "original".into(),
         expected_guid: "managed".into(),
     };
-    let mut entries = vec![old_plan.clone(), property.clone()];
+    let mut entries = committed([old_plan.clone(), property.clone()]);
     let mut pending = vec![(1, old_plan), (2, property.clone())];
     let mut jobs = HashMap::new();
 
@@ -1385,8 +1409,9 @@ fn forget_power_plan_removes_committed_and_pending_edges_without_other_ownership
     )
     .unwrap();
 
-    assert_eq!(entries, vec![property.clone()]);
+    assert_eq!(entries.ordered(), vec![property.clone()]);
     assert_eq!(pending, vec![(2, property)]);
+    let mut entries = entries.into_entries();
     let committed_len = append_pending_intents(&mut entries, pending);
     assert_eq!(
         unwind_power_plan_guid("managed", &entries, committed_len),
@@ -1414,7 +1439,7 @@ fn forget_process_removes_only_the_exact_instance_property() {
         original: ProcessValue::DynamicPriorityBoostDisabled(false),
         expected: ProcessValue::DynamicPriorityBoostDisabled(true),
     };
-    let mut entries = vec![boost.clone(), priority.clone()];
+    let mut entries = committed([boost.clone(), priority.clone()]);
     let mut pending = vec![(7, boost), (8, replacement_boost.clone())];
     let mut jobs = HashMap::new();
 
@@ -1431,7 +1456,7 @@ fn forget_process_removes_only_the_exact_instance_property() {
     )
     .unwrap();
 
-    assert_eq!(entries, vec![priority]);
+    assert_eq!(entries.into_entries(), vec![priority]);
     assert_eq!(pending, vec![(8, replacement_boost)]);
 }
 
@@ -1459,7 +1484,7 @@ fn forget_thread_priority_removes_only_the_exact_thread_instance() {
         original: 0,
         expected: 1,
     };
-    let mut entries = vec![target.clone(), replacement_thread.clone()];
+    let mut entries = committed([target.clone(), replacement_thread.clone()]);
     let mut pending = vec![(7, target), (8, other_thread.clone())];
     let mut jobs = HashMap::new();
 
@@ -1477,7 +1502,7 @@ fn forget_thread_priority_removes_only_the_exact_thread_instance() {
     )
     .unwrap();
 
-    assert_eq!(entries, vec![replacement_thread]);
+    assert_eq!(entries.into_entries(), vec![replacement_thread]);
     assert_eq!(pending, vec![(8, other_thread)]);
 }
 
@@ -1505,7 +1530,7 @@ fn forget_thread_suspension_preserves_reused_thread_and_thread_priority() {
         original: 0,
         expected: 1,
     };
-    let mut entries = vec![target.clone(), reused.clone(), priority.clone()];
+    let mut entries = committed([target.clone(), reused.clone(), priority.clone()]);
     let mut pending = vec![(7, target), (8, reused.clone()), (9, priority.clone())];
     let mut jobs = HashMap::new();
 
@@ -1523,7 +1548,10 @@ fn forget_thread_suspension_preserves_reused_thread_and_thread_priority() {
     )
     .unwrap();
 
-    assert_eq!(entries, vec![reused.clone(), priority.clone()]);
+    assert_eq!(
+        entries.into_entries(),
+        vec![reused.clone(), priority.clone()]
+    );
     assert_eq!(pending, vec![(8, reused), (9, priority)]);
 }
 
@@ -1832,7 +1860,7 @@ fn failed_clean_process_release_keeps_journal_for_helper_recovery() -> Result<()
         "the disposable process must reach the journal's expected state"
     );
 
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
     apply_watchdog_command(
@@ -1873,6 +1901,7 @@ fn failed_clean_process_release_keeps_journal_for_helper_recovery() -> Result<()
         &mut pending,
         &mut jobs,
     )?;
+    let entries = entries.into_entries();
     assert_eq!(entries, vec![entry]);
     assert!(pending.is_empty());
 
@@ -2330,7 +2359,7 @@ fn thread_priority_recovery_without_token_privileges() -> Result<(), String> {
         original,
         expected,
     };
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
     apply_watchdog_command(
@@ -2360,7 +2389,7 @@ fn thread_priority_recovery_without_token_privileges() -> Result<(), String> {
         &mut jobs,
     )?;
     assert!(pending.is_empty());
-    recover_journal(&entries)?;
+    recover_journal(&entries.into_entries())?;
     // SAFETY: thread remains live and is still owned by the disposable process.
     assert_eq!(unsafe { GetThreadPriority(thread.raw()) }, original);
     Ok(())

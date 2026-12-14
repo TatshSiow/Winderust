@@ -58,8 +58,8 @@ use crate::{
 mod journal;
 mod transport;
 use journal::{
-    append_pending_intents, compact_or_push, unwind_power_plan_guid, unwind_process_value,
-    unwind_thread_priority, RecoveryKey,
+    append_pending_intents, unwind_power_plan_guid, unwind_process_value, unwind_thread_priority,
+    CommittedJournal, RecoveryKey,
 };
 use transport::RecoveryTransport;
 
@@ -87,7 +87,6 @@ pub(crate) mod smoke;
 struct RecoveryRuntime {
     child: Child,
     transport: RecoveryTransport,
-    entries: Vec<RecoveryEntry>,
     next_intent_id: u64,
 }
 
@@ -201,13 +200,13 @@ pub(crate) struct RecoveryIntent {
 }
 
 pub(crate) struct DeferredRecoveryIntent {
-    id: u64,
-    entry: Option<RecoveryEntry>,
+    // The watchdog already holds the acknowledged Begin, including its original value.
+    id: Option<u64>,
 }
 
 impl DeferredRecoveryIntent {
     pub(crate) fn resolve(&mut self, applied: bool) -> Result<(), String> {
-        if self.entry.is_none() {
+        if self.id.is_none() {
             return Ok(());
         }
         let mut runtime = RUNTIME
@@ -224,19 +223,16 @@ impl DeferredRecoveryIntent {
         runtime: &mut RecoveryRuntime,
         applied: bool,
     ) -> Result<(), String> {
-        let Some(entry) = self.entry.as_ref() else {
+        let Some(id) = self.id else {
             return Ok(());
         };
         let command = if applied {
-            RecoveryCommand::Commit { id: self.id }
+            RecoveryCommand::Commit { id }
         } else {
-            RecoveryCommand::Cancel { id: self.id }
+            RecoveryCommand::Cancel { id }
         };
         runtime.transport.send(command)?;
-        if applied {
-            compact_or_push(&mut runtime.entries, entry.clone());
-        }
-        self.entry = None;
+        self.id = None;
         Ok(())
     }
 }
@@ -254,20 +250,18 @@ impl RecoveryIntent {
         let Some(runtime) = self.runtime.as_mut() else {
             return Ok(());
         };
-        let entry = self
-            .entry
+        self.entry
             .take()
             .ok_or_else(|| "Recovery intent was already completed.".to_owned())?;
         let runtime = runtime
             .as_mut()
             .ok_or_else(|| "Crash recovery stopped before mutation commit.".to_owned())?;
-        commit_recovery_entry(runtime, self.id, entry)
+        commit_recovery_entry(runtime, self.id)
     }
 
     pub(crate) fn defer(mut self) -> DeferredRecoveryIntent {
         let pending = DeferredRecoveryIntent {
-            id: self.id,
-            entry: self.entry.take(),
+            id: self.entry.take().map(|_| self.id),
         };
         // Keep the acknowledged Begin pending in the helper without holding the
         // global mutex while the controller waits for a conclusive observation.
@@ -330,8 +324,7 @@ impl RecoveryIntent {
         let Some(runtime) = self.runtime.as_mut() else {
             return Ok(());
         };
-        let entry = self
-            .entry
+        self.entry
             .as_ref()
             .ok_or_else(|| "Recovery intent was already completed.".to_owned())?;
         let runtime = runtime
@@ -340,18 +333,12 @@ impl RecoveryIntent {
         runtime
             .transport
             .send(RecoveryCommand::Commit { id: self.id })?;
-        compact_or_push(&mut runtime.entries, entry.clone());
         self.entry = None;
         Ok(())
     }
 }
 
-fn commit_recovery_entry(
-    runtime: &mut RecoveryRuntime,
-    id: u64,
-    entry: RecoveryEntry,
-) -> Result<(), String> {
-    compact_or_push(&mut runtime.entries, entry);
+fn commit_recovery_entry(runtime: &mut RecoveryRuntime, id: u64) -> Result<(), String> {
     if let Err(error) = runtime.transport.send(RecoveryCommand::Commit { id }) {
         // The applied transition must stay recoverable whether Commit reached the
         // helper or left its exact Begin pending. Generic callers do not retain
@@ -490,7 +477,7 @@ fn run_watchdog_loop(
     mut authorize: impl FnMut(&RecoveryCommand) -> Result<(), String>,
     mut cleanup: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut entries = Vec::new();
+    let mut entries = CommittedJournal::default();
     let mut pending = Vec::new();
     let mut jobs = HashMap::new();
     let mut line = String::new();
@@ -521,6 +508,7 @@ fn run_watchdog_loop(
             break;
         }
     }
+    let mut entries = entries.into_entries();
     let committed_len = append_pending_intents(&mut entries, pending);
     recover_with_retry_using(
         |replay| {
@@ -534,7 +522,7 @@ fn run_watchdog_loop(
 
 fn apply_watchdog_command(
     command: RecoveryCommand,
-    entries: &mut Vec<RecoveryEntry>,
+    entries: &mut CommittedJournal,
     pending: &mut Vec<(u64, RecoveryEntry)>,
     jobs: &mut HashMap<String, WinHandle>,
 ) -> Result<(), String> {
@@ -543,7 +531,7 @@ fn apply_watchdog_command(
 
 fn apply_watchdog_command_with_open_job(
     command: RecoveryCommand,
-    entries: &mut Vec<RecoveryEntry>,
+    entries: &mut CommittedJournal,
     pending: &mut Vec<(u64, RecoveryEntry)>,
     jobs: &mut HashMap<String, WinHandle>,
     open_retained_job: impl FnOnce(&str, u32) -> Result<WinHandle, String>,
@@ -560,7 +548,7 @@ fn apply_watchdog_command_with_open_job(
         RecoveryCommand::Commit { id } => {
             if let Some(index) = pending.iter().position(|(candidate, _)| *candidate == id) {
                 let (_, entry) = pending.remove(index);
-                compact_or_push(entries, entry);
+                entries.commit(entry);
             }
         }
         RecoveryCommand::Cancel { id } => {
@@ -568,7 +556,7 @@ fn apply_watchdog_command_with_open_job(
                 let (_, entry) = pending.remove(index);
                 if let Some((name, _)) = entry.job_name_and_access() {
                     let key = RecoveryKey::SuspendedJob(name);
-                    if !entries.iter().any(|entry| entry.key() == key)
+                    if !entries.contains(key)
                         && !pending.iter().any(|(_, entry)| entry.key() == key)
                     {
                         jobs.remove(name);
@@ -586,7 +574,7 @@ fn apply_watchdog_command_with_open_job(
                 creation_time,
                 property: std::mem::discriminant(&value),
             };
-            entries.retain(|entry| entry.key() != key);
+            entries.forget(key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
         RecoveryCommand::ForgetThreadPriority {
@@ -601,7 +589,7 @@ fn apply_watchdog_command_with_open_job(
                 thread_id,
                 thread_creation_time,
             };
-            entries.retain(|entry| entry.key() != key);
+            entries.forget(key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
         RecoveryCommand::ForgetThreadSuspension {
@@ -616,16 +604,16 @@ fn apply_watchdog_command_with_open_job(
                 thread_id,
                 thread_creation_time,
             };
-            entries.retain(|entry| entry.key() != key);
+            entries.forget(key);
             pending.retain(|(_, entry)| entry.key() != key);
         }
         RecoveryCommand::ForgetPowerPlan => {
-            entries.retain(|entry| !matches!(entry, RecoveryEntry::PowerPlan { .. }));
+            entries.forget(RecoveryKey::PowerPlan);
             pending.retain(|(_, entry)| !matches!(entry, RecoveryEntry::PowerPlan { .. }));
         }
         RecoveryCommand::ForgetJob { name } => {
             let key = RecoveryKey::SuspendedJob(&name);
-            entries.retain(|entry| entry.key() != key);
+            entries.forget(key);
             pending.retain(|(_, entry)| entry.key() != key);
             jobs.remove(&name);
         }
@@ -735,7 +723,6 @@ fn initialize_inner() -> Result<(), String> {
     let mut runtime = RecoveryRuntime {
         child,
         transport: RecoveryTransport::start(stdin, stdout, Duration::from_secs(2))?,
-        entries: Vec::new(),
         next_intent_id: 1,
     };
     let mut current = RUNTIME
@@ -841,11 +828,7 @@ pub(crate) fn forget_power_plan_changes() -> Result<(), String> {
         #[cfg(not(test))]
         return Err("The external recovery watchdog is unavailable.".to_owned());
     };
-    runtime.transport.send(RecoveryCommand::ForgetPowerPlan)?;
-    runtime
-        .entries
-        .retain(|entry| !matches!(entry, RecoveryEntry::PowerPlan { .. }));
-    Ok(())
+    runtime.transport.send(RecoveryCommand::ForgetPowerPlan)
 }
 
 pub(crate) fn suspension_job_name(process_id: u32, creation_time: u64) -> String {
@@ -886,10 +869,7 @@ fn forget_job(name: &str) -> Result<(), String> {
     };
     runtime.transport.send(RecoveryCommand::ForgetJob {
         name: name.to_owned(),
-    })?;
-    let key = RecoveryKey::SuspendedJob(name);
-    runtime.entries.retain(|entry| entry.key() != key);
-    Ok(())
+    })
 }
 
 pub(crate) fn forget_dynamic_priority_boost_change(
@@ -973,15 +953,7 @@ pub(crate) fn forget_thread_priority_change(
             process_creation_time,
             thread_id,
             thread_creation_time,
-        })?;
-    let key = RecoveryKey::ThreadPriority {
-        process_id,
-        process_creation_time,
-        thread_id,
-        thread_creation_time,
-    };
-    runtime.entries.retain(|entry| entry.key() != key);
-    Ok(())
+        })
 }
 
 pub(crate) fn forget_thread_suspension(
@@ -1006,15 +978,7 @@ pub(crate) fn forget_thread_suspension(
             process_creation_time,
             thread_id,
             thread_creation_time,
-        })?;
-    let key = RecoveryKey::ThreadSuspension {
-        process_id,
-        process_creation_time,
-        thread_id,
-        thread_creation_time,
-    };
-    runtime.entries.retain(|entry| entry.key() != key);
-    Ok(())
+        })
 }
 
 fn forget_process_change(
@@ -1040,18 +1004,11 @@ fn forget_process_change_in(
     creation_time: u64,
     value: ProcessValue,
 ) -> Result<(), String> {
-    let key = RecoveryKey::Process {
-        process_id,
-        creation_time,
-        property: std::mem::discriminant(&value),
-    };
     runtime.transport.send(RecoveryCommand::ForgetProcess {
         process_id,
         creation_time,
         value,
-    })?;
-    runtime.entries.retain(|entry| entry.key() != key);
-    Ok(())
+    })
 }
 
 fn record_entry(entry: RecoveryEntry) -> Result<RecoveryIntent, String> {

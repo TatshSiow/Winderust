@@ -295,7 +295,6 @@ impl Helper {
         Ok(RecoveryRuntime {
             child,
             transport,
-            entries: Vec::new(),
             next_intent_id: 1,
         })
     }

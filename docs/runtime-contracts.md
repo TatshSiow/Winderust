@@ -142,6 +142,10 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - At watchdog EOF, unresolved intents remain separate from committed transitions. Recovery unwinds an expected
   value, or skips an unapplied pending edge only when the current value equals its original value. Committed
   mismatches and unrelated external values stop the chain; never compact pending intents into committed baselines.
+- The watchdog owns the replay journal. Controllers keep their restoration baselines, and deferred commands
+  retain the acknowledged intent ID until resolution succeeds. The watchdog groups committed entries by numeric
+  process or thread ID to narrow searches. Only exact keys can compact or remove entries. A compacted chain
+  retains its first commit position. At EOF the watchdog restores global commit order before appending pending intents.
 - The journal is in memory. If both Winderust and its helper terminate before restoration, changes can remain on
   surviving targets. A later start can still clean up a temporary plan identified as `Winderust Adaptive`. The
   original GUID of an ordinary power-plan switch and process baselines are session data.
