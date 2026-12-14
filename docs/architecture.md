@@ -176,7 +176,9 @@ Run the [development checks](development.md#project-basics) after architecture c
   by target and property, compacts committed changes and determines the baseline
   to restore. Pending intents stay separate until replay.
 - `src/foreground/process_list.rs` owns live Process List observations and the
-  per-refresh account cache. `src/foreground/process_list/installed_guard_candidates.rs`
+  per-refresh account cache. Display refreshes share the basic snapshot reader
+  with foreground ancestry. Confirmed tree actions take a fresh Toolhelp snapshot.
+  `src/foreground/process_list/installed_guard_candidates.rs`
   adds installed Process Guard candidates without granting control access.
 - `src/application/process_list_values/sampling.rs` combines resource samples
   with requested GPU readings and calculates CPU usage across consecutive

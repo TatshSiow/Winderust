@@ -735,10 +735,16 @@ Assert-SourceMatchCount `
 
 # The front end owns UI state and subscriptions. RuntimeHandle owns automation access.
 Assert-SourceMatchCount `
-    -Boundary 'Process List enumeration and confirmed tree refresh stay independent of RuntimeCore observations' `
+    -Boundary 'Process List uses the display catalog for GPU sampling' `
+    -Pattern 'list_processes_for_display\(\)' `
+    -Paths @('src/application/process_list_values/sampling.rs') `
+    -ExpectedCount 1
+
+Assert-SourceMatchCount `
+    -Boundary 'Confirmed tree refresh retains its own Toolhelp enumeration' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths $processList `
-    -ExpectedCount 2
+    -Paths @('src/ui/process_list/actions.rs') `
+    -ExpectedCount 1
 
 Assert-SourceMatchCount `
     -Boundary 'Process List owns one resource sampling call' `

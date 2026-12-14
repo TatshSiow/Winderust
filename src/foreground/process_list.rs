@@ -781,18 +781,6 @@ fn insert_process_candidate(
     }
 }
 
-fn list_processes_with(
-    mut enrich: impl FnMut(&mut ProcessInfo, &WinHandle, Option<(u64, u64)>),
-) -> Result<Vec<ProcessInfo>, String> {
-    let mut processes = list_process_entries()?;
-    for process in &mut processes {
-        if let Some(observation) = observe_process_metadata(process) {
-            enrich(process, &observation.handle, observation.times);
-        }
-    }
-    Ok(processes)
-}
-
 struct ProcessObservation {
     handle: WinHandle,
     times: Option<(u64, u64)>,
@@ -886,22 +874,41 @@ pub(crate) fn list_process_entries() -> Result<Vec<ProcessInfo>, String> {
 }
 
 pub fn list_processes_with_paths() -> Result<Vec<ProcessInfo>, String> {
-    list_display_processes(None)
+    // Confirmed tree actions still take a fresh Toolhelp snapshot.
+    Ok(enrich_display_processes(list_process_entries()?, None))
+}
+
+fn display_entries(snapshot: Option<Vec<ProcessInfo>>) -> Result<Vec<ProcessInfo>, String> {
+    snapshot
+        .filter(|entries| !entries.is_empty())
+        .map_or_else(list_process_entries, Ok)
+}
+
+pub(crate) fn list_processes_for_display() -> Result<Vec<ProcessInfo>, String> {
+    let entries = display_entries(basic_snapshot::list_process_entries())?;
+    Ok(enrich_display_processes(entries, None))
 }
 
 pub(crate) fn list_processes_with_resources(
 ) -> Result<(Vec<ProcessInfo>, BTreeMap<u32, ProcessResourceSample>), String> {
     let mut samples = BTreeMap::new();
-    let processes = list_display_processes(Some(&mut samples))?;
+    let entries = display_entries(basic_snapshot::list_process_entries())?;
+    let processes = enrich_display_processes(entries, Some(&mut samples));
     Ok((processes, samples))
 }
 
-fn list_display_processes(
+fn enrich_display_processes(
+    mut processes: Vec<ProcessInfo>,
     mut samples: Option<&mut BTreeMap<u32, ProcessResourceSample>>,
-) -> Result<Vec<ProcessInfo>, String> {
+) -> Vec<ProcessInfo> {
     let mut accounts = BTreeMap::new();
-    list_processes_with(|process, handle, times| {
-        if let Some((samples, (creation_time, cpu_time_100ns))) = samples.as_deref_mut().zip(times)
+    for process in &mut processes {
+        let Some(observation) = observe_process_metadata(process) else {
+            continue;
+        };
+        let handle = &observation.handle;
+        if let Some((samples, (creation_time, cpu_time_100ns))) =
+            samples.as_deref_mut().zip(observation.times)
         {
             let sample = sample_process_resource(
                 handle,
@@ -914,7 +921,8 @@ fn list_display_processes(
         process.image_path = process_image_path_from_handle(handle);
         (process.user_name, process.is_service_account) =
             process_identity_from_handle(handle, &mut accounts);
-    })
+    }
+    processes
 }
 
 fn read_policy_process_path(process: &mut ProcessInfo, handle: &WinHandle) {

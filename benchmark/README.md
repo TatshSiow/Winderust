@@ -161,6 +161,18 @@ Run alone with the same open applications for each build. Separate the first
 refresh, which primes the counters, from the next 24. Compare timings alongside
 the process, resource sample and distinct GPU PID counts. A missing GPU reading
 can reduce work, so check coverage before interpreting differences.
+The probe times enumeration and metadata together in `catalog_us`, then GPU
+Usage, GPU Memory, resource sampling and CPU deltas separately. `residual_us`
+includes GPU identity filtering and work outside the timed stages. Check the
+PID counts for each GPU column as well as their union.
+
+To measure idle automation, run
+`cargo test --locked --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
+The default case checks that no worker starts. The second case counts one
+absent executable with a read-only Instance Limits rule. After warmup, compare
+loop passes, returns from the worker wait (including spurious wakes) and
+completed scans during each 5.5-second window. The fixture supplies stable
+power and watcher state and excludes the UI, tray and native event hooks.
 
 For optimized timings, add `--release` before the test name. Run the command
 in several fresh processes. Record the first `bottleneck` sample separately

@@ -23,6 +23,11 @@ for [TCP collection](windows-suspension.md#app-suspension) in `src/features/watc
 and daylight saving disablement in `src/platform/windows/local_clock.rs`. Enable `Win32_System_Com` explicitly
 for [executable properties](windows-metrics.md#executable-properties) in `src/foreground/process_list.rs`.
 
+For [Process List display and foreground ancestry](windows-metrics.md#process-list-resource-usage),
+`src/foreground/process_list/basic_snapshot.rs` uses
+[SystemBasicProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systembasicprocessinformation).
+Keep the Toolhelp fallback for systems without this information class.
+
 - Keep each product surface mapped to its current implementation entry point.
 - Link directly to Microsoft Learn API pages when they exist; use topic pages only for behavior shared by several
   calls.

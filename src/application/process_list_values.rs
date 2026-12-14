@@ -13,6 +13,8 @@ use crate::{
     memory_units::MEBIBYTE,
 };
 
+#[cfg(test)]
+mod profile;
 mod sampling;
 
 #[cfg(test)]
@@ -270,12 +272,17 @@ mod tests {
         let mut sampler = LiveSampler::default();
         for round in 0..=24 {
             let start = std::time::Instant::now();
-            let snapshot = sampler.sample(true, true).expect("Process List refresh");
+            let (snapshot, timings) = profile::sample(&mut sampler);
             let elapsed = start.elapsed();
+            let snapshot = snapshot.expect("Process List refresh");
             let population = snapshot.population;
             let usage = &population.gpu_usage;
             let memory = &population.gpu_memory;
             assert!(population.samples.contains_key(&std::process::id()));
+            if round == 0 {
+                assert!(usage.is_empty(), "GPU Usage is priming");
+                assert!(snapshot.cpu.is_empty(), "CPU Usage has no previous sample");
+            }
             assert!(usage
                 .keys()
                 .chain(memory.keys())
@@ -285,12 +292,29 @@ mod tests {
                     .keys()
                     .filter(|&pid| !usage.contains_key(pid))
                     .count();
+            let residual = elapsed.saturating_sub(
+                timings.catalog
+                    + timings.gpu_usage
+                    + timings.gpu_memory
+                    + timings.resources
+                    + timings.cpu_delta,
+            );
             println!(
-                "refresh={round} us={} processes={} samples={} cpu={} gpu_pids={gpu_pids}",
+                "refresh={round} us={} processes={} samples={} cpu={} gpu_pids={gpu_pids} \
+                 catalog_us={} gpu_usage_us={} gpu_memory_us={} resources_us={} cpu_delta_us={} residual_us={} \
+                 gpu_usage_pids={} gpu_memory_pids={}",
                 elapsed.as_micros(),
                 population.processes.len(),
                 population.samples.len(),
-                snapshot.cpu.len()
+                snapshot.cpu.len(),
+                timings.catalog.as_micros(),
+                timings.gpu_usage.as_micros(),
+                timings.gpu_memory.as_micros(),
+                timings.resources.as_micros(),
+                timings.cpu_delta.as_micros(),
+                residual.as_micros(),
+                usage.len(),
+                memory.len()
             );
         }
     }

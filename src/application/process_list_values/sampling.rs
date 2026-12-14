@@ -14,6 +14,9 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+use super::profile;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Population {
     pub(crate) processes: Vec<ProcessInfo>,
@@ -49,7 +52,11 @@ impl LiveSampler {
             gpu_memory.then_some(&mut self.gpu_memory),
             gpu_usage.then_some(&mut self.gpu_usage_query),
         )?;
+        #[cfg(test)]
+        profile::start_stage();
         let cpu = self.sample_cpu(&population.samples, process_cpu_usage_batch());
+        #[cfg(test)]
+        profile::mark(|timings, elapsed| timings.cpu_delta = elapsed);
         Ok(Snapshot { population, cpu })
     }
 
@@ -133,17 +140,27 @@ fn load_population(
 ) -> Result<Population, String> {
     let (processes, samples, gpu_memory, gpu_usage) =
         if gpu_memory_sampler.is_some() || gpu_usage_query.is_some() {
-            let processes = foreground::list_processes_with_paths()?;
+            #[cfg(test)]
+            profile::start_stage();
+            let processes = foreground::process_list::list_processes_for_display()?;
+            #[cfg(test)]
+            profile::mark(|timings, elapsed| timings.catalog = elapsed);
             let mut gpu_usage = gpu_usage_query
                 .and_then(sample_gpu_usage)
                 .unwrap_or_default();
+            #[cfg(test)]
+            profile::mark(|timings, elapsed| timings.gpu_usage = elapsed);
             let mut gpu_memory = gpu_memory_sampler
                 .and_then(GpuMemorySampler::sample)
                 .unwrap_or_default();
+            #[cfg(test)]
+            profile::mark(|timings, elapsed| timings.gpu_memory = elapsed);
             let samples = foreground::sample_process_resources(
                 &processes,
                 foreground::ProcessResourceSampling::WithEfficiencyMode,
             );
+            #[cfg(test)]
+            profile::mark(|timings, elapsed| timings.resources = elapsed);
             retain_verified_gpu_samples(&samples, &mut gpu_usage, &mut gpu_memory);
             (processes, samples, gpu_memory, gpu_usage)
         } else {

@@ -501,15 +501,30 @@ fn basic_snapshot_matches_toolhelp_for_current_process() {
 }
 
 #[test]
+fn display_uses_available_entries_and_falls_back_for_empty_or_missing_snapshots() {
+    let entry = ProcessInfo::from_entry(42, 1, "sample.exe".into());
+    assert_eq!(display_entries(Some(vec![entry.clone()])).unwrap(), [entry]);
+    for snapshot in [None, Some(Vec::new())] {
+        let rows = display_entries(snapshot).expect("Toolhelp fallback is available");
+        assert!(rows.iter().any(|row| row.id == std::process::id()));
+    }
+}
+
+#[test]
 fn process_snapshot_captures_the_current_process_creation_time() {
     let process_id = std::process::id();
-    let processes = list_processes_with(|_, _, _| {}).expect("process snapshot is available");
+    let processes = list_processes_for_display().expect("process snapshot is available");
     let current = processes
         .iter()
         .find(|process| process.id == process_id)
         .expect("current process is present in its own snapshot");
 
     assert!(current.creation_time.is_some());
+    let toolhelp = list_processes_with_paths().expect("Toolhelp snapshot is available");
+    assert_eq!(
+        toolhelp.iter().find(|entry| entry.id == process_id),
+        Some(current)
+    );
 }
 
 #[test]
