@@ -696,6 +696,7 @@ mod tests {
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Key, Offscreen, Theme,
     };
+    use cpui_test::{Harness, Setup};
 
     #[test]
     fn preset_table_keeps_actions_inside_the_narrow_panel_and_targets_filtered_rows() {
@@ -789,87 +790,58 @@ mod tests {
             }
         }
 
-        let mut app = Rules([
-            ("Z app", false),
-            ("A app", false),
-            ("a APP", false),
-            ("hide", false),
-        ]);
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut context = Context::new(theme);
-        let mut surface = Offscreen::new(480.0, 320.0, 1.0).expect("sorted rules surface");
-        context.frame(&mut surface, &mut app);
-        let search = t!("common.search_rules");
-        let search_id = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
-            .expect("rules search")
-            .0;
-        assert!(context.accessibility_action(ActionRequest {
+        let mut test = Harness::with(
+            Setup::new()
+                .size(480, 320)
+                .theme(Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Rules([
+                ("Z app", false),
+                ("A app", false),
+                ("a APP", false),
+                ("hide", false),
+            ]),
+        );
+        let search = test.get(Role::TextInput, &t!("common.search_rules"));
+        assert!(test.ctx.accessibility_action(ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
-            target_node: search_id,
+            target_node: search.id,
             data: Some(ActionData::Value("app".into())),
         }));
-        context.frame(&mut surface, &mut app);
-        let header = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| {
-                node.role() == Role::ColumnHeader && node.label() == Some("Application")
-            })
-            .and_then(|(_, node)| node.bounds())
-            .expect("sortable header");
-        let visible_names = |context: &Context| {
-            context
-                .accessibility()
-                .nodes
+        test.frame();
+        let header = test.get(Role::ColumnHeader, "Application");
+        assert!(header.node.bounds().is_some());
+        let visible_names = |test: &Harness<Rules>| {
+            test.all(Role::CheckBox)
                 .into_iter()
-                .filter(|(_, node)| node.role() == Role::CheckBox)
-                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .map(|item| item.name().expect("rule name").to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
-        let click_header = |context: &mut Context, surface: &mut Offscreen, app: &mut Rules| {
-            context.input.pointer = Some((
-                (header.x0 + header.x1) as f32 * 0.5,
-                (header.y0 + header.y1) as f32 * 0.5,
-            ));
-            context.input.pressed = true;
-            context.frame(surface, app);
-            context.input.released = true;
-            context.frame(surface, app);
-            context.frame(surface, app);
+        assert_eq!(visible_names(&test), ["Z app", "A app", "a APP"]);
+        let click_header = |test: &mut Harness<Rules>| {
+            test.click_at(header.center());
+            test.frame();
         };
-        click_header(&mut context, &mut surface, &mut app);
-        assert_eq!(visible_names(&context), ["A app", "a APP", "Z app"]);
-        let edited = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some("a APP"))
-            .expect("sorted rule checkbox")
-            .0;
-        assert!(context.accessibility_action(ActionRequest {
+        click_header(&mut test);
+        assert_eq!(visible_names(&test), ["A app", "a APP", "Z app"]);
+        let edited = test.get(Role::CheckBox, "a APP");
+        assert!(test.ctx.accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
-            target_node: edited,
+            target_node: edited.id,
             data: None,
         }));
-        context.frame(&mut surface, &mut app);
+        test.frame();
         assert_eq!(
-            app.0.map(|(_, enabled)| enabled),
+            test.app.0.map(|(_, enabled)| enabled),
             [false, false, true, false]
         );
 
-        click_header(&mut context, &mut surface, &mut app);
-        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
-        click_header(&mut context, &mut surface, &mut app);
-        assert_eq!(visible_names(&context), ["Z app", "A app", "a APP"]);
+        for order in ["descending", "unsorted"] {
+            click_header(&mut test);
+            assert_eq!(visible_names(&test), ["Z app", "A app", "a APP"], "{order}");
+        }
     }
 
     #[test]
@@ -1073,52 +1045,39 @@ mod tests {
             }
         }
 
-        let mut app = Rules(30);
-        let mut context = Context::new(Theme::dark());
-        let mut compact = Offscreen::new(560.0, 470.0, 1.0).expect("compact rules surface");
-        let mut tall = Offscreen::new(560.0, 830.0, 1.0).expect("tall rules surface");
-        let table = |context: &Context| {
-            let (id, node) = context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find(|(_, node)| node.role() == Role::Table)
-                .expect("rules table");
-            (id, node.bounds().expect("table bounds"))
-        };
-
-        context.frame(&mut compact, &mut app);
-        let (_, small) = table(&context);
-        context.frame(&mut tall, &mut app);
-        let (id, large) = table(&context);
+        let mut test = Harness::with(
+            Setup::new()
+                .size(560, 470)
+                .theme(Theme::dark())
+                .motion(true)
+                .fonts(cpui::FontSet::default()),
+            Rules(30),
+        );
+        let small = test.only(Role::Table).node.bounds().expect("compact table");
+        test.resize(560, 830);
+        let table = test.only(Role::Table);
+        let large = table.node.bounds().expect("tall table");
         assert_eq!(large.y0, small.y0);
         assert_eq!(large.y1 - small.y1, 360.0);
 
-        assert!(context.accessibility_action(ActionRequest {
+        assert!(test.ctx.accessibility_action(ActionRequest {
             action: Action::Focus,
             target_tree: TreeId::ROOT,
-            target_node: id,
+            target_node: table.id,
             data: None,
         }));
-        context.frame(&mut tall, &mut app);
-        context.input.push_key(Key::End);
-        context.frame(&mut tall, &mut app);
-        context.frame(&mut tall, &mut app);
-        let last = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.value() == Some("Rule 30"))
-            .and_then(|(_, node)| node.bounds())
-            .expect("last rule is visible");
+        test.frame();
+        test.key(Key::End);
+        test.frame();
+        let last = test.get(Role::Label, "Rule 30").node;
+        assert_eq!(last.value(), Some("Rule 30"));
+        let last = last.bounds().expect("last rule is visible");
         assert!(last.y0 >= large.y0 && last.y1 <= large.y1);
         assert_eq!(large.y1, 830.0);
 
-        app.0 = 1;
-        tall.invalidate();
-        context.frame(&mut tall, &mut app);
-        let (_, single) = table(&context);
-        assert_eq!(single, large);
+        test.app.0 = 1;
+        test.frame();
+        assert_eq!(test.only(Role::Table).node.bounds(), Some(large));
     }
 
     #[test]

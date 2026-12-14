@@ -499,7 +499,7 @@ impl List {
                             let body = table.rect();
                             rect.w > 0.0
                                 && rect.x >= body.x
-                                && rect.x + rect.w <= body.x + body.w
+                                && rect.right() <= body.right()
                                 && rect.y >= body.y + ROW_HEIGHT
                                 && rect.bottom() <= body.bottom()
                         });

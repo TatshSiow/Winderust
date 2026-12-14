@@ -485,9 +485,9 @@ impl Workspace {
             self.settings_pages.invalidate_appearance();
         }
         if self.navigation_available(ui) {
-            if ui.input().back {
+            if ui.back_pressed() {
                 self.navigate_history(false);
-            } else if ui.input().forward {
+            } else if ui.forward_pressed() {
                 self.navigate_history(true);
             }
             if window_events.context_menu_key && self.page == Page::Dashboard {
@@ -1600,37 +1600,15 @@ fn appearance(theme: AppThemeMode) -> Appearance {
 }
 
 fn cpui_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
-    const FUNCTION_KEYS: [Key; 12] = [
-        Key::F1,
-        Key::F2,
-        Key::F3,
-        Key::F4,
-        Key::F5,
-        Key::F6,
-        Key::F7,
-        Key::F8,
-        Key::F9,
-        Key::F10,
-        Key::F11,
-        Key::F12,
-    ];
     if !binding.enabled {
         return None;
     }
-    let key = if let Some(number) = binding
-        .key
-        .strip_prefix(['f', 'F'])
-        .filter(|key| !key.is_empty())
-    {
-        let index = number.parse::<usize>().ok()?.checked_sub(1)?;
-        KeyCode::Named(*FUNCTION_KEYS.get(index)?)
+    let key = if let Ok(character) = binding.key.parse::<char>() {
+        KeyCode::from(character)
     } else {
-        let mut chars = binding.key.chars();
-        let character = chars.next()?;
-        if chars.next().is_some() {
-            return None;
-        }
-        KeyCode::Char(character.to_ascii_lowercase())
+        // Match the numeric function keys accepted by the settings validator.
+        let number = binding.key.strip_prefix(['f', 'F'])?.parse::<u8>().ok()?;
+        Shortcut::parse(&format!("f{number}"))?.key
     };
     Some(Shortcut {
         key,
@@ -1647,8 +1625,33 @@ fn cpui_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 mod tests {
     use super::*;
     use crate::ui::widgets::tab_bar;
+    use cpui_test::{Harness, Setup};
     use exit::EXIT_DELAY_NOTICE_AFTER;
     use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn workspace_shortcuts_accept_function_numbers_and_single_characters_only() {
+        let mut binding = KeyboardShortcut {
+            key: "F01".into(),
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        assert_eq!(
+            cpui_shortcut(&binding),
+            Some(Shortcut::new(Key::F1).ctrl().shift())
+        );
+        binding.key = "-".into();
+        assert_eq!(
+            cpui_shortcut(&binding),
+            Some(Shortcut::new('-').ctrl().shift())
+        );
+        for invalid in ["f13", "escape", "ctrl-k"] {
+            binding.key = invalid.into();
+            assert_eq!(cpui_shortcut(&binding), None);
+        }
+    }
 
     #[test]
     fn shortcut_dispatch_uses_saved_bindings_and_preserves_other_drafts() {
@@ -1684,67 +1687,61 @@ mod tests {
                 .unwrap();
         });
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut app = Fixture(
-            Workspace::new(editor, runtime, Vec::new(), None),
-            false,
-            false,
-            String::new(),
+        let mut test = Harness::with(
+            Setup::new()
+                .size(560, 470)
+                .theme(cpui::Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Fixture(
+                Workspace::new(editor, runtime, Vec::new(), None),
+                false,
+                false,
+                String::new(),
+            ),
         );
-        let mut context = cpui::Context::new(cpui::Theme::dark());
-        context.set_window_focused(true);
-        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
-        let press = |context: &mut cpui::Context,
-                     surface: &mut cpui::Offscreen,
-                     app: &mut Fixture,
-                     shortcut| {
-            context.input.push_shortcut(shortcut);
-            surface.invalidate();
-            context.frame(surface, app);
-        };
-        app.0
+        test.ctx.set_window_focused(true);
+        test.app
+            .0
             .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
-        assert!(!app.0.settings.persisted().keep_running.enabled);
-        app.0.settings.save().unwrap();
-        app.0
+        assert!(!test.app.0.settings.persisted().keep_running.enabled);
+        test.app.0.settings.save().unwrap();
+        test.app
+            .0
             .settings
             .edit_global(|settings| settings.memory_trim.enabled = true);
-        assert!(!app.0.settings.persisted().memory_trim.enabled);
+        assert!(!test.app.0.settings.persisted().memory_trim.enabled);
 
-        press(
-            &mut context,
-            &mut surface,
-            &mut app,
-            cpui_shortcut(&chord).unwrap(),
-        );
-        assert!(!app.0.settings.persisted().keep_running.enabled);
-        context.set_window_focused(false);
-        app.0
+        test.shortcut(cpui_shortcut(&chord).unwrap());
+        assert!(!test.app.0.settings.persisted().keep_running.enabled);
+        test.ctx.set_window_focused(false);
+        test.app
+            .0
             .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
-        assert!(app.0.settings.persisted().keep_running.enabled);
-        assert!(app.0.settings.global().memory_trim.enabled);
-        assert!(!app.0.settings.persisted().memory_trim.enabled);
+        assert!(test.app.0.settings.persisted().keep_running.enabled);
+        assert!(test.app.0.settings.global().memory_trim.enabled);
+        assert!(!test.app.0.settings.persisted().memory_trim.enabled);
 
-        app.1 = true;
-        context.set_window_focused(true);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        app.1 = false;
-        context.set_window_focused(false);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        context.set_window_focused(true);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Watchdog);
-        app.0.navigate(Page::KeepRunning);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::KeepRunning);
+        test.app.1 = true;
+        test.ctx.set_window_focused(true);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.app.1 = false;
+        test.ctx.set_window_focused(false);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.ctx.set_window_focused(true);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Watchdog);
+        test.app.0.navigate(Page::KeepRunning);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
 
         let remapped = KeyboardShortcut {
             key: "0".into(),
             ctrl: false,
             ..chord.clone()
         };
-        app.0.settings.edit_global(|settings| {
+        test.app.0.settings.edit_global(|settings| {
             settings
                 .general
                 .set_shortcut(
@@ -1754,30 +1751,37 @@ mod tests {
                 )
                 .unwrap();
         });
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.0.page, Page::KeepRunning);
-        app.0.settings.save().unwrap();
-        press(&mut context, &mut surface, &mut app, Shortcut::new('1'));
-        assert_eq!(app.0.page, Page::KeepRunning);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        app.0.navigate(Page::KeepRunning);
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
+        test.app.0.settings.save().unwrap();
+        test.shortcut(Shortcut::new('1'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.app.0.navigate(Page::KeepRunning);
 
-        press(&mut context, &mut surface, &mut app, Shortcut::new('/'));
-        assert!(!app.0.search.is_open());
+        test.shortcut(Shortcut::new('/'));
+        assert!(!test.app.0.search.is_open());
 
-        let search = cpui_shortcut(&app.0.settings.persisted().general.search_shortcut.primary);
-        press(&mut context, &mut surface, &mut app, search.unwrap());
-        assert!(app.0.search.is_open());
+        let search = cpui_shortcut(
+            &test
+                .app
+                .0
+                .settings
+                .persisted()
+                .general
+                .search_shortcut
+                .primary,
+        );
+        test.shortcut(search.unwrap());
+        assert!(test.app.0.search.is_open());
 
-        app.0.search = search::Editor::default();
-        app.2 = true;
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
-        context.input.text.push('0');
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.3, "0");
-        assert_eq!(app.0.page, Page::KeepRunning);
+        test.app.0.search = search::Editor::default();
+        test.app.2 = true;
+        test.frame();
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.3, "0");
+        assert_eq!(test.app.0.page, Page::KeepRunning);
     }
 
     #[test]
@@ -2809,68 +2813,47 @@ mod tests {
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
-        let mut app = ReviewFlow(workspace, None);
-        let mut theme = cpui::Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        let mut surface = cpui::Offscreen::new(840.0, 620.0, 1.0).expect("review test surface");
-
-        let button = |context: &cpui::Context, label: &str| {
-            context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find_map(|(_, node)| {
-                    (node.role() == cpui::accesskit::Role::Button
-                        && node.label() == Some(label)
-                        && !node.is_disabled())
-                    .then(|| node.bounds())
-                    .flatten()
-                })
+        let mut test = Harness::with(
+            Setup::new()
+                .size(840, 620)
+                .theme(cpui::Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            ReviewFlow(workspace, None),
+        );
+        let button = |test: &Harness<ReviewFlow>, label: &str| {
+            test.find(Role::Button, label)
+                .filter(|button| !button.node.is_disabled())?
+                .node
+                .bounds()
         };
         for (exit, label) in [
             (false, t!("common.save")),
             (true, t!("exit_prompt.save_and_exit")),
         ] {
-            app.0.request_exit = exit;
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
-            let bounds = button(&context, &label).expect("enabled save button");
-            context.input.pointer = Some((
-                ((bounds.x0 + bounds.x1) * 0.5) as f32,
-                ((bounds.y0 + bounds.y1) * 0.5) as f32,
-            ));
-            (context.input.pressed, context.input.down) = (true, true);
-            context.frame(&mut surface, &mut app);
-            (context.input.released, context.input.down) = (true, false);
-            context.frame(&mut surface, &mut app);
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
+            test.app.0.request_exit = exit;
+            test.frame();
+            assert!(button(&test, &label).is_some());
+            test.click(Role::Button, &label);
+            test.frame();
 
-            assert!(button(&context, &t!("settings.apply")).is_some());
-            assert_eq!(app.0.exit_after_tuning_review, exit);
-            assert!(app.0.settings.has_unsaved_changes());
+            assert!(button(&test, &t!("settings.apply")).is_some());
+            assert_eq!(test.app.0.exit_after_tuning_review, exit);
+            assert!(test.app.0.settings.has_unsaved_changes());
 
-            context.input.push_key(Key::Escape);
-            context.frame(&mut surface, &mut app);
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
+            test.key(Key::Escape);
+            test.frame();
 
-            assert!(button(&context, &t!("settings.apply")).is_none());
-            assert!(button(&context, &label).is_some());
-            assert!(app.0.settings.has_unsaved_changes());
-            assert!(app.0.advanced_power_plan.has_pending_changes());
-            assert!(app.0.shutdown.is_none());
+            assert!(button(&test, &t!("settings.apply")).is_none());
+            let footer = button(&test, &label).expect("enabled save button after cancellation");
+            assert!(test.app.0.settings.has_unsaved_changes());
+            assert!(test.app.0.advanced_power_plan.has_pending_changes());
+            assert!(test.app.0.shutdown.is_none());
             if exit {
-                let footer = button(&context, &label);
-                app.1 = Some("The settings file could not be saved.".into());
-                surface.invalidate();
-                context.frame(&mut surface, &mut app);
-                assert_eq!(button(&context, &label), footer);
-                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-                    node.role() == Role::Status
-                        && node.label() == Some("The settings file could not be saved.")
-                }));
+                let error = "The settings file could not be saved.";
+                test.app.1 = Some(error.into());
+                test.frame();
+                assert_eq!(button(&test, &label), Some(footer));
+                assert!(test.find(Role::Status, error).is_some());
             }
         }
     }

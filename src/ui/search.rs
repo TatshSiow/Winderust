@@ -51,7 +51,7 @@ impl Editor {
                 || input.clicked()
                 || field.pressed()
                 || field.clicked()
-                || ui.key_pressed_on(&input, Key::Enter))
+                || input.submitted())
         {
             self.open();
         }
@@ -159,7 +159,7 @@ impl Editor {
                             scroll = true;
                         }
                     }
-                    if ui.key_pressed_on(input, Key::Enter) {
+                    if input.submitted() {
                         return results.get(self.selected).copied();
                     }
                 }
@@ -354,6 +354,12 @@ mod tests {
         let results = navigation_search_choices("process", true, SearchScope::default());
         search.key(Key::Down);
         assert_eq!(search.app.editor.selected, 1);
+        search.compose("zh");
+        search.key(Key::Enter);
+        assert!(search.app.selected.is_none());
+        search.compose("");
+        search.shortcut(cpui::Shortcut::new(Key::Enter).shift());
+        assert!(search.app.selected.is_none());
         search.key(Key::Enter);
         assert_eq!(search.app.selected, Some(results[1]));
 

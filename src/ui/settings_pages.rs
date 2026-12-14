@@ -1385,6 +1385,8 @@ fn notification_settings_stage_feature_choices_while_master_is_off() {
 
 #[test]
 fn accent_card_header_and_source_select_handle_clicks_independently() {
+    use cpui_test::{Harness, Setup};
+
     #[derive(Default)]
     struct Fixture(Editor, crate::config::AccentSettings);
 
@@ -1396,42 +1398,24 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
         }
     }
 
-    let mut theme = Theme::dark();
-    theme.motion = 0.0;
-    let mut fixture = Fixture::default();
-    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("accent card surface");
-    let mut context = cpui::Context::new(theme);
-    context.frame(&mut surface, &mut fixture);
-
-    let center = |context: &cpui::Context, role, label: &str| {
-        let bounds = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find_map(|(_, node)| {
-                (node.role() == role && node.label() == Some(label))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
-            .expect(label);
-        (
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        )
-    };
-    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, position| {
-        context.input.pointer = Some(position);
-        (context.input.pressed, context.input.down) = (true, true);
-        context.frame(&mut surface, fixture);
-        (context.input.released, context.input.down) = (true, false);
-        context.frame(&mut surface, fixture);
+    let mut card = Harness::with(
+        Setup::new()
+            .size(560, 470)
+            .theme(Theme::dark())
+            .fonts(cpui::FontSet::default()),
+        Fixture::default(),
+    );
+    let center = |card: &Harness<Fixture>, role, label: &str| {
+        let element = card.get(role, label);
+        assert!(element.node.bounds().is_some(), "{label}");
+        element.center()
     };
     let source = t!("accent.source");
-    let header_padding = (14.0, center(&context, Role::ComboBox, &source).1);
-    click(&mut context, &mut fixture, header_padding);
-    assert_eq!(fixture.0.accent_expanded, Some(true));
-    click(&mut context, &mut fixture, header_padding);
-    assert_eq!(fixture.0.accent_expanded, Some(false));
+    let header_padding = (14.0, center(&card, Role::ComboBox, &source).1);
+    card.click_at(header_padding);
+    assert_eq!(card.app.0.accent_expanded, Some(true));
+    card.click_at(header_padding);
+    assert_eq!(card.app.0.accent_expanded, Some(false));
 
     for (label, before, after, expected_source) in [
         (t!("accent.custom"), false, true, AccentColorSource::Custom),
@@ -1442,13 +1426,11 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
             AccentColorSource::Windows,
         ),
     ] {
-        let select = center(&context, Role::ComboBox, &source);
-        click(&mut context, &mut fixture, select);
-        assert_eq!(fixture.0.accent_expanded, Some(before), "opening {label}");
-        let choice = center(&context, Role::ListBoxOption, &label);
-        click(&mut context, &mut fixture, choice);
-        assert_eq!(fixture.1.source, expected_source);
-        assert_eq!(fixture.0.accent_expanded, Some(after));
+        card.click_at(center(&card, Role::ComboBox, &source));
+        assert_eq!(card.app.0.accent_expanded, Some(before), "opening {label}");
+        card.click_at(center(&card, Role::ListBoxOption, &label));
+        assert_eq!(card.app.1.source, expected_source);
+        assert_eq!(card.app.0.accent_expanded, Some(after));
     }
 }
 

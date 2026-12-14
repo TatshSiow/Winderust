@@ -551,7 +551,7 @@ impl PathField {
                     moved = Some(index);
                 }
             }
-            if ui.key_pressed_on(input, Key::Enter) {
+            if input.submitted() {
                 activated = selected;
             }
         }
