@@ -152,6 +152,13 @@ The command quotes the resolved executable path. Launching the executable from t
 opens the same CPUI workspace as a normal launch. Registration checks the full command
 against the documented 260-character limit before opening the key for writing.
 
+Disabling Start with Windows removes only the exact registry command written for the
+current portable executable. A missing value or a different command is left alone.
+The read and delete share a registry transaction, so an external edit that interrupts
+the transaction cannot cause this copy to delete the replacement.
+[RegOpenKeyTransactedW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regopenkeytransactedw) ·
+[CommitTransaction](https://learn.microsoft.com/en-us/windows/win32/api/ktmw32/nf-ktmw32-committransaction)
+
 ## Update checks
 
 `src/backend/update_checker.rs` owns the WinHTTP handles for one HTTPS GET to
