@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -377,8 +378,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             Err(error) => return Err(error),
         };
         let mut identities = self
-            .managed
-            .iter()
+            .managed_threads_for_pid(process_identity.id)
             .filter(|(identity, managed)| {
                 identity.process == process_identity
                     && managed.owner == ControlOwner::ProcessList
@@ -578,25 +578,41 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         }
     }
 
+    fn managed_threads_for_pid(
+        &self,
+        process_id: u32,
+    ) -> impl Iterator<Item = (&ThreadIdentity, &ManagedThreadPriority)> {
+        // Process identity sorts by PID, then creation time and normalized path.
+        let first = ThreadIdentity {
+            process: ProcessIdentity::new(process_id, String::new(), PathBuf::new(), 0, None),
+            id: 0,
+            creation_time: 0,
+        };
+        self.managed
+            .range(first..)
+            .take_while(move |(thread, _)| thread.process.id == process_id)
+    }
+
     fn relinquish_reused_process_identities(
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
+        if self.managed.is_empty() {
+            return Ok(());
+        }
         let stale = self
-            .managed
-            .keys()
-            .filter(|thread| thread.process.id == identity.id && thread.process != *identity)
-            .cloned()
+            .managed_threads_for_pid(identity.id)
+            .filter(|(thread, _)| thread.process != *identity)
+            .map(|(thread, _)| thread.clone())
             .collect::<Vec<_>>();
         self.relinquish_identities(stale)
     }
 
     fn relinquish_target(&mut self, target: &ProcessTargetKey) -> Result<(), ProcessControlError> {
         let stale = self
-            .managed
-            .keys()
-            .filter(|thread| thread.process.key() == *target)
-            .cloned()
+            .managed_threads_for_pid(target.id)
+            .filter(|(thread, _)| thread.process.matches_target_key(target))
+            .map(|(thread, _)| thread.clone())
             .collect::<Vec<_>>();
         self.relinquish_identities(stale)
     }
@@ -1115,7 +1131,6 @@ fn map_thread_priority_error(error: ThreadPriorityError) -> ProcessControlError 
 mod tests {
     use std::{
         collections::VecDeque,
-        path::PathBuf,
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
@@ -2184,6 +2199,59 @@ mod tests {
             .unwrap()
             .iter()
             .any(|event| event == "relinquish:42:7:100:1000"));
+    }
+
+    #[test]
+    fn reused_process_lookup_checks_all_generations_of_only_that_pid() {
+        let platform = FakePlatform::new(&[]);
+        let mut controller = ThreadPriorityController::with_platform(platform);
+        let current = process_identity(8);
+        let mut previous_pid = current.clone();
+        previous_pid.id -= 1;
+        let mut next_pid = current.clone();
+        next_pid.id += 1;
+        let previous_path = ProcessIdentity::new(
+            current.id,
+            "another.exe".to_owned(),
+            PathBuf::from(r"C:\Apps\another.exe"),
+            current.creation_time,
+            current.session_id,
+        );
+        let thread = |process, id| ThreadIdentity {
+            process,
+            id,
+            creation_time: 0,
+        };
+        let retained = [
+            thread(previous_pid, 100),
+            thread(current.clone(), 100),
+            thread(next_pid, 100),
+        ];
+        let stale = [thread(process_identity(0), 100), thread(previous_path, 101)];
+        for identity in retained.iter().chain(&stale) {
+            controller.managed.insert(
+                identity.clone(),
+                ManagedThreadPriority {
+                    baseline: THREAD_PRIORITY_NORMAL,
+                    expected: THREAD_PRIORITY_BELOW_NORMAL,
+                    owner: ControlOwner::ThreadPriority,
+                    apply_sequence: 1,
+                    verified: true,
+                },
+            );
+            controller.pending_releases.insert(identity.clone());
+        }
+
+        controller
+            .relinquish_reused_process_identities(&current)
+            .unwrap();
+
+        assert!(controller.managed.keys().eq(&retained));
+        assert!(controller.pending_releases.iter().eq(&retained));
+        assert_eq!(
+            *controller.platform.events.lock().unwrap(),
+            ["relinquish:42:0:100:0", "relinquish:42:8:101:0"]
+        );
     }
 
     #[test]
