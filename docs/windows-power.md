@@ -45,7 +45,8 @@ Verify manual switches by native readback.
 - If an external actor breaks Winderust's expected GUID chain, the controller requires the live helper to
   acknowledge forgetting committed and pending power-plan edges before relinquishing or rebasing local ownership.
   Failed acknowledgment keeps release pending and blocks further switches. Restoration rechecks the expected
-  managed GUID immediately before switching and skips an observed external choice.
+  managed GUID after the helper acknowledges Begin. An unreadable GUID cancels the attempt for retry. An external
+  selection cancels the attempt and releases the whole chain, even if it already matches the restoration target.
 - If the retained recovery helper has exited, a verified automatic or Adaptive switch can release its captured plan
   through the same active-scheme APIs. The controller checks the Windows GUID before and after the switch. A third
   GUID ends ownership, and an unresolved journal change blocks this fallback.

@@ -20,7 +20,9 @@ fn switch_active_verified<P: PowerPlanPlatform>(
     target_guid: &str,
 ) -> Result<SwitchTransition, String> {
     let previous_guid = platform.active_guid()?;
-    switch_from_verified(platform, previous_guid, target_guid).map_err(|failure| failure.message)
+    let recovery = begin_switch_if_needed(platform, &previous_guid, target_guid)?;
+    switch_from_verified(platform, previous_guid, target_guid, recovery)
+        .map_err(|failure| failure.message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ impl Drop for FakeRecoveryIntent {
 
 struct FakePlatform {
     active: String,
+    change_on_begin: Option<String>,
     query_changes: VecDeque<Option<String>>,
     query_count: usize,
     query_failures: BTreeSet<usize>,
@@ -137,6 +140,7 @@ impl FakePlatform {
     fn new(active: &str) -> Self {
         Self {
             active: active.to_owned(),
+            change_on_begin: None,
             query_changes: VecDeque::new(),
             query_count: 0,
             query_failures: BTreeSet::new(),
@@ -194,6 +198,9 @@ impl PowerPlanPlatform for FakePlatform {
             .push(format!("begin:{original_guid}->{expected_guid}"));
         if self.helper_exited || self.failure == Some(FailurePoint::Begin) {
             return Err("injected begin failure".to_owned());
+        }
+        if let Some(guid) = self.change_on_begin.take() {
+            self.active = guid;
         }
         self.pending
             .borrow_mut()
@@ -1362,6 +1369,13 @@ fn status_reports_failure_until_target_succeeds() {
 }
 
 #[test]
+fn different_target_requires_an_acknowledged_intent() {
+    let mut platform = FakePlatform::new("original");
+    assert!(switch_from_verified(&mut platform, "original".into(), "target", None).is_err());
+    assert!(platform.events.borrow().is_empty());
+}
+
+#[test]
 fn switch_orders_begin_apply_verify_and_commit() {
     let mut platform = FakePlatform::new("original");
     let events = Rc::clone(&platform.events);
@@ -1757,11 +1771,11 @@ fn uncertain_adaptive_restoration_keeps_the_ordinary_baseline() {
         .reconcile_adaptive(adaptive_request(), now)
         .unwrap();
     let query_count = controller.platform.query_count;
-    // Release refresh, final ownership query, switch verification, compensation query.
+    // Refresh, ownership checks before and after Begin, switch verification, compensation.
     controller
         .platform
         .query_failures
-        .extend([query_count + 3, query_count + 4]);
+        .extend([query_count + 4, query_count + 5]);
     assert!(controller.release_adaptive(now).is_err());
     assert_eq!(controller.platform.active, "ordinary");
     assert!(controller.uncertain_switch.is_some());
@@ -2398,6 +2412,95 @@ fn external_change_before_the_final_restoration_query_is_preserved() {
             .iter()
             .any(|event| event.starts_with("apply:")));
     }
+}
+
+#[test]
+fn external_change_during_restore_begin_cancels_before_forgetting_the_chain() {
+    for (adaptive, external) in [(false, "external"), (true, "managed")] {
+        let now = Instant::now();
+        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+        controller
+            .reconcile_ordinary(decision(Some("managed")), now)
+            .unwrap();
+        if adaptive {
+            controller
+                .reconcile_adaptive(adaptive_request(), now)
+                .unwrap();
+        }
+        controller.platform.events.borrow_mut().clear();
+        controller.platform.change_on_begin = Some(external.into());
+        controller.shutdown(now).unwrap();
+        assert_eq!(controller.platform.active, external);
+        assert_eq!(controller.current_guid.as_deref(), Some(external));
+        assert!(controller.ordinary_original_guid.is_none());
+        assert!(controller.adaptive_plan.is_none());
+        assert!(controller.platform.pending.borrow().is_empty());
+        assert!(controller.platform.journal.borrow().is_empty());
+        let events = controller.platform.events.borrow();
+        assert!(events.windows(2).any(|pair| pair == ["cancel", "forget"]));
+        assert!(!events.iter().any(|event| event.starts_with("apply:")));
+    }
+}
+
+#[test]
+fn previous_plan_release_keeps_external_selection_when_forget_needs_retry() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(focus_decision("focused", 10), now)
+        .unwrap();
+    controller.platform.change_on_begin = Some("external".into());
+    controller.platform.failure = Some(FailurePoint::Forget);
+    controller.platform.events.borrow_mut().clear();
+    assert!(controller
+        .reconcile_ordinary(restoration_observation(), now)
+        .is_err());
+    assert!(controller.ownership_release_pending);
+    assert!(controller.platform.pending.borrow().is_empty());
+    controller.platform.failure = None;
+    controller.shutdown(now).unwrap();
+    assert_eq!(controller.platform.active, "external");
+    assert!(!controller.has_temporary_plan());
+    assert!(controller.platform.journal.borrow().is_empty());
+    assert!(!controller
+        .platform
+        .events
+        .borrow()
+        .iter()
+        .any(|event| event.starts_with("apply:")));
+}
+
+#[test]
+fn unreadable_plan_after_restore_begin_cancels_without_losing_the_baseline() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(decision(Some("managed")), now)
+        .unwrap();
+    controller.platform.events.borrow_mut().clear();
+    controller
+        .platform
+        .query_failures
+        .insert(controller.platform.query_count + 3);
+    assert!(controller.restore_ordinary(now).is_err());
+    assert_eq!(controller.platform.active, "managed");
+    assert_eq!(
+        controller.ordinary_original_guid.as_deref(),
+        Some("original")
+    );
+    assert!(controller.platform.pending.borrow().is_empty());
+    assert_eq!(
+        controller.platform.events.borrow().as_slice(),
+        [
+            "query",
+            "query",
+            "begin:managed->original",
+            "query",
+            "cancel"
+        ]
+    );
+    controller.shutdown(now).unwrap();
+    assert_eq!(controller.platform.active, "original");
 }
 
 #[test]

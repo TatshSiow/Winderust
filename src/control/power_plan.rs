@@ -815,7 +815,27 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         target_guid: &str,
         effect: SwitchEffect,
     ) -> Result<SwitchTransition, SwitchAttemptFailure> {
-        match switch_from_verified(&mut self.platform, previous_guid.clone(), target_guid) {
+        let recovery = begin_switch_if_needed(&mut self.platform, &previous_guid, target_guid)
+            .map_err(|detail| SwitchAttemptFailure {
+                detail,
+                verified_target: false,
+            })?;
+        self.finish_switch(previous_guid, target_guid, effect, recovery)
+    }
+
+    fn finish_switch(
+        &mut self,
+        previous_guid: String,
+        target_guid: &str,
+        effect: SwitchEffect,
+        recovery: Option<P::RecoveryIntent>,
+    ) -> Result<SwitchTransition, SwitchAttemptFailure> {
+        match switch_from_verified(
+            &mut self.platform,
+            previous_guid.clone(),
+            target_guid,
+            recovery,
+        ) {
             Ok(transition) => Ok(transition),
             Err(failure) => {
                 let mut error = failure.message;
@@ -826,9 +846,8 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                         ..
                     }
                 );
-                let begin_failed = matches!(failure.state, FailedSwitchState::BeginFailed);
                 match failure.state {
-                    FailedSwitchState::Previous | FailedSwitchState::BeginFailed => {
+                    FailedSwitchState::Previous => {
                         self.current_guid = Some(previous_guid);
                     }
                     FailedSwitchState::External(actual_guid) => {
@@ -861,7 +880,6 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                 Err(SwitchAttemptFailure {
                     detail: error,
                     verified_target,
-                    begin_failed,
                 })
             }
         }
@@ -879,12 +897,29 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             self.relinquish_ownership()?;
             return Ok(false);
         }
-        let effect = SwitchEffect::Automatic(temporary_effect);
-        let transition = match self.switch_from_current(actual_guid, original_guid, effect) {
-            Ok(transition) => transition,
-            Err(failure)
-                if failure.begin_failed
-                    && self.uncertain_switch.is_none()
+        let begin = begin_switch_if_needed(&mut self.platform, &actual_guid, original_guid);
+        let transition = match begin {
+            Ok(recovery) => {
+                if recovery.is_some() {
+                    // The active plan may have changed while the recovery helper acknowledged Begin.
+                    let current = self.read_active_guid()?;
+                    if !same_guid(&current, expected_guid) {
+                        drop(recovery);
+                        self.current_guid = Some(current);
+                        self.relinquish_ownership()?;
+                        return Ok(false);
+                    }
+                }
+                self.finish_switch(
+                    actual_guid,
+                    original_guid,
+                    SwitchEffect::Automatic(temporary_effect),
+                    recovery,
+                )
+                .map_err(|failure| failure.detail)?
+            }
+            Err(_)
+                if self.uncertain_switch.is_none()
                     && self.local_restore_conflict.is_none()
                     && self
                         .last_verified_application
@@ -899,7 +934,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                 };
                 transition
             }
-            Err(failure) => return Err(failure.detail),
+            Err(error) => return Err(error),
         };
         if !matches!(temporary_effect, TemporaryEffect::Preserve) {
             self.record_ordinary_switch(&transition, temporary_effect);
@@ -1587,7 +1622,6 @@ enum CompensationState {
 struct SwitchAttemptFailure {
     detail: String,
     verified_target: bool,
-    begin_failed: bool,
 }
 
 struct SwitchFailure<D> {
@@ -1596,31 +1630,41 @@ struct SwitchFailure<D> {
 }
 
 enum FailedSwitchState<D> {
-    BeginFailed,
     Previous,
     External(String),
     Pending { recovery: D, allow_previous: bool },
+}
+
+fn begin_switch_if_needed<P: PowerPlanPlatform>(
+    platform: &mut P,
+    previous_guid: &str,
+    target_guid: &str,
+) -> Result<Option<P::RecoveryIntent>, String> {
+    if same_guid(previous_guid, target_guid) {
+        return Ok(None);
+    }
+    platform.begin_switch(previous_guid, target_guid).map(Some)
 }
 
 fn switch_from_verified<P: PowerPlanPlatform>(
     platform: &mut P,
     previous_guid: String,
     target_guid: &str,
+    recovery: Option<P::RecoveryIntent>,
 ) -> Result<SwitchTransition, SwitchFailure<<P::RecoveryIntent as PowerPlanRecoveryIntent>::Deferred>>
 {
-    if same_guid(&previous_guid, target_guid) {
+    let Some(recovery) = recovery else {
+        if !same_guid(&previous_guid, target_guid) {
+            return Err(SwitchFailure {
+                message: "Missing recovery intent for a power-plan change.".to_owned(),
+                state: FailedSwitchState::Previous,
+            });
+        }
         return Ok(SwitchTransition {
             previous_guid,
             target_guid: target_guid.to_owned(),
         });
-    }
-
-    let recovery = platform
-        .begin_switch(&previous_guid, target_guid)
-        .map_err(|message| SwitchFailure {
-            message,
-            state: FailedSwitchState::BeginFailed,
-        })?;
+    };
     if let Err(error) = platform.set_active(target_guid) {
         return compensate_failed_switch(
             platform,
