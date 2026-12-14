@@ -27,6 +27,7 @@ use crate::{
     },
     foreground::{executable_grouping_key, ProcessInfo},
     memory_units::MEBIBYTE,
+    platform::windows::gpu_memory::GpuMemorySample,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         notifications::{self, Observed},
@@ -246,6 +247,22 @@ impl List {
         }
         self.snapshot = Some(snapshot);
         self.projection = RowProjection::default();
+    }
+
+    pub(in crate::ui) fn record_initial_gpu_memory(
+        &mut self,
+        memory: BTreeMap<u32, GpuMemorySample>,
+    ) {
+        let by_gpu_memory = matches!(
+            self.effective_sort().0,
+            Column::DedicatedGpuMemory | Column::SharedGpuMemory
+        );
+        if let Some(Ok(snapshot)) = &mut self.snapshot {
+            snapshot.population.gpu_memory = memory;
+            if by_gpu_memory {
+                self.projection.sort = None;
+            }
+        }
     }
 
     pub(in crate::ui) fn clear_snapshot(&mut self) {
@@ -1206,7 +1223,6 @@ pub(in crate::ui) fn grouped_fixture() -> LiveSnapshot {
 mod interaction_tests {
     use super::*;
     use crate::application::priority_control::Kind;
-    use crate::platform::windows::gpu_memory::GpuMemorySample;
     use cpui::App;
     use cpui_test::{Element, Harness, Role, Setup};
 
@@ -1581,6 +1597,37 @@ mod interaction_tests {
         assert_eq!(list.projection.rows[0].members(), [0, 1]);
     }
 
+    #[test]
+    fn initial_gpu_memory_updates_sort_without_changing_selection() {
+        let mut list = List {
+            preferences: ProcessListSettings {
+                grouped: false,
+                ..Default::default()
+            },
+            sort: Some((Column::DedicatedGpuMemory, SortDirection::Ascending)),
+            ..List::default()
+        };
+        let snapshot = grouped_fixture().unwrap();
+        let first = &snapshot.population.processes[0];
+        let pid = first.id;
+        let selected = RowKey::Process(pid, first.creation_time);
+        list.selected = Some(selected.clone());
+        list.record(Ok(snapshot));
+        let status = RuntimeFeatureStatus::default();
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows[0].members(), [1]);
+        list.record_initial_gpu_memory(BTreeMap::from([(
+            pid,
+            GpuMemorySample {
+                dedicated_bytes: Some(8192),
+                shared_bytes: None,
+            },
+        )]));
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows[0].members(), [0]);
+        assert!(list.selected == Some(selected));
+    }
+
     struct Fixture {
         list: List,
         runtime: Arc<RuntimeHandle>,
@@ -1904,6 +1951,35 @@ mod interaction_tests {
             }
         }
         test.app.stop();
+    }
+
+    #[test]
+    fn initial_gpu_memory_keeps_visible_process_groups_expanded() {
+        crate::ui::test_both_languages(|language| {
+            for theme in [Theme::light(), Theme::dark()] {
+                for width in [560.0, 1680.0] {
+                    let mut test = process_list_with(Setup::new().size(width, 520.0).theme(theme));
+                    test.ctx.set_locale(crate::ui::locale(language));
+                    test.click(Role::Button, &t!("process_list.expand_group"));
+                    test.frame();
+                    let before = first_group_member(&test).node.bounds();
+                    assert!(test.find(Role::Label, "8.0 MiB").is_none());
+                    test.app.list.record_initial_gpu_memory(BTreeMap::from([(
+                        u32::MAX - 1,
+                        GpuMemorySample {
+                            dedicated_bytes: Some(8 * MEBIBYTE),
+                            shared_bytes: None,
+                        },
+                    )]));
+                    test.frame();
+                    assert_eq!(first_group_member(&test).node.bounds(), before);
+                    if width == 1680.0 {
+                        assert!(test.find(Role::Label, "8.0 MiB").is_some());
+                    }
+                    test.app.stop();
+                }
+            }
+        });
     }
 
     #[test]

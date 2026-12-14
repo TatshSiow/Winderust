@@ -14,8 +14,12 @@ snapshot also triggers a fresh Toolhelp read. Confirmed tree actions always
 enumerate with Toolhelp independently of the displayed rows.
 With GPU columns off, `list_processes_with_resources` samples CPU, memory,
 and Efficiency Mode on the same limited-query handle as the catalog entry.
-One `GetProcessTimes` call supplies creation time and CPU counters. GPU sampling
-still checks the captured process generation after collecting the GPU counters.
+One `GetProcessTimes` call supplies creation time and CPU counters. When a
+reader starts with GPU columns visible, it sends these rows first and primes
+the requested GPU counters on the same worker. The first GPU Memory update
+rechecks creation times for PIDs in both the early rows and the GPU readings.
+Missing or replaced PIDs stay unavailable. Subsequent GPU refreshes verify
+the captured process generation after collecting the GPU counters.
 The image path query starts with a stack buffer and grows on
 `ERROR_INSUFFICIENT_BUFFER` up to the Windows extended-path limit.
 

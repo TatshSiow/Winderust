@@ -522,11 +522,16 @@ impl Workspace {
                 generation: self.status.generation,
             }
         };
-        if let Some(Reading::Dashboard(processes)) =
-            self.reader
-                .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
+        match self
+            .reader
+            .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
         {
-            self.processes.record(processes);
+            Some(Reading::Dashboard(processes)) => self.processes.record(processes),
+            Some(Reading::DashboardRows(snapshot)) => self.processes.record(Ok(snapshot)),
+            Some(Reading::DashboardGpuMemory(memory)) => {
+                self.processes.record_initial_gpu_memory(memory);
+            }
+            _ => {}
         }
         window_events
     }

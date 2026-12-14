@@ -166,6 +166,13 @@ Usage, GPU Memory, resource sampling and CPU deltas separately. `residual_us`
 includes GPU identity filtering and work outside the timed stages. Check the
 PID counts for each GPU column as well as their union.
 
+To time the Dashboard's first Process List rows, run
+`cargo test --locked --bin winderust ui::profile_dashboard_start -- --ignored --exact --nocapture`
+in fresh processes. Both Dashboard readers run. Compare `rows_us` for row
+availability, `gpu_us` for the first GPU Memory response and `both_us` for
+both readers to finish. These times exclude drawing. Keep GPU PID counts
+and process sample counts alongside the timings.
+
 To measure idle automation, run
 `cargo test --locked --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
 The default case checks that no worker starts. The second case counts one

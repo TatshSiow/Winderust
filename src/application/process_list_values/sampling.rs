@@ -41,6 +41,41 @@ pub(crate) struct Snapshot {
 }
 
 impl LiveSampler {
+    pub(crate) fn sample_initial_rows(
+        &mut self,
+        gpu_usage: bool,
+        gpu_memory: bool,
+    ) -> Option<LiveSnapshot> {
+        (self.previous.is_none() && (gpu_usage || gpu_memory)).then(|| self.sample(false, false))
+    }
+
+    pub(crate) fn sample_initial_gpu_memory(
+        &mut self,
+        gpu_usage: bool,
+        gpu_memory: bool,
+    ) -> BTreeMap<u32, GpuMemorySample> {
+        let Some(samples) = self.previous.as_deref() else {
+            crate::backend::diagnostics::error(
+                "process_list.initial_gpu_memory_missing_rows",
+                "Initial GPU Memory requires a Process List sample.",
+            );
+            return BTreeMap::new();
+        };
+        if gpu_usage {
+            // The first GPU Usage collection establishes the baseline for the next refresh.
+            let _ = sample_gpu_usage(&mut self.gpu_usage_query);
+        }
+        let mut memory = if gpu_memory {
+            self.gpu_memory.sample().unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        retain_initial_gpu_memory(&mut memory, samples, |pid| {
+            foreground::process_list::process_cpu_times(pid).map(|(created, _)| created)
+        });
+        memory
+    }
+
     pub(crate) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
         if !gpu_usage {
             self.gpu_usage_query = None;
@@ -186,6 +221,19 @@ fn retain_verified_gpu_samples(
     gpu_memory.retain(|pid, _| samples.contains_key(pid));
 }
 
+fn retain_initial_gpu_memory(
+    memory: &mut BTreeMap<u32, GpuMemorySample>,
+    samples: &BTreeMap<u32, ProcessResourceSample>,
+    mut creation_time: impl FnMut(u32) -> Option<u64>,
+) {
+    // Reopen only GPU PIDs to verify that the earlier row still names the same process.
+    memory.retain(|pid, _| {
+        samples
+            .get(pid)
+            .is_some_and(|sample| creation_time(*pid) == Some(sample.creation_time))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,5 +370,25 @@ mod tests {
 
         assert_eq!(gpu_usage, HashMap::from([(current, 12.5)]));
         assert_eq!(gpu_memory, BTreeMap::from([(current, memory)]));
+    }
+
+    #[test]
+    fn initial_gpu_memory_excludes_replaced_unreadable_and_absent_processes() {
+        let now = Instant::now();
+        let samples = (1..=3)
+            .map(|pid| (pid, resource_sample(now, 42, 0)))
+            .collect();
+        let memory = GpuMemorySample {
+            dedicated_bytes: Some(8192),
+            shared_bytes: None,
+        };
+        let mut gpu_memory = (1..=4).map(|pid| (pid, memory)).collect();
+        retain_initial_gpu_memory(&mut gpu_memory, &samples, |pid| match pid {
+            1 => Some(42),
+            2 => Some(43),
+            3 => None,
+            _ => unreachable!(),
+        });
+        assert_eq!(gpu_memory, BTreeMap::from([(1, memory)]));
     }
 }

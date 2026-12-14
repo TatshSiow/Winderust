@@ -185,8 +185,10 @@ Run the [development checks](development.md#project-basics) after architecture c
 - `src/application/process_list_values/sampling.rs` combines resource samples
   with requested GPU readings and calculates CPU usage across consecutive
   snapshots. A PID must match the same creation time in both samples.
-  The UI reader owns the sampler's lifetime. `src/ui/process_list/live.rs`
-  owns row presentation and interaction.
+  The UI reader owns the sampler's lifetime. On the first GPU-enabled read
+  it can deliver rows before the counters finish opening. One request remains
+  outstanding until the GPU Memory response arrives, even when empty.
+  `src/ui/process_list/live.rs` owns row presentation and interaction.
 - `src/features/priority_control.rs` shares automatic target eligibility across all
   seven Priority Control features. Thread Priority uses the observed session and
   checks access per thread. Process Priority keeps its guarded path check.
