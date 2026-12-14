@@ -18,7 +18,7 @@ cpui-render = "=0.2.1"
 csv = "1.4.0"
 foldhash = "0.2.0"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
-rfd = { version = "0.17.2", default-features = false }
+rfd = { version = "0.18.0", default-features = false }
 rust-i18n = "4"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
