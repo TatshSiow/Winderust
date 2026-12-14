@@ -112,9 +112,11 @@ not run yet.
 ## Priority Control checks
 
 The native handoff check applies Process Priority and Efficiency Mode to one
-disposable child. It withdraws the claims in both orders and reads back the
-priority class and complete power throttling state after each handoff and
-shutdown. Run it on an interactive Windows desktop.
+disposable child starting at Normal. It withdraws the claims in both orders and
+checks the priority class and complete power throttling state. When both rules
+request Idle, withdrawing Efficiency Mode must restore the power state while
+Process Priority keeps Idle until shutdown. Run on an interactive Windows desktop
+without competing background policies for the child.
 
 ```powershell
 cargo test --locked --bin winderust priority_control_native:: -- --ignored --nocapture --test-threads=1

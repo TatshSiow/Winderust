@@ -16,7 +16,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
 struct OwnedChild(Child);
 
@@ -36,7 +36,7 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
     let mut child = OwnedChild(
         Command::new(&image)
             .args(["-n", "60", "127.0.0.1"])
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
             .stdout(Stdio::null())
             .spawn()
             .map_err(|error| error.to_string())?,
@@ -86,11 +86,11 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         ))
     };
     let baseline = read()?;
-    let requested = if baseline.0 == PriorityClassValue::BelowNormal.raw() {
-        PriorityClassValue::Normal
-    } else {
-        PriorityClassValue::BelowNormal
-    };
+    assert_eq!(
+        baseline.0, NORMAL_PRIORITY_CLASS,
+        "Check for an external priority policy"
+    );
+    let requested = PriorityClassValue::BelowNormal;
     let mut settings = Settings::default();
     settings.general.allow_cross_session_process_control = false;
     settings.process_priority.enabled = true;
@@ -133,6 +133,31 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         }
         assert_eq!(read()?, baseline);
     }
+    // Both background policies can request Idle. Only Efficiency Mode owns power throttling.
+    let idle = PriorityClassValue::Idle;
+    settings.process_priority.background_priority = idle.setting();
+    settings.process_priority.preserve_background_priority = true;
+    let priority = runner.run_process_priority_update(&settings, false, &mut pass());
+    assert_eq!(priority.adjusted_processes, 1, "{priority:?}");
+    assert_eq!(read()?, (idle.raw(), baseline.1));
+    runner.run_process_priority_update(&settings, true, &mut pass());
+    assert_eq!(read()?, baseline);
+
+    // Match the worker's dispatch order, including the handoff to a same-value claim.
+    let mut observations = pass();
+    runner.run_efficiency_mode_update(&settings, false, &mut observations);
+    let throttled = read()?;
+    assert_eq!(throttled.0, idle.raw());
+    assert!(throttled.1.execution_speed_enabled());
+    assert_ne!(throttled.1, baseline.1, "Expected a power state transition");
+    let priority = runner.run_process_priority_update(&settings, false, &mut observations);
+    assert_eq!(
+        priority.efficiency_mode_shadowed_processes, 1,
+        "{priority:?}"
+    );
+    assert_eq!(read()?, throttled);
+    runner.run_efficiency_mode_update(&settings, true, &mut pass());
+    assert_eq!(read()?, (idle.raw(), baseline.1));
     runner.shutdown()?;
     assert_eq!(read()?, baseline);
     Ok(())
