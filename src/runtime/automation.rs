@@ -1763,8 +1763,7 @@ fn run_background_automation(
             .winner()
             .filter(|_| plan.adaptive_uses_running_app);
         let lost = winner.and_then(|id| observations.process_generation_lost(id));
-        let mut by_running_app_due =
-            lost == Some(true) || schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);
+        let mut by_running_app_due = plan.running_app_due(&scheduler, now, lost);
         let adaptive_engine_process_status = if running_app_refresh.adaptive_due(
             &plan,
             &mut scheduler,

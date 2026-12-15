@@ -149,6 +149,9 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     refresh.refreshed(&plan, &mut scheduler, next, recovered);
     assert_eq!(READS.load(Ordering::Relaxed), 3);
     assert!(!schedule.is_due(&scheduler, ByRunningApp, next));
+    assert!(!plan.running_app_due(&scheduler, next, None));
+    assert!(!plan.running_app_due(&scheduler, next, Some(false)));
+    assert!(plan.running_app_due(&scheduler, next, Some(true)));
     assert!(refresh.adaptive_due(&plan, &mut scheduler, next, false, recovered));
     let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
     let status = status.unwrap();

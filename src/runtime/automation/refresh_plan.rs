@@ -228,6 +228,18 @@ impl PassInputs<'_> {
 }
 
 impl RefreshPlan {
+    pub(super) fn running_app_due(
+        &self,
+        scheduler: &RefreshScheduler,
+        now: Instant,
+        generation_lost: Option<bool>,
+    ) -> bool {
+        generation_lost == Some(true)
+            || self
+                .schedule
+                .is_due(scheduler, RefreshDomain::ByRunningApp, now)
+    }
+
     pub(super) fn new(
         input: PassInputs<'_>,
         runner: &RuntimeCore,
