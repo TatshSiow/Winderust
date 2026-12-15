@@ -79,9 +79,13 @@ impl AppSuspensionManager {
             )
         };
         let visible_processes = match window_owners {
-            Some(Ok(window_owners)) => {
-                ProtectedProcesses::capture(&processes, false, None, window_owners)
-            }
+            Some(Ok(window_owners)) => Some(ProtectedProcesses::capture(
+                &processes,
+                None,
+                window_owners,
+                None,
+                None,
+            )),
             Some(Err(_)) => {
                 return Err(TargetObservationFailure::VisibleWindowsUnknown(
                     self.targets_to_release_without_visibility(
@@ -91,7 +95,7 @@ impl AppSuspensionManager {
                     ),
                 ));
             }
-            None => ProtectedProcesses::default(),
+            None => None,
         };
         let mut target_processes = BTreeMap::new();
         let mut running_apps = BTreeSet::new();
@@ -150,7 +154,9 @@ impl AppSuspensionManager {
             let focused = is_focused(process.id, executable_path);
             let visible = !focused
                 && policy.suspend_visible_window_apps != policy.suspend_background_apps
-                && visible_processes.contains(process.id, Path::new(executable_path));
+                && visible_processes.as_ref().is_some_and(|visible| {
+                    visible.contains(process.id, Path::new(executable_path))
+                });
             let tier = PriorityProcessTier::from_flags(focused, visible);
             let eligible = tier.select(
                 false,

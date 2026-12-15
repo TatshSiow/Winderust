@@ -1025,36 +1025,72 @@ pub fn is_foreground_process(
             .is_some_and(|foreground| same_executable_path(foreground, executable_path))
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProtectedProcesses {
     process_ids: Arc<BTreeSet<u32>>,
     foreground_process_id: Option<u32>,
     executable_paths: Vec<PathBuf>,
+    unresolved_rows: BTreeSet<usize>,
+    pub(crate) window_paths_complete: bool,
 }
 
 impl ProtectedProcesses {
-    pub fn capture(
+    pub(crate) fn capture(
         processes: &[ProcessInfo],
-        protect_foreground_app: bool,
         foreground_process_id: Option<u32>,
         visible_window_process_ids: impl Into<Arc<BTreeSet<u32>>>,
-    ) -> Self {
-        let visible_window_process_ids = visible_window_process_ids.into();
-        let foreground_process_id = foreground_process_id.filter(|_| protect_foreground_app);
-        let executable_paths = processes
-            .iter()
-            .filter(|process| {
-                visible_window_process_ids.contains(&process.id)
-                    || foreground_process_id == Some(process.id)
-            })
-            .filter_map(verified_process_executable_path)
-            .map(Cow::into_owned)
-            .collect();
-        Self {
-            process_ids: visible_window_process_ids,
+        previous: Option<&Arc<Self>>,
+        mut early_paths: Option<&mut BTreeMap<(usize, u32, u64), PathBuf>>,
+    ) -> Arc<Self> {
+        let process_ids = visible_window_process_ids.into();
+        if let Some(previous) = previous {
+            // Only the shared, enriched snapshot has a prior classification.
+            debug_assert!(Arc::ptr_eq(&process_ids, &previous.process_ids));
+            let mut visible = Arc::clone(previous);
+            for &row in &previous.unresolved_rows {
+                if let Some(path) = verified_process_executable_path(&processes[row]) {
+                    let updated = Arc::make_mut(&mut visible);
+                    updated.unresolved_rows.remove(&row);
+                    updated.executable_paths.push(path.into_owned());
+                    updated.window_paths_complete =
+                        updated.executable_paths.len() == process_ids.len();
+                }
+            }
+            return visible;
+        }
+        let mut executable_paths = Vec::new();
+        let mut unresolved_rows = BTreeSet::new();
+        for (index, process) in processes.iter().enumerate() {
+            if !process_ids.contains(&process.id) && foreground_process_id != Some(process.id) {
+                continue;
+            }
+            let Some(generation) = process.creation_time else {
+                continue;
+            };
+            let key = (index, process.id, generation);
+            if let Some(paths) = &mut early_paths {
+                if let Some(saved) = paths.get(&key).filter(|_| process.image_path.is_none()) {
+                    executable_paths.push(saved.clone());
+                    continue;
+                }
+            }
+            if let Some(path) = verified_process_executable_path(process) {
+                if let Some(paths) = &mut early_paths {
+                    paths.entry(key).or_insert_with(|| path.to_path_buf());
+                }
+                executable_paths.push(path.into_owned());
+            } else {
+                unresolved_rows.insert(index);
+            }
+        }
+        Arc::new(Self {
+            window_paths_complete: foreground_process_id.is_none()
+                && executable_paths.len() == process_ids.len(),
+            process_ids,
             foreground_process_id,
             executable_paths,
-        }
+            unresolved_rows,
+        })
     }
 
     pub fn contains(&self, process_id: u32, executable_path: &Path) -> bool {

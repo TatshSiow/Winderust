@@ -276,7 +276,8 @@ fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
         process(42, r"C:\Apps\Foreground\app.exe"),
         process(77, r"C:\Apps\Visible\app.exe"),
     ];
-    let protected = ProtectedProcesses::capture(&processes, true, Some(42), BTreeSet::from([77]));
+    let protected =
+        ProtectedProcesses::capture(&processes, Some(42), BTreeSet::from([77]), None, None);
 
     assert!(protected.contains(42, Path::new(r"C:\Apps\helper.exe")));
     assert!(protected.contains(77, Path::new(r"C:\Apps\helper.exe")));
@@ -294,7 +295,7 @@ fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
     candidate.image_path = Some(PathBuf::from(r"C:\Apps\Visible\app.exe"));
     assert!(protected.may_contain(&candidate));
 
-    let unprotected = ProtectedProcesses::capture(&processes, false, Some(42), BTreeSet::new());
+    let unprotected = ProtectedProcesses::capture(&processes, None, BTreeSet::new(), None, None);
     assert!(!unprotected.contains(42, Path::new(r"C:\Apps\Foreground\app.exe")));
 }
 
@@ -626,9 +627,10 @@ fn observed_image_and_visible_siblings_require_the_captured_generation() {
     let capture = |process: &ProcessInfo| {
         ProtectedProcesses::capture(
             std::slice::from_ref(process),
-            false,
             None,
             BTreeSet::from([id]),
+            None,
+            None,
         )
     };
     observed.image_path = None;
