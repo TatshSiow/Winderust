@@ -722,7 +722,7 @@ impl RuntimeHandle {
                     .record_resource_thresholds_policy_change(&state.settings, &settings.value);
                 if state.settings.advanced.process_guard != settings.value.advanced.process_guard {
                     state.pending_guarded_thresholds.extend(
-                        crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+                        crate::config::BUILT_IN_PROCESS_EXCLUSIONS
                             .iter()
                             .copied()
                             .filter(|name| {
@@ -2320,7 +2320,7 @@ fn current_resource_thresholds_settings(
         && current.enabled
         && current.same_monitoring_policy(&expected.resource_thresholds)
         && !state.settings.advanced.process_guard.excludes(app)
-        && crate::foreground::builtin_process_name(app)
+        && crate::config::builtin_process_name(app)
             .is_none_or(|name| !state.pending_guarded_thresholds.contains(name))
         && state.settings.general.allow_cross_session_process_control
             == expected.general.allow_cross_session_process_control

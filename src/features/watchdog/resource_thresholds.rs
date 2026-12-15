@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -136,7 +137,7 @@ pub(crate) fn selector_basename_matches(
         }
         ResourceThresholdsSelector::NamePattern {
             executable_name_pattern,
-        } => executable_name_pattern.matches(process_name),
+        } => executable_name_pattern.matches(process_name, &ExecutableObservations),
     }
 }
 
@@ -193,7 +194,7 @@ pub(crate) fn matching_path<'a>(
         ResourceThresholdsSelector::NamePattern {
             executable_name_pattern,
         } => process.image_path.as_deref().filter(|path| {
-            executable_name_pattern.matches(&process.name)
+            executable_name_pattern.matches(&process.name, &ExecutableObservations)
                 && path_has_executable_name(path, &process.name)
         }),
         _ => None,
@@ -238,7 +239,7 @@ impl ResourceThresholdsManager {
         if !names.is_empty() {
             self.states.retain(|(_, path), _| {
                 path.to_str()
-                    .and_then(crate::foreground::builtin_process_name)
+                    .and_then(crate::config::builtin_process_name)
                     .is_none_or(|name| !names.contains(name))
             });
         }

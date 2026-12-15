@@ -1,3 +1,4 @@
+use crate::config::ExecutableIdentity;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -225,7 +226,7 @@ pub struct ProcessGuardSettings {
 
 impl ProcessGuardSettings {
     pub(crate) fn allows_listed_path(&self, path: &std::path::Path) -> bool {
-        crate::foreground::is_process_guard_override_path(path)
+        crate::config::is_process_guard_override_path(path)
             && path.to_str().is_some_and(|path| !self.is_enabled(path))
     }
 
@@ -233,14 +234,15 @@ impl ProcessGuardSettings {
         &self,
         previous: &Self,
         selector: &crate::config::ExecutableSelector,
+        identity: &impl ExecutableIdentity,
     ) -> bool {
         self.disabled_executables
             .symmetric_difference(&previous.disabled_executables)
-            .any(|name| selector.basename_may_match(name))
+            .any(|name| selector.basename_may_match(name, identity))
     }
 
     pub(crate) fn excludes(&self, process: &str) -> bool {
-        crate::foreground::builtin_process_name(process)
+        crate::config::builtin_process_name(process)
             .is_some_and(|name| self.excludes_builtin_name(name))
     }
 
@@ -249,12 +251,12 @@ impl ProcessGuardSettings {
     }
 
     pub(crate) fn is_enabled(&self, process: &str) -> bool {
-        crate::foreground::builtin_process_name(process)
+        crate::config::builtin_process_name(process)
             .is_none_or(|name| !self.disabled_executables.contains(name))
     }
 
     pub(crate) fn set_enabled(&mut self, process: &str, enabled: bool) {
-        let Some(name) = crate::foreground::builtin_process_name(process) else {
+        let Some(name) = crate::config::builtin_process_name(process) else {
             return;
         };
         if enabled {
@@ -2388,8 +2390,9 @@ impl IoPrioritySettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessIoPrioritySetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.io_priority_override(foreground, visible_window)
         })
     }
@@ -2401,8 +2404,9 @@ impl ProcessPrioritySettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessPrioritySetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.process_priority_override(foreground, visible_window)
         })
     }
@@ -2414,8 +2418,9 @@ impl ThreadPrioritySettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessThreadPrioritySetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.thread_priority_override(foreground, visible_window)
         })
     }
@@ -2427,8 +2432,9 @@ impl DynamicPriorityBoostSettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessDynamicPriorityBoostSetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.dynamic_priority_boost_override(foreground, visible_window)
         })
     }
@@ -2440,8 +2446,9 @@ impl GpuPrioritySettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessGpuPrioritySetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.gpu_priority_override(foreground, visible_window)
         })
     }
@@ -2453,20 +2460,29 @@ impl MemoryPrioritySettings {
         process_name: &str,
         foreground: bool,
         visible_window: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Option<Option<ProcessMemoryPrioritySetting>> {
-        process_custom_rule_override(&self.exclusions, process_name, |rule| {
+        process_custom_rule_override(&self.exclusions, process_name, identity, |rule| {
             rule.memory_priority_override(foreground, visible_window)
         })
     }
 }
 
-fn process_exclusion_rule_matches(rule: &ProcessExclusionRule, process_name: &str) -> bool {
-    rule.enabled && rule.selector.matches_path(Path::new(process_name))
+fn process_exclusion_rule_matches(
+    rule: &ProcessExclusionRule,
+    process_name: &str,
+    identity: &impl ExecutableIdentity,
+) -> bool {
+    rule.enabled
+        && rule
+            .selector
+            .matches_path(Path::new(process_name), identity)
 }
 
 fn process_custom_rule_override<T>(
     rules: &[ProcessExclusionRule],
     process_name: &str,
+    identity: &impl ExecutableIdentity,
     value: impl Fn(&ProcessExclusionRule) -> T,
 ) -> Option<Option<T>>
 where
@@ -2474,7 +2490,7 @@ where
 {
     rules
         .iter()
-        .filter(|rule| process_exclusion_rule_matches(rule, process_name))
+        .filter(|rule| process_exclusion_rule_matches(rule, process_name, identity))
         .min_by_key(|rule| rule.selector.specificity())
         .map(|rule| {
             let value = value(rule);
@@ -2487,13 +2503,19 @@ impl TimerResolutionSettings {
         &self,
         process_name: &str,
         guard: &ProcessGuardSettings,
+        identity: &impl ExecutableIdentity,
     ) -> Option<(&str, u32)> {
         if guard.excludes(process_name) || !Path::new(process_name).is_absolute() {
             return None;
         }
         self.rules
             .iter()
-            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .filter(|rule| {
+                rule.enabled
+                    && rule
+                        .selector
+                        .matches_path(Path::new(process_name), identity)
+            })
             .min_by_key(|rule| rule.selector.specificity())
             .map(|rule| (rule.selector.value(), rule.desired_100ns))
     }
@@ -2513,19 +2535,33 @@ impl EfficiencyModeSettings {
                     .resolve(self.visible_window_efficiency_mode)
     }
 
-    pub fn custom_rule_for(&self, process_name: &str) -> Option<&EfficiencyModeRule> {
+    pub fn custom_rule_for(
+        &self,
+        process_name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<&EfficiencyModeRule> {
         self.custom_rules
             .iter()
-            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+            .filter(|rule| {
+                rule.enabled
+                    && rule
+                        .selector
+                        .matches_path(Path::new(process_name), identity)
+            })
             .min_by_key(|rule| rule.selector.specificity())
     }
 }
 
 impl CpuAllocationSettings {
-    pub fn contains_rule_for(&self, process_name: &str) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| rule.selector.matches_path(Path::new(process_name)))
+    pub fn contains_rule_for(
+        &self,
+        process_name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.selector
+                .matches_path(Path::new(process_name), identity)
+        })
     }
 }
 
@@ -2615,17 +2651,25 @@ impl AdaptiveEngineProcessSettings {
         self.maximum_restrained_apps = tuning.maximum_restrained_apps;
     }
 
-    pub(crate) fn excludes_executable_name(&self, name: &str) -> bool {
+    pub(crate) fn excludes_executable_name(
+        &self,
+        name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
         self.custom_rules
             .iter()
-            .any(|rule| rule.enabled && rule.selector.matches_name(name))
+            .any(|rule| rule.enabled && rule.selector.matches_name(name, identity))
     }
 
-    pub(crate) fn excludes_executable_path(&self, path: &str) -> bool {
+    pub(crate) fn excludes_executable_path(
+        &self,
+        path: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
         self.custom_rules.iter().any(|rule| {
             rule.enabled
                 && rule.selector.exact_path().is_some()
-                && rule.selector.matches_path(Path::new(path))
+                && rule.selector.matches_path(Path::new(path), identity)
         })
     }
 }

@@ -89,7 +89,7 @@ impl SuspensionTarget {
 
 #[cfg(test)]
 pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
-    !crate::foreground::is_builtin_process_excluded(&target.name)
+    !crate::config::is_builtin_process_excluded(&target.name)
         && target.session_id.is_some_and(|session_id| session_id != 0)
         && target.is_service_account == Some(false)
 }

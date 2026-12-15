@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use cpui::{Align, TableColumn, Ui};
 use rust_i18n::t;
 
@@ -274,7 +275,9 @@ impl Editor {
                         super::file_name(executable_path).eq_ignore_ascii_case("winderust.exe")
                     }
                     Selector::NamePattern { .. } => false,
-                } && !rules.iter().any(|rule| rule.selector.same_target(selector))
+                } && !rules
+                    .iter()
+                    .any(|rule| rule.selector.same_target(selector, &executable_identity()))
             })
             .map(ResourceThresholdsRule::with_selector);
         if let Some(rule) = new_rule {

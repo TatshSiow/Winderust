@@ -96,6 +96,7 @@ pub(crate) mod basic_snapshot;
 pub(crate) mod cpu_allocation;
 pub(crate) mod cpu_limiter;
 pub(crate) mod dynamic_priority_boost;
+pub(crate) mod executable_identity;
 pub(crate) mod gpu_memory;
 pub(crate) mod gpu_priority;
 pub(crate) mod gpu_usage;

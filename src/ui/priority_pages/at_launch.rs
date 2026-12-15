@@ -2,6 +2,7 @@ use super::{
     app_rule_table, priority_label, rule_remove, rule_select, table_fill_width, Editor,
     TableSortKey,
 };
+use crate::application::process_rules::executable_identity;
 use crate::ui::table::{rule_checkbox_column, rule_toolbar_with_query};
 use crate::{
     application::{
@@ -46,9 +47,11 @@ impl Editor {
         }
         let rules = &global.process_priority_at_launch.rules;
         let request = self.launch_path.take();
-        let existing = request
-            .as_deref()
-            .and_then(|path| rules.iter().find(|rule| rule.matches_path(path)));
+        let existing = request.as_deref().and_then(|path| {
+            rules
+                .iter()
+                .find(|rule| rule.matches_path(path, &executable_identity()))
+        });
         if let Some(path) = request.as_deref().filter(|_| existing.is_none()) {
             self.reveal_added_launch_rule = true;
             self.path
@@ -212,7 +215,9 @@ impl Editor {
                 .add_rule_dialog(ui, add, false, &global.advanced.process_guard, |target| {
                     target.exact_path().is_some_and(|path| {
                         ProcessPriorityAtLaunchRule::valid_path(path)
-                            && !global.process_priority_at_launch.contains_path(path)
+                            && !global
+                                .process_priority_at_launch
+                                .contains_path(path, &executable_identity())
                     })
                 });
         if let Some(ExecutableSelector::ExactPath { executable_path }) = selected {

@@ -2,9 +2,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::foreground::process_list::{
-    executable_basename_may_match, path_has_executable_name, same_executable_name,
-    same_executable_path,
+use super::{
+    executable_identity::{executable_basename_may_match, path_has_executable_name},
+    ExecutableIdentity,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,58 +91,67 @@ impl ExecutableSelector {
         }
     }
 
-    pub(crate) fn matches_name(&self, name: &str) -> bool {
+    pub(crate) fn matches_name(&self, name: &str, identity: &impl ExecutableIdentity) -> bool {
         match self {
             Self::ExactPath { .. } => false,
-            Self::ExactName { executable_name } => same_executable_name(name, executable_name),
+            Self::ExactName { executable_name } => identity.same_name(name, executable_name),
             Self::NamePattern {
                 executable_name_pattern,
-            } => executable_name_pattern.matches(name),
+            } => executable_name_pattern.matches(name, identity),
         }
     }
 
-    pub(crate) fn basename_may_match(&self, name: &str) -> bool {
+    pub(crate) fn basename_may_match(
+        &self,
+        name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
         match self.exact_path() {
             Some(path) => Path::new(path.trim_start())
                 .file_name()
                 .and_then(|value| value.to_str())
-                .is_some_and(|value| executable_basename_may_match(name, value)),
-            None => self.matches_name(name),
+                .is_some_and(|value| executable_basename_may_match(name, value, identity)),
+            None => self.matches_name(name, identity),
         }
     }
 
-    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+    pub(crate) fn matches_path(&self, path: &Path, identity: &impl ExecutableIdentity) -> bool {
         match self.exact_path() {
             Some(target) => {
                 let target = target.trim_start();
                 !target.is_empty()
                     && !path.as_os_str().is_empty()
-                    && same_executable_path(Path::new(target), path)
+                    && identity.same_path(Path::new(target), path)
             }
             None => {
                 path.is_absolute()
                     && path
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| self.matches_name(name))
+                        .is_some_and(|name| self.matches_name(name, identity))
             }
         }
     }
 
-    pub(crate) fn matches_observed_path(&self, path: &Path, name: &str) -> bool {
-        self.basename_may_match(name)
-            && (self.exact_path().is_some() || path_has_executable_name(path, name))
-            && self.matches_path(path)
+    pub(crate) fn matches_observed_path(
+        &self,
+        path: &Path,
+        name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
+        self.basename_may_match(name, identity)
+            && (self.exact_path().is_some() || path_has_executable_name(path, name, identity))
+            && self.matches_path(path, identity)
     }
 
-    pub(crate) fn same_target(&self, other: &Self) -> bool {
+    pub(crate) fn same_target(&self, other: &Self, identity: &impl ExecutableIdentity) -> bool {
         match (self, other) {
             (Self::ExactPath { .. }, Self::ExactPath { executable_path }) => {
-                self.matches_path(Path::new(executable_path.trim_start()))
+                self.matches_path(Path::new(executable_path.trim_start()), identity)
             }
             (Self::ExactName { .. }, Self::ExactName { .. })
             | (Self::NamePattern { .. }, Self::NamePattern { .. }) => {
-                same_executable_name(self.value(), other.value())
+                identity.same_name(self.value(), other.value())
             }
             _ => false,
         }
@@ -204,7 +213,7 @@ impl ExecutableNamePattern {
         &self.0
     }
 
-    pub(crate) fn matches(&self, name: &str) -> bool {
+    pub(crate) fn matches(&self, name: &str, identity: &impl ExecutableIdentity) -> bool {
         if name.is_empty() {
             return false;
         }
@@ -236,7 +245,7 @@ impl ExecutableNamePattern {
                     let expected_len = expected.len_utf8();
                     let actual_len = actual.len_utf8();
                     if expected == '?'
-                        || same_executable_name(&pattern[..expected_len], &remaining[..actual_len])
+                        || identity.same_name(&pattern[..expected_len], &remaining[..actual_len])
                     {
                         pattern = &pattern[expected_len..];
                         remaining = &remaining[actual_len..];
@@ -261,25 +270,57 @@ impl ExecutableNamePattern {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecutableNamePattern, ExecutableSelector, Path};
+    use super::{ExecutableIdentity, ExecutableNamePattern, ExecutableSelector, Path};
+    use crate::config::TestIdentity;
+
+    #[test]
+    fn selector_short_circuits_before_native_comparisons() {
+        struct RejectBasename;
+
+        impl ExecutableIdentity for RejectBasename {
+            fn same_name(&self, left: &str, right: &str) -> bool {
+                assert_eq!((left, right), ("other.exe", "worker.exe"));
+                false
+            }
+
+            fn same_path(&self, _: &Path, _: &Path) -> bool {
+                panic!("rejected candidates must skip path comparisons")
+            }
+        }
+
+        let exact = ExecutableSelector::from(r"C:\Apps\worker.exe");
+        assert!(!exact.matches_observed_path(
+            Path::new(r"C:\Apps\worker.exe"),
+            "other.exe",
+            &RejectBasename,
+        ));
+        assert!(!exact.matches_path(Path::new(""), &RejectBasename));
+        let pattern = ExecutableSelector::from_name("worker-?.exe").unwrap();
+        assert!(pattern.matches_name("WORKER-\u{1f9ea}.exe", &RejectBasename));
+        assert!(!pattern.same_target(&exact, &RejectBasename));
+    }
 
     #[test]
     fn shared_selector_verifies_path_and_basename_before_matching() {
         let target = ExecutableSelector::from_name("Worker-?.exe").unwrap();
         for path in [r"C:\Apps\Worker-A.exe", r"D:\Tools\Worker-A.exe"] {
-            assert!(target.matches_observed_path(Path::new(path), "worker-a.exe"));
+            assert!(target.matches_observed_path(Path::new(path), "worker-a.exe", &TestIdentity));
         }
-        assert!(!target.matches_observed_path(Path::new(r"C:\Apps\Worker-B.exe"), "worker-a.exe"));
-        assert!(!target.matches_path(Path::new("Worker-A.exe")));
+        assert!(!target.matches_observed_path(
+            Path::new(r"C:\Apps\Worker-B.exe"),
+            "worker-a.exe",
+            &TestIdentity
+        ));
+        assert!(!target.matches_path(Path::new("Worker-A.exe"), &TestIdentity));
         let exact: ExecutableSelector = r"C:\Apps\Worker-A.exe".into();
-        assert!(!exact.matches_path(Path::new(r"D:\Tools\Worker-A.exe")));
+        assert!(!exact.matches_path(Path::new(r"D:\Tools\Worker-A.exe"), &TestIdentity));
     }
 
     #[test]
     fn executable_name_patterns_match_the_entire_name_and_retry_stars() {
         let pattern = ExecutableNamePattern::try_from("\u{00c9}diteur*-?.exe".to_owned()).unwrap();
         for name in ["\u{00e9}diteur-\u{1f9ea}.EXE", "\u{00e9}diteur-a-b.EXE"] {
-            assert!(pattern.matches(name), "{name}");
+            assert!(pattern.matches(name, &TestIdentity), "{name}");
         }
         for name in [
             "\u{00e9}diteur-.exe",
@@ -287,7 +328,7 @@ mod tests {
             "\u{00e9}diteur-a.exe.old",
             "my-\u{00e9}diteur-a.exe",
         ] {
-            assert!(!pattern.matches(name), "{name}");
+            assert!(!pattern.matches(name, &TestIdentity), "{name}");
         }
     }
 
@@ -299,10 +340,10 @@ mod tests {
             "worker-\u{1f9ea}b.exe",
             "worker-\u{1f9ea}xb.exe",
         ] {
-            assert!(pattern.matches(name), "{name}");
+            assert!(pattern.matches(name, &TestIdentity), "{name}");
         }
         for name in ["", "worker-b.exe", "worker-\u{1f9ea}xb.exe.old"] {
-            assert!(!pattern.matches(name), "{name}");
+            assert!(!pattern.matches(name, &TestIdentity), "{name}");
         }
     }
 }

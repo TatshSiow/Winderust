@@ -1,4 +1,5 @@
 //! One fresh, read-only catalog for all Instance Limits rules. Paths identify names, not files.
+use super::executable_identity::WindowsIdentity;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ptr,
@@ -25,7 +26,10 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    config::ExecutableSelector,
+    config::{
+        executable_validation::{normalized_path, usable_basename},
+        ExecutableSelector,
+    },
     win_util::{filetime_to_u64, last_error, WinHandle},
 };
 
@@ -96,86 +100,6 @@ impl MembershipObservation {
 fn failure(operation: &str) -> String {
     let code = last_error();
     format!("{operation} failed (Windows error {code}).")
-}
-
-fn usable_basename(value: &[u16], terminated: bool) -> bool {
-    terminated
-        && !value.is_empty()
-        && value.len() < 259
-        && char::decode_utf16(value.iter().copied()).all(|unit| unit.is_ok())
-        && !value.iter().any(|value| {
-            *value < 32
-                || b"\\/:\"<>|?*"
-                    .iter()
-                    .any(|invalid| *value == u16::from(*invalid))
-        })
-        && !value
-            .last()
-            .is_some_and(|value| [u16::from(b'.'), u16::from(b' ')].contains(value))
-}
-
-fn normalized_path(path: &str) -> Result<Vec<u16>> {
-    let path = path.replace('/', "\\");
-    let value = path.encode_utf16().collect::<Vec<_>>();
-    let drive = value.len() >= 3
-        && value[0] <= 127
-        && (value[0] as u8).is_ascii_alphabetic()
-        && value[1..3] == [u16::from(b':'), u16::from(b'\\')];
-    let unc = path.starts_with("\\\\");
-    if value.len() > 32_767
-        || (!drive && !unc)
-        || path.starts_with("\\\\?\\")
-        || path.starts_with("\\\\.\\")
-    {
-        return Err("A normal absolute drive or UNC executable path is required; device and extended paths are unsupported.".into());
-    }
-    let components = value[if drive { 3 } else { 2 }..]
-        .split(|value| *value == u16::from(b'\\'))
-        .collect::<Vec<_>>();
-    if components.len() < if drive { 1 } else { 3 }
-        || components.iter().any(|value| {
-            !usable_basename(value, true)
-                || value.len() > 255
-                || String::from_utf16(value).is_ok_and(|name| reserved_component(&name))
-        })
-    {
-        return Err("Executable paths require complete names without dot segments, control characters, trailing dots or spaces.".into());
-    }
-    Ok(value)
-}
-
-fn reserved_component(name: &str) -> bool {
-    let name = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(
-        name.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ["COM", "LPT"].iter().any(|prefix| {
-        name.strip_prefix(prefix).is_some_and(|number| {
-            matches!(
-                number,
-                "1" | "2"
-                    | "3"
-                    | "4"
-                    | "5"
-                    | "6"
-                    | "7"
-                    | "8"
-                    | "9"
-                    | "\u{00b9}"
-                    | "\u{00b2}"
-                    | "\u{00b3}"
-            )
-        })
-    })
-}
-
-pub(crate) fn validate_path(path: &str) -> Result<()> {
-    normalized_path(path).map(|_| ())
 }
 
 pub(crate) fn paths_equal(left: &str, right: &str) -> Result<bool> {
@@ -405,7 +329,7 @@ impl<'a> Target<'a> {
     fn matches(&self, image: &[u16], basename: &str) -> Result<bool> {
         match self {
             Self::Path { path, .. } => ordinal_equal(image, path),
-            Self::Name(selector) => Ok(selector.matches_name(basename)),
+            Self::Name(selector) => Ok(selector.matches_name(basename, &WindowsIdentity)),
         }
     }
 }
@@ -451,7 +375,9 @@ fn relevant_rules(
                     Target::Name(selector) => Ok(name_utf8
                         .get_or_insert_with(|| String::from_utf16(name).ok())
                         .as_deref()
-                        .is_none_or(|name| !exclude_name(name) && selector.matches_name(name))),
+                        .is_none_or(|name| {
+                            !exclude_name(name) && selector.matches_name(name, &WindowsIdentity)
+                        })),
                 } {
                     Ok(true) => Some(Ok(index)),
                     Ok(false) => None,
@@ -529,7 +455,9 @@ fn collect_pass(
                 (Target::Path { path, .. }, Target::Path { path: other, .. }) => {
                     ordinal_equal(path, other)?
                 }
-                (Target::Name(selector), Target::Name(other)) => selector.same_target(other),
+                (Target::Name(selector), Target::Name(other)) => {
+                    selector.same_target(other, &WindowsIdentity)
+                }
                 _ => false,
             };
             if equivalent {
@@ -726,7 +654,7 @@ mod tests {
         )
         .unwrap());
         assert!(!paths_equal("C:\\Apps\\app.exe", "C:\\Other\\app.exe").unwrap());
-        assert!(validate_path("\\\\server\\share\\app.exe").is_ok());
+        assert!(normalized_path("\\\\server\\share\\app.exe").is_ok());
         for path in [
             "app.exe",
             "C:app.exe",
@@ -743,7 +671,7 @@ mod tests {
             "C:\\Apps\\NUL.exe",
             "C:\\COM\u{00b9}\\app.exe",
         ] {
-            assert!(validate_path(path).is_err(), "{path:?}");
+            assert!(normalized_path(path).is_err(), "{path:?}");
         }
     }
 

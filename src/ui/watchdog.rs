@@ -1,6 +1,7 @@
 mod resource_thresholds;
 mod suspension;
 
+use crate::application::process_rules::executable_identity;
 use std::{
     collections::BTreeMap,
     ops::RangeInclusive,
@@ -31,11 +32,11 @@ use super::{
 };
 use crate::{
     application::{navigation::Page, process_rules, SettingsEditor},
+    config::executable_validation::validate_path,
     config::{
         ExecutableSelector, InstanceLimitsRule, KeepRunningRule, MemoryTrimSettings,
         ProcessExclusionRule, SleepPreventionRule,
     },
-    control::instance_limits::validate_path,
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
     memory_trim::{MemoryTrimSnapshot, MemoryTrimStatus},
@@ -802,7 +803,7 @@ impl Editor {
                                 .clearable()
                                 .w_fill();
                         });
-                        let valid = edited.validate().is_ok();
+                        let valid = edited.validate(&executable_identity()).is_ok();
                         if !valid {
                             ui.alert(t!("keep_running.invalid")).danger();
                         }
@@ -885,7 +886,7 @@ impl Editor {
                     |name| name.eq_ignore_ascii_case("winderust.exe"),
                 ) && (selector.exact_path().is_none()
                     || KeepRunningRule::with_selector(selector.clone())
-                        .validate()
+                        .validate(&executable_identity())
                         .is_ok())
             },
         );
@@ -959,7 +960,7 @@ impl Editor {
                             ))
                             .muted();
                         }
-                        rule.validate().is_ok()
+                        rule.validate(&executable_identity()).is_ok()
                             && !guarded
                             && !file_name(path).eq_ignore_ascii_case("winderust.exe")
                             && !rules.iter().enumerate().any(|(other, candidate)| {
@@ -1118,11 +1119,14 @@ impl Editor {
                 .exact_path()
                 .is_none_or(|path| !guard.excludes(path))
                 && InstanceLimitsRule::with_selector(selector.clone())
-                    .validate()
+                    .validate(&executable_identity())
                     .is_ok()
-                && rules
-                    .iter()
-                    .all(|rule| matches!(rule.same_target(selector), Ok(false)))
+                && rules.iter().all(|rule| {
+                    matches!(
+                        rule.same_target(selector, &executable_identity()),
+                        Ok(false)
+                    )
+                })
         });
         if let Some(selector) = selector {
             self.limits_rule = Some(InstanceLimitsEdit {
@@ -1160,7 +1164,7 @@ impl Editor {
                     );
                     rule.max_instances = maximum as u32;
                     let valid = !numbers.0.contains_key("instance_limits.maximum")
-                        && rule.validate().is_ok();
+                        && rule.validate(&executable_identity()).is_ok();
                     if !valid {
                         ui.alert(t!("instance_limits.invalid")).danger();
                     }

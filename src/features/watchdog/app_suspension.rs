@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
@@ -22,10 +23,8 @@ use windows_sys::Win32::{
 
 use crate::audio_activity::active_audio_process_ids;
 
-use crate::config::{AppSuspensionRule, AppSuspensionSettings};
-use crate::foreground::{
-    process_list::normalize_path_slashes, same_executable_path, ProcessActionTarget,
-};
+use crate::config::{normalize_path_slashes, AppSuspensionRule, AppSuspensionSettings};
+use crate::foreground::{same_executable_path, ProcessActionTarget};
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     control::{
@@ -40,7 +39,7 @@ use crate::{
 };
 
 #[cfg(test)]
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::is_builtin_process_excluded;
 
 const NETWORK_DETECTION_FAILURE_KEY: &str = "network-detection";
 const AUDIO_DETECTION_FAILURE_KEY: &str = "audio-detection";
@@ -939,10 +938,9 @@ impl AppSuspensionManager {
             .iter()
             .filter_map(|(&process_id, process)| {
                 (!process.manual
-                    && !process
-                        .executable_path
-                        .to_str()
-                        .is_some_and(|path| settings.suspendable_app_enabled_for(path)))
+                    && !process.executable_path.to_str().is_some_and(|path| {
+                        settings.suspendable_app_enabled_for(path, &ExecutableObservations)
+                    }))
                 .then_some(process_id)
             })
             .collect::<Vec<_>>();

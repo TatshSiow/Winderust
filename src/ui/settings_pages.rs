@@ -887,7 +887,7 @@ fn process_guard_description(name: &str) -> std::borrow::Cow<'static, str> {
 }
 
 fn process_guard_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, label: &str) {
-    let names = crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS;
+    let names = crate::config::BUILT_IN_PROCESS_EXCLUSIONS;
     let rows = ui.row().w_fill().gap(8).items_center().children(|ui| {
         let rows = table_search(
             ui,
@@ -1472,7 +1472,7 @@ fn process_guard_table_filters_scrolls_and_edits_the_draft() {
     }
 
     crate::ui::test_both_languages(|language| {
-        for name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+        for name in crate::config::BUILT_IN_PROCESS_EXCLUSIONS {
             let description = process_guard_description(name);
             assert!(
                 !description.is_empty() && !description.starts_with("settings."),
@@ -1640,7 +1640,7 @@ fn process_guard_table_filters_scrolls_and_edits_the_draft() {
                     .toggled(),
                 Some(Toggled::False)
             );
-            assert!(crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
+            assert!(crate::config::BUILT_IN_PROCESS_EXCLUSIONS
                 .iter()
                 .all(
                     |entry| fixture.0.global().advanced.process_guard.is_enabled(entry)

@@ -1,3 +1,4 @@
+use crate::config::ExecutableIdentity;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -73,26 +74,38 @@ impl AppSuspensionSettings {
         }
     }
 
-    pub(crate) fn window_policy_for(&self, path: &str) -> AppSuspensionWindowPolicy {
-        self.matching_suspendable_app(path)
+    pub(crate) fn window_policy_for(
+        &self,
+        path: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> AppSuspensionWindowPolicy {
+        self.matching_suspendable_app(path, identity)
             .and_then(|rule| rule.window_policy)
             .unwrap_or_else(|| self.window_policy())
     }
 
-    pub(crate) fn matching_suspendable_app(&self, path: &str) -> Option<&AppSuspensionRule> {
+    pub(crate) fn matching_suspendable_app(
+        &self,
+        path: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<&AppSuspensionRule> {
         self.suspendable_apps
             .iter()
             // A disabled exact path is also used by the runtime to exclude an app after failures.
             .filter(|rule| {
                 (rule.enabled || rule.selector.exact_path().is_some())
-                    && rule.selector.matches_path(Path::new(path))
+                    && rule.selector.matches_path(Path::new(path), identity)
             })
             .min_by_key(|rule| rule.selector.specificity())
             .filter(|rule| rule.enabled)
     }
 
-    pub fn suspendable_app_enabled_for(&self, path: &str) -> bool {
-        self.matching_suspendable_app(path).is_some()
+    pub fn suspendable_app_enabled_for(
+        &self,
+        path: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
+        self.matching_suspendable_app(path, identity).is_some()
     }
 }
 

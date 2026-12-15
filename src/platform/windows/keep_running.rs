@@ -2,6 +2,7 @@
 //!
 //! The caller owns intent ordering, fresh absence checks and worker capacity. A successful job
 //! disarm is irreversible acceptance; publication of that result is a separate operation.
+use super::executable_identity::WindowsIdentity;
 use std::{
     cell::OnceCell,
     ffi::c_void,
@@ -927,7 +928,7 @@ pub(crate) fn matching_named_processes(
         let name = String::from_utf16(&row.name).map_err(|_| {
             KeepRunningError::Unsupported("A catalog executable name could not be verified.")
         })?;
-        if !selector.matches_name(&name) || exclude_name(&name) {
+        if !selector.matches_name(&name, &WindowsIdentity) || exclude_name(&name) {
             continue;
         }
         let probe = row.probe.get_or_init(|| {

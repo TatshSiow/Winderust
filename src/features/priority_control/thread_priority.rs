@@ -1,8 +1,12 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{ProcessGuardSettings, ProcessThreadPrioritySetting, ThreadPrioritySettings},
+    config::{
+        normalize_path_slashes, ProcessGuardSettings, ProcessThreadPrioritySetting,
+        ThreadPrioritySettings,
+    },
     control::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
         thread_priority::{
@@ -12,7 +16,6 @@ use crate::{
         },
     },
     features::record_process_mutation_failure,
-    foreground::process_list::normalize_path_slashes,
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -533,6 +536,7 @@ fn priority_policy(
             executable_path,
             tier == PriorityProcessTier::Foreground,
             tier == PriorityProcessTier::VisibleWindow,
+            &ExecutableObservations,
         )
         .unwrap_or_else(|| {
             allow_default.then(|| {

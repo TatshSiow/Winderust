@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -52,15 +53,15 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
                 .rules
                 .iter()
                 .filter(|rule| {
-                    settings
-                        .advanced
-                        .process_guard
-                        .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
-                        || !settings
-                            .keep_running
-                            .rules
-                            .iter()
-                            .any(|current| current.same_policy(rule))
+                    settings.advanced.process_guard.changed_for_selector(
+                        &previous.advanced.process_guard,
+                        &rule.selector,
+                        &ExecutableObservations,
+                    ) || !settings
+                        .keep_running
+                        .rules
+                        .iter()
+                        .any(|current| current.same_policy(rule))
                 })
                 .map(|rule| rule.launch_executable().to_owned()),
         );
@@ -428,7 +429,10 @@ impl<P: Platform> Coordinator<P> {
                     target.id,
                     target.creation_time,
                     &target.executable_path,
-                )) || owner.rule.selector.matches_path(&target.executable_path)
+                )) || owner
+                    .rule
+                    .selector
+                    .matches_path(&target.executable_path, &ExecutableObservations)
             }) {
                 owner.policy.pause(reason);
             } else if let Some(identity) = owner.identity.as_ref().filter(|_| {

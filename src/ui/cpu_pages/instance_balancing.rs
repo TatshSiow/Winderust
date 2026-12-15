@@ -1,10 +1,11 @@
+use crate::application::process_rules::executable_identity;
 use cpui::{Align, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
     application::{process_rules::instance_balancing_status, SettingsEditor},
+    config::executable_validation::validate_path,
     config::{ExecutableSelector, InstanceBalancingRule},
-    control::instance_limits::validate_path,
     runtime::automation::InstanceBalancingSnapshot,
 };
 
@@ -162,6 +163,7 @@ fn valid_balancing_target(
         .is_none_or(|path| validate_path(path).is_ok())
         && target.is_configured()
         && rules.iter().enumerate().all(|(index, rule)| {
-            Some(index) == editing || matches!(rule.same_target(target), Ok(false))
+            Some(index) == editing
+                || matches!(rule.same_target(target, &executable_identity()), Ok(false))
         })
 }

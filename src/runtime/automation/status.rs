@@ -1,5 +1,5 @@
 use super::*;
-use crate::foreground::process_list::normalize_path_slashes;
+use crate::config::normalize_path_slashes;
 
 pub(super) struct AutomationSnapshot {
     pub(super) settings: Arc<Settings>,

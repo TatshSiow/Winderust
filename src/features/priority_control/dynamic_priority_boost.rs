@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{collections::BTreeSet, time::Instant};
 
 use crate::{
@@ -373,6 +374,7 @@ fn boost_policy(
             path,
             tier == PriorityProcessTier::Foreground,
             tier == PriorityProcessTier::VisibleWindow,
+            &ExecutableObservations,
         )
         .unwrap_or_else(|| {
             allow_default.then(|| {

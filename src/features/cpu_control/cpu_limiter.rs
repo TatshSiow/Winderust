@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -555,7 +556,10 @@ pub(crate) fn matching_rule<'a>(
 ) -> Option<&'a CpuLimiterRule> {
     // An explicit path rule can pause the limit for one installation of a name match.
     if let Some(rule) = settings.rules.iter().find(|rule| {
-        rule.selector.exact_path().is_some() && rule.selector.matches_path(executable_path)
+        rule.selector.exact_path().is_some()
+            && rule
+                .selector
+                .matches_path(executable_path, &ExecutableObservations)
     }) {
         return valid_rule(rule).then_some(rule);
     }
@@ -565,7 +569,9 @@ pub(crate) fn matching_rule<'a>(
         .filter(|rule| {
             rule.selector.exact_path().is_none()
                 && valid_rule(rule)
-                && rule.selector.matches_path(executable_path)
+                && rule
+                    .selector
+                    .matches_path(executable_path, &ExecutableObservations)
         })
         .min_by_key(|rule| rule.selector.specificity())
 }
@@ -689,7 +695,7 @@ pub(crate) fn same_limit_policy(ac: &CpuLimiterSettings, battery: &CpuLimiterSet
                         power_profile_executable_path_key(path.trim_start())
                             == power_profile_executable_path_key(other.trim_start())
                     }
-                    (None, None) => target.same_target(other_target),
+                    (None, None) => target.same_target(other_target, &ExecutableObservations),
                     _ => false,
                 };
                 same_target && affinity == other_affinity && limits == other_limits

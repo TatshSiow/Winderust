@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -585,8 +586,11 @@ impl AdaptiveEngineProcessManager {
                             focus_and_launch_profile_eligible(foreground_id, created)
                         })
                         && (!exclusions.exact_paths_required
-                            || !cached_executable_path(process, &mut executable_paths)
-                                .is_some_and(|path| settings.excludes_executable_path(path)))
+                            || !cached_executable_path(process, &mut executable_paths).is_some_and(
+                                |path| {
+                                    settings.excludes_executable_path(path, &ExecutableObservations)
+                                },
+                            ))
                 });
         let cpu_pressure_restraint_applies = settings.cpu_pressure_restraint_enabled
             && restraint_idle_pause.is_none()

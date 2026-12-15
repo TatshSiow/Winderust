@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -258,7 +259,7 @@ impl SleepPreventionManager {
             self.suppressed
                 .retain(|_, path| previous.2.excludes(path) == current.2.excludes(path));
             if self.suppress_next_observation {
-                for &name in crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS {
+                for &name in crate::config::BUILT_IN_PROCESS_EXCLUSIONS {
                     if previous.2.excludes(name) != current.2.excludes(name) {
                         if let Some(selector) = ExecutableSelector::from_name(name) {
                             self.rearmed_targets.push(selector);
@@ -287,7 +288,7 @@ impl SleepPreventionManager {
                     && current.1.enabled
                     && current.1.rules.iter().any(|rule| {
                         rule.enabled
-                            && rule.selector.same_target(selector)
+                            && rule.selector.same_target(selector, &ExecutableObservations)
                             && matchable_target(&rule.selector, &current.2)
                     }))
             {
@@ -295,13 +296,13 @@ impl SleepPreventionManager {
             }
             self.suppressed.retain(|_, suppressed| {
                 let path = Path::new(suppressed);
-                !selector.matches_path(path)
+                !selector.matches_path(path, &ExecutableObservations)
                     || (current.0
                         && current.1.enabled
                         && current.1.rules.iter().any(|rule| {
                             rule.enabled
                                 && matchable_target(&rule.selector, &current.2)
-                                && rule.selector.matches_path(path)
+                                && rule.selector.matches_path(path, &ExecutableObservations)
                         }))
             });
             if self.suppress_next_observation {
@@ -387,7 +388,9 @@ impl SleepPreventionManager {
             || settings.rules.iter().any(|rule| {
                 rule.enabled
                     && matchable_target(&rule.selector, process_guard)
-                    && rule.selector.basename_may_match(&process.name)
+                    && rule
+                        .selector
+                        .basename_may_match(&process.name, &ExecutableObservations)
             })
     }
 
@@ -448,10 +451,9 @@ impl SleepPreventionManager {
                     .apps
                     .iter()
                     .filter(|(_, app)| {
-                        !self
-                            .rearmed_targets
-                            .iter()
-                            .any(|target| target.matches_path(Path::new(&app.path)))
+                        !self.rearmed_targets.iter().any(|target| {
+                            target.matches_path(Path::new(&app.path), &ExecutableObservations)
+                        })
                     })
                     .map(|(identity, app)| (*identity, app.path.clone())),
             );
@@ -477,7 +479,9 @@ impl SleepPreventionManager {
             let mut rules = settings.rules.iter().filter(|rule| {
                 rule.enabled
                     && matchable_target(&rule.selector, process_guard)
-                    && rule.selector.matches_path(Path::new(&app.path))
+                    && rule
+                        .selector
+                        .matches_path(Path::new(&app.path), &ExecutableObservations)
             });
             let Some(first) = rules.next() else {
                 return false;
@@ -491,11 +495,10 @@ impl SleepPreventionManager {
             .filter(|rule| {
                 rule.enabled
                     && matchable_target(&rule.selector, process_guard)
-                    && self
-                        .matches
-                        .apps
-                        .values()
-                        .any(|app| rule.selector.matches_path(Path::new(&app.path)))
+                    && self.matches.apps.values().any(|app| {
+                        rule.selector
+                            .matches_path(Path::new(&app.path), &ExecutableObservations)
+                    })
             })
             .count();
     }
@@ -668,7 +671,9 @@ fn match_rules(
         for process in processes {
             if process.id == 0
                 || process.id == own_pid
-                || !rule.selector.basename_may_match(&process.name)
+                || !rule
+                    .selector
+                    .basename_may_match(&process.name, &ExecutableObservations)
                 || crate::backend::is_helper_process(process.id)
                 || process_guard.excludes(&process.name)
                 || process.is_critical == Some(true)
@@ -686,7 +691,9 @@ fn match_rules(
                 matches.known = false;
                 continue;
             };
-            if !rule.selector.matches_path(actual_path)
+            if !rule
+                .selector
+                .matches_path(actual_path, &ExecutableObservations)
                 || !crate::foreground::process_list::path_has_executable_name(
                     actual_path,
                     &process.name,

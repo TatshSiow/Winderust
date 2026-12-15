@@ -1,3 +1,4 @@
+use crate::config::ExecutableIdentity;
 use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -56,7 +57,7 @@ impl KeepRunningRule {
             && self.arguments == other.arguments
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, identity: &impl ExecutableIdentity) -> Result<(), String> {
         let executable = self.launch_executable();
         if !Path::new(executable).is_absolute()
             || executable.contains(['\0', '"'])
@@ -67,7 +68,7 @@ impl KeepRunningRule {
         }
         if !self.selector.is_configured()
             || (self.selector.exact_path().is_some() && self.launch_path.is_some())
-            || !self.selector.matches_path(Path::new(executable))
+            || !self.selector.matches_path(Path::new(executable), identity)
         {
             return Err(
                 "Keep Running requires a launch path matching the executable name rule.".into(),
@@ -90,15 +91,15 @@ impl KeepRunningSettings {
         self.enabled && self.rules.iter().any(|rule| rule.enabled && rule.notify)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, identity: &impl ExecutableIdentity) -> Result<(), String> {
         let mut paths = BTreeSet::new();
         for (index, rule) in self.rules.iter().enumerate() {
-            rule.validate()?;
-            let key = crate::foreground::executable_path_key(Path::new(rule.launch_executable()))
+            rule.validate(identity)?;
+            let key = crate::config::executable_path_key(Path::new(rule.launch_executable()))
                 .to_ascii_lowercase();
             if self.rules[..index]
                 .iter()
-                .any(|other| other.selector.same_target(&rule.selector))
+                .any(|other| other.selector.same_target(&rule.selector, identity))
             {
                 return Err("Keep Running permits only one rule per executable target.".into());
             }
@@ -118,7 +119,7 @@ mod tests {
     fn launch_fields_round_trip_and_reject_invalid_paths_and_duplicate_rules() {
         let mut rule = KeepRunningRule::new(r"C:\Apps\app.exe".into());
         rule.arguments = r#"--document "C:\Documents\example.txt""#.into();
-        assert!(rule.validate().is_ok());
+        assert!(rule.validate(&crate::config::TestIdentity).is_ok());
         let settings = KeepRunningSettings {
             enabled: true,
             rules: vec![rule.clone()],
@@ -135,7 +136,7 @@ mod tests {
         ] {
             let mut invalid_rule = rule.clone();
             invalid_rule.selector = invalid.into();
-            assert!(invalid_rule.validate().is_err());
+            assert!(invalid_rule.validate(&crate::config::TestIdentity).is_err());
         }
         let mut duplicate = rule.clone();
         duplicate.selector = "c:/apps/APP.exe".into();
@@ -143,7 +144,7 @@ mod tests {
             rules: vec![rule, duplicate],
             ..Default::default()
         }
-        .validate()
+        .validate(&crate::config::TestIdentity)
         .is_err());
     }
 
@@ -151,12 +152,12 @@ mod tests {
     fn name_rules_require_a_concrete_launch_path_that_matches() {
         let selector = ExecutableSelector::from_name("worker*.exe").unwrap();
         let mut rule = KeepRunningRule::with_selector(selector);
-        assert!(rule.validate().is_err());
+        assert!(rule.validate(&crate::config::TestIdentity).is_err());
         rule.launch_path = Some(r"C:\Apps\unrelated.exe".into());
-        assert!(rule.validate().is_err());
+        assert!(rule.validate(&crate::config::TestIdentity).is_err());
         rule.launch_path = Some(r"C:\Apps\WorkerTool.exe".into());
         rule.arguments = "--resume".into();
-        assert!(rule.validate().is_ok());
+        assert!(rule.validate(&crate::config::TestIdentity).is_ok());
         let raw = toml::to_string(&rule).unwrap();
         assert!(raw.contains("executable_name_pattern = \"worker*.exe\""));
         assert!(raw.contains("launch_path = "));
@@ -168,7 +169,7 @@ mod tests {
             rules: vec![rule, exact],
             ..Default::default()
         };
-        assert!(settings.validate().is_err());
+        assert!(settings.validate(&crate::config::TestIdentity).is_err());
     }
 
     #[test]
@@ -176,12 +177,12 @@ mod tests {
         let mut rule = KeepRunningRule::new(r"C:\Apps\app.exe".into());
         let prefix = rule.launch_executable().encode_utf16().count() + 4;
         rule.arguments = "x".repeat(32_767 - prefix);
-        assert!(rule.validate().is_ok());
+        assert!(rule.validate(&crate::config::TestIdentity).is_ok());
         rule.arguments.push('x');
-        assert!(rule.validate().is_err());
+        assert!(rule.validate(&crate::config::TestIdentity).is_err());
         rule.arguments = "\u{1f600}".repeat((32_767 - prefix) / 2 + 1);
-        assert!(rule.validate().is_err());
+        assert!(rule.validate(&crate::config::TestIdentity).is_err());
         rule.arguments = "--value\0hidden".into();
-        assert!(rule.validate().is_err());
+        assert!(rule.validate(&crate::config::TestIdentity).is_err());
     }
 }

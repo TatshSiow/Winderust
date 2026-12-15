@@ -2,6 +2,7 @@
 //! never load or save the user's configuration or start the UI.
 mod cpu_limiter;
 
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use crate::{
     acquire_single_instance,
     application::{
@@ -65,7 +66,7 @@ impl BenchmarkRequest {
         if let Some(value) = self.background_pressure_ac_boost_mode {
             settings.adaptive_engine.background_pressure_profile.ac_mode = value;
         }
-        settings.validate()
+        settings.validate(&WindowsIdentity)
     }
 
     fn apply_process_overrides(&self, settings: &mut Settings) -> Result<(), String> {

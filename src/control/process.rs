@@ -7,9 +7,9 @@ use std::{
 use crate::{
     action_log::MUTATION_RECOVERY_BLOCKED,
     backend::crash_recovery::RecoveryIntent,
-    config::ProcessGuardSettings,
+    config::{executable_path_key, ProcessGuardSettings},
     foreground::{
-        ensure_process_action_target_access_on_handle, executable_path_key, process_session_id,
+        ensure_process_action_target_access_on_handle, process_session_id,
         query_process_image_path, same_executable_path, same_process_name, ProcessActionAccess,
         ProcessActionTarget,
     },

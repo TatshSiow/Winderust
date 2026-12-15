@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
     control::instance_limits::{self, PathCounts},
@@ -35,11 +36,11 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
         ),
     ] {
         for rule in rules.iter().filter(|rule| {
-            settings
-                .advanced
-                .process_guard
-                .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
-                || !other.iter().any(|other| rule.same_monitor(other))
+            settings.advanced.process_guard.changed_for_selector(
+                &previous.advanced.process_guard,
+                &rule.selector,
+                &ExecutableObservations,
+            ) || !other.iter().any(|other| rule.same_monitor(other))
         }) {
             if !pending
                 .paths
