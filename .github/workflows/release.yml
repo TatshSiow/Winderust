@@ -44,9 +44,7 @@ jobs:
       - name: Validate tag and package version
         shell: pwsh
         run: |
-          $metadata = cargo metadata --locked --no-deps --format-version 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = ($metadata | ConvertFrom-Json).packages[0].version
+          $version = (& .\scripts\release_package.ps1).version
           $tag = $env:GITHUB_REF_NAME
           if ("v$version" -cne $tag) {
               throw "Tag $tag does not match Cargo version $version"
@@ -74,13 +72,13 @@ jobs:
         run: .\scripts\check_documentation.ps1
 
       - name: Check formatting
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Build release executable
         shell: pwsh

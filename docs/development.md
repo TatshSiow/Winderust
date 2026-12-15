@@ -24,9 +24,10 @@ After code or dependency changes, run all checks before handoff.
 
 ```powershell
 git diff --check
-cargo fmt -- --check
-cargo clippy --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
-cargo test --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
+cargo test --workspace --locked
+.\scripts\check_release_package.ps1
 .\scripts\check_architecture_ownership.ps1
 .\scripts\check_documentation.ps1
 .\scripts\check_legacy_names.ps1
@@ -50,7 +51,12 @@ Keep large unit-test modules in adjacent `<module>/tests.rs` files so production
 easy to read. Preserve module names when moving tests. Settings load, import, Save, and export share
 `Settings::validate`; add persistence constraints there and reuse their limits in editors.
 
-For release builds:
+The root `winderust` package inherits its version and lints from the Cargo workspace. The
+[architecture checker](../scripts/architecture/Cargo.toml) and [update tool](../.github/update-manifest/Cargo.toml)
+have independent workspaces and lockfiles. The [release selector](../scripts/release_package.ps1)
+requires the root manifest, workspace membership and the `winderust` binary at `src/main.rs`.
+
+Build the release executable without fixture features.
 
 ```powershell
 .\scripts\build_release.cmd

@@ -3,7 +3,7 @@
 1. Start from a clean, current `dev`. Choose a SemVer-compatible prerelease
    version such as `0.2.0-alpha`; do not create its tag yet. Confirm `gh` is
    installed and authenticated before starting the GitHub publishing steps.
-2. Update the package version in `Cargo.toml`, refresh the root package entry in
+2. Update `version` under `[workspace.package]` in `Cargo.toml`, refresh the root package entry in
    `Cargo.lock`, and add the dated release section to `CHANGELOG.md`. Verify that
    the lockfile contains no unrelated dependency changes. Build the changelog
    from the net changes between the previous release on `main` and the release

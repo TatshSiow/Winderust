@@ -1,6 +1,13 @@
+[workspace]
+resolver = "2"
+exclude = [".github/update-manifest", "scripts/architecture"]
+
+[workspace.package]
+version = "0.14.0-alpha"
+
 [package]
 name = "winderust"
-version = "0.14.0-alpha"
+version.workspace = true
 edition = "2021"
 authors = ["Tatsh Siow"]
 description = "Windows Performance & Power Manager"
@@ -80,14 +87,18 @@ winreg = { version = "0.56.0", features = ["transactions"] }
 [dev-dependencies]
 cpui-test = "=0.3.0"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
 redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 unused_lifetimes = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 allow_attributes_without_reason = "warn"
 as_pointer_underscore = "warn"
 disallowed_script_idents = "warn"
