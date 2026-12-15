@@ -114,7 +114,7 @@ mod wake_schedule;
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
 use priority_dispatch::PriorityDispatch;
 use priority_plan::PriorityPlan;
-use refresh_plan::{PassInputs, RefreshPlan};
+use refresh_plan::{PassInputs, RefreshPlan, RunningAppRefresh};
 use requirements::*;
 use runner::*;
 use source_policy::SourcePolicy;
@@ -1499,6 +1499,7 @@ fn run_background_automation(
     let _exit_guard = AutomationWorkerExitGuard { shared: &shared };
     let mut runner = RuntimeCore::for_worker(&shared)?;
     let mut scheduler = RefreshScheduler::new(Instant::now());
+    let mut running_app_refresh = RunningAppRefresh::default();
     let mut priority_visibility = None;
     let mut fast_tuning_discovery = false;
     let mut temporary_sleep_watcher: Option<WindowsEventWatcher> = None;
@@ -1602,6 +1603,9 @@ fn run_background_automation(
                     .is_some_and(WindowsEventWatcher::is_running),
         );
         let settings_changed = runner.note_settings(&configured_settings, wake_events, plugged_in);
+        if settings_changed || wake_events.session_changed {
+            running_app_refresh.context_changed();
+        }
         let newly_blocked =
             !runner.recovery_blocked() && crate::crash_recovery::recovery_commands_blocked();
         if newly_blocked {
@@ -1754,23 +1758,31 @@ fn run_background_automation(
             focus_only,
         };
         priority.before_adaptive(&mut runner, &mut scheduler, &mut observations);
-        let by_running_app_due = schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);
-        // Leave Adaptive due while By Running App refreshes the exclusion after manual controls.
-        let adaptive_exclusion_refresh_pending = settings_changed
-            && source.adaptive_engine_process_active
-            && by_running_app_due
-            && (by_running_app_required(settings)
-                || runner.by_running_app_manager.active_process_id().is_some());
-        let adaptive_engine_process_status = if !adaptive_exclusion_refresh_pending
-            && schedule.is_due(&scheduler, RefreshDomain::AdaptiveEngineProcess, now)
-        {
+        let selection = runner.by_running_app_manager.selection();
+        let winner = selection
+            .winner()
+            .filter(|_| plan.adaptive_uses_running_app);
+        let lost = winner.and_then(|id| observations.process_generation_lost(id));
+        let by_running_app_due =
+            lost == Some(true) || schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);
+        let adaptive_engine_process_status = if running_app_refresh.adaptive_due(
+            &plan,
+            &mut scheduler,
+            now,
+            by_running_app_due,
+            selection,
+        ) {
             let status = runner.run_adaptive_engine_process_update(
                 settings,
                 source.adaptive_engine_process_waits_for_source,
                 alternate_cpu_allocation_profile,
                 &mut observations,
             );
-            schedule.schedule_next(&mut scheduler, RefreshDomain::AdaptiveEngineProcess, now);
+            if !plan.adaptive_uses_running_app
+                || !runner.by_running_app_manager.selection().is_unknown()
+            {
+                schedule.schedule_next(&mut scheduler, RefreshDomain::AdaptiveEngineProcess, now);
+            }
             Some(status)
         } else {
             None
@@ -1943,13 +1955,35 @@ fn run_background_automation(
                 CPU_ALLOCATION_RECONCILIATION_RETRY_INITIAL;
             scheduler.schedule_now(RefreshDomain::CpuAllocationReconciliation, now);
         }
-        if by_running_app_due {
+        // A late catalog can prove a generation was lost. Stop Tree intent cannot.
+        let selection = runner.by_running_app_manager.selection();
+        let session_failed = plan.adaptive_uses_running_app
+            && !selection.is_unknown()
+            && observations.session_read_failed();
+        if session_failed {
+            running_app_refresh.session_failed(
+                adaptive_engine_process_status
+                    .as_ref()
+                    .is_some_and(|s| s.observation_paused),
+            );
+        }
+        if by_running_app_due || session_failed {
             if let Some(by_running_app_status) =
                 runner.run_by_running_app_update(settings, &mut observations)
             {
                 update_by_running_app_status(&shared, by_running_app_status);
             }
-            schedule.schedule_next(&mut scheduler, RefreshDomain::ByRunningApp, now);
+            running_app_refresh.refreshed(
+                &plan,
+                &mut scheduler,
+                now,
+                runner.by_running_app_manager.selection(),
+            );
+        } else if lost.is_none()
+            && winner.and_then(|id| observations.process_generation_lost(id)) == Some(true)
+        {
+            scheduler.schedule_now(RefreshDomain::ByRunningApp, now);
+            scheduler.schedule_now(RefreshDomain::AdaptiveEngineProcess, now);
         }
         if !manual_memory_trim_processed
             && schedule.is_due(&scheduler, RefreshDomain::MemoryTrim, now)
@@ -2136,7 +2170,10 @@ fn run_background_automation(
                 }
             } else {
                 let restraint_source = plugged_in
-                    .filter(|_| !adaptive_exclusion_refresh_pending)
+                    .filter(|_| {
+                        !plan.adaptive_uses_running_app
+                            || !runner.by_running_app_manager.selection().is_unknown()
+                    })
                     .map(|plugged_in| active_power_source(Some(plugged_in)));
                 runner.run_adaptive_power_plan_update(
                     settings,
@@ -2243,6 +2280,7 @@ fn run_background_automation(
             }
             runner = RuntimeCore::for_worker(&shared)?;
             scheduler = RefreshScheduler::new(Instant::now());
+            running_app_refresh = RunningAppRefresh::default();
             cpu_allocation_reconciliation_retry_interval =
                 CPU_ALLOCATION_RECONCILIATION_RETRY_INITIAL;
             continue;

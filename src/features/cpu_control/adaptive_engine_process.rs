@@ -41,7 +41,9 @@ use crate::{
         },
         process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
     },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    rules::{
+        execution_failure_suppression_threshold, ExecutionFailureTracker, RunningAppSelection,
+    },
     runtime::observations::{
         foreground_process_group_ids, AdaptiveWorkload, CycleObservations, ForegroundCpuHistory,
     },
@@ -307,7 +309,7 @@ pub struct AdaptiveEngineProcessUpdate<'a> {
     pub foreground_process_id: Option<u32>,
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
-    pub excluded_process_id: Option<u32>,
+    pub running_app: &'a RunningAppSelection,
     pub explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub observations: &'a mut CycleObservations,
 }
@@ -418,7 +420,7 @@ impl AdaptiveEngineProcessManager {
             foreground_process_id,
             total_cpu_usage_percent,
             user_idle_for,
-            excluded_process_id,
+            running_app,
             explicit_cpu_allocation_rules,
             observations,
         } = input;
@@ -480,6 +482,16 @@ impl AdaptiveEngineProcessManager {
             };
         }
 
+        if running_app.is_unknown() {
+            return self.pause_for_observation_failure(
+                settings.dynamic_resource_zones_enabled,
+                restraint_idle_pause,
+                cpu_allocation_coordinator,
+                priority_efficiency_controller,
+                action_log,
+                ("By Running App selection is unknown", None),
+            );
+        }
         let Some(foreground_id) = foreground_process_id else {
             return self.pause_for_unknown_focus(
                 settings.dynamic_resource_zones_enabled,
@@ -556,8 +568,11 @@ impl AdaptiveEngineProcessManager {
                 .iter()
                 .find(|process| process.id == foreground_id)
                 .is_some_and(|process| {
-                    excluded_process_id != Some(foreground_id)
-                        && !exclusions.excludes_name(process)
+                    !running_app.excludes(
+                        process.id,
+                        process.creation_time,
+                        process.image_path.as_deref(),
+                    ) && !exclusions.excludes_name(process)
                         && focus_process_priority_eligible(
                             process_guard,
                             foreground_id,
@@ -618,7 +633,7 @@ impl AdaptiveEngineProcessManager {
             process_guard,
             current_process_id,
             current_session_id,
-            excluded_process_id,
+            running_app,
             allow_cross_session_process_control,
             explicit_cpu_allocation_rules,
             exclusions: &exclusions,

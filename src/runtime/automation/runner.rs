@@ -921,7 +921,11 @@ impl RuntimeCore {
                 foreground_process_id,
                 total_cpu_usage_percent: self.cpu_usage.percent,
                 user_idle_for,
-                excluded_process_id: self.by_running_app_manager.active_process_id(),
+                running_app: if by_running_app_required(settings) {
+                    self.by_running_app_manager.selection()
+                } else {
+                    &crate::rules::RunningAppSelection::NoMatch
+                },
                 explicit_cpu_allocation_rules: &explicit_cpu_allocation_rules,
                 observations,
             },
@@ -1063,6 +1067,9 @@ impl RuntimeCore {
         }
         let allow_cross_session =
             settings.is_some_and(|settings| settings.general.allow_cross_session_process_control);
+        let running_app = settings
+            .filter(|s| by_running_app_required(s))
+            .map(|_| self.by_running_app_manager.selection());
         let verified = self
             .adaptive_restraint_processes
             .as_deref()
@@ -1070,6 +1077,13 @@ impl RuntimeCore {
             .iter()
             .filter(|row| {
                 row.state == AdaptiveRestraintState::Verified
+                    && !running_app.is_some_and(|selection| {
+                        selection.excludes(
+                            row.process.id,
+                            Some(row.process.creation_time),
+                            Some(&row.process.executable_path),
+                        )
+                    })
                     && settings
                         .is_none_or(|s| !s.advanced.process_guard.excludes(&row.process.name))
             });

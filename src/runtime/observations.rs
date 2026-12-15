@@ -228,6 +228,21 @@ impl CycleObservations {
             .get_or_init(self.sources.current_session_id)
     }
 
+    /// Only use evidence already captured this pass. A missing generation is inconclusive.
+    pub(crate) fn process_generation_lost(&self, (pid, creation_time): (u32, u64)) -> Option<bool> {
+        let Observation::Available(rows) = &self.processes else {
+            return None;
+        };
+        match rows.iter().find(|row| row.id == pid) {
+            Some(row) => row.creation_time.map(|observed| observed != creation_time),
+            None => Some(true),
+        }
+    }
+
+    pub(crate) fn session_read_failed(&self) -> bool {
+        self.current_session_id.get() == Some(&None)
+    }
+
     fn with_sources(sources: ObservationSources) -> Self {
         Self {
             sources,
@@ -942,7 +957,7 @@ mod tests {
                     foreground_process_id: Some(42),
                     total_cpu_usage_percent: Some(0.0),
                     user_idle_for: None,
-                    excluded_process_id: None,
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1020,7 +1035,7 @@ mod tests {
                     foreground_process_id: Some(42),
                     total_cpu_usage_percent: system_cpu,
                     user_idle_for: None,
-                    excluded_process_id: None,
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1096,6 +1111,9 @@ mod tests {
                 dynamic_resource_zones_enabled: true,
                 pressure_source: AdaptivePressureSource::Either,
                 foreground_or_system_cpu_threshold_percent: threshold,
+                custom_rules: vec![crate::config::AdaptiveEngineExclusionRule::exact_name(
+                    "test.exe",
+                )],
                 ..Default::default()
             };
             let mut observations = CycleObservations {
@@ -1123,7 +1141,7 @@ mod tests {
                     foreground_process_id: Some(42),
                     total_cpu_usage_percent: system_cpu,
                     user_idle_for: None,
-                    excluded_process_id: Some(42),
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1198,7 +1216,7 @@ mod tests {
                     foreground_process_id: Some(42),
                     total_cpu_usage_percent: Some(90.0),
                     user_idle_for: None,
-                    excluded_process_id: None,
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1252,7 +1270,7 @@ mod tests {
                     foreground_process_id: Some(42),
                     total_cpu_usage_percent: Some(system_cpu),
                     user_idle_for: None,
-                    excluded_process_id: None,
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1318,7 +1336,7 @@ mod tests {
                     user_idle_for: Some(Duration::from_secs(
                         settings.restraint_idle_timeout_seconds,
                     )),
-                    excluded_process_id: None,
+                    running_app: &Default::default(),
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },

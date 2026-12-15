@@ -248,6 +248,7 @@ impl RefreshScheduler {
             }
             SchedulerEvent::SessionChanged => {
                 self.schedule_now(RefreshDomain::PowerPlanCheck, now);
+                self.schedule_now(RefreshDomain::ByRunningApp, now);
                 self.schedule_domains_now(&FOREGROUND_DOMAINS, now);
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
                 self.schedule_domains_now(&PROCESS_POLICY_DOMAINS, now);
@@ -358,6 +359,7 @@ mod tests {
                     || WINDOW_CREATED_DOMAINS.contains(domain)
                     || PROCESS_POLICY_DOMAINS.contains(domain)
                     || *domain == RefreshDomain::PowerPlanCheck
+                    || *domain == RefreshDomain::ByRunningApp
                     || *domain == RefreshDomain::InstanceLimits
                     || *domain == RefreshDomain::InstanceBalancing
             })

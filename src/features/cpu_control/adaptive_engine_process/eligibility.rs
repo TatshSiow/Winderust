@@ -6,7 +6,7 @@ pub(super) struct ProcessEligibility<'a> {
     pub(super) process_guard: &'a ProcessGuardSettings,
     pub(super) current_process_id: u32,
     pub(super) current_session_id: u32,
-    pub(super) excluded_process_id: Option<u32>,
+    pub(super) running_app: &'a RunningAppSelection,
     pub(super) allow_cross_session_process_control: bool,
     pub(super) explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub(super) exclusions: &'a ProcessExclusions<'a>,
@@ -17,6 +17,11 @@ impl ProcessEligibility<'_> {
     fn admits(&self, process: &ProcessInfo) -> bool {
         process.is_critical == Some(false)
             && process.can_set_information
+            && !self.running_app.excludes(
+                process.id,
+                process.creation_time,
+                process.image_path.as_deref(),
+            )
             && !self.service_process_ids.is_some_and(|ids| {
                 process.session_id.is_none_or(|id| id == 0)
                     || process.is_service_account == Some(true)
@@ -44,7 +49,6 @@ impl ProcessEligibility<'_> {
                         &process.name,
                         self.current_process_id,
                         false,
-                        self.excluded_process_id,
                     )
                     && !self.exclusions.settings.excludes_executable_path(&path)
                     && !cpu_allocation::contains_process(self.explicit_cpu_allocation_rules, &path)
@@ -92,7 +96,6 @@ impl ProcessEligibility<'_> {
                     &process.name,
                     self.current_process_id,
                     focused_workload && (protect_focus || !cpu_pressure_restraint_applies),
-                    self.excluded_process_id,
                 )
             {
                 continue;
@@ -127,7 +130,6 @@ impl ProcessEligibility<'_> {
         let mut zone_foreground_targets = Vec::new();
         for process in foreground_zone_processes(processes, foreground_group) {
             if !self.admits(process)
-                || self.excluded_process_id == Some(process.id)
                 || self.exclusions.excludes_name(process)
                 || !focus_process_priority_eligible(
                     self.process_guard,
