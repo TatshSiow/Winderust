@@ -293,7 +293,7 @@ impl Index {
                     path = format!("{target}{}", &r.path[first.len()..]);
                 } else if matches!(
                     first,
-                    "windows_sys" | "windows" | "winreg" | "cpui" | "cpui_test" | "rfd"
+                    "windows_sys" | "windows" | "winreg" | "cpui" | "cpui_test" | "rfd" | "std"
                 ) {
                     return Some(r.path.clone());
                 } else {
@@ -360,14 +360,29 @@ impl Walker<'_> {
             Expr::MethodCall(call) if call.method == "upgrade" && call.args.is_empty() => {
                 self.receiver_path(&call.receiver).upgrade()
             }
-            Expr::Call(call) if call.args.len() == 1 => {
+            Expr::Call(call) if call.args.len() <= 1 => {
                 let Expr::Path(func) = call.func.as_ref() else {
                     return Receiver::Unknown;
                 };
                 let mut path = func.path.segments.iter().rev();
                 let method = path.next().unwrap().ident.to_string();
                 let owner = path.next().map(|s| s.ident.to_string());
-                let arg = || self.receiver_path(&call.args[0]);
+                if matches!(method.as_str(), "new" | "from") {
+                    // Only infer constructors with a known standard-library path result.
+                    let reference =
+                        self.reference(path_name(&func.path), func.path.segments[0].ident.span());
+                    return match self.index.resolve(&reference).as_deref() {
+                        Some("std::path::Path::new") => Receiver::Named("std::path::Path".into()),
+                        Some("std::path::PathBuf::new" | "std::path::PathBuf::from") => {
+                            Receiver::Named("std::path::PathBuf".into())
+                        }
+                        _ => Receiver::Unknown,
+                    };
+                }
+                let Some(first) = call.args.first() else {
+                    return Receiver::Unknown;
+                };
+                let arg = || self.receiver_path(first);
                 match (owner.as_deref(), method.as_str()) {
                     (Some("Arc" | "Rc" | "Clone"), "clone") => arg(),
                     (Some("Arc" | "Rc"), "downgrade") => Receiver::Weak(Box::new(arg())),
@@ -514,15 +529,19 @@ impl Walker<'_> {
         self.visit_file(&file);
     }
 
-    fn collect(&mut self, path: String, span: Span) {
-        self.index.uses.push(Reference {
+    fn reference(&self, path: String, span: Span) -> Reference {
+        Reference {
             module: self.module.clone(),
             caller: self.caller.clone(),
             file: self.file.clone(),
             line: span.start().line,
             config: self.config.clone(),
             path,
-        });
+        }
+    }
+
+    fn collect(&mut self, path: String, span: Span) {
+        self.index.uses.push(self.reference(path, span));
     }
 
     fn import(&mut self, prefix: &str, tree: &UseTree) {

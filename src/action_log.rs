@@ -223,7 +223,7 @@ impl ActionLog {
         let entry = ActionLogEntry {
             sequence: self.next_sequence,
             batch_id: self.batch_id.unwrap_or(self.next_sequence),
-            timestamp_epoch_ms: timestamp_epoch_ms(),
+            timestamp_epoch_ms: Self::timestamp_epoch_ms(),
             feature,
             process_id,
             process_name,
@@ -248,6 +248,13 @@ impl ActionLog {
             self.retain_entry(now, entry);
         }
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn timestamp_epoch_ms() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or_default()
     }
 
     fn retain_entry(&mut self, now: Instant, entry: ActionLogEntry) {
@@ -319,13 +326,6 @@ impl Default for ActionLog {
     fn default() -> Self {
         Self::new(DEFAULT_ACTION_LOG_CAPACITY)
     }
-}
-
-fn timestamp_epoch_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

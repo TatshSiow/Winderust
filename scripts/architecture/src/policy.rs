@@ -126,6 +126,52 @@ pub fn milestone(owner: &str) -> u8 {
     }
 }
 
+// Classify resolved std paths, never a bare method name such as `exists`.
+// Pure path manipulation, clock values and compile-time constants stay usable.
+pub fn model_os_access(path: &str) -> bool {
+    let Some(path) = path.strip_prefix("std::") else {
+        return false;
+    };
+    let (module, item) = path.split_once("::").unwrap_or((path, ""));
+    match module {
+        "fs" | "thread" => true,
+        "env" => item != "consts" && !item.starts_with("consts::"),
+        "net" => matches!(
+            item.split("::").next(),
+            Some("TcpStream" | "TcpListener" | "UdpSocket" | "ToSocketAddrs")
+        ),
+        "process" => matches!(
+            item.split("::").next(),
+            Some("Command" | "Child" | "id" | "exit" | "abort")
+        ),
+        "io" => matches!(item, "stdin" | "stdout" | "stderr" | "Error::last_os_error"),
+        "time" => matches!(
+            item,
+            "Instant::now" | "SystemTime::now" | "Instant::elapsed" | "SystemTime::elapsed"
+        ),
+        "path" => {
+            matches!(item, "absolute" | "exists")
+                || matches!(
+                    item.split_once("::"),
+                    Some((
+                        "Path" | "PathBuf",
+                        "exists"
+                            | "try_exists"
+                            | "is_file"
+                            | "is_dir"
+                            | "is_symlink"
+                            | "canonicalize"
+                            | "metadata"
+                            | "symlink_metadata"
+                            | "read_dir"
+                            | "read_link"
+                    ))
+                )
+        }
+        _ => false,
+    }
+}
+
 // Also inspect resolved aliases. The PowerShell gate restricts the precise
 // adapter files and covers raw declarations outside the bindings.
 pub fn managed_writer(path: &str) -> bool {
