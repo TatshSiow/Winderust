@@ -82,6 +82,8 @@ Winderust does not enable debug privilege. Elevated process access continues to 
 access checks alongside Winderust's Process Guard, identity, minimal-access, critical-process and protected-process
 checks.
 
+## Executable identity
+
 Exact executable-path comparisons and Process List grouping in
 `src/foreground/process_list.rs` preserve whitespace in the native filename.
 Windows permits distinct filenames with trailing Unicode whitespace. The extended path namespace can also preserve trailing ASCII spaces. [Windows filename whitespace](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters) [Windows file namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
@@ -91,11 +93,31 @@ Executable name rules in By Focus, By Running App, and Resource Thresholds use t
 comparison. It uses `CompareStringOrdinal` with the Windows uppercase table for Unicode casing and preserves
 whitespace and the original Unicode spelling. Positive matches still require an observed absolute executable path.
 
+`same_name` and `same_path` return `false` for both an ordinal comparison error and a verified mismatch.
+Callers cannot distinguish these outcomes.
+
+- Identical native paths match. If either differing path cannot be represented as Unicode, comparison
+  returns `false`. Otherwise, identical spellings after separator normalization match.
+- For case variants, the reader canonicalizes both paths. Two successful reads must agree exactly
+  after separator normalization. One failed read returns `false`. If both fail, only differences
+  in ASCII letter case are accepted.
+
+[Visible Window Detection](runtime-priority.md#detection-and-restoration) tracks reuse separately.
+An ordinal error or any canonicalization makes that comparison ineligible for reuse on the next pass.
+Even a verified match can require a fresh comparison.
+
 ## Priority Control
 
 An empty At launch rule list skips the self lookup. Otherwise validation reads Winderust's executable
-once before checking rows, including disabled rows. Self-target checks use executable path comparison.
-Duplicate checks use ordinal name equality after normalizing separators and do not resolve filesystem aliases.
+once before checking rows, including disabled rows. A failed lookup stops validation. The
+[self-target check](../src/config/process_priority_at_launch.rs) rejects only a positive
+[path match](#executable-identity). Duplicate checks use `same_name` after separator normalization
+without resolving aliases. [Instance Limits and Instance Balancing](windows-watchdog.md#instance-limits)
+propagate ordinal errors from exact-path validation.
+
+**Behavioral follow-up.** Review a distinct outcome for uncertain identity in a separate correction.
+Cover comparison failures and recovery in tests for At launch self-protection, duplicate detection,
+target selection and exclusions.
 
 **At launch priorities.** The adapter in
 `src/application/process_priority_at_launch.rs` uses the 64-bit
