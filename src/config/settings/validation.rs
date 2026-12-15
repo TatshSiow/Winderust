@@ -1,7 +1,6 @@
 use super::{
-    AdaptiveEngineProcessSettings, AppSuspensionSettings, ByCpuLoadRule, CpuLoadPercent,
-    CpuUsageComparison, MemoryTrimSettings, Settings, SleepPreventionSettings,
-    TimerResolutionSettings, ADAPTIVE_AFFINITY_REMOVAL_MAX, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
+    AdaptiveEngineProcessSettings, Settings, TimerResolutionSettings,
+    ADAPTIVE_AFFINITY_REMOVAL_MAX, ADAPTIVE_RESTRAINT_IDLE_MAX_SECONDS,
     ADAPTIVE_RESTRAINT_IDLE_MIN_SECONDS, ADAPTIVE_RESTRAINT_MAX_TIME_MS,
     ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
     NESTED_BATTERY_PROFILE_ERROR,
@@ -231,164 +230,10 @@ impl AdaptiveEngineProcessSettings {
     }
 }
 
-impl MemoryTrimSettings {
-    fn validate(&self) -> Result<(), String> {
-        for (value, setting) in [
-            (
-                u64::from(self.system_memory_load_threshold_percent),
-                "memory_trim.memory_threshold",
-            ),
-            (
-                self.process_working_set_threshold_mb,
-                "memory_trim.working_set_threshold",
-            ),
-            (self.process_idle_seconds, "memory_trim.idle_time"),
-        ] {
-            if value == 0 {
-                return Err(rust_i18n::t!(
-                    "memory_trim.zero_threshold",
-                    setting = rust_i18n::t!(setting)
-                )
-                .into_owned());
-            }
-        }
-        Ok(())
-    }
-}
-
 impl TimerResolutionSettings {
     fn validate(&self) -> Result<(), String> {
         if self.desired_100ns == 0 || self.rules.iter().any(|rule| rule.desired_100ns == 0) {
             return Err(rust_i18n::t!("timer_resolution.invalid_request").into_owned());
-        }
-        Ok(())
-    }
-}
-
-impl SleepPreventionSettings {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.rules.iter().any(|rule| !rule.selector.is_configured()) {
-            return Err("Sleep Prevention rules require a valid executable target.".into());
-        }
-        Ok(())
-    }
-}
-
-impl AppSuspensionSettings {
-    pub const MAX_DELAY_SECONDS: u64 = 86_400;
-    pub const MAX_WAKE_DURATION_SECONDS: u64 = 3600;
-
-    pub fn validate(&self) -> Result<(), String> {
-        for (field, value, maximum) in [
-            (
-                "background_delay_seconds",
-                self.background_delay_seconds,
-                Self::MAX_DELAY_SECONDS,
-            ),
-            (
-                "temporary_thaw_interval_seconds",
-                self.temporary_thaw_interval_seconds,
-                Self::MAX_DELAY_SECONDS,
-            ),
-            (
-                "temporary_thaw_duration_seconds",
-                self.temporary_thaw_duration_seconds,
-                Self::MAX_WAKE_DURATION_SECONDS,
-            ),
-            (
-                "network_wake_duration_seconds",
-                self.network_wake_duration_seconds,
-                Self::MAX_WAKE_DURATION_SECONDS,
-            ),
-            (
-                "audio_wake_duration_seconds",
-                self.audio_wake_duration_seconds,
-                Self::MAX_WAKE_DURATION_SECONDS,
-            ),
-        ] {
-            if !(1..=maximum).contains(&value) {
-                return Err(format!(
-                    "App Suspension {field} must be between 1 and {maximum} seconds."
-                ));
-            }
-        }
-        if self.suspendable_apps.iter().any(|rule| {
-            rule.network_download_threshold_bytes
-                .max(rule.network_upload_threshold_bytes)
-                > i64::MAX as u64
-        }) {
-            return Err(
-                "App Suspension network thresholds must fit in a signed 64-bit byte count.".into(),
-            );
-        }
-        Ok(())
-    }
-}
-
-impl ByCpuLoadRule {
-    // TOML stores integers as signed 64-bit values.
-    pub const MAX_DURATION_SECONDS: u64 = i64::MAX as u64;
-
-    pub const fn duration_is_valid(seconds: u64) -> bool {
-        seconds <= Self::MAX_DURATION_SECONDS
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if !Self::duration_is_valid(self.duration_seconds) {
-            return Err(format!(
-                "duration must not exceed {} seconds",
-                Self::MAX_DURATION_SECONDS
-            ));
-        }
-        if self.comparison == CpuUsageComparison::Between
-            && self.threshold_percent > self.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX)
-        {
-            return Err("Between threshold must not exceed the upper threshold".to_owned());
-        }
-        self.validate_stability()
-    }
-
-    pub fn validate_stability(&self) -> Result<(), String> {
-        self.validate_stability_for_entry(
-            Some(self.threshold_percent),
-            Some(self.upper_threshold_percent.unwrap_or(CpuLoadPercent::MAX)),
-        )
-    }
-
-    // An invalid editor field leaves that entry boundary unknown until corrected.
-    pub(crate) fn validate_stability_for_entry(
-        &self,
-        lower: Option<CpuLoadPercent>,
-        upper: Option<CpuLoadPercent>,
-    ) -> Result<(), String> {
-        let Some(stability) = &self.stability else {
-            return Ok(());
-        };
-        if !Self::duration_is_valid(stability.minimum_hold_seconds) {
-            return Err(format!(
-                "minimum hold must not exceed {} seconds",
-                Self::MAX_DURATION_SECONDS
-            ));
-        }
-        let valid_thresholds = match self.comparison {
-            CpuUsageComparison::AtOrAbove => {
-                lower.is_none_or(|entry| stability.exit_threshold_percent <= entry)
-                    && stability.exit_upper_threshold_percent.is_none()
-            }
-            CpuUsageComparison::AtOrBelow => {
-                lower.is_none_or(|entry| stability.exit_threshold_percent >= entry)
-                    && stability.exit_upper_threshold_percent.is_none()
-            }
-            CpuUsageComparison::Between => {
-                lower.is_none_or(|entry| stability.exit_threshold_percent <= entry)
-                    && stability
-                        .exit_upper_threshold_percent
-                        .is_some_and(|release| upper.is_none_or(|entry| release >= entry))
-            }
-            CpuUsageComparison::Else => false,
-        };
-        if !valid_thresholds {
-            return Err("switching stability release thresholds must include the entry condition; Else rules cannot use stability".to_owned());
         }
         Ok(())
     }

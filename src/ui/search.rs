@@ -51,7 +51,7 @@ impl Editor {
                 || input.clicked()
                 || field.pressed()
                 || field.clicked()
-                || ui.key_pressed_on(&input, Key::Enter))
+                || input.submitted())
         {
             self.open();
         }
@@ -159,7 +159,7 @@ impl Editor {
                             scroll = true;
                         }
                     }
-                    if ui.key_pressed_on(input, Key::Enter) {
+                    if input.submitted() {
                         return results.get(self.selected).copied();
                     }
                 }
@@ -209,6 +209,7 @@ impl Editor {
 mod tests {
     use super::*;
     use cpui::{App, Context, Offscreen, Theme};
+    use cpui_test::{Harness, Role, Setup};
     use std::time::{Duration, Instant};
 
     #[derive(Default)]
@@ -332,91 +333,76 @@ mod tests {
         }
     }
 
+    fn search_harness(open: bool) -> Harness<Search> {
+        Harness::with(
+            Setup::new()
+                .size(560, 470)
+                .theme(Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Search {
+                open,
+                ..Search::default()
+            },
+        )
+    }
+
     #[test]
     fn search_navigates_from_the_input_and_resets_when_reopened() {
-        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create search surface");
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut context = Context::new(theme);
-        let mut search = Search {
-            open: true,
-            ..Search::default()
-        };
-        context.frame(&mut surface, &mut search);
-        context.input.text.push_str("process");
-        context.frame(&mut surface, &mut search);
-        assert_eq!(search.editor.query, "process");
+        let mut search = search_harness(true);
+        search.type_text("process");
+        assert_eq!(search.app.editor.query, "process");
         let results = navigation_search_choices("process", true, SearchScope::default());
-        context.input.push_key(Key::Down);
-        context.frame(&mut surface, &mut search);
-        assert_eq!(search.editor.selected, 1);
-        context.input.push_key(Key::Enter);
-        context.frame(&mut surface, &mut search);
-        assert_eq!(search.selected, Some(results[1]));
+        search.key(Key::Down);
+        assert_eq!(search.app.editor.selected, 1);
+        search.compose("zh");
+        search.key(Key::Enter);
+        assert!(search.app.selected.is_none());
+        search.compose("");
+        search.shortcut(cpui::Shortcut::new(Key::Enter).shift());
+        assert!(search.app.selected.is_none());
+        search.key(Key::Enter);
+        assert_eq!(search.app.selected, Some(results[1]));
 
-        search.open = true;
-        surface.invalidate();
-        context.frame(&mut surface, &mut search);
-        assert!(search.editor.query.is_empty());
-        assert_eq!(search.editor.selected, 0);
-        assert_eq!(search.editor.scope, SearchScope::default());
+        search.app.open = true;
+        search.frame();
+        assert!(search.app.editor.query.is_empty());
+        assert_eq!(search.app.editor.selected, 0);
+        assert_eq!(search.app.editor.scope, SearchScope::default());
     }
 
     #[test]
     fn field_click_opens_aligned_results_and_workspace_press_clears_focus() {
-        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create search surface");
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut context = Context::new(theme);
-        let mut search = Search::default();
-        context.frame(&mut surface, &mut search);
-        let bounds = |context: &Context, label: &str| {
-            context.accessibility().nodes.iter().find_map(|(_, node)| {
-                (node.label() == Some(label))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
+        let mut search = search_harness(false);
+        let field = t!("dashboard.search_placeholder");
+        let input_focused = |search: &Harness<Search>| {
+            search
+                .focused()
+                .is_some_and(|e| e.name() == Some(field.as_ref()))
         };
-        let input = bounds(&context, &t!("dashboard.search_placeholder")).expect("Search field");
-        let input_focused = |context: &Context| {
-            let tree = context.accessibility();
-            tree.nodes.iter().any(|(id, node)| {
-                *id == tree.focus
-                    && node.label() == Some(t!("dashboard.search_placeholder").as_ref())
-            })
-        };
-        let field_center = (
-            ((input.x0 + input.x1) * 0.5) as f32,
-            ((input.y0 + input.y1) * 0.5) as f32,
+        search.click(Role::TextInput, &field);
+        assert!(search.app.editor.is_open());
+        assert!(input_focused(&search));
+        let filter = search
+            .get(Role::ComboBox, &t!("dashboard.search_filter"))
+            .rect();
+        assert!(filter.y >= 40.0 && filter.y < 80.0);
+        assert!(filter.x >= 140.0 && filter.x + filter.w <= 420.0);
+
+        search.press_at((32.0, 300.0));
+        assert!(
+            !search.app.editor.is_open(),
+            "outside press dismisses Search"
         );
-        let click_field = |surface: &mut Offscreen, search: &mut Search, context: &mut Context| {
-            context.input.pointer = Some(field_center);
-            (context.input.pressed, context.input.down) = (true, true);
-            context.frame(surface, search);
-            (context.input.released, context.input.down) = (true, false);
-            context.frame(surface, search);
-        };
-        click_field(&mut surface, &mut search, &mut context);
-        assert!(search.editor.is_open());
-        assert!(input_focused(&context));
-        let filter = bounds(&context, &t!("dashboard.search_filter")).expect("Search filter");
-        assert!(filter.y0 >= 40.0 && filter.y0 < 80.0);
-        assert!(filter.x0 >= 140.0 && filter.x1 <= 420.0);
-        context.input.pointer = Some((32.0, 300.0));
-        (context.input.pressed, context.input.down) = (true, true);
-        context.frame(&mut surface, &mut search);
-        assert!(!search.editor.is_open(), "outside press dismisses Search");
-        assert!(!input_focused(&context));
+        assert!(!input_focused(&search));
 
-        (context.input.released, context.input.down) = (true, false);
-        context.input.text.push_str("process");
-        context.frame(&mut surface, &mut search);
-        assert!(!search.editor.is_open());
-        assert!(search.editor.query.is_empty());
-        assert!(search.selected.is_none());
+        search.ctx.input.text.push_str("process");
+        search.release();
+        assert!(!search.app.editor.is_open());
+        assert!(search.app.editor.query.is_empty());
+        assert!(search.app.selected.is_none());
 
-        click_field(&mut surface, &mut search, &mut context);
-        assert!(search.editor.is_open());
-        assert!(input_focused(&context));
+        search.click(Role::TextInput, &field);
+        assert!(search.app.editor.is_open());
+        assert!(input_focused(&search));
     }
 }

@@ -17,7 +17,6 @@ fn width(ui: &Ui<'_>) -> f32 {
 
 /// `None` holds the toast stack in place while the action card fades.
 pub(super) fn position(ui: &mut Ui<'_>, reserve: Option<f32>, animate: bool) -> f32 {
-    let side = ((ui.window_size().0 - width(ui)) * 0.5 - TOAST_MARGIN).max(0.0);
     let (last_reserve, last_inset) = ui.local("toast-stack", || (0.0, 0.0));
     let span = reserve.filter(|&value| value > 0.0).unwrap_or(last_reserve);
     // CPUI scales transition duration by the distance between its targets.
@@ -29,14 +28,27 @@ pub(super) fn position(ui: &mut Ui<'_>, reserve: Option<f32>, animate: bool) -> 
         || (span, inset),
         |state| *state = (span, inset),
     );
+    set_bottom(ui, BOTTOM_INSET + inset);
+    inset
+}
+
+fn set_bottom(ui: &mut Ui<'_>, bottom: f32) {
+    let side = ((ui.window_size().0 - width(ui)) * 0.5 - TOAST_MARGIN).max(0.0);
     ui.set_toast_position(ToastPosition::BottomCenter);
     ui.set_toast_insets(Edges {
-        bottom: BOTTOM_INSET - TOAST_MARGIN + inset,
+        bottom: bottom - TOAST_MARGIN,
         left: side,
         right: side,
         ..Edges::default()
     });
-    inset
+}
+
+pub(super) fn avoid_footer(ui: &mut Ui<'_>, footer: cpui::Rect) {
+    let height = ui.window_size().1;
+    let toast_height = ui.theme().control_height + 2.0 * ui.theme().spacing;
+    if footer.h > 0.0 && height - footer.y - footer.h < BOTTOM_INSET + toast_height {
+        set_bottom(ui, height - footer.y + ui.theme().spacing);
+    }
 }
 
 pub(super) fn inline_actions(ui: &Ui<'_>) -> bool {

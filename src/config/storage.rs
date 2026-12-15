@@ -40,6 +40,12 @@ fn executable_directory(executable: io::Result<PathBuf>) -> io::Result<PathBuf> 
         })
 }
 
+/// Loads and validates the portable settings, using defaults if the file is missing.
+///
+/// # Errors
+///
+/// Returns an error if locating the file fails, reading fails for a reason other
+/// than a missing file, or the TOML cannot be parsed or validated.
 pub fn load() -> Result<Settings, String> {
     let path = config_path().map_err(|error| format!("Failed to locate {CONFIG_FILE}: {error}"))?;
     load_from_path(&path)
@@ -53,12 +59,23 @@ pub(crate) fn load_from_path(path: &Path) -> Result<Settings, String> {
     }
 }
 
+/// Validates the settings and atomically replaces the active TOML file.
+///
+/// # Errors
+///
+/// Returns an error if path lookup, validation, serialization, or writing fails.
 pub fn save(settings: &Settings) -> Result<(), String> {
     let path = config_path().map_err(|error| format!("Failed to locate {CONFIG_FILE}: {error}"))?;
     write_toml_settings(&path, settings)
         .map_err(|err| format!("Failed to save {}: {err}", path.display()))
 }
 
+/// Writes a validated TOML copy to a user-selected destination.
+///
+/// # Errors
+///
+/// Rejects the active settings path even before the file exists. Also returns
+/// an error if path lookup, validation, serialization, or writing fails.
 pub fn export_toml_to(path: &Path, settings: &Settings) -> Result<(), String> {
     config_path()
         .and_then(|active_settings| export_destination(path, &active_settings))
@@ -108,6 +125,12 @@ fn same_canonical_path(left: &Path, right: &Path) -> bool {
         .is_ok_and(|left| right.canonicalize().ok().as_ref() == Some(&left))
 }
 
+/// Reads and validates a TOML file without replacing the active settings.
+///
+/// # Errors
+///
+/// Returns an error if reading, parsing, or validation fails. Unlike [`load`],
+/// a missing import file is an error.
 pub fn import_toml_from(path: &Path) -> Result<Settings, String> {
     read_toml_settings(path)
 }

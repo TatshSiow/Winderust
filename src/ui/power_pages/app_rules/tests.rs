@@ -3,7 +3,52 @@ use crate::config::{PowerSourceProfile, Settings};
 use crate::control::power_plan::PowerPlanStatus;
 
 #[test]
+fn running_preview_requests_only_when_open_and_due() {
+    struct Preview(RunningPreview, bool);
+    impl cpui::App for Preview {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.view(ui, &[], self.1);
+        }
+    }
+
+    let (request, requests) = mpsc::channel();
+    let (send, responses) = mpsc::channel();
+    let preview = RunningPreview {
+        settings: Arc::default(),
+        request,
+        responses,
+        last: None,
+        next_refresh: Some(Duration::ZERO),
+    };
+    let mut test = cpui_test::Harness::new(Preview(preview, true));
+    assert!(requests.try_recv().is_ok());
+    test.advance(Duration::from_secs(2));
+    assert!(requests.try_recv().is_err());
+    let result = || {
+        Ok(ByRunningAppPreview {
+            rules: Vec::new(),
+            winner: None,
+        })
+    };
+    send.send(result()).unwrap();
+    let deadline = test.frame().wake.expect("next scan");
+    assert_eq!(
+        test.advance(Duration::from_millis(750)).wake,
+        Some(deadline)
+    );
+    assert!(requests.try_recv().is_err());
+    test.advance(Duration::from_millis(250));
+    assert!(requests.try_recv().is_ok());
+    send.send(result()).unwrap();
+    test.frame();
+    test.app.1 = false;
+    test.advance(Duration::from_secs(2));
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn rule_preview_keeps_dialog_and_done_button_in_place() {
+    use crate::features::power_plan_control::by_running_app::ByRunningAppPreviewRow;
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
     struct Preview(Editor, SettingsEditor, bool);
@@ -17,10 +62,14 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
 
     let path = r"C:\Apps\worker.exe";
     let mut settings = Settings::default();
-    settings
-        .by_running_app
-        .rules
-        .push(process_rules::new_by_running_app_rule(path, None));
+    settings.by_running_app.rules = (0..64)
+        .map(|i| {
+            process_rules::new_by_running_app_rule(
+                format!(r"C:\Apps\worker{i}.exe"),
+                Some("plan".into()),
+            )
+        })
+        .collect();
     let title = t!("common.preview_matches");
     let done = t!("common.done");
     let bounds = |context: &Context, role: Role, label: &str| {
@@ -47,7 +96,7 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
                     request,
                     responses,
                     last: None,
-                    waiting: true,
+                    next_refresh: None,
                 }),
                 ..Editor::default()
             },
@@ -65,27 +114,71 @@ fn rule_preview_keeps_dialog_and_done_button_in_place() {
 
         for failed in [false, true] {
             if focus {
-                app.0.focus_preview.result = Some(if failed {
-                    Err("The rule preview is unavailable.".into())
-                } else {
-                    Ok(vec![FocusMatch {
-                        index: 0,
-                        rule: path.into(),
-                        plan: "plan".into(),
-                    }])
-                });
+                let (send, read) = mpsc::channel();
+                app.0.focus_preview.reading = Job::from_receiver(read);
+                if !failed {
+                    assert!(send
+                        .send(Ok(vec![FocusMatch {
+                            index: 0,
+                            rule: path.into(),
+                            plan: "plan".into(),
+                        }]))
+                        .is_ok());
+                }
             } else {
                 app.0.running_preview.as_mut().expect("preview").last = Some(if failed {
                     Err("The rule preview is unavailable.".into())
                 } else {
+                    let mut rules: Vec<_> = (0..64).map(|_| Vec::new()).collect();
+                    rules[63].push(ByRunningAppPreviewRow {
+                        pid: 1234,
+                        path: Some(r"C:\Apps\worker63.exe".into()),
+                        kind: ByRunningAppPreviewMatch::Match,
+                    });
                     Ok(ByRunningAppPreview {
-                        rules: vec![Vec::new()],
-                        winner: None,
+                        rules,
+                        winner: Some(63),
                     })
                 });
             }
             surface.invalidate();
             context.frame(&mut surface, &mut app);
+            if focus {
+                let result = app.0.focus_preview.result.as_ref().expect("completed read");
+                if failed {
+                    assert_eq!(
+                        result.as_ref().err().map(String::as_str),
+                        Some(t!("common.unavailable").as_ref())
+                    );
+                } else {
+                    assert!(result.as_ref().is_ok_and(|matches| matches[0].rule == path));
+                }
+            } else if !failed {
+                let tree = context.accessibility();
+                let headings = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::Heading)
+                    .count();
+                assert!(
+                    (1..10).contains(&headings),
+                    "built {headings} preview headings"
+                );
+                assert!(tree.nodes.iter().any(|(_, node)| node
+                    .value()
+                    .is_some_and(|text| text.contains("worker63.exe"))));
+                context.input.pointer = Some((280.0, 235.0));
+                context.input.scroll = 10_000.0;
+                context.frame(&mut surface, &mut app);
+                context.frame(&mut surface, &mut app);
+                let pid = t!("by_running_app.preview_pid", pid = 1234);
+                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
+                    node.value() == Some(&pid)
+                        && node
+                            .bounds()
+                            .is_some_and(|b| b.y0 > dialog.y0 && b.y1 <= footer.y0)
+                }));
+            }
             assert_eq!(bounds(&context, Role::Dialog, &title), dialog);
             assert_eq!(bounds(&context, Role::Button, &done), footer);
         }

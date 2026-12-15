@@ -20,7 +20,9 @@ fn switch_active_verified<P: PowerPlanPlatform>(
     target_guid: &str,
 ) -> Result<SwitchTransition, String> {
     let previous_guid = platform.active_guid()?;
-    switch_from_verified(platform, previous_guid, target_guid).map_err(|failure| failure.message)
+    let recovery = begin_switch_if_needed(platform, &previous_guid, target_guid)?;
+    switch_from_verified(platform, previous_guid, target_guid, recovery)
+        .map_err(|failure| failure.message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ impl Drop for FakeRecoveryIntent {
 
 struct FakePlatform {
     active: String,
+    change_on_begin: Option<String>,
     query_changes: VecDeque<Option<String>>,
     query_count: usize,
     query_failures: BTreeSet<usize>,
@@ -119,6 +122,7 @@ struct FakePlatform {
     journal: Rc<RefCell<Vec<(String, String)>>>,
     pending: Rc<RefCell<Vec<(String, String)>>>,
     resolution_failure: Rc<RefCell<bool>>,
+    helper_exited: bool,
     failure: Option<FailurePoint>,
     verify_wrong_guid: bool,
     next_adaptive: u32,
@@ -136,6 +140,7 @@ impl FakePlatform {
     fn new(active: &str) -> Self {
         Self {
             active: active.to_owned(),
+            change_on_begin: None,
             query_changes: VecDeque::new(),
             query_count: 0,
             query_failures: BTreeSet::new(),
@@ -145,6 +150,7 @@ impl FakePlatform {
             journal: Rc::new(RefCell::new(Vec::new())),
             pending: Rc::new(RefCell::new(Vec::new())),
             resolution_failure: Rc::new(RefCell::new(false)),
+            helper_exited: false,
             failure: None,
             verify_wrong_guid: false,
             next_adaptive: 1,
@@ -190,8 +196,11 @@ impl PowerPlanPlatform for FakePlatform {
         self.events
             .borrow_mut()
             .push(format!("begin:{original_guid}->{expected_guid}"));
-        if self.failure == Some(FailurePoint::Begin) {
+        if self.helper_exited || self.failure == Some(FailurePoint::Begin) {
             return Err("injected begin failure".to_owned());
+        }
+        if let Some(guid) = self.change_on_begin.take() {
+            self.active = guid;
         }
         self.pending
             .borrow_mut()
@@ -228,12 +237,16 @@ impl PowerPlanPlatform for FakePlatform {
 
     fn forget_switches(&mut self) -> Result<(), String> {
         self.events.borrow_mut().push("forget".to_owned());
-        if self.failure == Some(FailurePoint::Forget) {
+        if self.helper_exited || self.failure == Some(FailurePoint::Forget) {
             return Err("injected forget failure".to_owned());
         }
         self.journal.borrow_mut().clear();
         self.pending.borrow_mut().clear();
         Ok(())
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.helper_exited
     }
 
     fn duplicate_adaptive_plan(&mut self, _source_guid: &str) -> Result<String, String> {
@@ -1356,6 +1369,13 @@ fn status_reports_failure_until_target_succeeds() {
 }
 
 #[test]
+fn different_target_requires_an_acknowledged_intent() {
+    let mut platform = FakePlatform::new("original");
+    assert!(switch_from_verified(&mut platform, "original".into(), "target", None).is_err());
+    assert!(platform.events.borrow().is_empty());
+}
+
+#[test]
 fn switch_orders_begin_apply_verify_and_commit() {
     let mut platform = FakePlatform::new("original");
     let events = Rc::clone(&platform.events);
@@ -1751,11 +1771,11 @@ fn uncertain_adaptive_restoration_keeps_the_ordinary_baseline() {
         .reconcile_adaptive(adaptive_request(), now)
         .unwrap();
     let query_count = controller.platform.query_count;
-    // Release refresh, final ownership query, switch verification, compensation query.
+    // Refresh, ownership checks before and after Begin, switch verification, compensation.
     controller
         .platform
         .query_failures
-        .extend([query_count + 3, query_count + 4]);
+        .extend([query_count + 4, query_count + 5]);
     assert!(controller.release_adaptive(now).is_err());
     assert_eq!(controller.platform.active, "ordinary");
     assert!(controller.uncertain_switch.is_some());
@@ -1980,6 +2000,26 @@ fn ordinary_owner_captures_first_baseline_and_releases_it() {
 }
 
 #[test]
+fn unchanged_plan_confirms_only_the_reconciled_cpu_load_rule() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("managed"));
+    let mut request = decision(Some("managed"));
+    request.rule_index = Some(2);
+    for (state, expected) in [
+        (DecisionState::ByCpuLoad, Some(2)),
+        (DecisionState::ByFocus, None),
+        (DecisionState::ByRunningApp, None),
+        (DecisionState::ByTime, None),
+    ] {
+        request.state = state;
+        assert!(!controller.reconcile_ordinary(request.clone(), now).unwrap());
+        assert_eq!(controller.cpu_load_rule_index(), expected);
+    }
+    controller.clear_ordinary_decision();
+    assert_eq!(controller.cpu_load_rule_index(), None);
+}
+
+#[test]
 fn ordinary_reconcile_reports_only_verified_switches() {
     let now = Instant::now();
     let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
@@ -2148,6 +2188,7 @@ fn late_external_plan_read_cancels_cpu_load_retention() {
 
             assert!(!controller.reconcile_ordinary(request, applied_at).unwrap());
             assert_eq!(controller.current_guid(), Some("external"));
+            assert_eq!(controller.cpu_load_rule_index(), None);
             assert_eq!(controller.status().cpu_load_match, None);
             assert_eq!(controller.platform.events.borrow().as_slice(), ["query"]);
         }
@@ -2374,6 +2415,95 @@ fn external_change_before_the_final_restoration_query_is_preserved() {
 }
 
 #[test]
+fn external_change_during_restore_begin_cancels_before_forgetting_the_chain() {
+    for (adaptive, external) in [(false, "external"), (true, "managed")] {
+        let now = Instant::now();
+        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+        controller
+            .reconcile_ordinary(decision(Some("managed")), now)
+            .unwrap();
+        if adaptive {
+            controller
+                .reconcile_adaptive(adaptive_request(), now)
+                .unwrap();
+        }
+        controller.platform.events.borrow_mut().clear();
+        controller.platform.change_on_begin = Some(external.into());
+        controller.shutdown(now).unwrap();
+        assert_eq!(controller.platform.active, external);
+        assert_eq!(controller.current_guid.as_deref(), Some(external));
+        assert!(controller.ordinary_original_guid.is_none());
+        assert!(controller.adaptive_plan.is_none());
+        assert!(controller.platform.pending.borrow().is_empty());
+        assert!(controller.platform.journal.borrow().is_empty());
+        let events = controller.platform.events.borrow();
+        assert!(events.windows(2).any(|pair| pair == ["cancel", "forget"]));
+        assert!(!events.iter().any(|event| event.starts_with("apply:")));
+    }
+}
+
+#[test]
+fn previous_plan_release_keeps_external_selection_when_forget_needs_retry() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(focus_decision("focused", 10), now)
+        .unwrap();
+    controller.platform.change_on_begin = Some("external".into());
+    controller.platform.failure = Some(FailurePoint::Forget);
+    controller.platform.events.borrow_mut().clear();
+    assert!(controller
+        .reconcile_ordinary(restoration_observation(), now)
+        .is_err());
+    assert!(controller.ownership_release_pending);
+    assert!(controller.platform.pending.borrow().is_empty());
+    controller.platform.failure = None;
+    controller.shutdown(now).unwrap();
+    assert_eq!(controller.platform.active, "external");
+    assert!(!controller.has_temporary_plan());
+    assert!(controller.platform.journal.borrow().is_empty());
+    assert!(!controller
+        .platform
+        .events
+        .borrow()
+        .iter()
+        .any(|event| event.starts_with("apply:")));
+}
+
+#[test]
+fn unreadable_plan_after_restore_begin_cancels_without_losing_the_baseline() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(decision(Some("managed")), now)
+        .unwrap();
+    controller.platform.events.borrow_mut().clear();
+    controller
+        .platform
+        .query_failures
+        .insert(controller.platform.query_count + 3);
+    assert!(controller.restore_ordinary(now).is_err());
+    assert_eq!(controller.platform.active, "managed");
+    assert_eq!(
+        controller.ordinary_original_guid.as_deref(),
+        Some("original")
+    );
+    assert!(controller.platform.pending.borrow().is_empty());
+    assert_eq!(
+        controller.platform.events.borrow().as_slice(),
+        [
+            "query",
+            "query",
+            "begin:managed->original",
+            "query",
+            "cancel"
+        ]
+    );
+    controller.shutdown(now).unwrap();
+    assert_eq!(controller.platform.active, "original");
+}
+
+#[test]
 fn failed_relinquishment_keeps_ownership_and_blocks_replacement_until_acknowledged() {
     let now = Instant::now();
     let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
@@ -2487,6 +2617,138 @@ fn adaptive_activation_captures_an_external_change_after_duplication() {
     controller.release_adaptive(now).unwrap();
     controller.shutdown(now).unwrap();
     assert_eq!(controller.platform.active, "external");
+}
+
+#[test]
+fn helper_exit_restores_only_verified_owned_schemes() {
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(decision(Some("ordinary")), now)
+        .unwrap();
+    controller.platform.failure = Some(FailurePoint::Begin);
+    assert!(controller.shutdown(now).is_err());
+    assert_eq!(controller.platform.active, "ordinary");
+
+    controller.platform.failure = None;
+    controller.platform.helper_exited = true;
+    controller.shutdown(now).unwrap();
+    assert_eq!(controller.platform.active, "original");
+    controller.platform.events.borrow_mut().clear();
+    assert!(controller.switch_manual("manual", now).is_err());
+    assert!(controller
+        .reconcile_ordinary(decision(Some("new-ordinary")), now)
+        .is_err());
+    assert!(controller
+        .reconcile_adaptive(adaptive_request(), now)
+        .is_err());
+    assert_eq!(controller.platform.active, "original");
+    assert!(!controller
+        .platform
+        .events
+        .borrow()
+        .iter()
+        .any(|event| event.starts_with("apply:") || event.starts_with("duplicate:")));
+}
+
+#[test]
+fn helper_exit_keeps_verified_adaptive_and_ordinary_baselines_across_retries() {
+    for unreadable in [false, true] {
+        let now = Instant::now();
+        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+        controller
+            .reconcile_ordinary(decision(Some("ordinary")), now)
+            .unwrap();
+        controller
+            .reconcile_adaptive(adaptive_request(), now)
+            .unwrap();
+        controller.platform.helper_exited = true;
+        if unreadable {
+            controller
+                .platform
+                .query_failures
+                .insert(controller.platform.query_count + 4);
+            assert!(controller.release_adaptive(now).is_err());
+            assert_eq!(controller.platform.active, "ordinary");
+        } else {
+            controller.platform.apply_results.push_back((false, Ok(())));
+            assert!(controller.shutdown(now).is_err());
+            assert_eq!(controller.platform.active, "adaptive-1");
+        }
+        assert_eq!(
+            controller.ordinary_original_guid.as_deref(),
+            Some("original")
+        );
+        controller.platform.events.borrow_mut().clear();
+
+        controller.shutdown(now).unwrap();
+        assert_eq!(controller.platform.active, "original");
+        assert!(!controller.platform.plans.contains("adaptive-1"));
+        let events = controller.platform.events.borrow();
+        let applications = events
+            .iter()
+            .filter(|event| event.starts_with("apply:"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applications,
+            if unreadable {
+                vec!["apply:original"]
+            } else {
+                vec!["apply:ordinary", "apply:original"]
+            }
+        );
+    }
+}
+
+#[test]
+fn helper_exit_never_restores_a_superseded_or_unacknowledged_chain() {
+    for after_setter in [false, true] {
+        let now = Instant::now();
+        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+        controller
+            .reconcile_ordinary(decision(Some("ordinary")), now)
+            .unwrap();
+        controller.platform.helper_exited = true;
+        if after_setter {
+            controller.platform.failure = Some(FailurePoint::Verify);
+        } else {
+            controller.platform.query_changes =
+                VecDeque::from([None, None, Some("external".into())]);
+        }
+        assert_eq!(controller.restore_ordinary(now).is_err(), after_setter);
+        assert_eq!(controller.platform.active, "external");
+        controller.platform.active = "ordinary".to_owned();
+        controller.platform.events.borrow_mut().clear();
+        assert_eq!(controller.shutdown(now).is_err(), after_setter);
+        assert_eq!(controller.platform.active, "ordinary");
+        assert!(!controller
+            .platform
+            .events
+            .borrow()
+            .iter()
+            .any(|event| event.starts_with("apply:")));
+    }
+
+    let now = Instant::now();
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller
+        .reconcile_ordinary(decision(Some("ordinary")), now)
+        .unwrap();
+    controller.platform.failure = Some(FailurePoint::Commit);
+    assert!(controller
+        .reconcile_ordinary(decision(Some("unacknowledged")), now)
+        .is_err());
+    controller.platform.helper_exited = true;
+    *controller.platform.resolution_failure.borrow_mut() = true;
+    controller.platform.events.borrow_mut().clear();
+    assert!(controller.shutdown(now).is_err());
+    assert_eq!(controller.platform.active, "unacknowledged");
+    assert!(!controller
+        .platform
+        .events
+        .borrow()
+        .iter()
+        .any(|event| event.starts_with("apply:")));
 }
 
 #[test]

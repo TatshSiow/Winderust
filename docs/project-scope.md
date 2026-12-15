@@ -1,4 +1,4 @@
-# Winderust Project Scope
+# Winderust project scope
 
 This is the product-scope and future-goals doc. Development mechanics live in [Development guide](development.md).
 
@@ -8,7 +8,9 @@ Winderust is a Windows power and process-control app focused on power efficiency
 
 Process Lasso is a useful comparison point, not the target to clone. Prefer small, explainable controls over a full process-management suite.
 
-## Current Scope
+## Current scope
+
+### Power and CPU control
 
 - Power Plan Control with manual switching and By Focus, By Running App, By
   CPU Load, By Activity, and By Time rules.
@@ -19,6 +21,9 @@ Process Lasso is a useful comparison point, not the target to clone. Prefer smal
 - CPU Control through CPU Limiter with CPU time and load-triggered affinity,
   CPU Sets (Soft) with processor-group presets, Processor Affinity (Hard),
   and Cache Domain presets.
+
+### Process management
+
 - App Suspension for explicit opt-in apps.
 - Priority Control through Process Priority, Thread Priority, Dynamic Priority
   Boost, I/O Priority, GPU Priority, and Memory Priority. Efficiency Mode
@@ -30,6 +35,9 @@ Process Lasso is a useful comparison point, not the target to clone. Prefer smal
   Working-set rules can also trim memory.
 - Timer Resolution rules tied to foreground apps.
 - Sleep Prevention rules for running apps, with separate display requests.
+
+### Instance rules and monitoring
+
 - Keep Running rules for opt-in relaunch after the last eligible instance of a
   manually started app exits.
 - Instance Limits for sampled per-path process counts and excess notifications in
@@ -43,9 +51,9 @@ Process Lasso is a useful comparison point, not the target to clone. Prefer smal
 - Dashboard with system telemetry and Process List as the main per-process
   policy surface.
 
-## Process Lasso Parity
+## Process Lasso parity
 
-Covered enough for day-to-day responsiveness:
+### Responsiveness features
 
 - ProBalance-like restraint.
 - Foreground exclusions.
@@ -55,7 +63,7 @@ Covered enough for day-to-day responsiveness:
 - Action history.
 - Process table/policy surface.
 
-Not a goal by default:
+### Out of scope by default
 
 - Full Process Lasso feature parity.
 - Service/admin orchestration.
@@ -64,7 +72,7 @@ Not a goal by default:
 - Automatic High/Realtime priority.
 - Broad "suspend all background apps" behavior.
 
-## Future Goals
+## Future goals
 
 Start with a named user workflow and the smallest change that fits an existing
 page or controller. Define who owns the effect, how the UI reports unavailable
@@ -77,7 +85,7 @@ Add only when a real workflow needs them:
 - Startup/service hardening if always-on background operation becomes a requirement.
 - Category-based exclusions only when users can name categories that beat simple process rules.
 
-## Product Rules
+## Product rules
 
 - A reversible runtime change must capture and restore its original state or not be applied.
 - Dangerous controls need explicit user intent and conservative defaults.

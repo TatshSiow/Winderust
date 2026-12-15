@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     config::CpuAllocationRule,
-    control::{cpu_allocation::CpuAllocationRecoveryIntent, process::ProcessIdentity},
+    control::process::{ProcessIdentity, ProcessRecoveryIntent},
     cpu_topology::{test_selection, test_topology},
     platform::windows::cpu_allocation::CpuSetRecord,
 };
@@ -98,12 +98,12 @@ struct Fake(Rc<RefCell<State>>);
 
 struct Intent;
 
-impl CpuAllocationRecoveryIntent for Intent {
+impl ProcessRecoveryIntent for Intent {
     fn commit(self) -> Result<(), String> {
         Ok(())
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -178,6 +178,10 @@ impl CpuAllocationPlatform for Fake {
             .begins
             .push((*process, original.to_vec(), expected.to_vec()));
         Ok(Intent)
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        false
     }
 
     fn apply_affinity(

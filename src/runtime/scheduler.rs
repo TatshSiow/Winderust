@@ -62,22 +62,11 @@ pub(crate) const ALL_REFRESH_DOMAINS: [RefreshDomain; 27] = [
     RefreshDomain::ControllerActivity,
 ];
 
-const FOREGROUND_DOMAINS: [RefreshDomain; 16] = [
-    RefreshDomain::PowerPlanCheck,
-    RefreshDomain::EfficiencyMode,
+// RefreshPlan adds the power plan and process policies that depend on focus.
+const FOREGROUND_DOMAINS: [RefreshDomain; 4] = [
     RefreshDomain::AppSuspensionForegroundRelease,
-    RefreshDomain::CpuSetsSoft,
-    RefreshDomain::ProcessorAffinityHard,
-    RefreshDomain::CpuLimiter,
     RefreshDomain::AdaptiveEngineProcess,
     RefreshDomain::AdaptivePowerPlan,
-    RefreshDomain::ProcessPriority,
-    RefreshDomain::ThreadPriority,
-    RefreshDomain::DynamicPriorityBoost,
-    RefreshDomain::IoPriority,
-    RefreshDomain::GpuPriority,
-    RefreshDomain::MemoryPriority,
-    RefreshDomain::MemoryTrim,
     RefreshDomain::TimerResolution,
 ];
 
@@ -92,14 +81,11 @@ const APP_SWITCH_DOMAINS: [RefreshDomain; 2] = [
     RefreshDomain::TimerResolution,
 ];
 
-const PROCESS_APPEARANCE_DOMAINS: [RefreshDomain; 14] = [
+const PROCESS_POLICY_DOMAINS: [RefreshDomain; 11] = [
     RefreshDomain::EfficiencyMode,
     RefreshDomain::CpuSetsSoft,
     RefreshDomain::ProcessorAffinityHard,
     RefreshDomain::CpuLimiter,
-    RefreshDomain::ByRunningApp,
-    RefreshDomain::SleepPrevention,
-    RefreshDomain::AdaptiveEngineProcess,
     RefreshDomain::ProcessPriority,
     RefreshDomain::ThreadPriority,
     RefreshDomain::DynamicPriorityBoost,
@@ -130,20 +116,106 @@ pub(crate) enum SchedulerEvent {
 /// with their existing managers.
 pub(crate) struct RefreshScheduler {
     deadlines: [Instant; ALL_REFRESH_DOMAINS.len()],
+    waiting_for_event: u32,
+}
+
+/// One pass's polling requirements. Only the scheduler retains deadlines
+/// across passes. A domain may run once and then stop polling before sleep.
+#[derive(Default)]
+pub(crate) struct RefreshSchedule {
+    enabled: u32,
+    intervals: [Duration; ALL_REFRESH_DOMAINS.len()],
+}
+
+const _: () = assert!(ALL_REFRESH_DOMAINS.len() <= u32::BITS as usize);
+
+impl RefreshSchedule {
+    pub(crate) fn set(&mut self, domain: RefreshDomain, required: bool, interval: Duration) {
+        self.intervals[domain as usize] = interval;
+        self.set_required(domain, required);
+    }
+
+    pub(crate) fn set_required(&mut self, domain: RefreshDomain, required: bool) {
+        let bit = 1 << (domain as usize);
+        if required {
+            self.enabled |= bit;
+        } else {
+            self.enabled &= !bit;
+        }
+    }
+
+    pub(crate) fn required(&self, domain: RefreshDomain) -> bool {
+        self.enabled & (1 << (domain as usize)) != 0
+    }
+
+    pub(crate) fn is_due(
+        &self,
+        scheduler: &RefreshScheduler,
+        domain: RefreshDomain,
+        now: Instant,
+    ) -> bool {
+        self.required(domain) && scheduler.is_due(domain, now)
+    }
+
+    pub(crate) fn interval(&self, domain: RefreshDomain) -> Duration {
+        self.intervals[domain as usize]
+    }
+
+    pub(crate) fn schedule_next(
+        &self,
+        scheduler: &mut RefreshScheduler,
+        domain: RefreshDomain,
+        now: Instant,
+    ) {
+        scheduler.schedule_after(domain, now, self.interval(domain));
+    }
+
+    pub(crate) fn minimum_wait(
+        &self,
+        scheduler: &RefreshScheduler,
+        current: Option<Duration>,
+        now: Instant,
+    ) -> Option<Duration> {
+        let mut pending = self.enabled & !scheduler.waiting_for_event;
+        if pending == 0 {
+            return current;
+        }
+        // The earliest deadline and the shortest interval cap can belong to
+        // different features. Subtract the common clock only once.
+        let first = pending.trailing_zeros() as usize;
+        let mut deadline = scheduler.deadlines[first];
+        let mut cap = self.intervals[first];
+        pending &= pending - 1;
+        while pending != 0 {
+            let index = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            deadline = deadline.min(scheduler.deadlines[index]);
+            cap = cap.min(self.intervals[index]);
+        }
+        let wait = deadline.saturating_duration_since(now).min(cap);
+        Some(current.map_or(wait, |existing| existing.min(wait)))
+    }
 }
 
 impl RefreshScheduler {
     pub(crate) fn new(now: Instant) -> Self {
         Self {
             deadlines: [now; ALL_REFRESH_DOMAINS.len()],
+            waiting_for_event: 0,
         }
     }
 
     pub(crate) fn is_due(&self, domain: RefreshDomain, now: Instant) -> bool {
-        now >= self.deadline(domain)
+        self.deadline(domain)
+            .is_some_and(|deadline| now >= deadline)
+    }
+
+    pub(crate) fn wait_for_event(&mut self, domain: RefreshDomain) {
+        self.waiting_for_event |= 1 << (domain as usize);
     }
 
     pub(crate) fn schedule_now(&mut self, domain: RefreshDomain, now: Instant) {
+        self.waiting_for_event &= !(1 << (domain as usize));
         self.deadlines[domain as usize] = now;
     }
 
@@ -153,7 +225,7 @@ impl RefreshScheduler {
         now: Instant,
         interval: Duration,
     ) {
-        self.deadlines[domain as usize] = now + interval;
+        self.schedule_now(domain, now + interval);
     }
 
     pub(crate) fn invalidate(&mut self, event: SchedulerEvent, now: Instant) {
@@ -167,14 +239,18 @@ impl RefreshScheduler {
             SchedulerEvent::WindowCreated => {
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
             }
-            SchedulerEvent::PowerChanged
-            | SchedulerEvent::InputActivity
-            | SchedulerEvent::ClockChanged => {
+            SchedulerEvent::PowerChanged => {
+                self.schedule_now(RefreshDomain::PowerPlanCheck, now);
+                self.schedule_now(RefreshDomain::TimerResolution, now);
+            }
+            SchedulerEvent::InputActivity | SchedulerEvent::ClockChanged => {
                 self.schedule_now(RefreshDomain::PowerPlanCheck, now);
             }
             SchedulerEvent::SessionChanged => {
+                self.schedule_now(RefreshDomain::PowerPlanCheck, now);
                 self.schedule_domains_now(&FOREGROUND_DOMAINS, now);
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
+                self.schedule_domains_now(&PROCESS_POLICY_DOMAINS, now);
                 self.schedule_now(RefreshDomain::InstanceLimits, now);
                 self.schedule_now(RefreshDomain::InstanceBalancing, now);
             }
@@ -182,7 +258,10 @@ impl RefreshScheduler {
                 self.schedule_domains_now(&APP_SWITCH_DOMAINS, now);
             }
             SchedulerEvent::ProcessAppeared => {
-                self.schedule_domains_now(&PROCESS_APPEARANCE_DOMAINS, now);
+                self.schedule_domains_now(&PROCESS_POLICY_DOMAINS, now);
+                self.schedule_now(RefreshDomain::ByRunningApp, now);
+                self.schedule_now(RefreshDomain::SleepPrevention, now);
+                self.schedule_now(RefreshDomain::AdaptiveEngineProcess, now);
             }
             SchedulerEvent::AppSuspensionRequested => {
                 self.schedule_now(RefreshDomain::AppSuspension, now);
@@ -196,26 +275,15 @@ impl RefreshScheduler {
         }
     }
 
-    pub(crate) fn minimum_wait(
-        &self,
-        current: Option<Duration>,
-        now: Instant,
-        domains: impl IntoIterator<Item = (bool, RefreshDomain, Duration)>,
-    ) -> Option<Duration> {
-        domains
-            .into_iter()
-            .filter(|(required, _, _)| *required)
-            .fold(current, |wait, (_, domain, interval)| {
-                let candidate = self
-                    .deadline(domain)
-                    .saturating_duration_since(now)
-                    .min(interval);
-                Some(wait.map_or(candidate, |wait| wait.min(candidate)))
-            })
+    pub(crate) fn remaining(&self, domain: RefreshDomain, now: Instant) -> Duration {
+        self.deadline(domain).map_or(Duration::MAX, |deadline| {
+            deadline.saturating_duration_since(now)
+        })
     }
 
-    fn deadline(&self, domain: RefreshDomain) -> Instant {
-        self.deadlines[domain as usize]
+    fn deadline(&self, domain: RefreshDomain) -> Option<Instant> {
+        (self.waiting_for_event & (1 << (domain as usize)) == 0)
+            .then_some(self.deadlines[domain as usize])
     }
 
     fn schedule_domains_now(&mut self, domains: &[RefreshDomain], now: Instant) {
@@ -288,6 +356,8 @@ mod tests {
             .filter(|domain| {
                 FOREGROUND_DOMAINS.contains(domain)
                     || WINDOW_CREATED_DOMAINS.contains(domain)
+                    || PROCESS_POLICY_DOMAINS.contains(domain)
+                    || *domain == RefreshDomain::PowerPlanCheck
                     || *domain == RefreshDomain::InstanceLimits
                     || *domain == RefreshDomain::InstanceBalancing
             })
@@ -299,10 +369,9 @@ mod tests {
     }
 
     #[test]
-    fn power_input_and_controller_activity_only_force_a_power_plan_check() {
+    fn input_clock_and_controller_activity_only_force_a_power_plan_check() {
         let now = Instant::now();
         for event in [
-            SchedulerEvent::PowerChanged,
             SchedulerEvent::ClockChanged,
             SchedulerEvent::InputActivity,
             SchedulerEvent::ControllerActivity,
@@ -333,7 +402,13 @@ mod tests {
 
         scheduler.invalidate(SchedulerEvent::ProcessAppeared, now);
 
-        assert_only_due(&scheduler, now, &PROCESS_APPEARANCE_DOMAINS);
+        let mut expected = PROCESS_POLICY_DOMAINS.to_vec();
+        expected.extend([
+            RefreshDomain::ByRunningApp,
+            RefreshDomain::SleepPrevention,
+            RefreshDomain::AdaptiveEngineProcess,
+        ]);
+        assert_only_due(&scheduler, now, &expected);
     }
 
     #[test]
@@ -355,25 +430,79 @@ mod tests {
         scheduler.schedule_after(RefreshDomain::EfficiencyMode, now, Duration::from_secs(9));
         scheduler.schedule_after(RefreshDomain::MemoryTrim, now, Duration::from_secs(5));
 
-        assert_eq!(scheduler.minimum_wait(None, now, []), None);
+        let mut plan = RefreshSchedule::default();
+        assert_eq!(plan.minimum_wait(&scheduler, None, now), None);
+        plan.set(RefreshDomain::EfficiencyMode, true, Duration::from_secs(3));
+        plan.set(RefreshDomain::MemoryTrim, false, Duration::from_secs(1));
         assert_eq!(
-            scheduler.minimum_wait(
-                None,
-                now,
-                [
-                    (true, RefreshDomain::EfficiencyMode, Duration::from_secs(3),),
-                    (false, RefreshDomain::MemoryTrim, Duration::from_secs(1),),
-                ],
-            ),
+            plan.minimum_wait(&scheduler, None, now),
             Some(Duration::from_secs(3))
         );
+        plan.set(RefreshDomain::MemoryTrim, true, Duration::from_secs(10));
         assert_eq!(
-            scheduler.minimum_wait(
-                Some(Duration::from_secs(2)),
-                now,
-                [(true, RefreshDomain::MemoryTrim, Duration::from_secs(10),)],
-            ),
+            plan.minimum_wait(&scheduler, Some(Duration::from_secs(2)), now),
             Some(Duration::from_secs(2))
         );
+    }
+
+    #[test]
+    fn every_domain_can_wake_alone_and_be_withdrawn_without_losing_its_deadline() {
+        let now = Instant::now();
+        let mut scheduler = RefreshScheduler::new(now);
+        let mut plan = RefreshSchedule::default();
+        for (index, domain) in ALL_REFRESH_DOMAINS.into_iter().enumerate() {
+            assert_eq!(domain as usize, index);
+            let interval = Duration::from_millis(index as u64 + 1);
+            plan.set(domain, true, interval);
+            assert!(plan.is_due(&scheduler, domain, now));
+            plan.schedule_next(&mut scheduler, domain, now);
+            assert!(!plan.is_due(&scheduler, domain, now));
+            assert_eq!(plan.minimum_wait(&scheduler, None, now), Some(interval));
+            plan.set_required(domain, false);
+            assert_eq!(plan.minimum_wait(&scheduler, None, now), None);
+            assert!(!plan.is_due(&scheduler, domain, now + interval));
+            assert_eq!(scheduler.remaining(domain, now), interval);
+            plan.set_required(domain, true);
+            assert_eq!(
+                plan.minimum_wait(&scheduler, None, now + interval),
+                Some(Duration::ZERO)
+            );
+            plan.set_required(domain, false);
+        }
+    }
+
+    #[test]
+    fn mixed_deadlines_and_caps_match_per_domain_waits() {
+        let start = Instant::now();
+        let mut scheduler = RefreshScheduler::new(start);
+        for (index, domain) in ALL_REFRESH_DOMAINS.into_iter().enumerate() {
+            scheduler.schedule_after(
+                domain,
+                start,
+                Duration::from_millis(100 + index as u64 * 17),
+            );
+        }
+        for stride in [1, 2, 3, 5, 17, 27] {
+            let mut plan = RefreshSchedule::default();
+            for (index, domain) in ALL_REFRESH_DOMAINS.into_iter().enumerate() {
+                plan.set(
+                    domain,
+                    index % stride == 0,
+                    Duration::from_millis(270 - index as u64 * 10),
+                );
+            }
+            for elapsed in [0, 50, 100, 300] {
+                let now = start + Duration::from_millis(elapsed);
+                for external in [None, Some(Duration::from_millis(25)), Some(Duration::ZERO)] {
+                    let expected = ALL_REFRESH_DOMAINS
+                        .into_iter()
+                        .filter(|domain| plan.required(*domain))
+                        .map(|domain| scheduler.remaining(domain, now).min(plan.interval(domain)))
+                        .chain(external)
+                        .min();
+                    assert_eq!(plan.minimum_wait(&scheduler, external, now), expected);
+                }
+            }
+        }
     }
 }

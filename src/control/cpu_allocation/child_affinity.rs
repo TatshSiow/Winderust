@@ -8,9 +8,9 @@ use std::{
 use crate::foreground::{process_executable_path, process_list::list_process_entries, ProcessInfo};
 
 use super::{
-    ControlOwner, CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationRecoveryIntent,
-    CpuAllocationReleaseFailure, CpuAllocationReleaseSummary, ManagedValue, PendingReconciliation,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity,
+    ControlOwner, CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationReleaseFailure,
+    CpuAllocationReleaseSummary, ManagedValue, PendingReconciliation, ProcessControlError,
+    ProcessControlTarget, ProcessIdentity, ProcessRecoveryIntent,
 };
 
 const ADAPTIVE_ENGINE: ControlOwner = ControlOwner::AdaptiveEngine;
@@ -296,7 +296,7 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
             .platform
             .begin_affinity_change(&handle, baseline, narrowed)?;
         let apply_sequence = self.next_sequence();
-        let committed = inherited.commit().map_err(ProcessControlError::Failed);
+        let committed = inherited.commit().map_err(ProcessControlError::Recovery);
         self.managed_affinity.insert(
             identity.clone(),
             ManagedValue {

@@ -92,7 +92,7 @@ impl ByRunningAppManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.release(false);
         };
 
@@ -152,6 +152,12 @@ impl ByRunningAppManager {
 
     pub fn active_process_id(&self) -> Option<u32> {
         self.active.as_ref().map(|active| active.process_id)
+    }
+
+    pub(crate) fn active_process_name(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .map(|active| active.process_name.as_str())
     }
 
     pub fn active_decision(&self) -> Option<(usize, String, String, String)> {
@@ -623,6 +629,7 @@ mod tests {
             active: Some(active.into_owned()),
             observation_known: Some(true),
         };
+        assert_eq!(manager.active_process_name(), Some("game.exe"));
         let reordered = ActiveByRunningApp {
             rule_index: 1,
             ..active

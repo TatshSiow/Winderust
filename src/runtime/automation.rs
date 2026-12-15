@@ -62,9 +62,7 @@ use crate::{
     dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot},
     efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
-    features::power_plan_control::{
-        current_by_time_decision, next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock,
-    },
+    features::power_plan_control::{next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock},
     features::watchdog::{
         instance_limits::{InstanceLimitsEvent, InstanceLimitsManager},
         keep_running::{
@@ -88,13 +86,10 @@ use crate::{
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
-    rules::{
-        decide, set_execution_failure_suppression_threshold, ByRunningAppDecision, DecisionInput,
-        DecisionState,
-    },
+    rules::set_execution_failure_suppression_threshold,
     runtime::{
         observations::CycleObservations,
-        scheduler::{RefreshDomain, RefreshScheduler, SchedulerEvent},
+        scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
     self_power::SelfPowerRetryWatcher,
     thread_priority::{ThreadPriorityManager, ThreadPrioritySnapshot},
@@ -106,19 +101,29 @@ use crate::{
 mod instance_balancing;
 mod instance_limits;
 mod keep_running;
+mod priority_dispatch;
+mod priority_plan;
+mod refresh_plan;
 mod requirements;
 mod runner;
+mod source_policy;
 mod status;
 mod wake;
+mod wake_schedule;
 
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
+use priority_dispatch::PriorityDispatch;
+use priority_plan::PriorityPlan;
+use refresh_plan::{PassInputs, RefreshPlan};
 use requirements::*;
 use runner::*;
+use source_policy::SourcePolicy;
 use status::*;
 use wake::*;
+use wake_schedule::WakeSchedule;
 
 const CPU_USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const ECO_QOS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const PRIORITY_CONTROL_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const APP_SUSPENSION_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const APP_SUSPENSION_FOREGROUND_RELEASE_INTERVAL: Duration = Duration::from_millis(500);
 const APP_SUSPENSION_SHELL_USER_INTENT_INTERVAL: Duration = Duration::from_millis(750);
@@ -131,17 +136,12 @@ const PERFORMANCE_MODE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const ADAPTIVE_POWER_PLAN_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 const BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const ADAPTIVE_IO_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const PROCESS_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const THREAD_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const PRIORITY_BOOST_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const IO_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const GPU_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
-const MEMORY_PRIORITY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const POWER_SOURCE_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_TRIM_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MEMORY_TRIM_FOLLOW_UP_INTERVAL: Duration = Duration::from_secs(3);
 const TIMER_RESOLUTION_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SLEEP_PREVENTION_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const TEMPORARY_SLEEP_WATCHER_RETIREMENT_INTERVAL: Duration = Duration::from_secs(1);
 const KEEP_RUNNING_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const INSTANCE_LIMITS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const PROCESS_APPEARANCE_SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -414,6 +414,46 @@ struct SharedAutomationState {
     status_generation: AtomicU64,
     pending_auto_exclusions_generation: AtomicU64,
     auto_exclusion_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    session_ending: AtomicBool,
+}
+
+impl SharedAutomationState {
+    fn lock_state(&self) -> MutexGuard<'_, AutomationWorkerState> {
+        self.state.lock().unwrap_or_else(|poisoned| {
+            let mut state = poisoned.into_inner();
+            self.stop_after_state_failure(&mut state);
+            state
+        })
+    }
+
+    fn close_intake(&self) {
+        let mut state = self.lock_state();
+        if !state.stop_requested {
+            state.stop_requested = true;
+            for command in state.process_control_commands.drain(..) {
+                command.reject(RuntimeCommandError::RuntimeStopped);
+            }
+            self.changed.notify_one();
+        }
+    }
+
+    fn request_session_end(&self) {
+        self.close_intake();
+        self.session_ending.store(true, Ordering::Release);
+    }
+
+    fn stop_after_state_failure(&self, state: &mut AutomationWorkerState) {
+        const ERROR: &str = "Automation stopped after a runtime state failure. Restart Winderust to resume automation.";
+        state.stop_requested = true;
+        for command in state.process_control_commands.drain(..) {
+            command.reject(RuntimeCommandError::RuntimeStopped);
+        }
+        state.status.worker_error = Some(ERROR.to_owned());
+        bump_status_generation(self, state);
+        self.state.clear_poison();
+        self.changed.notify_all();
+        crate::backend::diagnostics::error("runtime.automation.state_failed", ERROR);
+    }
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -450,22 +490,67 @@ struct AutomationWorkerState {
 
 #[derive(Default)]
 struct PendingSleepPreventionSettings {
-    intermediate: Vec<Arc<Settings>>,
-    overflowed: bool,
+    history: SleepPreventionSettingsHistory,
+    disabled: Option<Arc<Settings>>,
+}
+
+enum SleepPreventionSettingsHistory {
+    Complete(Vec<Arc<Settings>>),
+    Overflowed,
+    CoverageInterrupted,
+}
+
+impl Default for SleepPreventionSettingsHistory {
+    fn default() -> Self {
+        Self::Complete(Vec::new())
+    }
 }
 
 impl PendingSleepPreventionSettings {
-    fn record(&mut self, settings: &Arc<Settings>) {
-        // shortcut: Keep four intermediate saves, revisit when larger bursts need replay.
+    fn record(&mut self, settings: &Arc<Settings>, next: &Settings) {
         const MAX_INTERMEDIATE_SETTINGS: usize = 4;
-        if self.overflowed {
+        if matches!(
+            self.history,
+            SleepPreventionSettingsHistory::CoverageInterrupted
+        ) {
             return;
         }
-        if self.intermediate.len() == MAX_INTERMEDIATE_SETTINGS {
-            self.intermediate.clear();
-            self.overflowed = true;
+        // A saved configuration can filter callbacks before the watcher is synced,
+        // even when it does not change Sleep Prevention's rule policy.
+        if !Self::covers_sleep_events(settings) {
+            self.history = SleepPreventionSettingsHistory::CoverageInterrupted;
+            self.disabled = None;
+            return;
+        }
+        if !settings.sleep_prevention.enabled && next.sleep_prevention.enabled {
+            self.disabled.get_or_insert_with(|| Arc::clone(settings));
+        }
+        let SleepPreventionSettingsHistory::Complete(intermediate) = &mut self.history else {
+            return;
+        };
+        if SleepPreventionManager::same_rearm_policy(settings, next) {
+            return;
+        }
+        if intermediate.len() == MAX_INTERMEDIATE_SETTINGS {
+            self.history = SleepPreventionSettingsHistory::Overflowed;
         } else {
-            self.intermediate.push(Arc::clone(settings));
+            intermediate.push(Arc::clone(settings));
+        }
+    }
+
+    fn covers_sleep_events(settings: &Settings) -> bool {
+        windows_event_watcher_required(settings)
+            && windows_event_wake_required(settings, WindowsAutomationEvent::SuspendResume)
+            && windows_event_wake_required(settings, WindowsAutomationEvent::SessionChanged)
+    }
+
+    fn replay(&self) -> &[Arc<Settings>] {
+        match &self.history {
+            SleepPreventionSettingsHistory::Complete(intermediate) => intermediate,
+            // A complete disable changed coverage for every enabled rule,
+            // independent of any overlap between selectors.
+            SleepPreventionSettingsHistory::Overflowed => self.disabled.as_slice(),
+            SleepPreventionSettingsHistory::CoverageInterrupted => &[],
         }
     }
 }
@@ -479,6 +564,8 @@ enum WindowsEventWatcherChange {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct AutomationWakeEvents {
     settings_changed: bool,
+    resource_thresholds_policy_changed: bool,
+    resource_thresholds_watcher_gap: bool,
     restore_previous_plan_disabled: bool,
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
@@ -495,6 +582,22 @@ struct AutomationWakeEvents {
 }
 
 impl AutomationWakeEvents {
+    fn resource_thresholds_observations_interrupted(self) -> bool {
+        self.suspend_resume
+            || self.session_changed
+            || self.resource_thresholds_watcher_gap
+            || self.windows_event_watcher_change == Some(WindowsEventWatcherChange::Lost)
+    }
+
+    fn record_resource_thresholds_policy_change(&mut self, previous: &Settings, next: &Settings) {
+        self.resource_thresholds_policy_changed |= previous.general.enabled != next.general.enabled
+            || previous.general.allow_cross_session_process_control
+                != next.general.allow_cross_session_process_control
+            || !previous
+                .resource_thresholds
+                .same_monitoring_policy(&next.resource_thresholds);
+    }
+
     fn insert_windows_event(&mut self, event: WindowsAutomationEvent) {
         match event {
             WindowsAutomationEvent::ForegroundChanged => self.foreground_changed = true,
@@ -508,6 +611,9 @@ impl AutomationWakeEvents {
             WindowsAutomationEvent::SessionChanged => {
                 self.session_changed = true;
                 self.temporary_sleep_prevention_interrupted_at = Some(Instant::now());
+            }
+            WindowsAutomationEvent::SessionNotificationsRestored => {
+                self.resource_thresholds_watcher_gap = true;
             }
             WindowsAutomationEvent::ClockChanged => self.clock_changed = true,
             WindowsAutomationEvent::AppearanceChanged => {}
@@ -551,6 +657,7 @@ impl RuntimeHandle {
             status_generation: AtomicU64::new(1),
             pending_auto_exclusions_generation: AtomicU64::new(0),
             auto_exclusion_wake: Mutex::new(None),
+            session_ending: AtomicBool::new(false),
         });
         let self_power_shared = Arc::clone(&shared);
         let self_power_error = Mutex::new(None);
@@ -595,7 +702,7 @@ impl RuntimeHandle {
 
     pub fn replace_settings(&self, settings: &RuntimeSettingsSnapshot) {
         let settings_changed = {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
             if state.stop_requested {
                 return;
             }
@@ -610,6 +717,9 @@ impl RuntimeHandle {
                 false
             } else {
                 let state = &mut *state;
+                state
+                    .pending_events
+                    .record_resource_thresholds_policy_change(&state.settings, &settings.value);
                 if state.settings.advanced.process_guard != settings.value.advanced.process_guard {
                     state.pending_guarded_thresholds.extend(
                         crate::foreground::BUILT_IN_PROCESS_EXCLUSIONS
@@ -637,7 +747,7 @@ impl RuntimeHandle {
                 if state.pending_events.settings_changed {
                     state
                         .pending_sleep_prevention_settings
-                        .record(&state.settings);
+                        .record(&state.settings, &settings.value);
                 }
                 state.settings = Arc::clone(&settings.value);
                 state.runtime_revision = settings.runtime_revision;
@@ -650,9 +760,8 @@ impl RuntimeHandle {
 
         if settings_changed {
             if let Some(watcher) = lock_unpoisoned(&self.self_power).as_ref() {
-                // Release the settings lock before self-power can report a result.
-                let preserve =
-                    preserve_self_priority_in_tray(&lock_unpoisoned(&self.shared.state).settings);
+                // Hold the owner slot while reading and publishing the latest saved policy.
+                let preserve = preserve_self_priority_in_tray(&self.shared.lock_state().settings);
                 watcher.request().set_preserve_priority_in_tray(preserve);
             }
             self.sync_windows_event_watcher(settings);
@@ -661,38 +770,49 @@ impl RuntimeHandle {
         }
     }
 
+    pub(crate) fn request_session_end(&self) {
+        self.shared.request_session_end();
+    }
+
+    pub(crate) fn session_ending(&self) -> bool {
+        self.shared.session_ending.load(Ordering::Acquire)
+    }
+
+    /// Closes intake, stops event sources, joins the worker, and restores self-power.
+    /// Subsequent calls return the cached result without repeating cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Reports collected shutdown and restoration failures, including a worker panic.
     pub fn shutdown(&self) -> Result<(), String> {
-        let _lifecycle = lock_unpoisoned(&self.lifecycle);
         let mut result = lock_unpoisoned(&self.shutdown_result);
         if let Some(result) = result.as_ref() {
             return result.clone();
         }
-        {
-            let mut state = lock_unpoisoned(&self.shared.state);
-            if !state.stop_requested {
-                state.stop_requested = true;
-                for command in state.process_control_commands.drain(..) {
-                    command.reject(RuntimeCommandError::RuntimeStopped);
-                }
-                self.shared.changed.notify_one();
-            }
-        }
-
-        {
-            let mut watcher = lock_unpoisoned(&self.event_watcher);
-            watcher.take();
-        }
-        {
-            let mut input_hook = lock_unpoisoned(&self.input_hook);
-            input_hook.take();
-        }
-        {
-            let mut watcher = lock_unpoisoned(&self.tray_visibility_watcher);
-            watcher.take();
-        }
-        let thread = lock_unpoisoned(&self.thread).take();
+        let (event_watcher, input_hook, tray_visibility_watcher, thread) = {
+            let _lifecycle = lock_unpoisoned(&self.lifecycle);
+            self.shared.close_intake();
+            (
+                lock_unpoisoned(&self.event_watcher).take(),
+                lock_unpoisoned(&self.input_hook).take(),
+                lock_unpoisoned(&self.tray_visibility_watcher).take(),
+                lock_unpoisoned(&self.thread).take(),
+            )
+        };
+        // New admissions now see the stopped state while the existing owner drains.
+        drop(tray_visibility_watcher);
 
         let mut errors = Vec::new();
+        if let Some(mut watcher) = event_watcher {
+            if let Err(error) = watcher.stop() {
+                errors.push(format!("Windows event watcher shutdown failed: {error}"));
+            }
+        }
+        if let Some(mut hook) = input_hook {
+            if let Err(error) = hook.stop() {
+                errors.push(format!("Input hook shutdown failed: {error}"));
+            }
+        }
         if let Some(thread) = thread {
             match thread.join() {
                 Ok(Ok(())) => {}
@@ -711,7 +831,8 @@ impl RuntimeHandle {
                 }
             }
         }
-        if let Some(watcher) = lock_unpoisoned(&self.self_power).as_mut() {
+        let self_power = lock_unpoisoned(&self.self_power).take();
+        if let Some(mut watcher) = self_power {
             if let Err(error) = watcher.shutdown() {
                 errors.push(format!("Winderust self-power restoration failed: {error}"));
             }
@@ -736,7 +857,7 @@ impl RuntimeHandle {
             return None;
         }
 
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.status.generation == observed_generation {
             return None;
         }
@@ -748,7 +869,7 @@ impl RuntimeHandle {
     }
 
     pub fn clear_action_log(&self) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.stop_requested {
             return;
         }
@@ -764,7 +885,7 @@ impl RuntimeHandle {
         self.shared.changed.notify_one();
     }
 
-    /// The callback must only enqueue a wake; it runs while runtime state is locked.
+    /// The callback runs after the pending patch is published and the runtime lock is released.
     pub(crate) fn set_auto_exclusion_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *lock_unpoisoned(&self.shared.auto_exclusion_wake) = Some(wake);
     }
@@ -782,12 +903,12 @@ impl RuntimeHandle {
             return None;
         }
 
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         let generation = self
             .shared
             .pending_auto_exclusions_generation
             .load(Ordering::Acquire);
-        if generation == *observed_generation {
+        if state.stop_requested || generation == *observed_generation {
             return None;
         }
         if state
@@ -804,7 +925,7 @@ impl RuntimeHandle {
     }
 
     pub fn requeue_auto_exclusion_patch(&self, patch: AutoExclusionPatch) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
         if state.stop_requested {
             return;
         }
@@ -1108,7 +1229,7 @@ impl RuntimeHandle {
         let mut thread = lock_unpoisoned(&self.thread);
         let start_requested = command.is_some();
         let worker_accepting_work = {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
             if state.stop_requested {
                 return Err(RuntimeCommandError::RuntimeStopped);
             }
@@ -1150,14 +1271,17 @@ impl RuntimeHandle {
                     }
                 }
             }
-            lock_unpoisoned(&self.shared.state).worker_accepting_work = false;
+            self.shared.lock_state().worker_accepting_work = false;
         }
 
         if thread.is_some() {
             return Ok(());
         }
         {
-            let mut state = lock_unpoisoned(&self.shared.state);
+            let mut state = self.shared.lock_state();
+            if state.stop_requested {
+                return Err(RuntimeCommandError::RuntimeStopped);
+            }
             if !start_requested && !automation_worker_required(&state.settings) {
                 return Ok(());
             }
@@ -1172,7 +1296,7 @@ impl RuntimeHandle {
                 let detail = format!("Could not start the background automation worker. {error}");
                 let error = RuntimeCommandError::CommandFailed(detail.clone());
                 {
-                    let mut state = lock_unpoisoned(&self.shared.state);
+                    let mut state = self.shared.lock_state();
                     state.worker_accepting_work = false;
                     for command in state.process_control_commands.drain(..) {
                         command.reject(error.clone());
@@ -1186,15 +1310,24 @@ impl RuntimeHandle {
 
     fn sync_windows_event_watcher(&self, settings: &RuntimeSettingsSnapshot) {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        if lock_unpoisoned(&self.shared.state).stop_requested {
+        if self.shared.lock_state().stop_requested {
             return;
         }
         let mode = windows_event_watcher_mode(&settings.value);
         let mut watcher = lock_unpoisoned(&self.event_watcher);
-        if watcher
-            .as_ref()
-            .is_some_and(|watcher| Some(watcher.mode()) != mode || !watcher.is_running())
+        if let Some(retiring) = watcher
+            .as_mut()
+            .filter(|watcher| Some(watcher.mode()) != mode || !watcher.is_running())
         {
+            // Stop suppresses event delivery before the watcher thread exits.
+            notify_windows_event_watcher_lost(&self.shared, retiring.mode());
+            if let Err(error) = retiring.stop() {
+                update_worker_error(
+                    &self.shared,
+                    Some(format!("Could not stop the Windows event watcher: {error}")),
+                );
+                return;
+            }
             *watcher = None;
         }
 
@@ -1204,10 +1337,13 @@ impl RuntimeHandle {
             match WindowsEventWatcher::start(
                 mode,
                 Arc::new(move |event| notify_windows_event(&shared, event)),
-                Arc::new(move || set_windows_event_watcher_active(&stopped_shared, false)),
+                Arc::new(move || notify_windows_event_watcher_lost(&stopped_shared, mode)),
             ) {
                 Ok(started) => *watcher = Some(started),
-                Err(error) => update_worker_error(&self.shared, Some(error)),
+                Err(error) => {
+                    *watcher = error.retiring;
+                    update_worker_error(&self.shared, Some(error.detail));
+                }
             }
         }
 
@@ -1229,22 +1365,29 @@ impl RuntimeHandle {
 
     fn sync_input_hook(&self, settings: &RuntimeSettingsSnapshot) {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        if lock_unpoisoned(&self.shared.state).stop_requested {
+        if self.shared.lock_state().stop_requested {
             return;
         }
         let mut input_hook = lock_unpoisoned(&self.input_hook);
         let config = input_hook_config(&settings.value);
         if input_hook
             .as_ref()
-            .is_some_and(|input_hook| input_hook.config() == config)
-            && lock_unpoisoned(&self.shared.state)
-                .input_hook_source
-                .is_some()
+            .is_some_and(|hook| hook.config() == config && hook.is_running())
+            && self.shared.lock_state().input_hook_source.is_some()
         {
             return;
         }
         configure_input_activity(&self.shared, None);
-        input_hook.take();
+        if let Some(retiring) = input_hook.as_mut() {
+            if let Err(error) = retiring.stop() {
+                update_worker_error(
+                    &self.shared,
+                    Some(format!("Could not stop the input hook: {error}")),
+                );
+                return;
+            }
+            *input_hook = None;
+        }
         if config == InputHookConfig::default() {
             return;
         }
@@ -1263,7 +1406,10 @@ impl RuntimeHandle {
                 *input_hook = Some(installed);
                 configure_input_activity(&self.shared, Some((source, config)));
             }
-            Err(error) => update_worker_error(&self.shared, Some(error)),
+            Err(error) => {
+                *input_hook = error.retiring;
+                update_worker_error(&self.shared, Some(error.detail));
+            }
         }
     }
 }
@@ -1290,7 +1436,7 @@ fn report_self_power_result(
             crate::backend::diagnostics::error("runtime.event_source.failed", error);
         }
     }
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if (state.status.worker_error.is_none() || state.status.worker_error == *previous)
         && state.status.worker_error != error
     {
@@ -1312,7 +1458,11 @@ struct AutomationWorkerExitGuard<'a> {
 
 impl Drop for AutomationWorkerExitGuard<'_> {
     fn drop(&mut self) {
-        let mut state = lock_unpoisoned(&self.shared.state);
+        let mut state = self.shared.lock_state();
+        if std::thread::panicking() && !state.stop_requested {
+            // A new worker cannot reconstruct the panicked worker's native ownership.
+            self.shared.stop_after_state_failure(&mut state);
+        }
         let exited_while_accepting_work = state.worker_accepting_work;
         state.worker_accepting_work = false;
         let balancing_cleared = instance_balancing::clear_rule_status(&mut state);
@@ -1349,6 +1499,7 @@ fn run_background_automation(
     let _exit_guard = AutomationWorkerExitGuard { shared: &shared };
     let mut runner = RuntimeCore::for_worker(&shared)?;
     let mut scheduler = RefreshScheduler::new(Instant::now());
+    let mut priority_visibility = None;
     let mut fast_tuning_discovery = false;
     let mut temporary_sleep_watcher: Option<WindowsEventWatcher> = None;
     let mut cpu_allocation_reconciliation_retry_interval =
@@ -1370,16 +1521,8 @@ fn run_background_automation(
         let cpu_allocation_release_retry_pending_at_pass_start =
             runner.cpu_allocation_release_retry_pending();
         let process_control_commands = snapshot.process_control_commands;
-        let memory_trim_command_requested = process_control_commands
-            .iter()
-            .any(ProcessControlCommand::is_memory_trim);
-        let app_suspension_command_requested = process_control_commands
-            .iter()
-            .any(ProcessControlCommand::is_app_suspension);
-        let keep_running_command_requested = process_control_commands
-            .iter()
-            .any(|command| matches!(command, ProcessControlCommand::KeepRunningResume { .. }));
         let wake_events = snapshot.wake_events;
+        let wake = WakeSchedule::new(&wake_events, &process_control_commands);
         runner
             .keep_running
             .invalidate_settings(&snapshot.keep_running_resets);
@@ -1427,10 +1570,7 @@ fn run_background_automation(
             configured_settings.general.enabled,
             snapshot.instance_balancing_resets,
         );
-        let instance_observation_context_changed = wake_events.suspend_resume
-            || wake_events.session_changed
-            || wake_events.windows_event_watcher_change.is_some();
-        if instance_observation_context_changed {
+        if wake.instance_context_changed {
             runner.instance_balancing.invalidate();
             runner.instance_limits.invalidate();
         }
@@ -1449,104 +1589,8 @@ fn run_background_automation(
         }
         runner.input_activity = snapshot.input_activity;
         let windows_event_watcher_active = snapshot.windows_event_watcher_active;
-        let cpu_limiter_policy_varies = (plugged_in.is_none() || !windows_event_watcher_active)
-            && cpu_limiter_policy_varies_by_source(&configured_settings);
-        let cpu_limiter_waits_for_source = plugged_in.is_none() && cpu_limiter_policy_varies;
-        let cpu_limiter_active = !cpu_limiter_waits_for_source
-            && feature_refresh_required(settings, cpu_limiter_required(settings));
-        let memory_trim_active = feature_refresh_required(
-            &configured_settings,
-            configured_settings.memory_trim.enabled,
-        );
-        let cpu_allocation_wait = plugged_in
-            .is_none()
-            .then(|| cpu_allocation_source_difference(&configured_settings))
-            .flatten();
-        let alternate_cpu_allocation_profile =
-            cpu_allocation_wait.map(|_| configured_settings.battery_profile());
         let mut observations = CycleObservations::default();
         let hidden_to_tray = tray_hidden();
-        let adaptive_engine_enabled = settings.adaptive_engine.enabled;
-        let efficiency_mode_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            ECO_QOS_REFRESH_INTERVAL,
-        );
-        let app_suspension_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            APP_SUSPENSION_REFRESH_INTERVAL,
-        );
-        let cpu_sets_soft_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            CPU_ALLOCATION_REFRESH_INTERVAL,
-        );
-        let processor_affinity_hard_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            CPU_ALLOCATION_REFRESH_INTERVAL,
-        );
-        let cpu_limiter_refresh_interval = CPU_LIMITER_REFRESH_INTERVAL;
-        let by_running_app_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            PERFORMANCE_MODE_REFRESH_INTERVAL,
-        );
-        let adaptive_engine_process_waits_for_source =
-            adaptive_engine_process_waits_for_source(&configured_settings, plugged_in);
-        let adaptive_engine_process_active = !adaptive_engine_process_waits_for_source
-            && feature_refresh_required(settings, adaptive_engine_process_required(settings));
-        let adaptive_engine_process_refresh_interval = if adaptive_engine_process_waits_for_source {
-            POWER_SOURCE_RECHECK_INTERVAL
-        } else {
-            adaptive_engine_process_refresh_interval(settings)
-        };
-        let process_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            PROCESS_PRIORITY_REFRESH_INTERVAL,
-        );
-        let thread_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            THREAD_PRIORITY_REFRESH_INTERVAL,
-        );
-        let dynamic_priority_boost_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            PRIORITY_BOOST_REFRESH_INTERVAL,
-        );
-        let io_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            IO_PRIORITY_REFRESH_INTERVAL,
-        );
-        let gpu_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            GPU_PRIORITY_REFRESH_INTERVAL,
-        );
-        let memory_priority_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            MEMORY_PRIORITY_REFRESH_INTERVAL,
-        );
-        let memory_trim_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            MEMORY_TRIM_REFRESH_INTERVAL,
-        );
-        let timer_resolution_refresh_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            TIMER_RESOLUTION_REFRESH_INTERVAL,
-        );
-        let app_suspension_foreground_release_interval = automation_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            APP_SUSPENSION_FOREGROUND_RELEASE_INTERVAL,
-        );
         let event_now = Instant::now();
         let temporary_sleep_ended = runner.sleep_prevention_manager.end_temporary_if_due(
             event_now,
@@ -1558,37 +1602,22 @@ fn run_background_automation(
                     .is_some_and(WindowsEventWatcher::is_running),
         );
         let settings_changed = runner.note_settings(&configured_settings, wake_events, plugged_in);
-        if settings_changed {
-            scheduler.invalidate(SchedulerEvent::SettingsChanged, event_now);
+        let newly_blocked =
+            !runner.recovery_blocked() && crate::crash_recovery::recovery_commands_blocked();
+        if newly_blocked {
+            runner.pause_priority_updates(event_now);
+            update_worker_error(
+                &shared,
+                Some(t!("status.priority_recovery_blocked").into_owned()),
+            );
         }
-        if wake_events.windows_event_watcher_change.is_some() {
-            scheduler.schedule_now(RefreshDomain::PowerPlanCheck, event_now);
-            scheduler.schedule_now(RefreshDomain::SleepPrevention, event_now);
-        }
-        if wake_events.foreground_changed {
-            scheduler.invalidate(SchedulerEvent::ForegroundChanged, event_now);
-        }
-        if wake_events.window_created {
-            scheduler.invalidate(SchedulerEvent::WindowCreated, event_now);
-        }
-        if wake_events.power_changed {
-            scheduler.invalidate(SchedulerEvent::PowerChanged, event_now);
-        }
-        if wake_events.clock_changed {
-            scheduler.invalidate(SchedulerEvent::ClockChanged, event_now);
-        }
-        if wake_events.session_changed {
-            scheduler.invalidate(SchedulerEvent::SessionChanged, event_now);
-        }
-        if instance_observation_context_changed {
-            scheduler.schedule_now(RefreshDomain::InstanceLimits, event_now);
-        }
-        if instance_balancing_reset || instance_observation_context_changed {
-            scheduler.schedule_now(RefreshDomain::InstanceBalancing, event_now);
-        }
-        if keep_running_command_requested || instance_observation_context_changed {
-            scheduler.schedule_now(RefreshDomain::KeepRunning, event_now);
-        }
+        wake.apply_events(
+            &mut scheduler,
+            event_now,
+            &wake_events,
+            settings_changed,
+            instance_balancing_reset,
+        );
         if wake_events.power_changed || wake_events.session_changed {
             if let Err(ActivePlanCheckError::Operation(error)) = runner.refresh_active_plan(true) {
                 update_worker_error(&shared, Some(error));
@@ -1639,210 +1668,56 @@ fn run_background_automation(
             }
         }
         let now = Instant::now();
-        let power_plan_waits_for_source =
-            ordinary_power_plan_waits_for_source(&configured_settings, plugged_in);
-        let power_plan_checks_required = power_plan_waits_for_source
-            || power_plan_checks_required(settings)
-            || runner.has_temporary_power_plan();
-        let explicit_cpu_allocation_allowed =
-            settings.general.enabled && cpu_allocation_wait.is_none();
-        let cpu_sets_soft_active =
-            explicit_cpu_allocation_allowed && cpu_sets_soft_required(settings);
-        let processor_affinity_hard_active =
-            explicit_cpu_allocation_allowed && processor_affinity_hard_required(settings);
-        let efficiency_mode_policy_varies = (plugged_in.is_none() || !windows_event_watcher_active)
-            && efficiency_mode_policy_varies_by_source(&configured_settings);
-        let efficiency_mode_waits_for_source =
-            plugged_in.is_none() && efficiency_mode_policy_varies;
-        let efficiency_mode_active = !efficiency_mode_waits_for_source
-            && feature_refresh_required(settings, settings.efficiency_mode.enabled);
-        let efficiency_mode_refresh_required = settings_changed || efficiency_mode_active;
-        let app_suspension_refresh_required = settings_changed
-            || app_suspension_required(&configured_settings)
-            || app_suspension_command_requested
-            || runner.app_suspension_active();
-        let cpu_sets_soft_refresh_required = settings_changed || cpu_sets_soft_active;
-        let processor_affinity_hard_refresh_required =
-            settings_changed || processor_affinity_hard_active;
-        let cpu_limiter_refresh_requested = settings_changed || cpu_limiter_active;
-        let cpu_limiter_release_pending = runner.cpu_limiter_release_pending();
-        let cpu_limiter_refresh_required = cpu_limiter_refresh_requested
-            || cpu_limiter_release_pending
-            || cpu_limiter_waits_for_source;
-        let by_running_app_refresh_required = settings_changed
-            || feature_refresh_required(settings, by_running_app_required(settings))
-            || runner.has_temporary_power_plan();
-        let adaptive_engine_process_refresh_required = settings_changed
-            || adaptive_engine_process_active
-            || adaptive_engine_process_waits_for_source;
-        let bottleneck_classifier_refresh_required =
-            !hidden_to_tray && bottleneck_classifier_required(settings);
-        let adaptive_waits_for_source = runner.adaptive_power_plan_waiting_for_source();
-        let adaptive_power_plan_refresh_interval = if adaptive_waits_for_source {
-            configured_check_interval(settings)
-        } else {
-            ADAPTIVE_POWER_PLAN_REFRESH_INTERVAL
-        };
-        let adaptive_power_plan_refresh_required = adaptive_waits_for_source
-            || settings_changed
-            || feature_refresh_required(settings, adaptive_power_plan_required(settings))
-            || runner.adaptive_power_plan_managed();
-        let process_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
-        );
-        let thread_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| (&profile.thread_priority, profile.thread_priority.enabled),
-        );
-        let dynamic_priority_boost_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| {
-                (
-                    &profile.dynamic_priority_boost,
-                    profile.dynamic_priority_boost.enabled,
-                )
+        let mut plan = RefreshPlan::new(
+            PassInputs {
+                configured: &configured_settings,
+                settings,
+                plugged_in,
+                watcher_active: windows_event_watcher_active,
+                hidden: hidden_to_tray,
+                settings_changed,
+                newly_blocked,
+                instance_balancing_reset,
+                controller_poll_required,
+                wake: &wake,
             },
+            &runner,
+            &mut fast_tuning_discovery,
         );
-        let io_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| (&profile.io_priority, profile.io_priority.enabled),
-        );
-        let gpu_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| (&profile.gpu_priority, profile.gpu_priority.enabled),
-        );
-        let memory_priority_schedule = priority_source_schedule(
-            &configured_settings,
-            settings,
-            plugged_in,
-            windows_event_watcher_active,
-            settings_changed,
-            |profile| (&profile.memory_priority, profile.memory_priority.enabled),
-        );
-        let priority_or_efficiency_active = efficiency_mode_active
-            || process_priority_schedule.active
-            || thread_priority_schedule.active
-            || dynamic_priority_boost_schedule.active
-            || io_priority_schedule.active
-            || gpu_priority_schedule.active
-            || memory_priority_schedule.active;
-        if settings_changed {
-            use RefreshDomain::*;
-            fast_tuning_discovery = [
-                (EfficiencyMode, efficiency_mode_active),
-                (CpuSetsSoft, cpu_sets_soft_active),
-                (ProcessorAffinityHard, processor_affinity_hard_active),
-                (ProcessPriority, process_priority_schedule.active),
-                (ThreadPriority, thread_priority_schedule.active),
-                (DynamicPriorityBoost, dynamic_priority_boost_schedule.active),
-                (IoPriority, io_priority_schedule.active),
-                (GpuPriority, gpu_priority_schedule.active),
-                (MemoryPriority, memory_priority_schedule.active),
-            ]
-            .into_iter()
-            .any(|(domain, active)| active && has_actionable_process_rule(settings, domain));
+        if wake_events.foreground_changed && !settings_changed {
+            plan.apply_foreground(&mut scheduler, now, settings, &runner);
         }
-        let process_appearance_scan_interval = process_appearance_refresh_interval(
-            hidden_to_tray,
-            adaptive_engine_enabled,
-            cpu_limiter_active || fast_tuning_discovery,
-        );
-        let scan_process_appearance = process_appearance_scan_required_for_runtime(
-            settings,
-            cpu_limiter_active,
-            memory_trim_active,
-            cpu_sets_soft_active || processor_affinity_hard_active,
-            priority_or_efficiency_active,
-            adaptive_engine_process_active,
-        );
-        let resource_thresholds_refresh_required = settings_changed
-            || feature_refresh_required(
-                configured_settings.as_ref(),
-                resource_thresholds_required(configured_settings.as_ref()),
-            );
-        let keep_running_configured = keep_running_required(configured_settings.as_ref());
-        let keep_running_sampling_required =
-            keep_running_configured && windows_event_watcher_active;
-        let keep_running_refresh_required = settings_changed
-            || keep_running_command_requested
-            || keep_running_sampling_required
-            || (keep_running_configured && instance_observation_context_changed)
-            || runner.keep_running.has_pending();
-        let instance_limits_configured = instance_limits_required(configured_settings.as_ref());
-        let instance_limits_sampling_required =
-            instance_limits_configured && windows_event_watcher_active;
-        let instance_limits_refresh_required = settings_changed
-            || instance_limits_sampling_required
-            || (instance_limits_configured && instance_observation_context_changed);
-        let instance_balancing_sampling_required = windows_event_watcher_active
-            && instance_balancing_required(configured_settings.as_ref());
-        let instance_balancing_refresh_required = settings_changed
-            || instance_balancing_reset
-            || instance_observation_context_changed
-            || instance_balancing_sampling_required
-            || runner.instance_balancing.active();
-        let memory_trim_refresh_required =
-            settings_changed || memory_trim_command_requested || memory_trim_active;
-        let timer_resolution_waits_for_source =
-            plugged_in.is_none() && timer_resolution_policy_varies_by_source(&configured_settings);
-        let timer_resolution_active = (!timer_resolution_waits_for_source
-            && feature_refresh_required(settings, timer_resolution_required(settings)))
-            || runner.timer_resolution_request_active();
-        let timer_resolution_refresh_required = settings_changed || timer_resolution_active;
-        let sleep_prevention_refresh_required = settings_changed
-            || feature_refresh_required(
-                &configured_settings,
-                sleep_prevention_required(&configured_settings),
-            );
-        if app_suspension_command_requested {
-            scheduler.invalidate(SchedulerEvent::AppSuspensionRequested, now);
-        }
-        if memory_trim_command_requested {
-            scheduler.invalidate(SchedulerEvent::MemoryTrimRequested, now);
-        }
+        let schedule = &plan.schedule;
+        let source = &plan.source;
+        let alternate_cpu_allocation_profile = source
+            .cpu_allocation_wait
+            .map(|_| configured_settings.battery_profile());
+        wake.apply_commands(&mut scheduler, now);
 
-        if scan_process_appearance && scheduler.is_due(RefreshDomain::ProcessAppearance, now) {
+        let mut focus_only = wake_events.foreground_changed
+            && !settings_changed
+            && !wake_events.power_changed
+            && !wake_events.session_changed
+            && !wake_events.suspend_resume
+            && wake_events.windows_event_watcher_change.is_none()
+            && !newly_blocked
+            && process_control_commands.is_empty();
+        if schedule.is_due(&scheduler, RefreshDomain::ProcessAppearance, now) {
             if runner.detect_process_appearance() {
+                focus_only = false;
                 scheduler.invalidate(SchedulerEvent::ProcessAppeared, now);
             }
-            scheduler.schedule_after(
-                RefreshDomain::ProcessAppearance,
-                now,
-                process_appearance_scan_interval,
-            );
-        } else if !scan_process_appearance {
+            schedule.schedule_next(&mut scheduler, RefreshDomain::ProcessAppearance, now);
+        } else if !schedule.required(RefreshDomain::ProcessAppearance) {
             runner.known_process_ids.clear();
-            scheduler.schedule_after(
-                RefreshDomain::ProcessAppearance,
-                now,
-                process_appearance_scan_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::ProcessAppearance, now);
         }
 
-        if runner.app_suspension_active()
-            && scheduler.is_due(RefreshDomain::AppSuspensionForegroundRelease, now)
-        {
+        if schedule.is_due(
+            &scheduler,
+            RefreshDomain::AppSuspensionForegroundRelease,
+            now,
+        ) {
             if let Some(app_suspension_status) =
                 runner.run_app_suspension_foreground_release(&mut observations)
             {
@@ -1851,71 +1726,57 @@ fn run_background_automation(
                     app_suspension_release_status(app_suspension_status, &configured_settings),
                 );
             }
-            scheduler.schedule_after(
+            schedule.schedule_next(
+                &mut scheduler,
                 RefreshDomain::AppSuspensionForegroundRelease,
                 now,
-                app_suspension_foreground_release_interval,
             );
         }
 
-        if efficiency_mode_refresh_required && scheduler.is_due(RefreshDomain::EfficiencyMode, now)
-        {
-            let efficiency_mode_status = runner.run_efficiency_mode_update(
-                settings,
-                efficiency_mode_waits_for_source,
-                &mut observations,
-            );
-            update_efficiency_mode_status(&shared, efficiency_mode_status);
-            scheduler.schedule_after(
-                RefreshDomain::EfficiencyMode,
-                now,
-                efficiency_mode_refresh_interval,
-            );
+        // Leave the foreground suspension release ahead of window enumeration.
+        if wake_events.foreground_changed || settings_changed {
+            let previous = priority_visibility.take();
+            if plan.priority.any_active()
+                && (settings_changed || priority_foreground_domains(settings).next().is_some())
+            {
+                observations
+                    .capture_priority_windows(plan.priority.needs_visible_windows(settings));
+                if focus_only && observations.priority_observations_known() {
+                    observations.begin_priority_visibility(previous);
+                }
+            }
         }
-        if process_priority_schedule.refresh_required
-            && scheduler.is_due(RefreshDomain::ProcessPriority, now)
-        {
-            let process_priority_status = runner.run_process_priority_update(
-                settings,
-                process_priority_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_process_priority_status(&shared, process_priority_status);
-            scheduler.schedule_after(
-                RefreshDomain::ProcessPriority,
-                now,
-                process_priority_refresh_interval,
-            );
-        }
-        let by_running_app_due =
-            by_running_app_refresh_required && scheduler.is_due(RefreshDomain::ByRunningApp, now);
+        let priority = PriorityDispatch {
+            settings,
+            shared: &shared,
+            plan: &plan,
+            now,
+            focus_only,
+        };
+        priority.before_adaptive(&mut runner, &mut scheduler, &mut observations);
+        let by_running_app_due = schedule.is_due(&scheduler, RefreshDomain::ByRunningApp, now);
         // Leave Adaptive due while By Running App refreshes the exclusion after manual controls.
         let adaptive_exclusion_refresh_pending = settings_changed
-            && adaptive_engine_process_active
+            && source.adaptive_engine_process_active
             && by_running_app_due
             && (by_running_app_required(settings)
                 || runner.by_running_app_manager.active_process_id().is_some());
-        let adaptive_engine_process_status = if adaptive_engine_process_refresh_required
-            && !adaptive_exclusion_refresh_pending
-            && scheduler.is_due(RefreshDomain::AdaptiveEngineProcess, now)
+        let adaptive_engine_process_status = if !adaptive_exclusion_refresh_pending
+            && schedule.is_due(&scheduler, RefreshDomain::AdaptiveEngineProcess, now)
         {
             let status = runner.run_adaptive_engine_process_update(
                 settings,
-                adaptive_engine_process_waits_for_source,
+                source.adaptive_engine_process_waits_for_source,
                 alternate_cpu_allocation_profile,
                 &mut observations,
             );
-            scheduler.schedule_after(
-                RefreshDomain::AdaptiveEngineProcess,
-                now,
-                adaptive_engine_process_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::AdaptiveEngineProcess, now);
             Some(status)
         } else {
             None
         };
         let cpu_behaviour = &settings.adaptive_engine_process;
-        let scoped_placement = adaptive_engine_process_active
+        let scoped_placement = source.adaptive_engine_process_active
             && cpu_behaviour.background_processor_limit_enabled()
             && cpu_behaviour.limit_background_processors_during_restraint
             && !cpu_behaviour.placement_only_restraint_enabled();
@@ -1935,96 +1796,21 @@ fn run_background_automation(
             }))
         .then(|| runner.verified_restraint_targets().collect::<Vec<_>>());
         if wake_events.tray_visibility_changed
-            || (settings_changed && !bottleneck_classifier_refresh_required)
+            || (settings_changed && !schedule.required(RefreshDomain::BottleneckClassifier))
         {
             let status = runner.reset_bottleneck_classifier();
-            if bottleneck_classifier_refresh_required {
+            if schedule.required(RefreshDomain::BottleneckClassifier) {
                 scheduler.schedule_now(RefreshDomain::BottleneckClassifier, now);
             } else {
                 update_bottleneck_classifier_status(&shared, status);
             }
         }
-        if bottleneck_classifier_refresh_required
-            && scheduler.is_due(RefreshDomain::BottleneckClassifier, now)
-        {
+        if schedule.is_due(&scheduler, RefreshDomain::BottleneckClassifier, now) {
             let status = sample_bottleneck(&mut runner);
             update_bottleneck_classifier_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::BottleneckClassifier,
-                now,
-                BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::BottleneckClassifier, now);
         }
-        if io_priority_schedule.refresh_required && scheduler.is_due(RefreshDomain::IoPriority, now)
-        {
-            let io_priority_status = runner.run_io_priority_update(
-                settings,
-                io_priority_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_io_priority_status(&shared, io_priority_status);
-            scheduler.schedule_after(RefreshDomain::IoPriority, now, io_priority_refresh_interval);
-        }
-        if thread_priority_schedule.refresh_required
-            && scheduler.is_due(RefreshDomain::ThreadPriority, now)
-        {
-            let thread_priority_status = runner.run_thread_priority_update(
-                settings,
-                thread_priority_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_thread_priority_status(&shared, thread_priority_status);
-            scheduler.schedule_after(
-                RefreshDomain::ThreadPriority,
-                now,
-                thread_priority_refresh_interval,
-            );
-        }
-        if dynamic_priority_boost_schedule.refresh_required
-            && scheduler.is_due(RefreshDomain::DynamicPriorityBoost, now)
-        {
-            let dynamic_priority_boost_status = runner.run_dynamic_priority_boost_update(
-                settings,
-                dynamic_priority_boost_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_dynamic_priority_boost_status(&shared, dynamic_priority_boost_status);
-            scheduler.schedule_after(
-                RefreshDomain::DynamicPriorityBoost,
-                now,
-                dynamic_priority_boost_refresh_interval,
-            );
-        }
-        if gpu_priority_schedule.refresh_required
-            && scheduler.is_due(RefreshDomain::GpuPriority, now)
-        {
-            let gpu_priority_status = runner.run_gpu_priority_update(
-                settings,
-                gpu_priority_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_gpu_priority_status(&shared, gpu_priority_status);
-            scheduler.schedule_after(
-                RefreshDomain::GpuPriority,
-                now,
-                gpu_priority_refresh_interval,
-            );
-        }
-        if memory_priority_schedule.refresh_required
-            && scheduler.is_due(RefreshDomain::MemoryPriority, now)
-        {
-            let memory_priority_status = runner.run_memory_priority_update(
-                settings,
-                memory_priority_schedule.waiting_for_source,
-                &mut observations,
-            );
-            update_memory_priority_status(&shared, memory_priority_status);
-            scheduler.schedule_after(
-                RefreshDomain::MemoryPriority,
-                now,
-                memory_priority_refresh_interval,
-            );
-        }
+        priority.after_adaptive(&mut runner, &mut scheduler, &mut observations);
         let command_statuses = if process_control_commands.is_empty() {
             ProcessControlCommandStatuses::default()
         } else {
@@ -2037,60 +1823,46 @@ fn run_background_automation(
         let manual_memory_trim_processed = command_statuses.memory_trim.is_some();
         if let Some(status) = command_statuses.memory_trim {
             update_memory_trim_status(&shared, status);
-            scheduler.schedule_after(RefreshDomain::MemoryTrim, now, memory_trim_refresh_interval);
+            schedule.schedule_next(&mut scheduler, RefreshDomain::MemoryTrim, now);
         }
         if let Some(status) = command_statuses.app_suspension {
             update_app_suspension_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::AppSuspension,
-                now,
-                app_suspension_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::AppSuspension, now);
         }
-        if app_suspension_refresh_required && scheduler.is_due(RefreshDomain::AppSuspension, now) {
+        if schedule.is_due(&scheduler, RefreshDomain::AppSuspension, now) {
             let app_suspension_status =
                 runner.run_app_suspension_update(&configured_settings, &[], &mut observations);
             update_app_suspension_status(&shared, app_suspension_status);
-            scheduler.schedule_after(
-                RefreshDomain::AppSuspension,
-                now,
-                app_suspension_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::AppSuspension, now);
             if runner.app_suspension_active() {
                 scheduler.schedule_now(RefreshDomain::AppSuspensionForegroundRelease, now);
             }
         }
-        if cpu_sets_soft_refresh_required && scheduler.is_due(RefreshDomain::CpuSetsSoft, now) {
-            let status = if cpu_allocation_wait.is_some_and(|waiting| waiting.soft) {
+        if schedule.is_due(&scheduler, RefreshDomain::CpuSetsSoft, now) {
+            let status = if source
+                .cpu_allocation_wait
+                .is_some_and(|waiting| waiting.soft)
+            {
                 runner.pause_cpu_sets_soft_for_power_source()
             } else {
                 runner.run_cpu_sets_soft_update(settings, &mut observations)
             };
             update_cpu_sets_soft_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::CpuSetsSoft,
-                now,
-                cpu_sets_soft_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::CpuSetsSoft, now);
         }
-        if processor_affinity_hard_refresh_required
-            && scheduler.is_due(RefreshDomain::ProcessorAffinityHard, now)
-        {
-            let status = if cpu_allocation_wait.is_some_and(|waiting| waiting.hard) {
+        if schedule.is_due(&scheduler, RefreshDomain::ProcessorAffinityHard, now) {
+            let status = if source
+                .cpu_allocation_wait
+                .is_some_and(|waiting| waiting.hard)
+            {
                 runner.pause_processor_affinity_hard_for_power_source()
             } else {
                 runner.run_processor_affinity_hard_update(settings, &mut observations)
             };
             update_processor_affinity_hard_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::ProcessorAffinityHard,
-                now,
-                processor_affinity_hard_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::ProcessorAffinityHard, now);
         }
-        if instance_balancing_refresh_required
-            && scheduler.is_due(RefreshDomain::InstanceBalancing, now)
-        {
+        if schedule.is_due(&scheduler, RefreshDomain::InstanceBalancing, now) {
             let status = runner.run_instance_balancing_update(
                 &shared,
                 &configured_settings,
@@ -2104,28 +1876,24 @@ fn run_background_automation(
                 windows_event_watcher_active,
                 status,
             );
-            scheduler.schedule_after(
-                RefreshDomain::InstanceBalancing,
-                now,
-                INSTANCE_BALANCING_REFRESH_INTERVAL,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::InstanceBalancing, now);
         }
-        if cpu_limiter_refresh_required && scheduler.is_due(RefreshDomain::CpuLimiter, now) {
-            if cpu_limiter_refresh_requested
-                || (cpu_limiter_release_pending && !runner.cpu_limiter_release_in_progress())
+        if schedule.is_due(&scheduler, RefreshDomain::CpuLimiter, now) {
+            if plan.cpu_limiter_refresh_requested
+                || (plan.cpu_limiter_release_pending && !runner.cpu_limiter_release_in_progress())
             {
                 let cpu_limiter_status = CpuLimiterSnapshot {
                     source: plugged_in.map(|plugged_in| active_power_source(Some(plugged_in))),
-                    waiting_for_power_source: cpu_limiter_waits_for_source,
+                    waiting_for_power_source: source.cpu_limiter_waits_for_source,
                     ..runner.run_cpu_limiter_update(
                         settings,
-                        cpu_limiter_waits_for_source,
+                        source.cpu_limiter_waits_for_source,
                         &mut observations,
                     )
                 };
                 update_cpu_limiter_status(&shared, cpu_limiter_status);
             }
-            scheduler.schedule_after(RefreshDomain::CpuLimiter, now, cpu_limiter_refresh_interval);
+            schedule.schedule_next(&mut scheduler, RefreshDomain::CpuLimiter, now);
         }
         let reconciliation = CpuAllocationReconciliation::for_pass(
             runner.cpu_allocation_immediate_reconciliation_pending(),
@@ -2181,28 +1949,27 @@ fn run_background_automation(
             {
                 update_by_running_app_status(&shared, by_running_app_status);
             }
-            scheduler.schedule_after(
-                RefreshDomain::ByRunningApp,
-                now,
-                by_running_app_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::ByRunningApp, now);
         }
         if !manual_memory_trim_processed
-            && memory_trim_refresh_required
-            && scheduler.is_due(RefreshDomain::MemoryTrim, now)
+            && schedule.is_due(&scheduler, RefreshDomain::MemoryTrim, now)
         {
             let status = runner.run_memory_trim_update(&configured_settings, &mut observations);
             let (scheduled_at, interval) = if status.has_deferred_candidates {
                 (Instant::now(), MEMORY_TRIM_FOLLOW_UP_INTERVAL)
             } else {
-                (now, memory_trim_refresh_interval)
+                (now, schedule.interval(RefreshDomain::MemoryTrim))
             };
             update_memory_trim_status(&shared, status);
             scheduler.schedule_after(RefreshDomain::MemoryTrim, scheduled_at, interval);
         }
-        if resource_thresholds_refresh_required
-            && scheduler.is_due(RefreshDomain::ResourceThresholds, now)
-        {
+        // CPU rules and Memory Trim can reuse the same window matches until this point.
+        if plan.priority.needs_visible_windows(settings) {
+            if let Some(visible) = observations.take_priority_visibility() {
+                priority_visibility = Some(visible);
+            }
+        }
+        if schedule.is_due(&scheduler, RefreshDomain::ResourceThresholds, now) {
             let restores_affinity = |profile: &Settings| {
                 let policy = &profile.adaptive_engine_process;
                 profile.adaptive_engine.enabled
@@ -2227,13 +1994,9 @@ fn run_background_automation(
                 |status| &status.resource_thresholds,
                 |status| &mut status.resource_thresholds,
             );
-            scheduler.schedule_after(
-                RefreshDomain::ResourceThresholds,
-                now,
-                Duration::from_secs(1),
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::ResourceThresholds, now);
         }
-        if keep_running_refresh_required && scheduler.is_due(RefreshDomain::KeepRunning, now) {
+        if schedule.is_due(&scheduler, RefreshDomain::KeepRunning, now) {
             let status = runner.keep_running.update(
                 &configured_settings.keep_running,
                 configured_settings.general.enabled,
@@ -2253,53 +2016,41 @@ fn run_background_automation(
             );
             runner.keep_running.notify_retry_exhaustion(
                 |rule| {
-                    let state = lock_unpoisoned(&shared.state);
+                    let state = shared.lock_state();
                     keep_running_notification_is_current(&state, rule, windows_event_watcher_active)
                 },
                 &mut runner.action_log,
             );
             update_keep_running_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::KeepRunning,
-                Instant::now(),
-                KEEP_RUNNING_REFRESH_INTERVAL,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::KeepRunning, Instant::now());
         }
-        if instance_limits_refresh_required && scheduler.is_due(RefreshDomain::InstanceLimits, now)
-        {
+        if schedule.is_due(&scheduler, RefreshDomain::InstanceLimits, now) {
             runner.run_instance_limits_update(
                 &shared,
                 &configured_settings,
                 windows_event_watcher_active,
             );
-            scheduler.schedule_after(
+            schedule.schedule_next(
+                &mut scheduler,
                 RefreshDomain::InstanceLimits,
                 Instant::now(),
-                INSTANCE_LIMITS_REFRESH_INTERVAL,
             );
         }
-        if timer_resolution_refresh_required
-            && scheduler.is_due(RefreshDomain::TimerResolution, now)
-        {
+        if schedule.is_due(&scheduler, RefreshDomain::TimerResolution, now) {
             let timer_resolution_status = runner.run_timer_resolution_update(
                 settings,
-                timer_resolution_waits_for_source,
+                source.timer_resolution_waits_for_source,
                 &mut observations,
             );
+            plan.schedule_timer_resolution(&mut scheduler, now, &timer_resolution_status);
             update_timer_resolution_status(&shared, timer_resolution_status);
-            scheduler.schedule_after(
-                RefreshDomain::TimerResolution,
-                now,
-                timer_resolution_refresh_interval,
-            );
         }
 
         if temporary_sleep_ended
             || runner
                 .sleep_prevention_manager
                 .end_temporary_if_due(now, true)
-            || (sleep_prevention_refresh_required
-                && scheduler.is_due(RefreshDomain::SleepPrevention, now))
+            || schedule.is_due(&scheduler, RefreshDomain::SleepPrevention, now)
         {
             let status = runner.run_sleep_prevention_update(
                 configured_settings.as_ref(),
@@ -2307,44 +2058,50 @@ fn run_background_automation(
                 windows_event_watcher_active,
             );
             update_sleep_prevention_status(&shared, status);
-            scheduler.schedule_after(
-                RefreshDomain::SleepPrevention,
-                now,
-                SLEEP_PREVENTION_REFRESH_INTERVAL,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::SleepPrevention, now);
         }
         for command in command_statuses.temporary_sleep_prevention {
-            if command.duration.is_some() {
-                if let Err(error) = ensure_temporary_sleep_watcher(
-                    &mut temporary_sleep_watcher,
-                    &shared,
-                    wake_events.temporary_sleep_prevention_interrupted_at,
-                    command.requested_at,
-                ) {
+            let commit = match commit_temporary_sleep_prevention(
+                &shared,
+                &mut runner.sleep_prevention_manager,
+                &command,
+                wake_events.temporary_sleep_prevention_interrupted_at,
+                || ensure_temporary_sleep_watcher(&mut temporary_sleep_watcher, &shared),
+            ) {
+                Ok(commit) => commit,
+                Err(error) => {
                     let _ = command.result.try_send(Err(error));
                     continue;
                 }
-            }
-            runner.sleep_prevention_manager.set_temporary(
-                command.kind,
-                command.duration,
-                Instant::now(),
-            );
-            let status = runner.run_sleep_prevention_update(
-                &configured_settings,
-                &mut observations,
-                windows_event_watcher_active,
-            );
-            let result =
-                if command.duration.is_some() && status.temporary.until(command.kind).is_none() {
-                    Err(RuntimeCommandError::CommandFailed(
-                        status.last_error.clone().unwrap_or_else(|| {
-                            t!("sleep_prevention.temporary_failed").into_owned()
-                        }),
-                    ))
-                } else {
-                    Ok(())
-                };
+            };
+            let (status, result) = match commit {
+                TemporarySleepPreventionCommit::Update => {
+                    let status = runner.run_sleep_prevention_update(
+                        &configured_settings,
+                        &mut observations,
+                        windows_event_watcher_active,
+                    );
+                    let result = if command.duration.is_some()
+                        && status.temporary.until(command.kind).is_none()
+                    {
+                        Err(RuntimeCommandError::CommandFailed(
+                            status.last_error.clone().unwrap_or_else(|| {
+                                t!("sleep_prevention.temporary_failed").into_owned()
+                            }),
+                        ))
+                    } else {
+                        Ok(())
+                    };
+                    (status, result)
+                }
+                TemporarySleepPreventionCommit::ReleaseForShutdown => {
+                    let status = runner.release_sleep_prevention();
+                    let result = status.last_error.clone().map_or(Ok(()), |error| {
+                        Err(RuntimeCommandError::CommandFailed(error))
+                    });
+                    (status, result)
+                }
+            };
             update_sleep_prevention_status(&shared, status);
             let _ = command.result.try_send(result);
         }
@@ -2353,14 +2110,25 @@ fn run_background_automation(
             .temporary_wait(now)
             .is_none()
         {
-            temporary_sleep_watcher = None;
+            if let Some(retiring) = temporary_sleep_watcher
+                .as_mut()
+                .filter(|watcher| watcher.is_running() || watcher.has_finished())
+            {
+                match retiring.stop() {
+                    Ok(()) => temporary_sleep_watcher = None,
+                    Err(error) => update_worker_error(
+                        &shared,
+                        Some(format!(
+                            "Could not stop the temporary sleep watcher: {error}"
+                        )),
+                    ),
+                }
+            }
         }
 
         // Reuse the catalogue if a process policy has already requested it this pass.
-        if adaptive_power_plan_refresh_required
-            && scheduler.is_due(RefreshDomain::AdaptivePowerPlan, now)
-        {
-            if adaptive_waits_for_source {
+        if schedule.is_due(&scheduler, RefreshDomain::AdaptivePowerPlan, now) {
+            if plan.adaptive_waits_for_source {
                 if let Err(ActivePlanCheckError::Operation(error)) =
                     runner.wait_for_adaptive_power_plan_source()
                 {
@@ -2376,11 +2144,7 @@ fn run_background_automation(
                     &mut observations,
                 );
             }
-            scheduler.schedule_after(
-                RefreshDomain::AdaptivePowerPlan,
-                now,
-                adaptive_power_plan_refresh_interval,
-            );
+            schedule.schedule_next(&mut scheduler, RefreshDomain::AdaptivePowerPlan, now);
         }
         if let Some(error) = runner.retry_control_releases(&shared, Instant::now()) {
             update_worker_error(&shared, Some(error));
@@ -2388,7 +2152,7 @@ fn run_background_automation(
         let restraint_changed_between_passes = runner.publish_adaptive_engine_process_status(
             &shared,
             active_power_source(plugged_in),
-            (!adaptive_engine_process_waits_for_source).then_some(settings),
+            (!source.adaptive_engine_process_waits_for_source).then_some(settings),
             adaptive_engine_process_status,
         );
         if scoped_placement
@@ -2399,10 +2163,11 @@ fn run_background_automation(
             scheduler.schedule_now(RefreshDomain::AdaptiveEngineProcess, now);
         }
         let wait_now = Instant::now();
-        let mut wait_for = if power_plan_checks_required {
+        let power_plan_wait = if plan.power_plan_checks_required {
             run_scheduled_power_plan_check(&mut scheduler, wait_now, || {
                 let activity = runner.activity_snapshot(settings, wait_now);
-                let wall_time = (by_time_rules_required(settings) && !power_plan_waits_for_source)
+                let wall_time = (by_time_rules_required(settings)
+                    && !source.power_plan_waits_for_source)
                     .then(|| ByTimeClock::capture().ok())
                     .flatten();
                 if let Err(ActivePlanCheckError::Operation(error)) = runner.run_check(
@@ -2414,7 +2179,7 @@ fn run_background_automation(
                 ) {
                     update_worker_error(&shared, Some(error));
                 }
-                let delay = if power_plan_waits_for_source {
+                let delay = if source.power_plan_waits_for_source {
                     Some(configured_check_interval(settings))
                 } else {
                     power_plan_check_delay(
@@ -2449,152 +2214,18 @@ fn run_background_automation(
         let (power_plan_status, rule_context) = runner.power_plan_status();
         update_power_plan_status(&shared, power_plan_status, rule_context);
 
-        wait_for = scheduler.minimum_wait(
-            wait_for,
+        let wait_for = plan.next_wait(
+            &scheduler,
+            &runner,
             wait_now,
-            [
-                (
-                    resource_thresholds_refresh_required,
-                    RefreshDomain::ResourceThresholds,
-                    Duration::from_secs(1),
-                ),
-                (
-                    keep_running_sampling_required || runner.keep_running.has_pending(),
-                    RefreshDomain::KeepRunning,
-                    KEEP_RUNNING_REFRESH_INTERVAL,
-                ),
-                (
-                    instance_limits_sampling_required,
-                    RefreshDomain::InstanceLimits,
-                    INSTANCE_LIMITS_REFRESH_INTERVAL,
-                ),
-                (
-                    instance_balancing_sampling_required || runner.instance_balancing.active(),
-                    RefreshDomain::InstanceBalancing,
-                    INSTANCE_BALANCING_REFRESH_INTERVAL,
-                ),
-                (
-                    efficiency_mode_refresh_required,
-                    RefreshDomain::EfficiencyMode,
-                    efficiency_mode_refresh_interval,
-                ),
-                (
-                    app_suspension_refresh_required,
-                    RefreshDomain::AppSuspension,
-                    app_suspension_refresh_interval,
-                ),
-                (
-                    cpu_sets_soft_refresh_required,
-                    RefreshDomain::CpuSetsSoft,
-                    cpu_sets_soft_refresh_interval,
-                ),
-                (
-                    processor_affinity_hard_refresh_required,
-                    RefreshDomain::ProcessorAffinityHard,
-                    processor_affinity_hard_refresh_interval,
-                ),
-                (
-                    cpu_limiter_refresh_required,
-                    RefreshDomain::CpuLimiter,
-                    cpu_limiter_refresh_interval,
-                ),
-                (
-                    runner.cpu_allocation_release_retry_pending(),
-                    RefreshDomain::CpuAllocationReconciliation,
-                    cpu_allocation_reconciliation_retry_interval,
-                ),
-                (
-                    by_running_app_refresh_required,
-                    RefreshDomain::ByRunningApp,
-                    by_running_app_refresh_interval,
-                ),
-                (
-                    adaptive_engine_process_refresh_required,
-                    RefreshDomain::AdaptiveEngineProcess,
-                    adaptive_engine_process_refresh_interval,
-                ),
-                (
-                    bottleneck_classifier_refresh_required,
-                    RefreshDomain::BottleneckClassifier,
-                    BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL,
-                ),
-                (
-                    adaptive_power_plan_refresh_required,
-                    RefreshDomain::AdaptivePowerPlan,
-                    adaptive_power_plan_refresh_interval,
-                ),
-                (
-                    process_priority_schedule.refresh_required,
-                    RefreshDomain::ProcessPriority,
-                    process_priority_refresh_interval,
-                ),
-                (
-                    thread_priority_schedule.refresh_required,
-                    RefreshDomain::ThreadPriority,
-                    thread_priority_refresh_interval,
-                ),
-                (
-                    dynamic_priority_boost_schedule.refresh_required,
-                    RefreshDomain::DynamicPriorityBoost,
-                    dynamic_priority_boost_refresh_interval,
-                ),
-                (
-                    io_priority_schedule.refresh_required,
-                    RefreshDomain::IoPriority,
-                    io_priority_refresh_interval,
-                ),
-                (
-                    gpu_priority_schedule.refresh_required,
-                    RefreshDomain::GpuPriority,
-                    gpu_priority_refresh_interval,
-                ),
-                (
-                    memory_priority_schedule.refresh_required,
-                    RefreshDomain::MemoryPriority,
-                    memory_priority_refresh_interval,
-                ),
-                (
-                    memory_trim_refresh_required,
-                    RefreshDomain::MemoryTrim,
-                    memory_trim_refresh_interval,
-                ),
-                (
-                    timer_resolution_refresh_required,
-                    RefreshDomain::TimerResolution,
-                    timer_resolution_refresh_interval,
-                ),
-                (
-                    sleep_prevention_refresh_required,
-                    RefreshDomain::SleepPrevention,
-                    SLEEP_PREVENTION_REFRESH_INTERVAL,
-                ),
-                (
-                    scan_process_appearance,
-                    RefreshDomain::ProcessAppearance,
-                    process_appearance_scan_interval,
-                ),
-                (
-                    controller_poll_required,
-                    RefreshDomain::ControllerActivity,
-                    CONTROLLER_ACTIVITY_POLL_INTERVAL,
-                ),
-                (
-                    runner.app_suspension_active(),
-                    RefreshDomain::AppSuspensionForegroundRelease,
-                    app_suspension_foreground_release_interval,
-                ),
-            ],
+            power_plan_wait,
+            cpu_allocation_reconciliation_retry_interval,
+            temporary_sleep_watcher.is_some(),
         );
-        if runner.cpu_allocation_immediate_reconciliation_pending() {
-            wait_for = Some(min_worker_wait(wait_for, Duration::ZERO));
-        }
-        if let Some(delay) = runner.sleep_prevention_manager.temporary_wait(wait_now) {
-            wait_for = Some(min_worker_wait(wait_for, delay));
-        }
         if automation_worker_can_exit(
             wait_for,
-            automation_worker_required(configured_settings.as_ref()),
-            runner.has_managed_process_control_state(),
+            || automation_worker_required(configured_settings.as_ref()),
+            || runner.has_managed_process_control_state(),
         ) {
             if !worker_exit_is_still_idle(&shared, change_generation) {
                 continue;
@@ -2602,18 +2233,14 @@ fn run_background_automation(
             let shutdown_result = runner.shutdown();
             let (power_plan_status, rule_context) = runner.power_plan_status();
             update_power_plan_status(&shared, power_plan_status, rule_context);
+            drop(runner);
             if let Err(error) = &shutdown_result {
-                update_worker_error(
-                    &shared,
-                    Some(format!(
-                        "Background automation worker cleanup failed: {error}"
-                    )),
-                );
+                shared.stop_after_state_failure(&mut shared.lock_state());
+                crate::backend::diagnostics::error("runtime.automation.cleanup_failed", error);
             }
             if commit_worker_exit(&shared, change_generation) {
                 return shutdown_result;
             }
-            drop(runner);
             runner = RuntimeCore::for_worker(&shared)?;
             scheduler = RefreshScheduler::new(Instant::now());
             cpu_allocation_reconciliation_retry_interval =
@@ -2622,37 +2249,12 @@ fn run_background_automation(
         }
 
         let sleep_now = Instant::now();
-        wait_for = wait_for.map(|delay| delay.saturating_sub(sleep_now - wait_now));
-        if let Some(delay) = runner.control_release_retry_delay(sleep_now) {
-            wait_for = Some(min_worker_wait(wait_for, delay));
-        }
-        if cpu_allocation_wait.is_some()
-            || (!windows_event_watcher_active
-                && plugged_in.is_some()
-                && !cpu_sets_soft_active
-                && !processor_affinity_hard_active
-                && cpu_allocation_source_difference(&configured_settings).is_some())
-            || process_priority_schedule.source_recheck
-            || thread_priority_schedule.source_recheck
-            || dynamic_priority_boost_schedule.source_recheck
-            || io_priority_schedule.source_recheck
-            || gpu_priority_schedule.source_recheck
-            || memory_priority_schedule.source_recheck
-            || efficiency_mode_waits_for_source
-            || timer_resolution_waits_for_source
-            || (!timer_resolution_active
-                && !windows_event_watcher_active
-                && timer_resolution_enablement_varies_by_source(&configured_settings))
-            || (!windows_event_watcher_active
-                && ((!efficiency_mode_active && efficiency_mode_policy_varies)
-                    || adaptive_enablement_varies_by_source(&configured_settings)
-                    || cpu_limiter_policy_varies
-                    || (!power_plan_checks_required
-                        && ordinary_power_plan_policy_varies_by_source(&configured_settings))))
-        {
-            wait_for = Some(min_worker_wait(wait_for, POWER_SOURCE_RECHECK_INTERVAL));
-        }
-
+        let wait_for = remaining_worker_wait(
+            wait_for,
+            sleep_now - wait_now,
+            runner.control_release_retry_delay(sleep_now),
+            plan.source_recheck_required(&configured_settings),
+        );
         if wait_for_wake(&shared, wait_for, change_generation) {
             break;
         }
@@ -2667,11 +2269,13 @@ fn current_resource_thresholds_settings(
     notification_rule: Option<usize>,
     app: &str,
 ) -> Option<Arc<Settings>> {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     let current = &state.settings.resource_thresholds;
     let allowed = !state.stop_requested
-        && !state.pending_events.suspend_resume
-        && !state.pending_events.session_changed
+        && !state.pending_events.resource_thresholds_policy_changed
+        && !state
+            .pending_events
+            .resource_thresholds_observations_interrupted()
         && state.settings.general.enabled
         && current.enabled
         && current.same_monitoring_policy(&expected.resource_thresholds)
@@ -2697,7 +2301,7 @@ fn reserve_keep_running_commit(
     now: Instant,
     observation: Observation<'_>,
 ) -> CommitDisposition {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     let current_intents_clear = keep_running_context_is_current(&state, expected_watcher_active)
         && state.settings.general.enabled == expected_settings.general.enabled
         && state.settings.keep_running == expected_settings.keep_running
@@ -2775,13 +2379,23 @@ fn active_power_source_settings(settings: &Settings, plugged_in: Option<bool>) -
 fn ensure_temporary_sleep_watcher(
     watcher: &mut Option<WindowsEventWatcher>,
     shared: &Arc<SharedAutomationState>,
-    interrupted: Option<Instant>,
-    requested_at: Instant,
 ) -> Result<(), RuntimeCommandError> {
     if !watcher
         .as_ref()
         .is_some_and(WindowsEventWatcher::is_running)
     {
+        let unavailable = || {
+            RuntimeCommandError::CommandFailed(
+                t!("sleep_prevention.watcher_unavailable").into_owned(),
+            )
+        };
+        if let Some(retiring) = watcher.as_mut() {
+            if !retiring.has_finished() {
+                return Err(unavailable());
+            }
+            retiring.stop().map_err(|_| unavailable())?;
+            *watcher = None;
+        }
         let events = Arc::clone(shared);
         let stopped = Arc::clone(shared);
         let started = WindowsEventWatcher::start(
@@ -2797,27 +2411,63 @@ fn ensure_temporary_sleep_watcher(
             Arc::new(move || notify_temporary_sleep_watcher(&stopped, false)),
         );
         match started {
-            Ok(started) if started.is_running() => *watcher = Some(started),
-            _ => {
-                return Err(RuntimeCommandError::CommandFailed(
-                    t!("sleep_prevention.watcher_unavailable").into_owned(),
-                ));
+            Ok(started) => *watcher = Some(started),
+            Err(error) => {
+                *watcher = error.retiring;
+                update_worker_error(shared, Some(error.detail));
             }
         }
+        if !watcher
+            .as_ref()
+            .is_some_and(WindowsEventWatcher::is_running)
+        {
+            return Err(unavailable());
+        }
     }
-    let pending_interruption = lock_unpoisoned(&shared.state)
+    Ok(())
+}
+
+enum TemporarySleepPreventionCommit {
+    Update,
+    ReleaseForShutdown,
+}
+
+fn commit_temporary_sleep_prevention(
+    shared: &SharedAutomationState,
+    manager: &mut SleepPreventionManager,
+    command: &TemporarySleepPreventionCommand,
+    interrupted: Option<Instant>,
+    ensure_watcher: impl FnOnce() -> Result<(), RuntimeCommandError>,
+) -> Result<TemporarySleepPreventionCommit, RuntimeCommandError> {
+    let starts = command.duration.is_some();
+    if starts {
+        ensure_watcher()?;
+    }
+    // Watcher startup can wait. Commit the timer only after rechecking intake, and
+    // leave the native reconciliation outside this lock.
+    let state = shared.lock_state();
+    if state.stop_requested {
+        return if starts {
+            Err(RuntimeCommandError::RuntimeStopped)
+        } else {
+            Ok(TemporarySleepPreventionCommit::ReleaseForShutdown)
+        };
+    }
+    let pending_interruption = state
         .pending_events
         .temporary_sleep_prevention_interrupted_at;
-    if [interrupted, pending_interruption]
-        .into_iter()
-        .flatten()
-        .any(|event| event >= requested_at)
+    if starts
+        && [interrupted, pending_interruption]
+            .into_iter()
+            .flatten()
+            .any(|event| event >= command.requested_at)
     {
         return Err(RuntimeCommandError::CommandFailed(
             t!("sleep_prevention.temporary_interrupted").into_owned(),
         ));
     }
-    Ok(())
+    manager.set_temporary(command.kind, command.duration, Instant::now());
+    Ok(TemporarySleepPreventionCommit::Update)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2850,12 +2500,12 @@ fn next_cpu_allocation_reconciliation_retry_interval(current: Duration) -> Durat
 }
 
 fn worker_exit_is_still_idle(shared: &SharedAutomationState, observed_generation: u64) -> bool {
-    let state = lock_unpoisoned(&shared.state);
+    let state = shared.lock_state();
     state.stop_requested || state.change_generation == observed_generation
 }
 
 fn commit_worker_exit(shared: &SharedAutomationState, observed_generation: u64) -> bool {
-    let mut state = lock_unpoisoned(&shared.state);
+    let mut state = shared.lock_state();
     if !state.stop_requested && state.change_generation != observed_generation {
         return false;
     }
@@ -2863,12 +2513,32 @@ fn commit_worker_exit(shared: &SharedAutomationState, observed_generation: u64) 
     true
 }
 
+// Periodic waits were measured before publishing status. Retry and power
+// source delays are measured at the sleep boundary and must not be aged twice.
+fn remaining_worker_wait(
+    wait: Option<Duration>,
+    elapsed: Duration,
+    release_retry: Option<Duration>,
+    recheck_source: bool,
+) -> Option<Duration> {
+    let mut remaining = wait.map(|delay| delay.saturating_sub(elapsed));
+    if let Some(retry) = release_retry {
+        remaining = Some(min_worker_wait(remaining, retry));
+    }
+    if recheck_source {
+        remaining = Some(min_worker_wait(remaining, POWER_SOURCE_RECHECK_INTERVAL));
+    }
+    remaining
+}
+
 fn automation_worker_can_exit(
     wait_for: Option<Duration>,
-    automation_required: bool,
-    has_managed_process_state: bool,
+    automation_required: impl FnOnce() -> bool,
+    has_managed_process_state: impl FnOnce() -> bool,
 ) -> bool {
-    wait_for.is_none() && !automation_required && !has_managed_process_state
+    // The managed-state check takes the suspension lock. Both checks are
+    // relevant only when no deadline already keeps this worker alive.
+    wait_for.is_none() && !automation_required() && !has_managed_process_state()
 }
 
 fn run_scheduled_power_plan_check(
@@ -2880,11 +2550,7 @@ fn run_scheduled_power_plan_check(
         let delay = check()?;
         scheduler.schedule_after(RefreshDomain::PowerPlanCheck, now, delay);
     }
-    scheduler.minimum_wait(
-        None,
-        now,
-        [(true, RefreshDomain::PowerPlanCheck, Duration::MAX)],
-    )
+    Some(scheduler.remaining(RefreshDomain::PowerPlanCheck, now))
 }
 
 fn min_worker_wait(current: Option<Duration>, candidate: Duration) -> Duration {
@@ -2950,7 +2616,33 @@ mod keep_running_intake_tests {
             status_generation: AtomicU64::new(0),
             pending_auto_exclusions_generation: AtomicU64::new(0),
             auto_exclusion_wake: Mutex::new(None),
+            session_ending: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn session_end_rejects_queued_process_commands_before_signalling_ui() {
+        let shared = shared(&settings());
+        let (result, receiver) = sync_channel(1);
+        shared.lock_state().process_control_commands.push_back(
+            ProcessControlCommand::StopProcesses {
+                targets: vec![],
+                result,
+            },
+        );
+
+        assert!(!shared.session_ending.load(Ordering::Acquire));
+        shared.request_session_end();
+        assert!(shared.session_ending.load(Ordering::Acquire));
+        let state = shared.lock_state();
+        assert!(state.stop_requested);
+        assert!(state.process_control_commands.is_empty());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Err(RuntimeCommandError::RuntimeStopped))
+        ));
+        drop(state);
+        shared.request_session_end();
     }
 
     #[test]
@@ -2959,7 +2651,7 @@ mod keep_running_intake_tests {
         settings.keep_running.rules[0].notify = true;
         let rule = &settings.keep_running.rules[0];
         let shared = shared(&settings);
-        let mut state = lock_unpoisoned(&shared.state);
+        let mut state = shared.lock_state();
         for (master, feature, allowed) in [
             (false, true, false),
             (true, false, false),
@@ -3049,7 +2741,7 @@ mod keep_running_intake_tests {
         ];
         for block in blockers {
             let shared = shared(&settings);
-            block(&mut lock_unpoisoned(&shared.state));
+            block(&mut shared.lock_state());
             let (mut manager, ticket) = ready(base, &context);
             assert_eq!(
                 reserve_keep_running_commit(
@@ -3092,9 +2784,7 @@ mod keep_running_intake_tests {
             members: &[],
         };
         for stop in stops {
-            lock_unpoisoned(&shared.state)
-                .process_control_commands
-                .push_back(stop);
+            shared.lock_state().process_control_commands.push_back(stop);
             assert_eq!(
                 reserve_keep_running_commit(
                     &shared,
@@ -3107,9 +2797,7 @@ mod keep_running_intake_tests {
                 ),
                 CommitDisposition::Deferred
             );
-            lock_unpoisoned(&shared.state)
-                .process_control_commands
-                .clear();
+            shared.lock_state().process_control_commands.clear();
         }
         assert_eq!(
             reserve_keep_running_commit(
@@ -3169,16 +2857,14 @@ mod keep_running_intake_tests {
             now,
             KEEP_RUNNING_REFRESH_INTERVAL,
         );
+        let mut plan = RefreshSchedule::default();
+        plan.set(
+            RefreshDomain::KeepRunning,
+            true,
+            KEEP_RUNNING_REFRESH_INTERVAL,
+        );
         assert_eq!(
-            scheduler.minimum_wait(
-                None,
-                now,
-                [(
-                    true,
-                    RefreshDomain::KeepRunning,
-                    KEEP_RUNNING_REFRESH_INTERVAL
-                )],
-            ),
+            plan.minimum_wait(&scheduler, None, now),
             Some(Duration::from_secs(1))
         );
     }

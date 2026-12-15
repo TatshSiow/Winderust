@@ -6,8 +6,8 @@ use std::{
 
 use crate::{
     backend::crash_recovery::{
-        forget_affinity_change, forget_cpu_sets_change, record_process_change, ProcessValue,
-        RecoveryIntent,
+        forget_affinity_change, forget_cpu_sets_change, record_process_change,
+        recovery_helper_has_exited, ProcessValue, RecoveryIntent,
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId, SelectionError},
     foreground::ProcessActionTarget,
@@ -16,8 +16,9 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_set_information, transition_failure_error,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
+    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    retained_process_error, ControlOwner, ProcessControlError, ProcessControlTarget,
+    ProcessIdentity, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 use windows_cpu_allocation::CpuSetRecord;
 
@@ -215,24 +216,9 @@ struct ManagedValue<T> {
     confirmed: bool,
 }
 
-pub(crate) trait CpuAllocationRecoveryIntent {
-    fn commit(self) -> Result<(), String>;
-    fn retain_pending(self) -> Result<(), String>;
-}
-
-impl CpuAllocationRecoveryIntent for RecoveryIntent {
-    fn commit(self) -> Result<(), String> {
-        RecoveryIntent::commit(self)
-    }
-
-    fn retain_pending(self) -> Result<(), String> {
-        RecoveryIntent::retain_pending(self)
-    }
-}
-
 pub(crate) trait CpuAllocationPlatform {
     type Process;
-    type RecoveryIntent: CpuAllocationRecoveryIntent;
+    type RecoveryIntent: ProcessRecoveryIntent;
 
     fn open(
         &mut self,
@@ -261,6 +247,7 @@ pub(crate) trait CpuAllocationPlatform {
         original: &[u32],
         expected: &[u32],
     ) -> Result<Self::RecoveryIntent, ProcessControlError>;
+    fn recovery_helper_has_exited(&mut self) -> bool;
     fn apply_affinity(
         &mut self,
         process: &Self::Process,
@@ -300,7 +287,8 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         &mut self,
         process: &Self::Process,
     ) -> Result<(usize, usize), ProcessControlError> {
-        windows_cpu_allocation::query_affinity(process).map_err(map_cpu_allocation_error)
+        windows_cpu_allocation::query_affinity(process)
+            .map_err(|error| retained_process_error(process, map_cpu_allocation_error(error)))
     }
 
     fn validate_group_zero_affinity(
@@ -312,7 +300,8 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
     }
 
     fn query_cpu_sets(&mut self, process: &Self::Process) -> Result<Vec<u32>, ProcessControlError> {
-        windows_cpu_allocation::query_cpu_sets(process).map_err(map_cpu_allocation_error)
+        windows_cpu_allocation::query_cpu_sets(process)
+            .map_err(|error| retained_process_error(process, map_cpu_allocation_error(error)))
     }
 
     fn cpu_set_inventory(&mut self) -> Result<Vec<CpuSetRecord>, ProcessControlError> {
@@ -330,7 +319,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
             ProcessValue::Affinity(original as u64),
             ProcessValue::Affinity(expected as u64),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn begin_cpu_sets_change(
@@ -344,7 +333,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
             ProcessValue::CpuSets(original.to_vec()),
             ProcessValue::CpuSets(expected.to_vec()),
         )
-        .map_err(ProcessControlError::Failed)
+        .map_err(ProcessControlError::Recovery)
     }
 
     fn apply_affinity(
@@ -352,7 +341,12 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         process: &Self::Process,
         affinity: usize,
     ) -> Result<(), ProcessControlError> {
-        windows_cpu_allocation::set_affinity(process, affinity).map_err(map_cpu_allocation_error)
+        windows_cpu_allocation::set_affinity(process, affinity)
+            .map_err(|error| retained_process_error(process, map_cpu_allocation_error(error)))
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        recovery_helper_has_exited()
     }
 
     fn apply_cpu_sets(
@@ -360,7 +354,8 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         process: &Self::Process,
         ids: &[u32],
     ) -> Result<(), ProcessControlError> {
-        windows_cpu_allocation::set_cpu_sets(process, ids).map_err(map_cpu_allocation_error)
+        windows_cpu_allocation::set_cpu_sets(process, ids)
+            .map_err(|error| retained_process_error(process, map_cpu_allocation_error(error)))
     }
 
     fn relinquish_affinity(
@@ -368,7 +363,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
         forget_affinity_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 
     fn relinquish_cpu_sets(
@@ -376,7 +371,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
         forget_cpu_sets_change(identity.id, identity.creation_time)
-            .map_err(ProcessControlError::Failed)
+            .map_err(ProcessControlError::Recovery)
     }
 }
 
@@ -517,6 +512,24 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                                 detail,
                             },
                         )
+                    }
+                    CpuAllocationApplyError::Target(primary @ ProcessControlError::Recovery(_))
+                        if release.failures.iter().all(|failure| {
+                            matches!(failure.error, ProcessControlError::Recovery(_))
+                        }) =>
+                    {
+                        if primary.is_mutation_recovery_blocked()
+                            && release
+                                .failures
+                                .iter()
+                                .all(|failure| failure.error == primary)
+                        {
+                            CpuAllocationApplyError::Target(primary)
+                        } else {
+                            CpuAllocationApplyError::Target(ProcessControlError::Recovery(format!(
+                                "{primary} Restoration remains pending: {detail}"
+                            )))
+                        }
                     }
                     error => CpuAllocationApplyError::Target(ProcessControlError::Failed(format!(
                         "{error} Restoration remains pending: {detail}"
@@ -878,6 +891,9 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         identity: &ProcessIdentity,
         process: &P::Process,
     ) -> ProcessControlError {
+        if primary == ProcessControlError::ProcessExited {
+            return primary;
+        }
         let Some(compensation) = compensation else {
             return primary;
         };
@@ -891,9 +907,9 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         };
         match result {
             Ok(()) => primary,
-            Err(error) => ProcessControlError::Failed(format!(
-                "{primary} Previous CPU allocation state could not be restored: {error}."
-            )),
+            Err(error @ ProcessControlError::ProcessExited) => error,
+            Err(error) => primary
+                .with_rollback_error("Previous CPU allocation state could not be restored", error),
         }
     }
 
@@ -1178,25 +1194,13 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
-        let stale_affinity = self
-            .managed_affinity
-            .keys()
-            .filter(|managed| managed.id == identity.id && **managed != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale in stale_affinity {
+        for stale in identity.stale_identities(&self.managed_affinity) {
             self.child_affinity.invalidate(&stale);
             self.platform.relinquish_affinity(&stale)?;
             self.managed_affinity.remove(&stale);
         }
 
-        let stale_cpu_sets = self
-            .managed_cpu_sets
-            .keys()
-            .filter(|managed| managed.id == identity.id && **managed != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale in stale_cpu_sets {
+        for stale in identity.stale_identities(&self.managed_cpu_sets) {
             self.platform.relinquish_cpu_sets(&stale)?;
             self.managed_cpu_sets.remove(&stale);
         }
@@ -1709,11 +1713,8 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
             }
         }
 
-        !self
-            .managed_affinity
-            .keys()
-            .chain(self.managed_cpu_sets.keys())
-            .any(|identity| identity.key() == *key)
+        key.managed_identity(&self.managed_affinity).is_none()
+            && key.managed_identity(&self.managed_cpu_sets).is_none()
     }
 
     fn drop_exited_affinity(
@@ -1724,7 +1725,7 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
     ) {
         self.child_affinity.invalidate(identity);
         self.instance_balancing.remove(identity);
-        match self.platform.relinquish_affinity(identity) {
+        match self.relinquish_released_value(identity, ManagedProperty::Affinity) {
             Ok(()) => {
                 self.managed_affinity.remove(identity);
             }
@@ -1744,7 +1745,7 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         summary: &mut CpuAllocationReleaseSummary,
     ) {
         self.instance_balancing.remove(identity);
-        match self.platform.relinquish_cpu_sets(identity) {
+        match self.relinquish_released_value(identity, ManagedProperty::CpuSets) {
             Ok(()) => {
                 self.managed_cpu_sets.remove(identity);
             }
@@ -1775,6 +1776,21 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         self.release_cpu_sets_with_process(identity, &process)
     }
 
+    fn relinquish_released_value(
+        &mut self,
+        identity: &ProcessIdentity,
+        property: ManagedProperty,
+    ) -> Result<(), ProcessControlError> {
+        let result = match property {
+            ManagedProperty::Affinity => self.platform.relinquish_affinity(identity),
+            ManagedProperty::CpuSets => self.platform.relinquish_cpu_sets(identity),
+        };
+        if result.is_err() && self.platform.recovery_helper_has_exited() {
+            return Ok(());
+        }
+        result
+    }
+
     fn release_affinity_with_process(
         &mut self,
         identity: &ProcessIdentity,
@@ -1785,11 +1801,53 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         };
         self.child_affinity.invalidate(identity);
         let current = self.platform.query_affinity(process)?.0;
+        if !managed.confirmed
+            && current != managed.baseline
+            && self.platform.recovery_helper_has_exited()
+        {
+            return Err(ProcessControlError::Failed(
+                "Processor Affinity (Hard) restoration remains unconfirmed.".to_owned(),
+            ));
+        }
         if current != managed.expected || current == managed.baseline {
-            self.platform.relinquish_affinity(identity)?;
+            self.relinquish_released_value(identity, ManagedProperty::Affinity)?;
             return Ok(false);
         }
-        match apply_affinity_transition(&mut self.platform, process, current, managed.baseline) {
+        let transition =
+            match self
+                .platform
+                .begin_affinity_change(process, current, managed.baseline)
+            {
+                Ok(intent) => apply_journaled_affinity_transition(
+                    &mut self.platform,
+                    process,
+                    current,
+                    managed.baseline,
+                    intent,
+                ),
+                Err(_) if managed.confirmed && self.platform.recovery_helper_has_exited() => {
+                    // The retained helper is gone. Release only this process's confirmed value.
+                    self.platform.validate_group_zero_affinity(process)?;
+                    if self.platform.query_affinity(process)?.0 != managed.expected {
+                        return Ok(false);
+                    }
+                    return restore_and_verify_affinity(
+                        &mut self.platform,
+                        process,
+                        managed.baseline,
+                        |actual| {
+                            if actual != managed.expected {
+                                if let Some(owned) = self.managed_affinity.get_mut(identity) {
+                                    owned.confirmed = false;
+                                }
+                            }
+                        },
+                    )
+                    .map(|()| true);
+                }
+                Err(error) => Err(TransitionFailure::resolved(error)),
+            };
+        match transition {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -1802,14 +1860,14 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                 Err(ProcessControlError::ProcessExited)
             }
             Err(failure) if failure.expected_preserved => {
-                match self.platform.relinquish_affinity(identity) {
+                match self.relinquish_released_value(identity, ManagedProperty::Affinity) {
                     Ok(()) => Ok(true),
                     Err(error) => {
                         if let Some(managed) = self.managed_affinity.get_mut(identity) {
                             managed.expected = managed.baseline;
                             managed.confirmed = false;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -1837,14 +1895,59 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         };
         let mut current = self.platform.query_cpu_sets(process)?;
         normalize_cpu_set_ids(&mut current);
+        if !managed.confirmed
+            && current != managed.baseline
+            && self.platform.recovery_helper_has_exited()
+        {
+            return Err(ProcessControlError::Failed(
+                "CPU Sets (Soft) restoration remains unconfirmed.".to_owned(),
+            ));
+        }
         if current != managed.expected || current == managed.baseline {
             if current != managed.expected && managed.owner == ControlOwner::InstanceBalancing {
                 self.suppress_instance_balancing(identity);
             }
-            self.platform.relinquish_cpu_sets(identity)?;
+            self.relinquish_released_value(identity, ManagedProperty::CpuSets)?;
             return Ok(false);
         }
-        match apply_cpu_sets_transition(&mut self.platform, process, &current, &managed.baseline) {
+        let transition =
+            match self
+                .platform
+                .begin_cpu_sets_change(process, &current, &managed.baseline)
+            {
+                Ok(intent) => apply_journaled_cpu_sets_transition(
+                    &mut self.platform,
+                    process,
+                    &current,
+                    &managed.baseline,
+                    intent,
+                ),
+                Err(_) if managed.confirmed && self.platform.recovery_helper_has_exited() => {
+                    let mut current = self.platform.query_cpu_sets(process)?;
+                    normalize_cpu_set_ids(&mut current);
+                    if current != managed.expected {
+                        if managed.owner == ControlOwner::InstanceBalancing {
+                            self.suppress_instance_balancing(identity);
+                        }
+                        return Ok(false);
+                    }
+                    return restore_and_verify_cpu_sets(
+                        &mut self.platform,
+                        process,
+                        &managed.baseline,
+                        |actual| {
+                            if actual != managed.expected {
+                                if let Some(owned) = self.managed_cpu_sets.get_mut(identity) {
+                                    owned.confirmed = false;
+                                }
+                            }
+                        },
+                    )
+                    .map(|()| true);
+                }
+                Err(error) => Err(TransitionFailure::resolved(error)),
+            };
+        match transition {
             Ok(()) => Ok(true),
             // Preserve a confirmed exit; otherwise recheck for exit during restoration.
             Err(failure)
@@ -1857,14 +1960,14 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                 Err(ProcessControlError::ProcessExited)
             }
             Err(failure) if failure.expected_preserved => {
-                match self.platform.relinquish_cpu_sets(identity) {
+                match self.relinquish_released_value(identity, ManagedProperty::CpuSets) {
                     Ok(()) => Ok(true),
                     Err(error) => {
                         if let Some(managed) = self.managed_cpu_sets.get_mut(identity) {
                             managed.expected = managed.baseline.clone();
                             managed.confirmed = false;
                         }
-                        Err(ProcessControlError::Failed(format!(
+                        Err(ProcessControlError::Recovery(format!(
                             "{} Recovery journal relinquish failed: {error}.",
                             failure.error
                         )))
@@ -1997,21 +2100,17 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
             }
         }
 
-        if summary.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(summary
-                .failures
-                .into_iter()
-                .map(|failure| {
-                    format!(
-                        "{} {} ({}): {}",
-                        failure.property, failure.process_name, failure.process_id, failure.error
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; "))
+        let mut failures = ShutdownFailures::default();
+        for failure in summary.failures {
+            failures.record(
+                format_args!(
+                    "{} {} ({})",
+                    failure.property, failure.process_name, failure.process_id
+                ),
+                &failure.error,
+            );
         }
+        failures.finish()
     }
 
     fn effective_claim(&self, key: &ProcessTargetKey) -> Option<&CpuAllocationClaim> {
@@ -2074,12 +2173,6 @@ impl PropertyApplyFailure {
     }
 }
 
-struct TransitionFailure {
-    error: ProcessControlError,
-    uncertain: bool,
-    expected_preserved: bool,
-}
-
 fn apply_affinity_transition<P: CpuAllocationPlatform>(
     platform: &mut P,
     process: &P::Process,
@@ -2088,43 +2181,33 @@ fn apply_affinity_transition<P: CpuAllocationPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_affinity_change(process, original, expected)
-        .map_err(transition_begin_failure)?;
-    if let Err(error) = platform.apply_affinity(process, expected) {
-        return Err(compensate_affinity_with_intent(
-            platform, process, original, intent, error,
-        ));
-    }
-    match platform.query_affinity(process) {
-        Ok((actual, _)) if actual == expected => {}
-        Ok((actual, _)) => {
-            return Err(compensate_affinity_with_intent(
-                platform,
-                process,
-                original,
-                intent,
-                ProcessControlError::Failed(format!(
-                    "Processor Affinity (Hard) verification returned {actual:#x}, expected {expected:#x}."
-                )),
-            ));
-        }
-        Err(error) => {
-            return Err(compensate_affinity_with_intent(
-                platform, process, original, intent, error,
-            ));
-        }
-    }
+        .map_err(TransitionFailure::resolved)?;
+    apply_journaled_affinity_transition(platform, process, original, expected, intent)
+}
 
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // Commit may already have compacted the earlier baseline. Keep the
-        // verified target so either the pending or committed helper edge can unwind.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
+fn apply_journaled_affinity_transition<P: CpuAllocationPlatform>(
+    platform: &mut P,
+    process: &P::Process,
+    original: usize,
+    expected: usize,
+    intent: P::RecoveryIntent,
+) -> Result<(), TransitionFailure> {
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply_affinity(process, expected)?;
+            let (actual, _) = platform.query_affinity(process)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
+                    "Processor Affinity (Hard) verification returned {actual:#x}, expected {expected:#x}."
+                )))
+            }
+        },
+        |platform| restore_and_verify_affinity(platform, process, original, |_| {}),
+    )
 }
 
 fn apply_cpu_sets_transition<P: CpuAllocationPlatform>(
@@ -2135,106 +2218,50 @@ fn apply_cpu_sets_transition<P: CpuAllocationPlatform>(
 ) -> Result<(), TransitionFailure> {
     let intent = platform
         .begin_cpu_sets_change(process, original, expected)
-        .map_err(transition_begin_failure)?;
-    if let Err(error) = platform.apply_cpu_sets(process, expected) {
-        return Err(compensate_cpu_sets_with_intent(
-            platform, process, original, intent, error,
-        ));
-    }
-    match platform.query_cpu_sets(process) {
-        Ok(mut actual) => {
-            normalize_cpu_set_ids(&mut actual);
-            if actual != expected {
-                return Err(compensate_cpu_sets_with_intent(
-                    platform,
-                    process,
-                    original,
-                    intent,
-                    ProcessControlError::Failed(format!(
-                        "CPU Sets (Soft) verification returned {actual:?}, expected {expected:?}."
-                    )),
-                ));
-            }
-        }
-        Err(error) => {
-            return Err(compensate_cpu_sets_with_intent(
-                platform, process, original, intent, error,
-            ));
-        }
-    }
-
-    if let Err(error) = intent.commit() {
-        let message = format!("Crash recovery commit failed: {error}");
-        // A confirmed setter must not be rolled back after an unconfirmed Commit.
-        return Err(TransitionFailure {
-            error: ProcessControlError::Failed(message),
-            uncertain: true,
-            expected_preserved: true,
-        });
-    }
-    Ok(())
+        .map_err(TransitionFailure::resolved)?;
+    apply_journaled_cpu_sets_transition(platform, process, original, expected, intent)
 }
 
-fn compensate_affinity_with_intent<P: CpuAllocationPlatform>(
-    platform: &mut P,
-    process: &P::Process,
-    original: usize,
-    intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify_affinity(platform, process, original) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
-            }
-        }
-    }
-}
-
-fn compensate_cpu_sets_with_intent<P: CpuAllocationPlatform>(
+fn apply_journaled_cpu_sets_transition<P: CpuAllocationPlatform>(
     platform: &mut P,
     process: &P::Process,
     original: &[u32],
+    expected: &[u32],
     intent: P::RecoveryIntent,
-    primary_error: ProcessControlError,
-) -> TransitionFailure {
-    match restore_and_verify_cpu_sets(platform, process, original) {
-        Ok(()) => TransitionFailure {
-            error: primary_error,
-            uncertain: false,
-            expected_preserved: false,
-        },
-        Err(compensation_error) => {
-            let recovery_error = intent.retain_pending().err();
-            TransitionFailure {
-                error: transition_failure_error(primary_error, compensation_error, recovery_error),
-                uncertain: true,
-                expected_preserved: false,
+) -> Result<(), TransitionFailure> {
+    apply_journaled_change(
+        platform,
+        intent,
+        |platform| {
+            platform.apply_cpu_sets(process, expected)?;
+            let mut actual = platform.query_cpu_sets(process)?;
+            normalize_cpu_set_ids(&mut actual);
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(ProcessControlError::Failed(format!(
+                    "CPU Sets (Soft) verification returned {actual:?}, expected {expected:?}."
+                )))
             }
-        }
-    }
+        },
+        |platform| restore_and_verify_cpu_sets(platform, process, original, |_| {}),
+    )
 }
 
 fn restore_and_verify_affinity<P: CpuAllocationPlatform>(
     platform: &mut P,
     process: &P::Process,
     original: usize,
+    on_mismatch: impl FnOnce(usize),
 ) -> Result<(), ProcessControlError> {
     platform.apply_affinity(process, original)?;
     let actual = platform.query_affinity(process)?.0;
     if actual == original {
         Ok(())
     } else {
+        on_mismatch(actual);
         Err(ProcessControlError::Failed(format!(
-            "Processor Affinity (Hard) compensation returned {actual:#x}, expected {original:#x}."
+            "Processor Affinity (Hard) restoration returned {actual:#x}, expected {original:#x}."
         )))
     }
 }
@@ -2243,6 +2270,7 @@ fn restore_and_verify_cpu_sets<P: CpuAllocationPlatform>(
     platform: &mut P,
     process: &P::Process,
     original: &[u32],
+    on_mismatch: impl FnOnce(&[u32]),
 ) -> Result<(), ProcessControlError> {
     platform.apply_cpu_sets(process, original)?;
     let mut actual = platform.query_cpu_sets(process)?;
@@ -2250,17 +2278,10 @@ fn restore_and_verify_cpu_sets<P: CpuAllocationPlatform>(
     if actual == original {
         Ok(())
     } else {
+        on_mismatch(&actual);
         Err(ProcessControlError::Failed(format!(
-            "CPU Sets (Soft) compensation returned {actual:?}, expected {original:?}."
+            "CPU Sets (Soft) restoration returned {actual:?}, expected {original:?}."
         )))
-    }
-}
-
-fn transition_begin_failure(error: ProcessControlError) -> TransitionFailure {
-    TransitionFailure {
-        error,
-        uncertain: false,
-        expected_preserved: false,
     }
 }
 

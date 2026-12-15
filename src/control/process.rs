@@ -5,6 +5,8 @@ use std::{
 };
 
 use crate::{
+    action_log::MUTATION_RECOVERY_BLOCKED,
+    backend::crash_recovery::RecoveryIntent,
     config::ProcessGuardSettings,
     foreground::{
         ensure_process_action_target_access_on_handle, executable_path_key, process_session_id,
@@ -105,6 +107,14 @@ impl ProcessTargetKey {
             executable_path: executable_path_key(executable_path).to_ascii_lowercase(),
         }
     }
+
+    pub(super) fn managed_identity<'a, T>(
+        &self,
+        managed: &'a BTreeMap<ProcessIdentity, T>,
+    ) -> Option<&'a ProcessIdentity> {
+        ProcessIdentity::for_pid(managed, self.id)
+            .find(|identity| identity.matches_target_key(self))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +203,22 @@ impl ProcessIdentity {
             && self.executable_path_key == key.executable_path
     }
 
+    fn for_pid<T>(managed: &BTreeMap<Self, T>, id: u32) -> impl Iterator<Item = &Self> {
+        // Ord groups all generations and normalized paths for a PID, including u32::MAX.
+        let first = Self::new(id, String::new(), PathBuf::new(), 0, None);
+        managed
+            .range(first..)
+            .map(|(identity, _)| identity)
+            .take_while(move |identity| identity.id == id)
+    }
+
+    pub(super) fn stale_identities<T>(&self, managed: &BTreeMap<Self, T>) -> Vec<Self> {
+        Self::for_pid(managed, self.id)
+            .filter(|&identity| identity != self)
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn target_entry<'a, T>(
         &self,
         entries: &'a BTreeMap<ProcessTargetKey, T>,
@@ -217,28 +243,230 @@ pub(crate) enum ProcessControlError {
     ProcessExited,
     #[error("{0}")]
     Unavailable(String),
+    /// A journal failure must never count against the target application's rules.
+    #[error("{0}")]
+    Recovery(String),
     #[error("{0}")]
     Failed(String),
 }
 
-// Keep confirmed exits typed so callers can relinquish the exact recovery record.
-pub(super) fn transition_failure_error(
-    primary_error: ProcessControlError,
-    compensation_error: ProcessControlError,
-    recovery_error: Option<String>,
+impl ProcessControlError {
+    pub(crate) fn is_mutation_recovery_blocked(&self) -> bool {
+        matches!(self, Self::Recovery(reason) if reason == MUTATION_RECOVERY_BLOCKED)
+    }
+
+    pub(super) fn with_rollback_error(self, context: &str, rollback: Self) -> Self {
+        let message = format!("{self} {context}: {rollback}");
+        if matches!(self, Self::Recovery(_)) || matches!(rollback, Self::Recovery(_)) {
+            Self::Recovery(message)
+        } else {
+            Self::Failed(message)
+        }
+    }
+}
+
+/// Keep the first blocked target in release order without repeating the same
+/// session-wide journal error for every process or thread in a shutdown report.
+#[derive(Default)]
+pub(super) struct ShutdownFailures {
+    message: String,
+    blocked_end: Option<usize>,
+    additional_blocked: usize,
+}
+
+impl ShutdownFailures {
+    pub(super) fn record(&mut self, target: std::fmt::Arguments<'_>, error: &ProcessControlError) {
+        let blocked = error.is_mutation_recovery_blocked();
+        if blocked && self.blocked_end.is_some() {
+            self.additional_blocked += 1;
+            return;
+        }
+        if !self.message.is_empty() {
+            self.message.push_str("; ");
+        }
+        self.message.push_str(&format!("{target}: {error}"));
+        if blocked {
+            self.blocked_end = Some(self.message.len());
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        if self.message.is_empty() {
+            return Ok(());
+        }
+        if let Some(end) = self.blocked_end.filter(|_| self.additional_blocked > 0) {
+            let attempts = if self.additional_blocked == 1 {
+                "attempt"
+            } else {
+                "attempts"
+            };
+            self.message.insert_str(
+                end,
+                &format!(
+                    " ({} additional cleanup {attempts} blocked)",
+                    self.additional_blocked
+                ),
+            );
+        }
+        Err(self.message)
+    }
+}
+
+pub(crate) trait ProcessRecoveryIntent {
+    fn commit(self) -> Result<(), String>;
+    fn retain_pending(self, reason: &str) -> Result<(), String>;
+}
+
+impl ProcessRecoveryIntent for RecoveryIntent {
+    fn commit(self) -> Result<(), String> {
+        RecoveryIntent::commit(self)
+    }
+
+    fn retain_pending(self, reason: &str) -> Result<(), String> {
+        RecoveryIntent::retain_pending(self, reason)
+    }
+}
+
+pub(super) struct TransitionFailure {
+    pub(super) error: ProcessControlError,
+    pub(super) uncertain: bool,
+    pub(super) expected_preserved: bool,
+}
+
+impl TransitionFailure {
+    pub(super) fn resolved(error: ProcessControlError) -> Self {
+        Self {
+            error,
+            uncertain: false,
+            expected_preserved: false,
+        }
+    }
+}
+
+pub(super) fn apply_journaled_change<P>(
+    platform: &mut P,
+    intent: impl ProcessRecoveryIntent,
+    apply_and_verify: impl FnOnce(&mut P) -> Result<(), ProcessControlError>,
+    restore_and_verify: impl FnOnce(&mut P) -> Result<(), ProcessControlError>,
+) -> Result<(), TransitionFailure> {
+    let primary = match apply_and_verify(platform) {
+        // Commit may already have compacted an earlier baseline. Keep the verified
+        // target so the helper can unwind either the pending or committed edge.
+        Ok(()) => {
+            return intent.commit().map_err(|error| TransitionFailure {
+                error: ProcessControlError::Recovery(format!(
+                    "Crash recovery commit failed: {error}"
+                )),
+                uncertain: true,
+                expected_preserved: true,
+            })
+        }
+        Err(error) => error,
+    };
+
+    // Drop cancels this Begin on a confirmed exit or a verified rollback. Never
+    // write again after exit, and leave prior records to exact-identity cleanup.
+    if primary == ProcessControlError::ProcessExited {
+        return Err(TransitionFailure::resolved(primary));
+    }
+    let compensation = match restore_and_verify(platform) {
+        Ok(()) => return Err(TransitionFailure::resolved(primary)),
+        Err(error @ ProcessControlError::ProcessExited) => {
+            return Err(TransitionFailure::resolved(error))
+        }
+        Err(error) => error,
+    };
+    let mut message = format!("{primary} Compensation failed: {compensation}.");
+    if let Err(error) = intent.retain_pending(&message) {
+        message.push_str(&format!(" Recovery journal update failed: {error}."));
+    }
+    Err(TransitionFailure {
+        error: ProcessControlError::Recovery(message),
+        uncertain: true,
+        expected_preserved: false,
+    })
+}
+
+pub(super) fn retained_process_error(
+    process: &WinHandle,
+    error: ProcessControlError,
 ) -> ProcessControlError {
-    if primary_error == ProcessControlError::ProcessExited
-        || compensation_error == ProcessControlError::ProcessExited
-    {
-        return ProcessControlError::ProcessExited;
+    // A retained-handle API failure alone never proves exit. Check the same
+    // process object before deciding whether compensation is still needed.
+    if error == ProcessControlError::ProcessExited {
+        return error;
     }
-    let mut message = format!("{primary_error} Compensation failed: {compensation_error}.");
-    if let Some(recovery_error) = recovery_error {
-        message.push_str(&format!(
-            " Recovery journal update failed: {recovery_error}."
-        ));
+    classify_identity_failure(error, windows_process::exit_confirmed(process))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessPropertyOwnership {
+    Verified,
+    Unconfirmed,
+    RelinquishPending,
+    // The setter succeeded after helper exit, but the immediate readback failed.
+    AwaitingReadback,
+}
+
+impl ProcessPropertyOwnership {
+    pub(crate) fn note_failed_forget(&mut self) {
+        *self = match *self {
+            Self::Verified | Self::RelinquishPending => Self::RelinquishPending,
+            Self::Unconfirmed | Self::AwaitingReadback => Self::Unconfirmed,
+        };
     }
-    ProcessControlError::Failed(message)
+
+    pub(crate) fn observe_release<V: Copy + Eq>(
+        &mut self,
+        current: V,
+        expected: V,
+        baseline: V,
+    ) -> bool {
+        if *self != Self::AwaitingReadback {
+            return false;
+        }
+        *self = if current == expected {
+            Self::Verified
+        } else {
+            Self::Unconfirmed
+        };
+        current == baseline
+    }
+}
+
+// Call only after a failed journal Begin and confirmed exit of its exact helper.
+pub(crate) fn restore_process_property_without_journal<P, V: Copy + Eq + std::fmt::Debug>(
+    platform: &mut P,
+    ownership: &mut ProcessPropertyOwnership,
+    expected: V,
+    baseline: V,
+    property: &str,
+    mut query: impl FnMut(&mut P) -> Result<V, ProcessControlError>,
+    apply: impl FnOnce(&mut P, V) -> Result<(), ProcessControlError>,
+) -> Result<bool, ProcessControlError> {
+    if query(platform)? != expected {
+        return Ok(false);
+    }
+    let application = apply(platform, baseline);
+    if application == Err(ProcessControlError::ProcessExited) {
+        return Err(ProcessControlError::ProcessExited);
+    }
+    if application.is_ok() {
+        *ownership = ProcessPropertyOwnership::AwaitingReadback;
+    }
+    let actual = query(platform)?;
+    if actual == baseline {
+        return Ok(true);
+    }
+    *ownership = if actual == expected {
+        ProcessPropertyOwnership::Verified
+    } else {
+        ProcessPropertyOwnership::Unconfirmed
+    };
+    application?;
+    Err(ProcessControlError::Failed(format!(
+        "{property} restoration returned {actual:?}, expected {baseline:?}."
+    )))
 }
 
 impl From<ProcessOperationError> for ProcessControlError {
@@ -389,6 +617,24 @@ fn open_process_with_access(
     Ok((identity, handle))
 }
 
+/// Holds the verified process object across property reads so its PID cannot be reused.
+pub(crate) struct ProcessProperties {
+    pub(super) id: u32,
+    pub(super) handle: WinHandle,
+}
+
+impl ProcessProperties {
+    pub(crate) fn open(
+        target: &ProcessActionTarget,
+        allow_cross_session_process_control: bool,
+    ) -> Result<Self, ProcessControlError> {
+        Ok(Self {
+            id: target.id,
+            handle: open_process_for_property_query(target, allow_cross_session_process_control)?,
+        })
+    }
+}
+
 pub(crate) fn open_process_for_property_query(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
@@ -510,24 +756,29 @@ fn open_process_error(process_id: u32, error: ProcessOpenError) -> ProcessContro
 #[cfg(test)]
 mod tests {
     #[test]
-    fn transition_errors_preserve_exits_and_report_other_failures() {
-        use super::{transition_failure_error, ProcessControlError};
-        let denied = ProcessControlError::AccessDenied("access denied".into());
-        for (primary, compensation) in [
-            (ProcessControlError::ProcessExited, denied.clone()),
-            (denied.clone(), ProcessControlError::ProcessExited),
-        ] {
-            assert_eq!(
-                transition_failure_error(primary, compensation, Some("journal failed".into())),
-                ProcessControlError::ProcessExited
-            );
+    fn uncertain_rollback_retains_both_causes_and_reports_journal_failure() {
+        struct Intent;
+        impl ProcessRecoveryIntent for Intent {
+            fn commit(self) -> Result<(), String> {
+                panic!("unverified transition must not commit")
+            }
+
+            fn retain_pending(self, reason: &str) -> Result<(), String> {
+                assert_eq!(reason, "access denied Compensation failed: restore failed.");
+                Err("journal failed".into())
+            }
         }
-        let error = transition_failure_error(
-            denied,
-            ProcessControlError::Failed("restore failed".into()),
-            Some("journal failed".into()),
-        );
-        assert_eq!(error, ProcessControlError::Failed("access denied Compensation failed: restore failed. Recovery journal update failed: journal failed.".into()));
+
+        let failure = apply_journaled_change(
+            &mut (),
+            Intent,
+            |_| Err(ProcessControlError::AccessDenied("access denied".into())),
+            |_| Err(ProcessControlError::Failed("restore failed".into())),
+        )
+        .unwrap_err();
+        assert!(failure.uncertain);
+        assert!(!failure.expected_preserved);
+        assert_eq!(failure.error, ProcessControlError::Recovery("access denied Compensation failed: restore failed. Recovery journal update failed: journal failed.".into()));
     }
 
     use super::*;
@@ -599,10 +850,16 @@ mod tests {
             open_process_for_observation(&target, false).map_err(|error| error.to_string())?;
         assert_eq!(windows_process::exit_confirmed(&retained), Ok(false));
         assert_eq!(windows_process::poll_exit(&observed), Ok(false));
+        let denied = ProcessControlError::AccessDenied("setter denied".into());
+        assert_eq!(retained_process_error(&retained, denied.clone()), denied);
         child.0.kill().map_err(|error| error.to_string())?;
         child.0.wait().map_err(|error| error.to_string())?;
         assert_eq!(windows_process::exit_confirmed(&retained), Ok(true));
         assert_eq!(windows_process::poll_exit(&observed), Ok(true));
+        assert_eq!(
+            retained_process_error(&retained, denied),
+            ProcessControlError::ProcessExited
+        );
         assert!(matches!(
             open_process_for_set_information(&target, false),
             Err(ProcessControlError::ProcessExited)
@@ -691,6 +948,31 @@ mod tests {
             8,
         );
         assert_ne!(target.key(), replacement.key());
+    }
+
+    #[test]
+    fn managed_pid_range_separates_generations_and_normalized_paths() {
+        let process = |id, created, path: &str| {
+            ProcessIdentity::new(id, "app.exe".into(), path.into(), created, None)
+        };
+        for id in [0, 42, u32::MAX] {
+            let current = process(id, u64::MAX, r"C:\Apps\app.exe");
+            let old = process(id, 0, r"C:\Apps\app.exe");
+            let other = process(id, u64::MAX, r"C:\Other\app.exe");
+            let managed = BTreeMap::from([
+                (process(id ^ 1, 0, r"C:\Apps\app.exe"), ()),
+                (old.clone(), ()),
+                (current.clone(), ()),
+                (other.clone(), ()),
+            ]);
+            let alias = process(id, u64::MAX, "c:/apps/APP.exe");
+            assert_eq!(alias.stale_identities(&managed), [old, other]);
+            assert_eq!(alias.key().managed_identity(&managed), Some(&current));
+            assert!(process(id, 1, "app.exe")
+                .key()
+                .managed_identity(&managed)
+                .is_none());
+        }
     }
 
     #[test]

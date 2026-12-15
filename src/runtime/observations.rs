@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
@@ -11,18 +11,28 @@ use crate::{
     audio_activity::active_audio_process_ids,
     config::PriorityChildProtectionSettings,
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
+    features::priority_control::PriorityEligibility,
     foreground::{
         active_window::{process_from_id, ForegroundProcess},
-        foreground_process_id,
+        foreground_process_id, is_foreground_process,
         process_list::{
-            enrich_policy_process_path, list_process_ancestry, list_process_entries,
-            observe_policy_process_metadata, process_cpu_times,
+            enrich_policy_process_path, list_catalog_process_entries, list_process_ancestry,
+            observe_policy_process_metadata, process_cpu_times, verified_process_executable_path,
         },
         top_level_window_process_ids, visible_window_process_ids, ProcessInfo, ProtectedProcesses,
     },
 };
 
 pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
+
+mod priority_windows;
+use priority_windows::PriorityWindows;
+
+struct PriorityFocus {
+    process_id: u32,
+    path: PathBuf,
+    matches: Box<[Option<bool>]>,
+}
 
 pub(crate) struct PriorityChildProcesses {
     focused: Option<Arc<BTreeSet<u32>>>,
@@ -116,12 +126,13 @@ struct ObservationSources {
     cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
     service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
     active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    current_session_id: fn() -> Option<u32>,
 }
 
 impl Default for ObservationSources {
     fn default() -> Self {
         Self {
-            process_entries: list_process_entries,
+            process_entries: list_catalog_process_entries,
             process_metadata: observe_policy_process_metadata,
             enrich_process_path: enrich_policy_process_path,
             foreground_process_id,
@@ -132,6 +143,7 @@ impl Default for ObservationSources {
             service_process_ids:
                 crate::platform::windows::service_hosts::active_service_process_ids,
             active_audio_process_ids,
+            current_session_id: || crate::foreground::process_session_id(std::process::id()),
         }
     }
 }
@@ -154,8 +166,15 @@ pub(crate) struct CycleObservations {
     foreground_process_id: Observation<Option<u32>>,
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
+    priority_focus: Option<PriorityFocus>,
+    foreground_row: Option<usize>,
+    priority_windows: PriorityWindows,
+    pub(crate) priority_eligibility: PriorityEligibility,
+    reuse_priority_checks: bool,
+    priority_check_reused: bool,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     active_audio_process_ids: OnceCell<Option<BTreeSet<u32>>>,
+    current_session_id: OnceCell<Option<u32>>,
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
     priority_visible_children: Option<Arc<BTreeSet<u32>>>,
     cpu_topology: Observation<Arc<crate::cpu_topology::CpuTopology>>,
@@ -203,6 +222,12 @@ impl CycleObservations {
             .as_ref()
     }
 
+    pub(crate) fn current_session_id(&self) -> Option<u32> {
+        *self
+            .current_session_id
+            .get_or_init(self.sources.current_session_id)
+    }
+
     fn with_sources(sources: ObservationSources) -> Self {
         Self {
             sources,
@@ -216,13 +241,113 @@ impl CycleObservations {
             foreground_process_id: Observation::NotRequested,
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
+            priority_focus: None,
+            foreground_row: None,
+            priority_windows: PriorityWindows::default(),
+            priority_eligibility: PriorityEligibility::default(),
+            reuse_priority_checks: false,
+            priority_check_reused: false,
             top_level_window_process_ids: Observation::NotRequested,
             active_audio_process_ids: OnceCell::new(),
+            current_session_id: OnceCell::new(),
             priority_focused_children: None,
             priority_visible_children: None,
             cpu_topology: Observation::NotRequested,
             service_process_ids: Observation::NotRequested,
         }
+    }
+
+    /// Capture the window facts before selection. An unavailable window set stays
+    /// unavailable so each policy can apply its existing pause or release rules.
+    pub(crate) fn capture_priority_windows(&mut self, visible: bool) {
+        self.foreground_process_id();
+        if visible {
+            self.capture_visible_window_process_ids();
+        }
+    }
+
+    pub(crate) fn set_reuse_priority_checks(&mut self, enabled: bool) {
+        self.reuse_priority_checks = enabled;
+    }
+
+    pub(crate) fn reuse_priority_checks(&self) -> bool {
+        self.reuse_priority_checks && self.priority_observations_known()
+    }
+
+    pub(crate) fn note_priority_check_reused(&mut self) {
+        self.priority_check_reused = true;
+    }
+
+    pub(crate) fn priority_check_reused(&self) -> bool {
+        self.priority_check_reused
+    }
+
+    pub(crate) fn priority_observations_known(&self) -> bool {
+        matches!(self.foreground_process_id, Observation::Available(Some(_)))
+            && !matches!(self.visible_window_process_ids, Observation::Unavailable(_))
+            && !matches!(self.service_process_ids, Observation::Unavailable(_))
+    }
+
+    /// Reuse only the row position. Always verify the image from the supplied snapshot.
+    pub(crate) fn foreground_path_in<'a>(
+        &mut self,
+        processes: &'a [ProcessInfo],
+        id: u32,
+    ) -> Option<Cow<'a, Path>> {
+        let row = self
+            .foreground_row
+            .filter(|&index| processes.get(index).is_some_and(|process| process.id == id))
+            .or_else(|| processes.iter().position(|process| process.id == id));
+        self.foreground_row = row;
+        verified_process_executable_path(&processes[row?])
+    }
+
+    /// A single focus group can span many PIDs. Compare its path once per row,
+    /// even if several policies need the group in the same pass.
+    pub(crate) fn priority_foreground_match(
+        &mut self,
+        foreground_id: Option<u32>,
+        foreground_path: Option<&Path>,
+        index: usize,
+        process: &ProcessInfo,
+        path: &Path,
+    ) -> bool {
+        let check = || is_foreground_process(process.id, path, foreground_id, foreground_path);
+        let (Some(id), Some(focused), Observation::Available(catalog)) =
+            (foreground_id, foreground_path, &self.processes)
+        else {
+            return check();
+        };
+        if !self.process_paths_enriched || !Self::same_catalog_row(catalog, index, process, path) {
+            return check();
+        }
+        let cache = self.priority_focus.get_or_insert_with(|| PriorityFocus {
+            process_id: id,
+            path: focused.to_owned(),
+            matches: vec![None; catalog.len()].into_boxed_slice(),
+        });
+        if cache.process_id != id || cache.path.as_os_str() != focused.as_os_str() {
+            return check();
+        }
+        *cache.matches[index].get_or_insert_with(check)
+    }
+
+    pub(crate) fn is_priority_catalog_row(&self, index: usize, process: &ProcessInfo) -> bool {
+        self.process_paths_enriched
+            && matches!(&self.processes, Observation::Available(catalog)
+                if catalog.get(index).is_some_and(|row| std::ptr::eq(row, process)))
+    }
+
+    fn same_catalog_row(
+        catalog: &[ProcessInfo],
+        index: usize,
+        process: &ProcessInfo,
+        path: &Path,
+    ) -> bool {
+        catalog
+            .get(index)
+            .is_some_and(|row| std::ptr::eq(row, process))
+            && process.image_path.as_deref().map(Path::as_os_str) == Some(path.as_os_str())
     }
 
     pub(crate) fn priority_child_protection(
@@ -245,6 +370,13 @@ impl CycleObservations {
         let visible =
             (settings.visible_window_app_children && !window_owners.is_empty()).then(|| {
                 Arc::clone(self.priority_visible_children.get_or_insert_with(|| {
+                    if window_owners.len() == 1
+                        && window_owners.first().copied() == foreground_process_id
+                    {
+                        if let Some(children) = &focused {
+                            return Arc::clone(children);
+                        }
+                    }
                     Arc::new(visible_window_descendants(processes, window_owners))
                 }))
             });
@@ -316,6 +448,8 @@ impl CycleObservations {
     #[cfg(test)]
     pub(crate) fn with_visible_windows(mut self, process_ids: BTreeSet<u32>) -> Self {
         self.visible_window_process_ids = Observation::Available(Arc::new(process_ids));
+        self.priority_windows = PriorityWindows::default();
+        self.priority_visible_children = None;
         self
     }
 
@@ -524,14 +658,17 @@ impl CycleObservations {
         }
     }
 
-    pub(crate) fn visible_window_process_ids(&mut self) -> Result<Arc<BTreeSet<u32>>, String> {
+    fn capture_visible_window_process_ids(&mut self) {
         if matches!(self.visible_window_process_ids, Observation::NotRequested) {
             self.visible_window_process_ids = match (self.sources.visible_window_process_ids)() {
                 Some(process_ids) => Observation::Available(Arc::new(process_ids)),
                 None => Observation::Unavailable("Visible windows are unavailable.".to_owned()),
             };
         }
+    }
 
+    pub(crate) fn visible_window_process_ids(&mut self) -> Result<Arc<BTreeSet<u32>>, String> {
+        self.capture_visible_window_process_ids();
         match &self.visible_window_process_ids {
             Observation::Available(process_ids) => Ok(Arc::clone(process_ids)),
             Observation::Unavailable(error) => Err(error.clone()),
@@ -1446,9 +1583,186 @@ mod tests {
             Some(42),
             &mut observations,
             &mut ActionLog::default(),
+            false,
         );
         assert_eq!(result.failed_processes, 0);
         assert_eq!(result.adjusted_processes, 0);
+    }
+
+    #[test]
+    fn priority_visible_paths_are_shared_only_for_the_enriched_catalog_in_one_pass() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
+        let mut observations = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_window_source(visible_windows)
+            .with_process_path_source(|entry| {
+                entry.image_path = Some(PathBuf::from(r"C:\Apps\updated.exe"));
+            });
+        let early = observations.processes().unwrap();
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 0);
+        let initial = observations
+            .priority_visible_processes(&early, true)
+            .unwrap();
+        let enriched = observations.processes_with_paths().unwrap();
+        let first = observations
+            .priority_visible_processes(&enriched, true)
+            .unwrap();
+        let old = Path::new(r"C:\Apps\test.exe");
+        let updated = Path::new(r"C:\Apps\updated.exe");
+        assert!(initial.contains(43, old));
+        assert!(first.contains(43, updated));
+        assert!(!first.contains(43, old));
+        assert!(observations
+            .priority_visible_processes(&early, true)
+            .unwrap()
+            .contains(43, old));
+        let owners = observations.visible_window_process_ids().unwrap();
+        let second = observations.visible_apps_for_owners(&enriched, owners);
+        assert!(Arc::ptr_eq(&first, &second));
+        let unrelated = observations.visible_apps_for_owners(&enriched, Arc::default());
+        assert!(!unrelated.contains(43, updated));
+        assert!(Arc::ptr_eq(
+            &first,
+            &observations
+                .priority_visible_processes(&enriched, true)
+                .unwrap()
+        ));
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
+
+        let mut next = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_windows(BTreeSet::new());
+        let catalog = next.processes_with_paths().unwrap();
+        let empty = next.priority_visible_processes(&catalog, true).unwrap();
+        assert!(!empty.contains(42, updated));
+        assert!(!empty.contains(43, old));
+    }
+
+    #[test]
+    fn priority_window_capture_is_lazy_and_fails_closed_for_reuse() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        FOREGROUND_ID_CALLS.store(0, Ordering::Relaxed);
+        VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
+        PROCESS_CALLS.store(0, Ordering::Relaxed);
+        let mut pass = CycleObservations::with_sources(ObservationSources {
+            process_entries: processes,
+            foreground_process_id: foreground_id,
+            visible_window_process_ids: visible_windows,
+            ..ObservationSources::default()
+        });
+        assert!(!pass.reuse_priority_checks());
+        pass.capture_priority_windows(false);
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 0);
+        pass.capture_priority_windows(true);
+        pass.capture_priority_windows(true);
+        assert_eq!(FOREGROUND_ID_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 0);
+        assert!(!pass.reuse_priority_checks());
+        pass.set_reuse_priority_checks(true);
+        assert!(pass.reuse_priority_checks());
+        pass.service_process_ids = Observation::Unavailable("unavailable".into());
+        assert!(!pass.reuse_priority_checks());
+        pass.service_process_ids = Observation::NotRequested;
+        pass.visible_window_process_ids = Observation::Unavailable("unavailable".into());
+        assert!(!pass.reuse_priority_checks());
+        pass.visible_window_process_ids = Observation::NotRequested;
+        pass.foreground_process_id = Observation::Available(None);
+        assert!(!pass.reuse_priority_checks());
+    }
+
+    #[test]
+    fn priority_focus_matches_are_scoped_to_the_group_and_exact_catalog_row() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mut rows = processes().unwrap();
+        let mut sibling = rows[0].clone();
+        sibling.id = 43;
+        rows.push(sibling);
+        let mut pass = CycleObservations::with_processes(rows);
+        let catalog = pass.processes_with_paths().unwrap();
+        let row = &catalog[1];
+        let path = row.image_path.as_deref().unwrap();
+        let other = Path::new(r"C:\Other\test.exe");
+        assert_eq!(pass.foreground_path_in(&catalog, 42).as_deref(), Some(path));
+        let mut changed = catalog.to_vec();
+        changed.swap(0, 1);
+        changed[1].image_path = Some(other.to_owned());
+        assert_eq!(
+            pass.foreground_path_in(&changed, 42).as_deref(),
+            Some(other)
+        );
+        changed[1].creation_time = None;
+        assert_eq!(pass.foreground_path_in(&changed, 42), None);
+        assert!(pass.priority_foreground_match(Some(42), Some(path), 1, row, path));
+        assert_eq!(
+            &*pass.priority_focus.as_ref().unwrap().matches,
+            &[None, Some(true)]
+        );
+        assert!(!pass.priority_foreground_match(None, None, 1, row, path));
+        assert!(!pass.priority_foreground_match(Some(42), Some(other), 1, row, path));
+        assert!(!pass.priority_foreground_match(Some(42), Some(path), 1, row, other));
+        assert!(pass.priority_foreground_match(Some(42), Some(path), 1, row, path));
+    }
+
+    #[test]
+    fn priority_visibility_matches_require_the_original_window_set_row_and_path() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mut rows = processes().unwrap();
+        let mut sibling = rows[0].clone();
+        sibling.id = 43;
+        rows.push(sibling);
+        let mut observations =
+            CycleObservations::with_processes(rows).with_visible_windows(BTreeSet::from([42]));
+        let catalog = observations.processes_with_paths().unwrap();
+        let visible = observations
+            .priority_visible_processes(&catalog, true)
+            .unwrap();
+        let sibling = &catalog[1];
+        let path = sibling.image_path.as_deref().unwrap();
+        let other = Path::new(r"C:\Other\test.exe");
+        assert!(observations.priority_visible_match(&visible, 1, sibling, path));
+        assert_eq!(observations.priority_windows.cached(1), Some(true));
+        assert!(!observations.priority_visible_match(&visible, 1, sibling, other));
+        assert!(!observations.priority_visible_match(
+            &visible,
+            1,
+            &ProcessInfo {
+                image_path: Some(other.to_owned()),
+                ..sibling.clone()
+            },
+            other
+        ));
+        let disabled = observations
+            .priority_visible_processes(&catalog, false)
+            .unwrap();
+        assert!(!observations.priority_visible_match(&disabled, 1, sibling, path));
+        assert!(observations.priority_visible_match(&visible, 1, sibling, path));
+
+        let mut changed = observations.with_visible_windows(BTreeSet::new());
+        let empty = changed.priority_visible_processes(&catalog, true).unwrap();
+        assert!(!changed.priority_visible_match(&empty, 1, sibling, path));
+    }
+
+    #[test]
+    fn unavailable_priority_windows_stay_unavailable_for_the_pass() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
+        let mut observations = CycleObservations::with_processes(processes().unwrap())
+            .with_visible_window_source(unavailable_visible_windows);
+        let catalog = observations.processes_with_paths().unwrap();
+        let disabled = observations
+            .priority_visible_processes(&catalog, false)
+            .unwrap();
+        assert!(disabled.window_owner_ids().is_empty());
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 0);
+        for _ in 0..2 {
+            assert_eq!(
+                observations
+                    .priority_visible_processes(&catalog, true)
+                    .unwrap_err(),
+                "Visible windows are unavailable."
+            );
+        }
+        assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -1477,6 +1791,20 @@ mod tests {
         ];
         let windows =
             ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([6, 9, 11]));
+        let single = ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([1]));
+        let shared = CycleObservations::default().priority_child_protection(
+            PriorityChildProtectionSettings {
+                focused_app_children: true,
+                visible_window_app_children: true,
+            },
+            &processes,
+            Some(1),
+            &single,
+        );
+        assert!(Arc::ptr_eq(
+            &shared.focused.unwrap(),
+            &shared.visible.unwrap()
+        ));
         let mut observations = CycleObservations::default();
         for (focused, visible, expected) in [
             (true, true, &[2, 3, 7, 8, 10][..]),
@@ -1700,6 +2028,21 @@ mod tests {
         }
         observations.foreground_process = Observation::Available(None);
         assert!(observations.noncritical_foreground_process().is_none());
+    }
+
+    #[test]
+    fn current_session_is_read_once_per_pass_even_if_unknown() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let sources = ObservationSources {
+            current_session_id: || (READS.fetch_add(1, Ordering::Relaxed) != 0).then_some(7),
+            ..ObservationSources::default()
+        };
+        for expected in [None, Some(7)] {
+            let pass = CycleObservations::with_sources(sources);
+            assert_eq!(pass.current_session_id(), expected);
+            assert_eq!(pass.current_session_id(), expected);
+        }
+        assert_eq!(READS.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1942,6 +2285,28 @@ mod tests {
             );
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn native_catalog_keeps_toolhelp_identity_and_policy_metadata() {
+        let pid = std::process::id();
+        let mut expected = crate::foreground::process_list::list_process_entries()
+            .expect("Toolhelp snapshot")
+            .into_iter()
+            .find(|row| row.id == pid)
+            .expect("test process in Toolhelp snapshot");
+        observe_policy_process_metadata(&mut expected, true);
+        assert!(expected.creation_time.is_some());
+        assert!(expected.image_path.is_some());
+
+        let rows = CycleObservations::default()
+            .processes_with_paths()
+            .expect("automation catalog");
+        let observed = rows
+            .iter()
+            .find(|row| row.id == pid)
+            .expect("test process in automation catalog");
+        assert_eq!(observed, &expected);
     }
 
     #[test]

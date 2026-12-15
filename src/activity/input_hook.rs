@@ -23,7 +23,9 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    backend::diagnostics, platform::windows::message_loop::MessageLoop, win_util::last_error,
+    backend::diagnostics,
+    platform::windows::message_loop::{MessageLoop, MessageLoopStartError},
+    win_util::last_error,
 };
 
 const KEYBOARD_EVENT: u8 = 0b01;
@@ -62,13 +64,13 @@ pub struct InputHook {
 }
 
 impl InputHook {
-    pub fn install(
+    pub(crate) fn install(
         config: InputHookConfig,
         callback: EventCallback,
         on_stopped: impl FnOnce() + Send + 'static,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MessageLoopStartError<Self>> {
         if !config.keyboard && !config.mouse {
-            return Err("No input hooks are enabled.".to_owned());
+            return Err("No input hooks are enabled.".to_owned().into());
         }
 
         let (sender, receiver) = mpsc::channel();
@@ -90,25 +92,34 @@ impl InputHook {
             })
             .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
 
-        match receiver.recv() {
-            Ok(Ok(())) => Ok(Self {
-                config,
-                message_loop,
-                thread: Some(thread),
+        let hook = Self {
+            config,
+            message_loop,
+            thread: Some(thread),
+        };
+        match hook.message_loop.wait_for_start(receiver, "The input hook") {
+            Ok(()) => Ok(hook),
+            Err(detail) => Err(MessageLoopStartError {
+                detail,
+                retiring: Some(hook),
             }),
-            Ok(Err(err)) => {
-                let _ = thread.join();
-                Err(err)
-            }
-            Err(err) => {
-                let _ = thread.join();
-                Err(format!("Input hooks did not start: {err}"))
-            }
         }
     }
 
     pub fn config(&self) -> InputHookConfig {
         self.config
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        !self.message_loop.is_stopping()
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+    }
+
+    pub(crate) fn stop(&mut self) -> std::io::Result<()> {
+        self.message_loop.stop_and_join(&mut self.thread)
     }
 }
 
@@ -124,8 +135,12 @@ impl<F: FnOnce()> Drop for InputHookExit<F> {
 
 impl Drop for InputHook {
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            if let Err(error) = self.message_loop.stop_and_join(thread) {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            if let Err(error) = self.message_loop.request_stop() {
                 diagnostics::error(
                     "activity.input_hook.shutdown_failed",
                     format_args!("Input hook shutdown failed: {error}"),
@@ -139,7 +154,7 @@ fn hook_thread(
     config: InputHookConfig,
     callback: EventCallback,
     sender: mpsc::Sender<Result<(), String>>,
-    message_loop: &MessageLoop,
+    message_loop: &Arc<MessageLoop>,
     on_exit: InputHookExit<impl FnOnce()>,
 ) {
     // SAFETY: A null module name asks Windows for the current process module.
@@ -152,7 +167,12 @@ fn hook_thread(
         return;
     }
 
-    INPUT_EVENT_CALLBACK.set(Some(callback));
+    let callback_loop = Arc::clone(message_loop);
+    INPUT_EVENT_CALLBACK.set(Some(Box::new(move |event| {
+        if !callback_loop.is_stopping() {
+            callback(event);
+        }
+    })));
 
     let mut msg = MSG::default();
     // SAFETY: msg is writable. PM_NOREMOVE creates the queue before a hook can receive input.
@@ -198,7 +218,7 @@ fn hook_thread(
         }
     }
 
-    if sender.send(Ok(())).is_ok() {
+    if !message_loop.is_stopping() && sender.send(Ok(())).is_ok() {
         if let Err(error) = message_loop.run() {
             diagnostics::error(
                 "activity.input_hook.loop_failed",

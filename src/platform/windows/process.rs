@@ -23,6 +23,7 @@ pub(crate) enum ProcessAccess {
     SafetyOnly,
     Observation,
     ThreadSnapshot,
+    MitigationPolicy,
     WorkingSetTrim,
     Termination,
     Restart,
@@ -139,7 +140,7 @@ fn desired_access_masks(access: ProcessAccess) -> &'static [u32] {
     const SET_INFORMATION: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION];
     const SAFETY_ONLY: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION];
     const OBSERVATION: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE];
-    const THREAD_SNAPSHOT: &[u32] = &[PROCESS_QUERY_INFORMATION];
+    const QUERY_INFORMATION: &[u32] = &[PROCESS_QUERY_INFORMATION];
     const WORKING_SET_TRIM: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA];
     const TERMINATION: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE];
     const RESTART: &[u32] = &[PROCESS_QUERY_LIMITED_INFORMATION
@@ -158,7 +159,7 @@ fn desired_access_masks(access: ProcessAccess) -> &'static [u32] {
         ProcessAccess::SetInformation => SET_INFORMATION,
         ProcessAccess::SafetyOnly => SAFETY_ONLY,
         ProcessAccess::Observation => OBSERVATION,
-        ProcessAccess::ThreadSnapshot => THREAD_SNAPSHOT,
+        ProcessAccess::ThreadSnapshot | ProcessAccess::MitigationPolicy => QUERY_INFORMATION,
         ProcessAccess::WorkingSetTrim => WORKING_SET_TRIM,
         ProcessAccess::Termination => TERMINATION,
         ProcessAccess::Restart => RESTART,
@@ -186,6 +187,10 @@ mod tests {
         );
         assert_eq!(
             desired_access_masks(ProcessAccess::ThreadSnapshot),
+            &[PROCESS_QUERY_INFORMATION]
+        );
+        assert_eq!(
+            desired_access_masks(ProcessAccess::MitigationPolicy),
             &[PROCESS_QUERY_INFORMATION]
         );
         assert_eq!(

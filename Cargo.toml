@@ -1,6 +1,6 @@
 [package]
 name = "winderust"
-version = "0.13.0-alpha"
+version = "0.14.0-alpha"
 edition = "2021"
 authors = ["Tatsh Siow"]
 description = "Windows Performance & Power Manager"
@@ -13,19 +13,18 @@ recovery-smoke = []
 
 [dependencies]
 atomic-write-file = "0.3.0"
-cpui = { version = "=0.2.1", default-features = false }
-cpui-render = "=0.2.1"
+cpui = { version = "=0.3.0", default-features = false }
 csv = "1.4.0"
 foldhash = "0.2.0"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
-rfd = { version = "0.17.2", default-features = false }
+rfd = { version = "0.18.0", default-features = false }
 rust-i18n = "4"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 semver = "1.0.27"
 thiserror = "2.0.18"
 toml = "0.8.23"
-windows = { version = "0.61.3", features = [
+windows = { version = "0.101.0", features = [
     "UI_ViewManagement",
     "Win32_System_WinRT",
     "Win32_Media_Audio",
@@ -33,7 +32,8 @@ windows = { version = "0.61.3", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
+    "Win32_System_Com",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",
@@ -76,6 +76,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = { version = "0.56.0", features = ["transactions"] }
+
+[dev-dependencies]
+cpui-test = "=0.3.0"
 
 [lints.rust]
 ambiguous_negative_literals = "warn"

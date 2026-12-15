@@ -20,6 +20,31 @@ pub(crate) fn tuning_plans(plans: &[PowerPlan]) -> impl Iterator<Item = &PowerPl
     plans.iter().filter(|plan| !plan.managed_adaptive)
 }
 
+fn find_plan<'a>(plans: &'a [PowerPlan], target: Option<&str>) -> Option<&'a PowerPlan> {
+    let guid = target?;
+    tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(guid))
+}
+
+pub(crate) enum PlanRefresh {
+    Unavailable,
+    Empty,
+    Read {
+        guid: String,
+        personality: Option<PowerPlanPersonality>,
+        readback: Result<AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningError>,
+    },
+}
+
+impl PlanRefresh {
+    fn read(service: &AdvancedPowerPlanTuningService, plan: &PowerPlan) -> Self {
+        Self::Read {
+            guid: plan.guid.clone(),
+            personality: service.read_personality(&plan.guid).ok(),
+            readback: service.read_values(&plan.guid),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Editor {
     service: AdvancedPowerPlanTuningService,
@@ -241,23 +266,6 @@ impl ApplyReview {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum Message {
-    Plan(String),
-    ReviewRestore,
-    ValueText(Source, Field, String),
-    Boost(Source, ProcessorBoostMode),
-    Scheduling(Source, SchedulingField, ProcessorSchedulingPolicy),
-    Load(Source, PresetChoice),
-    OpenPreset(Source, PresetTarget),
-    PresetName(String),
-    PresetValueText(Field, String),
-    PresetBoost(ProcessorBoostMode),
-    PresetScheduling(SchedulingField, Option<ProcessorSchedulingPolicy>),
-    SavePreset,
-    ClosePreset,
-    Remove(usize),
-}
 impl Editor {
     #[cfg(test)]
     pub(crate) fn with_service(service: AdvancedPowerPlanTuningService) -> Self {
@@ -383,30 +391,17 @@ impl Editor {
         if self.dirty || self.has_invalid_inputs() {
             return;
         }
-        let selected = self.selected_plan(plans);
-        if selected.is_none() {
-            let plan = tuning_plans(plans)
-                .find(|p| p.active)
-                .or_else(|| tuning_plans(plans).next());
-            self.select_plan(plan);
-        } else if self.values.is_none() {
-            self.read_selected_plan(selected, false);
+        if self.selected_plan(plans).is_none() || self.values.is_none() {
+            self.refresh(plans);
         }
     }
 
     pub(crate) fn selected_plan<'a>(&self, plans: &'a [PowerPlan]) -> Option<&'a PowerPlan> {
-        let guid = self.target.as_deref()?;
-        tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(guid))
-    }
-
-    fn select_plan(&mut self, plan: Option<&PowerPlan>) {
-        self.target = plan.map(|plan| plan.guid.clone());
-        self.personality = None;
-        self.selected_presets = [None, None];
-        self.read_selected_plan(plan, false);
+        find_plan(plans, self.target.as_deref())
     }
 
     pub(crate) fn discard_values(&mut self, plans: &[PowerPlan]) {
+        self.discard_editor();
         self.unverified_apply = None;
         self.pending_activation = None;
         self.dirty = false;
@@ -415,43 +410,73 @@ impl Editor {
     }
 
     pub(crate) fn refresh(&mut self, plans: &[PowerPlan]) {
-        let selected = self.selected_plan(plans);
-        let has_pending_values = self.dirty
-            || self.has_invalid_inputs()
-            || self.review.is_some()
-            || self.unverified_apply.is_some();
-        if selected.is_some() {
-            self.read_selected_plan(selected, has_pending_values);
-        } else if self.unverified_apply.is_some()
-            || self.pending_activation.is_some()
-            || (has_pending_values
-                && self.target.as_deref().is_some_and(|guid| {
-                    !plans
-                        .iter()
-                        .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
-                }))
-        {
-            self.set_failure(t!("common.selected_plan_unavailable").into_owned());
-        } else {
-            self.dirty = false;
-            self.invalid_percentages = Default::default();
-            self.ensure_plan(plans);
+        self.accept_refresh(self.plan_reader()(plans));
+    }
+
+    pub(crate) fn plan_reader(&self) -> impl FnOnce(&[PowerPlan]) -> PlanRefresh + Send + 'static {
+        let service = self.service.clone();
+        let target = self.target.clone();
+        let pending_write = self.unverified_apply.is_some() || self.pending_activation.is_some();
+        let pending_edit = self.dirty || self.has_invalid_inputs() || self.review.is_some();
+        move |plans| {
+            if let Some(plan) = find_plan(plans, target.as_deref()) {
+                return PlanRefresh::read(&service, plan);
+            }
+            if pending_write
+                || (pending_edit
+                    && target.as_deref().is_some_and(|guid| {
+                        !plans
+                            .iter()
+                            .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
+                    }))
+            {
+                return PlanRefresh::Unavailable;
+            }
+            tuning_plans(plans)
+                .find(|plan| plan.active)
+                .or_else(|| tuning_plans(plans).next())
+                .map_or(PlanRefresh::Empty, |plan| PlanRefresh::read(&service, plan))
         }
     }
 
-    fn read_selected_plan(&mut self, plan: Option<&PowerPlan>, retain_draft_on_error: bool) {
-        let Some(plan) = plan else {
-            self.cancel_apply_review();
-            self.set_readback(None);
-            self.status = t!("processor_power.no_active_plan").to_string().into();
-            return;
+    pub(crate) fn accept_refresh(&mut self, result: PlanRefresh) {
+        let (guid, personality, readback) = match result {
+            PlanRefresh::Unavailable => {
+                self.set_failure(t!("common.selected_plan_unavailable").into_owned());
+                return;
+            }
+            PlanRefresh::Empty => {
+                self.target = None;
+                self.personality = None;
+                self.selected_presets = [None, None];
+                self.cancel_apply_review();
+                self.set_readback(None);
+                self.dirty = false;
+                self.status = t!("processor_power.no_active_plan").to_string().into();
+                return;
+            }
+            PlanRefresh::Read {
+                guid,
+                personality,
+                readback,
+            } => (guid, personality, readback),
         };
-        let guid = &plan.guid;
-        let personality = self.service.read_personality(guid).ok();
-        let readback = self.service.read_values(guid);
-        if let (true, Err(error)) = (retain_draft_on_error, &readback) {
-            self.set_failure(tuning_error_message(error));
-            return;
+        if self
+            .target
+            .as_deref()
+            .is_none_or(|old| !old.eq_ignore_ascii_case(&guid))
+        {
+            self.target = Some(guid);
+            self.selected_presets = [None, None];
+        } else if let Err(error) = &readback {
+            if self.dirty
+                || self.has_invalid_inputs()
+                || self.review.is_some()
+                || self.unverified_apply.is_some()
+            {
+                self.set_failure(tuning_error_message(error));
+                return;
+            }
         }
 
         self.cancel_apply_review();
@@ -840,192 +865,199 @@ impl Editor {
         };
         true
     }
-    pub(crate) fn update(
+    pub(crate) fn change_plan(&mut self, plans: &[PowerPlan], guid: &str) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.eq_ignore_ascii_case(guid))
+        {
+            return;
+        }
+        if self.dirty || self.has_invalid_inputs() {
+            self.set_failure(t!("processor_power.save_before_changing_plan").into_owned());
+        } else if let Some(plan) = find_plan(plans, Some(guid)) {
+            self.accept_refresh(PlanRefresh::read(&self.service, plan));
+        }
+    }
+
+    pub(crate) fn request_restore(&mut self, plans: &[PowerPlan]) {
+        if let Err(error) = self.review_restore(plans) {
+            self.status = error.into();
+        }
+    }
+
+    pub(crate) fn edit_percentage(&mut self, source: Source, field: Field, raw: String) {
+        let Some(values) = self.values.as_mut() else {
+            return;
+        };
+        let values = source_values(values, source);
+        if matches!(field, Field::EnergyPreference)
+            && values.energy_performance_preference.is_none()
+        {
+            return;
+        }
+        let Some(value) = self.invalid_percentages[source as usize].edit(field, raw) else {
+            return;
+        };
+        set_field(values, field, value);
+        self.update_dirty();
+    }
+
+    pub(crate) fn set_boost(&mut self, source: Source, mode: ProcessorBoostMode) {
+        if let Some(current) = self
+            .values
+            .as_mut()
+            .and_then(|values| source_values(values, source).processor.boost_mode.as_mut())
+        {
+            *current = mode;
+            self.update_dirty();
+        }
+    }
+
+    pub(crate) fn set_scheduling(
         &mut self,
-        settings: &mut SettingsEditor,
-        plans: &[PowerPlan],
-        message: Message,
+        source: Source,
+        field: SchedulingField,
+        policy: ProcessorSchedulingPolicy,
     ) {
-        match message {
-            Message::Plan(guid) => {
-                if self
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.eq_ignore_ascii_case(&guid))
-                {
-                    return;
-                }
-                if self.dirty || self.has_invalid_inputs() {
-                    self.set_failure(t!("processor_power.save_before_changing_plan").into_owned());
-                } else if let Some(plan) =
-                    tuning_plans(plans).find(|plan| plan.guid.eq_ignore_ascii_case(&guid))
-                {
-                    self.select_plan(Some(plan));
-                }
-            }
-            Message::ReviewRestore => {
-                if let Err(error) = self.review_restore(plans) {
-                    self.status = error.into();
-                }
-            }
-            Message::ValueText(source, field, raw) => {
-                let Some(values) = self.values.as_mut() else {
+        if let Some(current) = self
+            .values
+            .as_mut()
+            .and_then(|values| scheduling_field(source_values(values, source), field).as_mut())
+        {
+            *current = policy;
+            self.update_dirty();
+        }
+    }
+
+    pub(crate) fn load_preset(&mut self, source: Source, choice: PresetChoice) {
+        if let Some(values) = self.values.as_mut() {
+            self.invalid_percentages[source as usize] = Default::default();
+            let current = source_values(values, source);
+            *current = preset_values(choice.1, *current);
+            self.selected_presets[source as usize] = Some(choice);
+            self.update_dirty();
+        }
+    }
+
+    pub(crate) fn open_preset(
+        &mut self,
+        settings: &SettingsEditor,
+        source: Source,
+        target: PresetTarget,
+    ) {
+        let (name, values) = match target {
+            PresetTarget::BuiltIn(p) => (
+                preset_label(p),
+                AdvancedPowerPlanTuningValues::for_preset(p),
+            ),
+            PresetTarget::CustomPreview(i) | PresetTarget::Custom(Some(i)) => {
+                let Some(p) = settings.global().advanced_power_plan_tuning_presets.get(i) else {
                     return;
                 };
-                let values = source_values(values, source);
-                if matches!(field, Field::EnergyPreference)
-                    && values.energy_performance_preference.is_none()
-                {
-                    return;
-                }
-                let Some(value) = self.invalid_percentages[source as usize].edit(field, raw) else {
-                    return;
-                };
-                set_field(values, field, value);
-                self.update_dirty();
+                (p.name.clone(), p.values.normalized())
             }
-            Message::Boost(source, value) => {
-                if let Some(values) = self.values.as_mut() {
-                    if let Some(current) =
-                        source_values(values, source).processor.boost_mode.as_mut()
-                    {
-                        *current = value;
-                        self.update_dirty();
-                    }
-                }
-            }
-            Message::Load(source, choice) => {
-                if let Some(values) = self.values.as_mut() {
-                    self.invalid_percentages[source as usize] = Default::default();
-                    let current = source_values(values, source);
-                    *current = preset_values(choice.1, *current);
-                    self.selected_presets[source as usize] = Some(choice);
-                    self.update_dirty();
-                }
-            }
-            Message::Scheduling(source, field, value) => {
-                if let Some(values) = self.values.as_mut() {
-                    if let Some(current) =
-                        scheduling_field(source_values(values, source), field).as_mut()
-                    {
-                        *current = value;
-                        self.update_dirty();
-                    }
-                }
-            }
-            Message::OpenPreset(source, target) => {
-                let (name, values) = match target {
-                    PresetTarget::BuiltIn(p) => (
-                        preset_label(p),
-                        AdvancedPowerPlanTuningValues::for_preset(p),
-                    ),
-                    PresetTarget::CustomPreview(i) | PresetTarget::Custom(Some(i)) => {
-                        let Some(p) = settings.global().advanced_power_plan_tuning_presets.get(i)
-                        else {
-                            return;
-                        };
-                        (p.name.clone(), p.values.normalized())
-                    }
-                    PresetTarget::Custom(None) => {
-                        let balanced = AdvancedPowerPlanTuningValues::for_preset(
-                            ProcessorPowerPreset::Balanced,
-                        );
-                        let values = self.values.map_or(balanced, |values| {
-                            let values = match source {
-                                Source::Ac => values.ac,
-                                Source::Battery => values.battery,
-                            };
-                            values.with_boost_mode(
-                                values
-                                    .processor
-                                    .boost_mode
-                                    .unwrap_or(balanced.processor.boost_mode),
-                            )
-                        });
-                        (String::new(), values)
-                    }
-                };
-                self.preset = Some(PresetEditor {
-                    target,
-                    name,
-                    values,
-                    invalid_percentages: Default::default(),
+            PresetTarget::Custom(None) => {
+                let balanced =
+                    AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Balanced);
+                let values = self.values.map_or(balanced, |values| {
+                    let values = match source {
+                        Source::Ac => values.ac,
+                        Source::Battery => values.battery,
+                    };
+                    values.with_boost_mode(
+                        values
+                            .processor
+                            .boost_mode
+                            .unwrap_or(balanced.processor.boost_mode),
+                    )
                 });
+                (String::new(), values)
             }
-            Message::PresetName(v) => {
-                if let Some(p) = self
-                    .preset
-                    .as_mut()
-                    .filter(|p| matches!(p.target, PresetTarget::Custom(_)))
-                {
-                    p.name = v;
-                }
+        };
+        self.preset = Some(PresetEditor {
+            target,
+            name,
+            values,
+            invalid_percentages: Default::default(),
+        });
+    }
+
+    fn editable_preset(&mut self) -> Option<&mut PresetEditor> {
+        self.preset
+            .as_mut()
+            .filter(|preset| matches!(preset.target, PresetTarget::Custom(_)))
+    }
+
+    pub(crate) fn set_preset_name(&mut self, name: String) {
+        if let Some(preset) = self.editable_preset() {
+            preset.name = name;
+        }
+    }
+
+    pub(crate) fn edit_preset_percentage(&mut self, field: Field, raw: String) {
+        let Some(preset) = self.editable_preset() else {
+            return;
+        };
+        if matches!(field, Field::EnergyPreference) && raw.is_empty() {
+            preset.invalid_percentages.0[field as usize] = None;
+            preset.values.energy_performance_preference = None;
+        } else if let Some(value) = preset.invalid_percentages.edit(field, raw) {
+            set_field(&mut preset.values, field, value);
+        }
+    }
+
+    pub(crate) fn set_preset_boost(&mut self, mode: ProcessorBoostMode) {
+        if let Some(preset) = self.editable_preset() {
+            preset.values.processor.boost_mode = mode;
+        }
+    }
+
+    pub(crate) fn set_preset_scheduling(
+        &mut self,
+        field: SchedulingField,
+        policy: Option<ProcessorSchedulingPolicy>,
+    ) {
+        if let Some(preset) = self.editable_preset() {
+            *scheduling_field(&mut preset.values, field) = policy;
+        }
+    }
+
+    pub(crate) fn save_preset(&mut self, settings: &mut SettingsEditor) {
+        let Some(preset) = &self.preset else {
+            return;
+        };
+        let PresetTarget::Custom(index) = preset.target else {
+            return;
+        };
+        let presets = &settings.global().advanced_power_plan_tuning_presets;
+        if !preset.can_save(presets, index) || index.is_some_and(|i| i >= presets.len()) {
+            return;
+        }
+        let value = AdvancedPowerPlanTuningPreset {
+            name: preset.name.trim().to_string(),
+            values: preset.values.normalized(),
+        };
+        settings.edit_global(|settings| {
+            let presets = &mut settings.advanced_power_plan_tuning_presets;
+            match index {
+                Some(i) => presets[i] = value,
+                None => presets.push(value),
             }
-            Message::PresetValueText(field, raw) => {
-                if let Some(p) = self
-                    .preset
-                    .as_mut()
-                    .filter(|p| matches!(p.target, PresetTarget::Custom(_)))
-                {
-                    if matches!(field, Field::EnergyPreference) && raw.is_empty() {
-                        p.invalid_percentages.0[field as usize] = None;
-                        p.values.energy_performance_preference = None;
-                    } else if let Some(value) = p.invalid_percentages.edit(field, raw) {
-                        set_field(&mut p.values, field, value);
-                    }
-                }
-            }
-            Message::PresetBoost(v) => {
-                if let Some(p) = self
-                    .preset
-                    .as_mut()
-                    .filter(|p| matches!(p.target, PresetTarget::Custom(_)))
-                {
-                    p.values.processor.boost_mode = v;
-                }
-            }
-            Message::PresetScheduling(field, value) => {
-                if let Some(preset) = self
-                    .preset
-                    .as_mut()
-                    .filter(|p| matches!(p.target, PresetTarget::Custom(_)))
-                {
-                    *scheduling_field(&mut preset.values, field) = value;
-                }
-            }
-            Message::SavePreset => {
-                let Some(p) = &self.preset else {
-                    return;
-                };
-                let PresetTarget::Custom(index) = p.target else {
-                    return;
-                };
-                let presets = &settings.global().advanced_power_plan_tuning_presets;
-                if !p.can_save(presets, index) || index.is_some_and(|i| i >= presets.len()) {
-                    return;
-                }
-                let value = AdvancedPowerPlanTuningPreset {
-                    name: p.name.trim().to_string(),
-                    values: p.values.normalized(),
-                };
-                settings.edit_global(|settings| {
-                    let presets = &mut settings.advanced_power_plan_tuning_presets;
-                    match index {
-                        Some(i) => presets[i] = value,
-                        None => presets.push(value),
-                    }
-                });
-                self.preset = None;
-            }
-            Message::ClosePreset => self.preset = None,
-            Message::Remove(i) => {
-                if i < settings.global().advanced_power_plan_tuning_presets.len() {
-                    settings.edit_global(|settings| {
-                        settings.advanced_power_plan_tuning_presets.remove(i);
-                    });
-                    self.preset = None;
-                }
-            }
+        });
+        self.preset = None;
+    }
+
+    pub(crate) fn close_preset(&mut self) {
+        self.preset = None;
+    }
+
+    pub(crate) fn remove_preset(&mut self, settings: &mut SettingsEditor, index: usize) {
+        if index < settings.global().advanced_power_plan_tuning_presets.len() {
+            settings.edit_global(|settings| {
+                settings.advanced_power_plan_tuning_presets.remove(index);
+            });
+            self.preset = None;
         }
     }
 }

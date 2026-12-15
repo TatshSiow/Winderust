@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{MemoryPrioritySettings, ProcessMemoryPriority},
+    config::{MemoryPrioritySettings, ProcessGuardSettings, ProcessMemoryPriority},
     control::{
         memory_priority::{
             MemoryPriorityApplyOutcome, MemoryPriorityClaim, MemoryPriorityController,
@@ -13,17 +13,17 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
-    foreground::{
-        is_foreground_process, process_count_label, process_executable_path, process_failure_key,
-        process_list::catalog_process_executable_path, process_session_id, ProtectedProcesses,
-    },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    features::record_process_mutation_failure,
+    foreground::{process_count_label, process_list::verified_process_executable_path},
+    rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
 
-use super::PriorityProcessTier;
-
-use crate::config::ProcessGuardSettings;
+use super::{
+    classification::PriorityClassifier,
+    failures::{check_process_suppression, retain_active_paths, PriorityFailures},
+    PriorityProcessTier,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryPrioritySnapshot {
@@ -102,7 +102,7 @@ impl MemoryPriorityManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.paused_snapshot(
                 controller,
                 ControlOwner::MemoryPriority,
@@ -129,7 +129,7 @@ impl MemoryPriorityManager {
 
         let foreground_executable_path = foreground_process_id
             .filter(|_| settings.foreground_detection_enabled)
-            .and_then(|id| catalog_process_executable_path(&processes, id));
+            .and_then(|id| observations.foreground_path_in(&processes, id));
         let foreground_process_id =
             foreground_process_id.filter(|_| foreground_executable_path.is_some());
         let focus_unknown =
@@ -138,68 +138,54 @@ impl MemoryPriorityManager {
             return self.pause_rules_for_unknown_focus(controller, action_log);
         }
 
-        let visible_processes = if settings.visible_window_detection_enabled {
-            let Ok(process_ids) = observations.visible_window_process_ids() else {
-                return self.paused_snapshot(
-                    controller,
-                    ControlOwner::MemoryPriority,
-                    ActionLogFeature::MemoryPriority,
-                    action_log,
-                    "visible windows are unavailable",
-                    Some("Paused: visible windows are unavailable.".to_owned()),
-                );
-            };
-            ProtectedProcesses::capture(processes.as_ref(), false, None, process_ids)
-        } else {
-            ProtectedProcesses::default()
+        let Ok(visible_processes) = observations
+            .priority_visible_processes(&processes, settings.visible_window_detection_enabled)
+        else {
+            return self.paused_snapshot(
+                controller,
+                ControlOwner::MemoryPriority,
+                ActionLogFeature::MemoryPriority,
+                action_log,
+                "visible windows are unavailable",
+                Some("Paused: visible windows are unavailable.".to_owned()),
+            );
         };
 
-        let child_protection = observations.priority_child_protection(
-            settings.child_protection,
+        let mut classifier = PriorityClassifier::new(
+            observations,
             &processes,
             foreground_process_id,
+            foreground_executable_path.as_deref(),
             &visible_processes,
+            settings.visible_window_detection_enabled,
+            settings.child_protection,
         );
-        let service_process_ids = observations.service_process_ids();
         let mut targets = Vec::new();
-        for process in processes.iter() {
-            if process.is_critical != Some(false)
-                || !process.can_set_information
-                || process_guard.excludes(&process.name)
-                || should_skip_process(
-                    process.id,
-                    current_process_id,
-                    current_session_id,
-                    allow_cross_session_process_control,
-                )
+        let target_filter = super::PriorityTargetFilter::new(
+            current_process_id,
+            (!allow_cross_session_process_control).then_some(current_session_id),
+            process_guard,
+        );
+        for (index, process) in processes.iter().enumerate() {
+            if !target_filter
+                .allows_set_information(process, || classifier.builtin_name(index, process))
             {
                 continue;
             }
 
-            let (Some(executable_path), Some(creation_time)) =
-                (process_executable_path(process), process.creation_time)
+            let (Some(executable_path), Some(creation_time)) = (
+                verified_process_executable_path(process),
+                process.creation_time,
+            ) else {
+                continue;
+            };
+            let Some((tier, allow_default)) = classifier.classify(index, process, &executable_path)
             else {
                 continue;
             };
-            let foreground = is_foreground_process(
-                process.id,
-                &executable_path,
-                foreground_process_id,
-                foreground_executable_path.as_deref(),
-            );
-            let visible_window = !foreground
-                && settings.visible_window_detection_enabled
-                && visible_processes.contains(process.id, &executable_path);
-            let tier = PriorityProcessTier::from_flags(foreground, visible_window);
-            if tier == PriorityProcessTier::Background && child_protection.contains(process.id) {
-                continue;
-            }
             let Some(path) = executable_path.to_str() else {
                 continue;
             };
-            let allow_default = service_process_ids
-                .as_deref()
-                .is_ok_and(|ids| process.is_interactive_non_service(ids));
             let policy = rule_priority_policy(settings, path, tier, allow_default);
             if focus_unknown
                 && policy
@@ -221,8 +207,8 @@ impl MemoryPriorityManager {
                 executable_path: path.to_owned(),
                 creation_time,
                 priority,
-                foreground,
-                visible_window,
+                foreground: tier == PriorityProcessTier::Foreground,
+                visible_window: tier == PriorityProcessTier::VisibleWindow,
                 preserve_foreground_priority: settings.preserve_foreground_priority,
                 preserve_visible_window_priority: settings.preserve_visible_window_priority,
                 preserve_background_priority: settings.preserve_background_priority,
@@ -272,11 +258,10 @@ impl MemoryPriorityManager {
             .iter()
             .map(memory_priority_target_key)
             .collect::<BTreeSet<_>>();
-        let target_names = targets
-            .iter()
-            .map(|target| process_failure_key(&target.executable_path))
-            .collect::<BTreeSet<_>>();
-        self.failure_suppression.retain_keys(&target_names);
+        retain_active_paths(
+            &mut self.failure_suppression,
+            targets.iter().map(|target| target.executable_path.as_str()),
+        );
 
         let mut failures = MemoryPriorityFailures::default();
         self.merge_release_summary(
@@ -352,14 +337,18 @@ impl MemoryPriorityManager {
                     );
                 }
                 Err(error) => {
-                    self.record_process_failure(&target.executable_path);
-                    failures.record(
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
+                    failures.status.record(
+                        action_log_feature,
                         "Apply",
                         target.process_id,
                         &target.process_name,
                         error,
-                        action_log_feature,
-                        action_log,
+                        Some(action_log),
                     );
                 }
             }
@@ -461,8 +450,8 @@ impl MemoryPriorityManager {
             &mut failures,
         );
         if let Some(error) = error {
-            failures.count += 1;
-            failures.last_error.get_or_insert(error);
+            failures.status.count += 1;
+            failures.status.last_error.get_or_insert(error);
         }
         let status = MemoryPrioritySnapshot {
             enabled: true,
@@ -490,8 +479,8 @@ impl MemoryPriorityManager {
             }
             return status;
         }
-        status.failed_processes = failures.count;
-        status.last_error = failures.last_error;
+        status.failed_processes = failures.status.count;
+        status.last_error = failures.status.last_error;
         status
     }
 
@@ -502,7 +491,7 @@ impl MemoryPriorityManager {
     ) -> MemoryPrioritySnapshot {
         let base = &self.static_base_failures;
         let mut pending_error = None;
-        status.failed_processes = base.count;
+        status.failed_processes = base.status.count;
         for (identity, error) in controller.static_release_failures() {
             if matches!(error, ProcessControlError::AccessDenied(_)) {
                 continue;
@@ -513,9 +502,9 @@ impl MemoryPriorityManager {
             });
         }
         status.last_error = if base.ordinary_release_first {
-            base.last_error.clone().or(pending_error)
+            base.status.last_error.clone().or(pending_error)
         } else {
-            pending_error.or_else(|| base.last_error.clone())
+            pending_error.or_else(|| base.status.last_error.clone())
         };
         if self.static_observed_targets {
             status.adjusted_processes =
@@ -556,7 +545,11 @@ impl MemoryPriorityManager {
             reason,
         );
         for failure in summary.failures {
-            self.record_process_failure(&failure.executable_path);
+            record_process_mutation_failure(
+                &mut self.failure_suppression,
+                &failure.executable_path,
+                &failure.error,
+            );
             match failure.error {
                 ProcessControlError::AccessDenied(message) => action_log.record(
                     action_log_feature,
@@ -578,8 +571,8 @@ impl MemoryPriorityManager {
                         failures.ordinary_release_first = !tracked;
                     }
                     if !tracked {
-                        failures.count += 1;
-                        failures.last_error.get_or_insert(diagnostic);
+                        failures.status.count += 1;
+                        failures.status.last_error.get_or_insert(diagnostic);
                     }
                     action_log.record(
                         action_log_feature,
@@ -602,27 +595,19 @@ impl MemoryPriorityManager {
         action_log: &mut ActionLog,
         auto_excluded_processes: &mut BTreeSet<String>,
     ) -> bool {
-        let suppression = self
-            .failure_suppression
-            .process_suppression(executable_path);
-        if !suppression.suppressed {
-            return false;
-        }
-
+        let suppression = check_process_suppression(
+            &mut self.failure_suppression,
+            action_log_feature,
+            "memory priority",
+            process_id,
+            process_name,
+            executable_path,
+            action_log,
+        );
         if suppression.newly_suppressed {
             auto_excluded_processes.insert(executable_path.to_owned());
-            action_log.record(
-                action_log_feature,
-                Some(process_id),
-                process_name.to_owned(),
-                ActionLogResult::Skipped,
-                format!(
-                    "Stopped retrying memory priority after {} failed attempts.",
-                    execution_failure_suppression_threshold(),
-                ),
-            );
         }
-        true
+        suppression.suppressed
     }
 
     #[cfg(test)]
@@ -644,6 +629,7 @@ impl MemoryPriorityManager {
         )
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);
@@ -656,35 +642,9 @@ impl MemoryPriorityManager {
 
 #[derive(Default)]
 struct MemoryPriorityFailures {
-    count: usize,
-    last_error: Option<String>,
+    status: PriorityFailures,
     first_release_error: Option<String>,
     ordinary_release_first: bool,
-}
-
-impl MemoryPriorityFailures {
-    fn record(
-        &mut self,
-        action: &str,
-        process_id: u32,
-        process_name: &str,
-        error: ProcessControlError,
-        action_log_feature: ActionLogFeature,
-        action_log: &mut ActionLog,
-    ) {
-        let message = error.to_string();
-        if self.last_error.is_none() {
-            self.last_error = Some(format!("{action} {process_name} ({process_id}): {message}"));
-        }
-        self.count += 1;
-        action_log.record(
-            action_log_feature,
-            Some(process_id),
-            process_name.to_owned(),
-            ActionLogResult::Failed,
-            message,
-        );
-    }
 }
 
 fn memory_priority_target_key(target: &MemoryPriorityTarget) -> ProcessTargetKey {
@@ -744,18 +704,6 @@ fn memory_priority_preservation(
         }
         _ => MemoryPriorityPreservation::Exact,
     }
-}
-
-fn should_skip_process(
-    process_id: u32,
-    current_process_id: u32,
-    current_session_id: u32,
-    allow_cross_session_process_control: bool,
-) -> bool {
-    process_id == 0
-        || process_id == current_process_id
-        || (!allow_cross_session_process_control
-            && process_session_id(process_id) != Some(current_session_id))
 }
 
 fn memory_priority_apply_summary_message(count: usize) -> String {

@@ -1,0 +1,84 @@
+# Feature map
+
+Use the visible name or the variant from [Page](../src/application/navigation.rs).
+Each row links to a starting point and a test file. In the same file, search for
+`#[test]`. For shared behavior, check [Application boundaries](runtime-contracts.md#application-boundaries),
+[Restoration and process safety](runtime-contracts.md#restoration-and-process-safety), and
+[Failure handling](runtime-contracts.md#failure-handling). A dash means the page
+has no separate Windows boundary listed here.
+
+## Dashboard and Action Log
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Dashboard (`Dashboard`) | [Dashboard](../src/ui/dashboard.rs), [Process List](../src/ui/process_list.rs) | [dashboard.rs](../src/ui/dashboard.rs), [process_list.rs](../src/ui/process_list.rs) | [Dashboard](design.md#dashboard), [Process List](design.md#process-list) | [Process List resource usage](windows-metrics.md#process-list-resource-usage) |
+| Action Log (`ActionLog`) | [action_log.rs](../src/action_log.rs) | [action_log.rs](../src/ui/action_log.rs) | [Action Log](design.md#action-log) | - |
+
+## Power Plan Control
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Power Plan Control (`PowerPlanControl`) | [power_pages.rs](../src/ui/power_pages.rs) | [tests.rs](../src/ui/power_pages/tests.rs) | [Restore previous plan](runtime-power.md#restore-previous-plan) | [Power plan switching](windows-power.md#power-plan-switching) |
+| By Focus (`ByFocus`) | [decision_engine.rs](../src/rules/decision_engine.rs) | [decision_engine.rs](../src/rules/decision_engine.rs) | [By Focus and By Running App](runtime-power.md#by-focus-and-by-running-app) | [Power plan switching](windows-power.md#power-plan-switching) |
+| By Running App (`ByRunningApp`) | [by_running_app.rs](../src/features/power_plan_control/by_running_app.rs) | [by_running_app.rs](../src/features/power_plan_control/by_running_app.rs) | [By Focus and By Running App](runtime-power.md#by-focus-and-by-running-app) | [Power plan switching](windows-power.md#power-plan-switching) |
+| By Activity (`ByActivity`) | [decision_engine.rs](../src/rules/decision_engine.rs) | [decision_engine.rs](../src/rules/decision_engine.rs) | [By Activity and By Time](runtime-power.md#by-activity-and-by-time) | [Automation input hook](windows-automation.md#automation-input-hook) |
+| By Time (`ByTime`) | [by_time.rs](../src/features/power_plan_control/by_time.rs) | [by_time.rs](../src/features/power_plan_control/by_time.rs) | [By Activity and By Time](runtime-power.md#by-activity-and-by-time) | [By Time clock invalidation](windows-automation.md#by-time-clock-invalidation) |
+| By CPU Load (`ByCpuLoad`) | [by_cpu_load.rs](../src/features/power_plan_control/by_cpu_load.rs) | [tests.rs](../src/features/power_plan_control/by_cpu_load/tests.rs) | [By CPU Load](runtime-power.md#by-cpu-load) | [Power plan switching](windows-power.md#power-plan-switching) |
+| Adaptive Processor Power (`AdaptiveProcessorPower`) | [adaptive_processor_power.rs](../src/ui/adaptive_processor_power.rs) | [adaptive_processor_power.rs](../src/ui/adaptive_processor_power.rs) | [Adaptive Processor Power](runtime-power.md#adaptive-processor-power) | [Adaptive plan CPU idle states](windows-power.md#adaptive-plan-cpu-idle-states) |
+| Advanced Power Plan Tuning (`AdvancedPowerPlanTuning`) | [advanced_power_plan_tuning.rs](../src/application/advanced_power_plan_tuning.rs) | [tests.rs](../src/application/advanced_power_plan_tuning/tests.rs) | [Advanced Power Plan Tuning](runtime-power.md#advanced-power-plan-tuning) | [Advanced Power Plan Tuning](windows-power.md#advanced-power-plan-tuning) |
+
+## Watchdog
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Watchdog (`Watchdog`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Watchdog](design-settings.md#watchdog) | - |
+| Resource Thresholds (`ResourceThresholds`) | [resource_thresholds.rs](../src/features/watchdog/resource_thresholds.rs) | [resource_thresholds.rs](../src/features/watchdog/resource_thresholds.rs) | [Resource Thresholds](runtime-watchdog.md#resource-thresholds) | [Resource Thresholds notifications and termination](windows-watchdog.md#resource-thresholds-notifications-and-termination) |
+| Memory Trim (`MemoryTrim`) | [memory_trim.rs](../src/features/watchdog/memory_trim.rs) | [tests.rs](../src/features/watchdog/memory_trim/tests.rs) | [Memory Trim](runtime-watchdog.md#memory-trim) | [Memory Trim](windows-watchdog.md#memory-trim) |
+| Keep Running (`KeepRunning`) | [keep_running.rs](../src/features/watchdog/keep_running.rs) | [tests.rs](../src/features/watchdog/keep_running/tests.rs) | [Keep Running](runtime-watchdog.md#keep-running) | [Keep Running](windows-watchdog.md#keep-running) |
+| Sleep Prevention (`SleepPrevention`) | [sleep_prevention.rs](../src/features/watchdog/sleep_prevention.rs) | [tests.rs](../src/features/watchdog/sleep_prevention/tests.rs) | [Sleep Prevention](runtime-power.md#sleep-prevention) | [Sleep Prevention](windows-power.md#sleep-prevention) |
+| Instance Limits (`InstanceLimits`) | [instance_limits.rs](../src/features/watchdog/instance_limits.rs) | [tests.rs](../src/features/watchdog/instance_limits/tests.rs) | [Instance Limits](runtime-watchdog.md#instance-limits) | [Instance Limits](windows-watchdog.md#instance-limits) |
+| App Suspension (`AppSuspension`) | [app_suspension.rs](../src/features/watchdog/app_suspension.rs) | [app_suspension.rs](../src/features/watchdog/app_suspension.rs) | [App Suspension and CPU Limiter](runtime-suspension.md#app-suspension-and-cpu-limiter) | [App Suspension](windows-suspension.md#app-suspension) |
+
+## CPU Control
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| CPU Control (`CpuControl`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Allocation ownership and recovery](runtime-cpu.md#allocation-ownership-and-recovery) | [CPU Allocation APIs](windows-cpu.md#cpu-allocation-apis) |
+| Adaptive Engine (`AdaptiveEngine`) | [adaptive_engine_process.rs](../src/features/cpu_control/adaptive_engine_process.rs) | [tests.rs](../src/features/cpu_control/adaptive_engine_process/tests.rs) | [Presets](adaptive-engine-implementation.md#presets), [CPU Pressure Restraint](runtime-cpu.md#cpu-pressure-restraint) | [Dynamic Resource Zones allocation contract](windows-cpu.md#dynamic-resource-zones-allocation-contract) |
+| CPU Limiter (`CpuLimiter`) | [cpu_limiter.rs](../src/features/cpu_control/cpu_limiter.rs) | [cpu_limiter.rs](../src/features/cpu_control/cpu_limiter.rs) | [CPU Limiter methods](runtime-suspension.md#cpu-limiter-methods) | [CPU Limiter duty cycling](windows-suspension.md#cpu-limiter-duty-cycling) |
+| CPU Sets (Soft) (`CpuSetsSoft`) | [cpu_allocation.rs](../src/features/cpu_control/cpu_allocation.rs) | [cpu_allocation.rs](../src/features/cpu_control/cpu_allocation.rs) | [CPU selections and topology](runtime-cpu.md#cpu-selections-and-topology) | [CPU Allocation APIs](windows-cpu.md#cpu-allocation-apis) |
+| Processor Affinity (Hard) (`ProcessorAffinityHard`) | [cpu_allocation.rs](../src/features/cpu_control/cpu_allocation.rs) | [cpu_allocation.rs](../src/features/cpu_control/cpu_allocation.rs) | [CPU selections and topology](runtime-cpu.md#cpu-selections-and-topology) | [CPU Allocation APIs](windows-cpu.md#cpu-allocation-apis) |
+| Instance Balancing (`InstanceBalancing`) | [instance_balancing.rs](../src/features/cpu_control/instance_balancing.rs) | [tests.rs](../src/features/cpu_control/instance_balancing/tests.rs) | [Instance Balancing eligibility and pools](runtime-cpu.md#instance-balancing-eligibility-and-pools) | [CPU Allocation APIs](windows-cpu.md#cpu-allocation-apis) |
+
+## Priority Control
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Priority Control (`PriorityControl`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+| Process Priority (`ProcessPriority`) | [process_priority.rs](../src/features/priority_control/process_priority.rs) | [process_priority.rs](../src/features/priority_control/process_priority.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+| Thread Priority (`ThreadPriority`) | [thread_priority.rs](../src/features/priority_control/thread_priority.rs) | [thread_priority.rs](../src/features/priority_control/thread_priority.rs) | [Thread Priority discovery](runtime-priority.md#thread-priority-discovery) | [Shared Thread Priority inventory](windows-priority.md#shared-thread-priority-inventory) |
+| Efficiency Mode (`EfficiencyMode`) | [efficiency_mode.rs](../src/features/priority_control/efficiency_mode.rs) | [efficiency_mode.rs](../src/features/priority_control/efficiency_mode.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Efficiency Mode](windows-priority.md#efficiency-mode) |
+| Dynamic Priority Boost (`DynamicPriorityBoost`) | [dynamic_priority_boost.rs](../src/features/priority_control/dynamic_priority_boost.rs) | [dynamic_priority_boost.rs](../src/features/priority_control/dynamic_priority_boost.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+| I/O Priority (`IoPriority`) | [io_priority.rs](../src/features/priority_control/io_priority.rs) | [io_priority.rs](../src/features/priority_control/io_priority.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+| GPU Priority (`GpuPriority`) | [gpu_priority.rs](../src/features/priority_control/gpu_priority.rs) | [gpu_priority.rs](../src/features/priority_control/gpu_priority.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+| Memory Priority (`MemoryPriority`) | [memory_priority.rs](../src/features/priority_control/memory_priority.rs) | [memory_priority.rs](../src/features/priority_control/memory_priority.rs) | [Priority and efficiency](runtime-priority.md#priority-and-efficiency) | [Priority Control](windows-priority.md#priority-control) |
+
+## Advanced Controls
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Advanced Controls (`AdvancedControls`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Navigation](architecture.md#navigation) | - |
+| Timer Resolution (`TimerResolution`) | [timer_resolution.rs](../src/features/advanced_controls/timer_resolution.rs) | [timer_resolution.rs](../src/features/advanced_controls/timer_resolution.rs) | [Timer Resolution](runtime-suspension.md#timer-resolution) | [Timer Resolution](windows-cpu.md#timer-resolution) |
+| Win32 Priority Separation (`Win32PrioritySeparation`) | [win32_priority_separation.rs](../src/application/win32_priority_separation.rs) | [win32_priority_separation.rs](../src/application/win32_priority_separation.rs) | [State classes](architecture.md#state-classes) | [Win32 Priority Separation](windows-cpu.md#win32-priority-separation) |
+
+## Settings and About
+
+| Page | Implementation | Tests | Policy or design | Windows API |
+| --- | --- | --- | --- | --- |
+| Settings (`SettingsHome`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Settings](development.md#settings) | - |
+| Winderust Behaviour (`WinderustBehaviour`) | [settings_pages.rs](../src/ui/settings_pages.rs) | [tests.rs](../src/application/settings/tests.rs) | [Settings](development.md#settings) | [Start with Windows](windows-desktop.md#start-with-windows) |
+| Language and Appearance (`LanguageAndAppearance`) | [settings_pages.rs](../src/ui/settings_pages.rs) | [accent_picker.rs](../src/ui/settings_pages/accent_picker.rs) | [Visual language](design.md#visual-language) | [Appearance change notifications](windows-desktop.md#appearance-change-notifications) |
+| Keyboard Shortcuts (`KeyboardShortcuts`) | [shortcuts.rs](../src/ui/settings_pages/shortcuts.rs) | [shortcuts.rs](../src/ui/settings_pages/shortcuts.rs) | [Preferences and keyboard shortcuts](design-settings.md#preferences-and-keyboard-shortcuts) | - |
+| Notifications (`Notifications`) | [notifications.rs](../src/ui/notifications.rs) | [notifications.rs](../src/ui/notifications.rs) | [Notifications and Keep Running](design-settings.md#notifications-and-keep-running) | [Resource Thresholds notifications and termination](windows-watchdog.md#resource-thresholds-notifications-and-termination) |
+| Experimental (`ExperimentalFeatures`) | [Settings](../src/ui/settings_pages.rs), [Interrupt Timing](../src/ui/interrupt_timing.rs) | [settings_pages.rs](../src/ui/settings_pages.rs), [interrupt_timing.rs](../src/ui/interrupt_timing.rs) | [Process Guard](runtime-contracts.md#process-guard-and-priority-restrictions), [Interrupt Timing](runtime-cpu.md#interrupt-timing) | [Interrupt Timing](windows-cpu.md#interrupt-timing) |
+| About (`About`) | [settings_pages.rs](../src/ui/settings_pages.rs) | [updates.rs](../src/ui/settings_pages/updates.rs) | [Appearance, About, and Adaptive priority details](design-settings.md#appearance-about-and-adaptive-priority-details) | [Update checks](windows-desktop.md#update-checks) |

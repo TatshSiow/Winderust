@@ -1,8 +1,7 @@
 use std::{
     borrow::Cow,
     ops::RangeInclusive,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
+    sync::mpsc::{Receiver, TryRecvError},
 };
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
@@ -29,7 +28,8 @@ use crate::{
 };
 
 use super::{
-    inputs::{restrict_unsigned, step_button},
+    inputs::draft_stepper,
+    job::Job,
     notifications::{self, Observed},
     rule_picker::{MatchPreview, PathField},
     rule_table,
@@ -38,8 +38,8 @@ use super::{
         table_fill_width, TableSortKey,
     },
     widgets::{
-        row_switch, rule_editor_buttons, setting_row, settings_card, settings_heading,
-        settings_section, stateful_dialog,
+        rule_editor_buttons, setting_row, settings_card, settings_heading, settings_section,
+        stateful_dialog, toggle,
     },
 };
 
@@ -63,10 +63,11 @@ pub(super) enum Action {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    load: Option<Receiver<Result<Vec<PowerPlan>, String>>>,
+    load: Job<Vec<PowerPlan>>,
     plans: Vec<PowerPlan>,
-    catalog_loaded: bool,
+    catalog_requested: bool,
     loading_failed: bool,
+    window_focused: bool,
     checked_active_guid: Option<String>,
     switching: Option<Receiver<Result<(), RuntimeCommandError>>>,
     active_plan_error: Observed,
@@ -89,15 +90,61 @@ impl Editor {
         self.switching.is_some()
     }
 
-    pub(super) fn poll_switch(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn invalidate_catalog(&mut self) {
+        self.catalog_requested = false;
+    }
+
+    pub(super) fn update(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) {
+        let focused = ui.window_focused();
+        if focused && !self.window_focused {
+            self.invalidate_catalog();
+        }
+        self.window_focused = focused;
+        let current = status.current_guid.as_deref();
+        let changed = match (self.checked_active_guid.as_deref(), current) {
+            (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
+            (old, new) => old != new,
+        };
+        if changed {
+            self.checked_active_guid = status.current_guid.clone();
+            if self.load.pending()
+                || current.is_some_and(|guid| {
+                    !self
+                        .plans
+                        .iter()
+                        .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
+                })
+            {
+                self.invalidate_catalog();
+            }
+        }
         if let Some(result) = self.switching.as_ref().and_then(receive_switch) {
             self.switching = None;
             match result {
                 Ok(()) => {
-                    self.load_plans(ui);
+                    self.invalidate_catalog();
                     notifications::success(ui, &t!("power_plan_control.switched"));
                 }
                 Err(error) => notifications::error(ui, error),
+            }
+        }
+        // A refocus or plan change invalidates even a result waiting in the channel.
+        let result = self.load.take().filter(|_| self.catalog_requested);
+        if !changed && result.is_none() {
+            return;
+        }
+        match result {
+            Some(Ok(plans)) => self.plans = plans,
+            Some(Err(error)) => {
+                diagnostics::error("power.list.load_failed", &error);
+                self.loading_failed = true;
+                notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
+            }
+            None => {}
+        }
+        if let Some(current) = current {
+            for plan in &mut self.plans {
+                plan.active = plan.guid.eq_ignore_ascii_case(current);
             }
         }
     }
@@ -147,7 +194,7 @@ impl Editor {
             self.reset_rule_drafts();
             self.reset_preview();
         }
-        self.poll_catalog(ui, &status.power_plan_status);
+        self.ensure_catalog(ui);
         if self.loading_failed && ui.button(t!("settings.refresh")).outline().clicked() {
             self.load_plans(ui);
         }
@@ -179,77 +226,23 @@ impl Editor {
         ui: &mut Ui<'_>,
         status: &PowerPlanStatus,
     ) -> String {
-        current_plan_name(status, self.catalog(ui, status))
+        self.ensure_catalog(ui);
+        current_plan_name(status, &self.plans)
     }
 
-    pub(super) fn catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) -> &[PowerPlan] {
-        self.poll_catalog(ui, status);
-        &self.plans
-    }
-
-    fn poll_catalog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) {
-        if let Some(result) = self.load.as_ref().and_then(receive) {
-            self.load = None;
-            match result {
-                Ok(plans) => {
-                    self.plans = plans;
-                    self.catalog_loaded = true;
-                }
-                Err(error) => {
-                    diagnostics::error("power.list.load_failed", &error);
-                    self.loading_failed = true;
-                    notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
-                }
-            }
-        }
-        if let Some(current) = &status.current_guid {
-            // A load can finish after the runtime has already verified a plan transition.
-            for plan in &mut self.plans {
-                plan.active = plan.guid.eq_ignore_ascii_case(current);
-            }
-        }
-        if self.catalog_refresh_needed(status.current_guid.as_deref()) {
+    fn ensure_catalog(&mut self, ui: &mut Ui<'_>) {
+        if !self.catalog_requested && !self.load.pending() {
             self.load_plans(ui);
         }
     }
 
-    fn catalog_refresh_needed(&mut self, current_guid: Option<&str>) -> bool {
-        if self.load.is_some() {
-            return false;
-        }
-        let missing_active_plan = current_guid.is_some_and(|guid| {
-            if self
-                .checked_active_guid
-                .as_deref()
-                .is_some_and(|checked| checked.eq_ignore_ascii_case(guid))
-            {
-                return false;
-            }
-            self.checked_active_guid = Some(guid.to_owned());
-            !self
-                .plans
-                .iter()
-                .any(|plan| plan.guid.eq_ignore_ascii_case(guid))
-        });
-        missing_active_plan || (!self.catalog_loaded && !self.loading_failed)
-    }
-
     fn load_plans(&mut self, ui: &mut Ui<'_>) {
+        self.catalog_requested = true;
         self.loading_failed = false;
-        let (sender, receiver) = mpsc::channel();
-        let waker = ui.waker();
-        match thread::Builder::new()
-            .name("winderust-cpui-power-plans".into())
-            .spawn(move || {
-                let _ = sender.send(power::list_plans());
-                waker.wake();
-            }) {
-            Ok(_) => self.load = Some(receiver),
-            Err(error) => {
-                diagnostics::error("power.list.start_failed", &error);
-                self.loading_failed = true;
-                notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
-            }
+        if let Err(error) = self.load.start(ui, power::list_plans) {
+            diagnostics::error("power.list.start_failed", &error);
+            self.loading_failed = true;
+            notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
         }
     }
 
@@ -329,7 +322,7 @@ impl Editor {
 
                 let mut selected = active.map(str::to_owned);
                 let disabled = self.switching.is_some()
-                    || self.load.is_some()
+                    || self.load.pending()
                     || self.loading_failed
                     || !has_other_plans;
                 let label = t!("common.current_power_plan");
@@ -339,7 +332,7 @@ impl Editor {
                     .then(|| t!("power_plan_control.switching"));
                 let mut choices = plan_choices(&self.plans, selected.as_ref(), true);
                 if disabled && selected.is_none() {
-                    choices[0].1 = t!(if self.load.is_some() {
+                    choices[0].1 = t!(if self.load.pending() {
                         "common.loading"
                     } else {
                         "common.unavailable"
@@ -372,22 +365,18 @@ impl Editor {
                     .global()
                     .general
                     .pause_power_plan_switching_while_plugged_in;
-                let label = t!("power_plan_control.pause_plugged");
-                if setting_row(ui, &label, None, |ui| row_switch(ui, &mut pause, &label)) {
+                if toggle(ui, &mut pause, "power_plan_control.pause_plugged", None) {
                     settings.edit_global(|settings| {
                         settings.general.pause_power_plan_switching_while_plugged_in = pause
                     });
                 }
                 ui.separator();
                 let mut restore = settings.global().general.restore_previous_power_plan;
-                let label = t!("power_plan_control.automatic_power_plan_restoration");
-                if setting_row(
+                if toggle(
                     ui,
-                    &label,
-                    Some(&t!(
-                        "power_plan_control.automatic_power_plan_restoration_help"
-                    )),
-                    |ui| row_switch(ui, &mut restore, &label),
+                    &mut restore,
+                    "power_plan_control.automatic_power_plan_restoration",
+                    Some("power_plan_control.automatic_power_plan_restoration_help"),
                 ) {
                     settings.edit_global(|settings| {
                         settings.general.restore_previous_power_plan = restore
@@ -476,7 +465,10 @@ enum RuleAction {
     Remove,
 }
 
-struct RuleTableStatus<'a> {
+struct RuleTableStatus<'a, T> {
+    settings: &'a mut SettingsEditor,
+    rules: fn(&Settings) -> &[T],
+    rules_mut: fn(&mut Settings) -> &mut Vec<T>,
     source: PowerSourceProfile,
     status: &'a PowerPlanStatus,
     state: DecisionState,
@@ -484,14 +476,18 @@ struct RuleTableStatus<'a> {
     selected: Option<usize>,
 }
 
-impl<'a> RuleTableStatus<'a> {
-    fn new<T: Eq>(
-        settings: &SettingsEditor,
+impl<'a, T> RuleTableStatus<'a, T> {
+    fn new(
+        settings: &'a mut SettingsEditor,
         runtime: &'a RuntimeStatusSnapshot,
         state: DecisionState,
         enabled: bool,
-        rules: impl Fn(&Settings) -> &[T],
-    ) -> Self {
+        rules: fn(&Settings) -> &[T],
+        rules_mut: fn(&mut Settings) -> &mut Vec<T>,
+    ) -> Self
+    where
+        T: Eq,
+    {
         let source = settings.selected_power_source();
         let published = runtime
             .power_plan_rule_context
@@ -508,11 +504,23 @@ impl<'a> RuleTableStatus<'a> {
             status,
             enabled: enabled && settings.global().general.enabled,
             selected: runtime_rule_index_in_draft(
-                published.map(&rules),
+                published.map(rules),
                 rules(settings),
                 status.rule_index,
             ),
+            settings,
+            rules,
+            rules_mut,
         }
+    }
+
+    fn rules(&self) -> &[T] {
+        (self.rules)(self.settings)
+    }
+
+    fn rules_mut(&mut self) -> &mut Vec<T> {
+        // Mutably borrowing SettingsEditor marks the selected profile changed.
+        (self.rules_mut)(self.settings)
     }
 
     fn key(
@@ -553,28 +561,25 @@ impl<'a> RuleTableStatus<'a> {
 
 struct ScheduleRuleFields<'a> {
     name: &'a str,
-    enabled: &'a mut bool,
+    enabled: bool,
     plans: [Option<&'a str>; 2],
 }
 
 fn schedule_rules<T: Clone + Default + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
-    status: RuleTableStatus<'_>,
-    identity: impl Fn(&mut T) -> ScheduleRuleFields<'_>,
+    mut status: RuleTableStatus<'_, T>,
+    identity: impl Fn(&T) -> ScheduleRuleFields<'_>,
+    enabled_mut: impl Fn(&mut T) -> &mut bool,
     fields: impl FnOnce(&mut Ui<'_>, &mut T, &mut RuleInputs) -> bool,
-) -> Option<Vec<T>> {
-    let source = status.source;
-    let mut edited = rules.to_vec();
+) {
     let mut action = None;
     settings_heading(ui, &t!("common.rules"));
-    let (rows, add_rule) = rule_toolbar(ui, rules, |query, _| {
-        let index = query.source_index;
-        query.matches(&visible_rule_name(identity(&mut edited[index]).name, index))
+    let (rows, add_rule) = rule_toolbar(ui, status.rules(), |query, rule| {
+        query.matches(&visible_rule_name(identity(rule).name, query.source_index))
     });
     if add_rule {
-        *draft = Some(RuleDraft::new(source, None, T::default()));
+        *draft = Some(RuleDraft::new(status.source, None, T::default()));
         ui.open_dialog(RULE_EDITOR);
     }
     let [enable, state, name, actions] = [
@@ -593,34 +598,33 @@ fn schedule_rules<T: Clone + Default + PartialEq>(
         TableColumn::new(&actions).w(152).align(Align::End),
     ];
     let rows = rows.sorted(ui, |index, column| {
-        let rule = identity(&mut edited[index]);
+        let rule = identity(&status.rules()[index]);
         match column {
-            0 => TableSortKey::number(*rule.enabled),
-            1 => TableSortKey::text(t!(status.key(index, *rule.enabled, true, rule.plans))),
+            0 => TableSortKey::number(rule.enabled),
+            1 => TableSortKey::text(t!(status.key(index, rule.enabled, true, rule.plans))),
             2 => TableSortKey::text(visible_rule_name(rule.name, index)),
             _ => TableSortKey::Empty,
         }
     });
     rule_table(ui, &columns, rows, 48, |row, index| {
-        let ScheduleRuleFields {
-            name,
-            enabled,
-            plans,
-        } = identity(&mut edited[index]);
-        row.cell(|ui| rule_enabled(ui, enabled));
-        row.cell(|ui| status.badge(ui, index, *enabled, true, plans));
-        row.cell(|ui| rule_name_label(ui, name, index));
+        let rule = identity(&status.rules()[index]);
+        let mut enabled = rule.enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
+        row.cell(|ui| status.badge(ui, index, enabled, true, rule.plans));
+        row.cell(|ui| rule_name_label(ui, rule.name, index));
+        if enabled != rule.enabled {
+            *enabled_mut(&mut status.rules_mut()[index]) = enabled;
+        }
         row.cell(|ui| {
-            if let Some(value) = rule_table_actions(ui, index, rules.len()) {
+            if let Some(value) = rule_table_actions(ui, index, status.rules().len()) {
                 action = Some((index, value));
             }
         });
     });
-    apply_rule_action(ui, &mut edited, draft, source, action);
-    rule_editor(ui, &mut edited, draft, source, |ui, _, _, rule, inputs| {
+    apply_rule_action(ui, &mut status, draft, action);
+    rule_editor(ui, &mut status, draft, |ui, _, _, rule, inputs| {
         fields(ui, rule, inputs) && !identity(rule).name.trim().is_empty()
     });
-    (edited != rules).then_some(edited)
 }
 
 fn rule_name_label(ui: &mut Ui<'_>, name: &str, index: usize) {
@@ -680,37 +684,44 @@ fn rule_table_actions(ui: &mut Ui<'_>, index: usize, count: usize) -> Option<Rul
     })
 }
 
-fn apply_rule_action<T: Clone>(
+fn apply_rule_action<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &mut Vec<T>,
+    status: &mut RuleTableStatus<'_, T>,
     draft: &mut Option<RuleDraft<T>>,
-    source: PowerSourceProfile,
     action: Option<(usize, RuleAction)>,
 ) {
     match action {
         Some((index, RuleAction::Edit)) => {
-            *draft = Some(RuleDraft::new(source, Some(index), rules[index].clone()));
+            *draft = Some(RuleDraft::new(
+                status.source,
+                Some(index),
+                status.rules()[index].clone(),
+            ));
             ui.open_dialog(RULE_EDITOR);
         }
         Some((index, RuleAction::Remove)) => {
-            rules.remove(index);
+            status.rules_mut().remove(index);
         }
         Some((index, RuleAction::Move(target))) => {
-            rules.swap(index, target);
+            if status.rules()[index] != status.rules()[target] {
+                status.rules_mut().swap(index, target);
+            }
             clear_rule_sort(ui);
         }
         None => {}
     }
 }
 
-fn rule_editor<T: Clone>(
+fn rule_editor<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &mut Vec<T>,
+    status: &mut RuleTableStatus<'_, T>,
     draft: &mut Option<RuleDraft<T>>,
-    source: PowerSourceProfile,
     fields: impl FnOnce(&mut Ui<'_>, bool, bool, &mut T, &mut RuleInputs) -> bool,
 ) {
-    if draft.as_ref().is_some_and(|draft| draft.source != source) {
+    if draft
+        .as_ref()
+        .is_some_and(|draft| draft.source != status.source)
+    {
         *draft = None;
     }
     let Some(active_draft) = draft.as_mut() else {
@@ -735,11 +746,15 @@ fn rule_editor<T: Clone>(
     });
     if save == Some(true) {
         if let Some(index) = active_draft.index {
-            if let Some(rule) = rules.get_mut(index) {
-                *rule = active_draft.rule.clone();
+            if status
+                .rules()
+                .get(index)
+                .is_some_and(|rule| rule != &active_draft.rule)
+            {
+                status.rules_mut()[index].clone_from(&active_draft.rule);
             }
         } else {
-            rules.push(active_draft.rule.clone());
+            status.rules_mut().push(active_draft.rule.clone());
         }
     }
     if finished {
@@ -786,16 +801,6 @@ fn switch_error(error: RuntimeCommandError) -> String {
     t!(key).into_owned()
 }
 
-fn receive<T, E: std::fmt::Display>(
-    receiver: &Receiver<Result<T, E>>,
-) -> Option<Result<T, String>> {
-    match receiver.try_recv() {
-        Ok(result) => Some(result.map_err(|error| error.to_string())),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(t!("common.unavailable").into_owned())),
-    }
-}
-
 fn slider_value(
     ui: &mut Ui<'_>,
     label: &str,
@@ -814,21 +819,7 @@ fn slider_value(
             if ui.slider(value, range.clone()).aria_label(label).changed() {
                 raw = value.to_string();
             }
-            if step_button(ui, false, *value > *range.start()) {
-                raw = value
-                    .saturating_sub(step)
-                    .clamp(*range.start(), *range.end())
-                    .to_string();
-            }
-            restrict_unsigned(ui, &mut raw, &range, |ui, text| {
-                ui.text_input(text).w(72).aria_label(label).response()
-            });
-            if step_button(ui, true, *value < *range.end()) {
-                raw = value
-                    .saturating_add(step)
-                    .clamp(*range.start(), *range.end())
-                    .to_string();
-            }
+            draft_stepper(ui, &mut raw, Some(*value), &range, step, label, 72);
             update_number(value, &range, invalid, raw);
         });
 }

@@ -15,9 +15,10 @@ use super::{
     table::{table_empty_state, TableRows, TableSortKey},
 };
 
+pub(super) use crate::application::process_list_values::{LiveSampler, LiveSnapshot};
 #[cfg(test)]
 pub(super) use live::grouped_fixture;
-pub(super) use live::{List as LiveList, LiveSampler, LiveSnapshot};
+pub(super) use live::List as LiveList;
 
 fn search_placeholder(count: Option<usize>) -> Cow<'static, str> {
     match count {
@@ -114,7 +115,10 @@ impl PreviewList {
         let pid = t!("process_list.pid");
         let columns = [
             TableColumn::new(&name).sortable(),
-            TableColumn::new(&pid).sortable().w(104).align(Align::End),
+            TableColumn::new(&pid)
+                .sortable()
+                .w(104.0 * ui.theme().text_scale)
+                .align(Align::End),
         ];
         let rows = TableRows::all(self.matches.len()).sorted(ui, |index, column| {
             let process = &processes[self.matches[index]];
@@ -130,6 +134,7 @@ impl PreviewList {
             ui.table(&columns, self.matches.len())
                 .row_height(ROW_HEIGHT)
                 .sort(&mut sort)
+                .scrollbar_gutter()
                 .h_fill()
                 .show(|row, index| {
                     let process = &processes[self.matches[rows.index(index)]];

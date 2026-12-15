@@ -39,9 +39,9 @@ impl Editor {
         if enabled != settings.global().instance_balancing.enabled {
             settings.edit_global(|settings| settings.instance_balancing.enabled = enabled);
         }
-        let mut rules = settings.global().instance_balancing.rules.clone();
+        let rules = &settings.global().instance_balancing.rules;
         settings_heading(ui, &t!("common.rules"));
-        let (rows, add_rule) = rule_toolbar(ui, &rules, |query, rule| {
+        let (rows, add_rule) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
         });
         let mut remove = None;
@@ -74,14 +74,15 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &mut rules[index];
+            let rule = &settings.global().instance_balancing.rules[index];
             let result = status.rule_result(rule);
             let enabled = master_enabled && rule.enabled;
             let key = instance_balancing_status(enabled, result);
             let detail = result
                 .filter(|_| enabled)
                 .map_or_else(String::new, |(_, detail)| detail.message(&[]));
-            row.cell(|ui| rule_enabled(ui, &mut rule.enabled));
+            let mut checked = rule.enabled;
+            row.cell(|ui| rule_enabled(ui, &mut checked));
             row.cell(|ui| status_badge(ui, key, &detail));
             row.cell(|ui| icons.target(ui, &rule.selector));
             let (edit, delete) = row.cell(rule_actions);
@@ -93,45 +94,61 @@ impl Editor {
             if delete {
                 remove = Some(index);
             }
+            if checked != rule.enabled {
+                settings.edit_global(|s| s.instance_balancing.rules[index].enabled = checked);
+            }
         });
         if let Some(rule) = edit_rule {
             self.instance_edit = Some(rule);
             ui.open_dialog(INSTANCE_EDIT);
         }
         if let Some(index) = remove {
-            rules.remove(index);
+            settings.edit_global(|s| s.instance_balancing.rules.remove(index));
             self.instance_edit = None;
         }
-        let guard = &settings.global().advanced.process_guard;
-        if let Some(selector) = self
-            .path
-            .add_rule_dialog(ui, add_rule, false, guard, |target| {
-                valid_balancing_target(&rules, target, None)
-            })
-        {
-            rules.push(InstanceBalancingRule {
-                enabled: true,
-                selector,
+        let global = settings.global();
+        if let Some(selector) = self.path.add_rule_dialog(
+            ui,
+            add_rule,
+            false,
+            &global.advanced.process_guard,
+            |target| valid_balancing_target(&global.instance_balancing.rules, target, None),
+        ) {
+            settings.edit_global(|s| {
+                s.instance_balancing.rules.push(InstanceBalancingRule {
+                    enabled: true,
+                    selector,
+                });
             });
         }
         if let Some((index, input)) = &mut self.instance_edit {
+            let global = settings.global();
+            let rules = &global.instance_balancing.rules;
             let (selector, finished) =
                 stateful_dialog(ui, INSTANCE_EDIT, t!("common.edit_rule"), |ui, open| {
-                    input.target_editor(ui, INSTANCE_EDIT, open, "common.save", guard, |target| {
-                        valid_balancing_target(&rules, target, Some(*index))
-                    })
+                    input.target_editor(
+                        ui,
+                        INSTANCE_EDIT,
+                        open,
+                        "common.save",
+                        &global.advanced.process_guard,
+                        |target| valid_balancing_target(rules, target, Some(*index)),
+                    )
                 });
-            if let (Some(rule), Some(Some(selector))) = (rules.get_mut(*index), selector) {
-                rule.selector = selector;
+            if let Some(Some(selector)) = selector {
+                if rules
+                    .get(*index)
+                    .is_some_and(|rule| rule.selector != selector)
+                {
+                    settings
+                        .edit_global(|s| s.instance_balancing.rules[*index].selector = selector);
+                }
             }
             if finished {
                 self.instance_edit = None;
             }
         }
         self.editor_open = modal_open(ui);
-        if rules != settings.global().instance_balancing.rules {
-            settings.edit_global(|settings| settings.instance_balancing.rules = rules);
-        }
     }
 }
 

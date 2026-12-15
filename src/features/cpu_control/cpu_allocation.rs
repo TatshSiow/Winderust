@@ -17,10 +17,10 @@ use crate::{
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::priority_control::PriorityProcessTier,
+    features::record_process_mutation_failure,
     foreground::{
-        is_foreground_process, process_executable_path, process_failure_key,
-        process_list::{catalog_process_executable_path, unicode_case_match},
-        process_session_id, ProtectedProcesses,
+        process_executable_path, process_failure_key, process_list::unicode_case_match,
+        process_session_id,
     },
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
@@ -209,13 +209,13 @@ impl CpuAllocationManager {
                     action_log,
                 );
             };
-            process_ids
+            Some(process_ids)
         } else {
-            Default::default()
+            None
         };
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.paused_snapshot(
                 coordinator,
                 owner,
@@ -239,7 +239,7 @@ impl CpuAllocationManager {
         };
 
         let foreground_executable_path =
-            foreground_process_id.and_then(|id| catalog_process_executable_path(&processes, id));
+            foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
         if needs_foreground && foreground_executable_path.is_none() {
             return self.paused_snapshot(
                 coordinator,
@@ -250,14 +250,10 @@ impl CpuAllocationManager {
             );
         }
         let scanned_processes = processes.len();
-        let visible_processes = ProtectedProcesses::capture(
-            processes.as_ref(),
-            false,
-            None,
-            visible_window_process_ids,
-        );
+        let visible_processes = visible_window_process_ids
+            .map(|owners| observations.visible_apps_for_owners(&processes, owners));
         let mut targets = Vec::new();
-        for process in processes.iter() {
+        for (index, process) in processes.iter().enumerate() {
             let allow_guard_exception = !process_guard.is_enabled(&process.name);
             if process.id == 0
                 || process.is_critical != Some(false)
@@ -298,14 +294,14 @@ impl CpuAllocationManager {
             };
 
             if let Some(rule) = matching_rule(&settings.rules, &executable_path) {
-                let foreground = is_foreground_process(
-                    process.id,
+                let (foreground, visible_window) = observations.process_window_flags(
+                    index,
+                    process,
                     &executable_path,
                     foreground_process_id,
                     foreground_executable_path.as_deref(),
+                    visible_processes.as_deref(),
                 );
-                let visible_window =
-                    !foreground && visible_processes.contains(process.id, &executable_path);
                 let selection = cpu_allocation_rule_selection(rule, foreground, visible_window);
                 if selection.is_empty() {
                     continue;
@@ -685,7 +681,11 @@ impl CpuAllocationManager {
                     if zone_role.is_some() {
                         zone_failure = ZoneAllocationFailure::Degraded;
                     }
-                    self.record_process_failure(&target.executable_path);
+                    record_process_mutation_failure(
+                        &mut self.failure_suppression,
+                        &target.executable_path,
+                        &error,
+                    );
                     failures.record(
                         "Apply",
                         target.process_id,
@@ -984,6 +984,7 @@ impl CpuAllocationManager {
             .suppressed
     }
 
+    #[cfg(test)]
     fn record_process_failure(&mut self, process_name: &str) {
         self.failure_suppression
             .record_process_failure(process_name);
@@ -1370,18 +1371,21 @@ pub(crate) fn cpu_allocation_rule_is_active(rule: &CpuAllocationRule) -> bool {
     rule.enabled && rule.has_cpu_selection() && rule.selector.is_configured()
 }
 
+pub(crate) fn rule_needs_foreground(rule: &CpuAllocationRule) -> bool {
+    cpu_allocation_rule_is_active(rule)
+        && (rule.focus_selection != rule.visible_window_selection
+            || rule.focus_selection != rule.background_selection)
+}
+
 fn cpu_allocation_observation_requirements(rules: &[CpuAllocationRule]) -> (bool, bool) {
     let mut needs_foreground = false;
-    let mut needs_visible_windows = false;
-    for rule in rules
-        .iter()
-        .filter(|rule| cpu_allocation_rule_is_active(rule))
-    {
-        needs_foreground |= rule.focus_selection != rule.visible_window_selection
-            || rule.focus_selection != rule.background_selection;
-        needs_visible_windows |= rule.visible_window_selection != rule.background_selection;
+    for rule in rules.iter().filter(|rule| rule_needs_foreground(rule)) {
+        needs_foreground = true;
+        if rule.visible_window_selection != rule.background_selection {
+            return (true, true);
+        }
     }
-    (needs_foreground, needs_visible_windows)
+    (needs_foreground, false)
 }
 
 fn cpu_allocation_rule_selection(

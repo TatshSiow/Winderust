@@ -8,7 +8,7 @@ use crate::{
     cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
     cpu_topology::{CacheDomain, CacheKind, CpuTopology, ProcessorId},
     memory_units::{KIBIBYTE, MEBIBYTE},
-    ui::widgets::CARD_RADIUS,
+    ui::{icons::overlay_icon, widgets::CARD_RADIUS},
 };
 
 const TILE_GAP: f32 = 6.0;
@@ -253,7 +253,7 @@ fn processor_card<'a>(
             .justify_center()
             .gap(4)
             .children(|ui| {
-                ui.icon(core_icon(cpu.kind)).size(theme.font_size);
+                overlay_icon(ui, core_icon(cpu.kind), theme.font_size, theme.foreground);
                 ui.text(format_args!("CPU{}", id.number))
                     .text_sm()
                     .font_semibold();
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn processor_tiles_wrap_in_group_order_and_toggle_with_keyboard() {
+    fn processor_tiles_wrap_in_group_order_and_toggle_with_keyboard_and_pointer() {
         let mut theme = Theme::dark();
         theme.motion = 0.0;
         let side = tile_side(theme);
@@ -469,6 +469,18 @@ mod tests {
             context.frame(&mut surface, &mut grid);
             assert_eq!(grid.members, [processors[0].0, processors[1].0]);
             assert_eq!(tiles(&context)[1].toggled(), Some(Toggled::True));
+
+            // Press the core icon in the upper half of the second tile.
+            let tile = current[1].bounds().expect("second processor tile");
+            context.input.pointer = Some((
+                tile.x0.midpoint(tile.x1) as f32,
+                tile.y0 as f32 + side / 3.0,
+            ));
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut grid);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut grid);
+            assert_eq!(grid.members, [processors[0].0]);
 
             grid.valid = false;
             surface.invalidate();

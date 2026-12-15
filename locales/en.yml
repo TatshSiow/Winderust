@@ -250,6 +250,8 @@ accent:
 status:
   readings_unavailable: "Windows readings are unavailable. Restart Winderust to try again."
   diagnostic_log_unavailable: "Winderust couldn't write its diagnostic log."
+  file_dialog_unavailable: "Windows couldn't open the file dialog. Try again."
+  priority_recovery_blocked: "Automatic priority updates are paused. Choose Exit from the tray menu to let Winderust attempt recovery."
   single_instance_failed: "Winderust could not check whether it is already running. %{error}"
   restore_listener_failed: "Winderust could not enable window restoration from a second launch. %{error}"
   workspace_start_failed: "Winderust could not open its window. %{error}"
@@ -356,6 +358,7 @@ process_list:
   shared_gpu_memory: "Shared GPU Memory"
   user: "User"
   mixed_accounts_or_sessions: "Mixed accounts or sessions"
+  mixed: "Mixed"
   user_unavailable: "Unavailable"
   rule_details: "Process Rule Details"
   details_priority: "Priority"
@@ -1253,6 +1256,8 @@ about:
   check_for_updates: "Check for updates"
   up_to_date: "Up to date"
   update_check_failed: "Could not check for updates."
+  update_check_cooldown: "Wait a minute between checks."
+  no_published_release: "No release in this channel yet."
 
 update_channel:
   stable: "Stable"
@@ -1295,6 +1300,9 @@ power_source:
 exit_prompt:
   exiting: "Exiting..."
   restoring: "Restoring managed settings before closing Winderust."
+  still_restoring: "Restoring managed settings is taking longer than expected. Winderust will close when it finishes."
+  unconfirmed: "Winderust could not confirm that cleanup finished. You can still exit."
+  start_failed: "Winderust could not start cleanup. Try exiting again."
   title: "Exit Winderust?"
   message: "Are you sure you want to exit Winderust?"
   unsaved: "You have unsaved changes. Save them before exiting, or exit without saving."
@@ -1346,6 +1354,7 @@ resource_thresholds:
   termination_already_handled: "Skipped termination. An earlier Resource Thresholds action already requested termination or confirmed exit for these process instances."
   restart_cooldown: "Restart skipped during the %{seconds}-second cooldown."
   restart_app_suspended: "Restart skipped because App Suspension has frozen the app."
+  restart_cancelled: "Restart canceled before stopping the app because settings or runtime state changed."
   restart_failed: "Restart failed: %{error}"
   trim_no_targets: "No eligible processes to trim."
   trim_excluded: "The app is excluded from Memory Trim."

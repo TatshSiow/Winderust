@@ -298,15 +298,10 @@ fn shortcut_binding(shortcut: Shortcut) -> Option<KeyboardShortcut> {
     if shortcut.mods.cmd {
         return None;
     }
-    let key = match shortcut.key {
-        KeyCode::Char(key) if !key.is_whitespace() => key.to_ascii_lowercase().to_string(),
-        KeyCode::Named(key) => {
-            let label = format!("{key:?}").to_ascii_lowercase();
-            label.strip_prefix('f')?.parse::<u8>().ok()?;
-            label
-        }
-        _ => return None,
-    };
+    let key = Shortcut::new(shortcut.key).to_text()?;
+    if matches!(shortcut.key, KeyCode::Named(_)) {
+        key.strip_prefix('f')?.parse::<u8>().ok()?;
+    }
     Some(KeyboardShortcut {
         key,
         enabled: true,
@@ -319,8 +314,9 @@ fn shortcut_binding(shortcut: Shortcut) -> Option<KeyboardShortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpui::accesskit::{Action, ActionRequest, Node, NodeId, TreeId};
-    use cpui::{App, Context, Offscreen, Theme};
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
+    use cpui::{App, Theme};
+    use cpui_test::{Harness, Setup};
 
     struct Fixture(Editor, SettingsEditor);
 
@@ -330,31 +326,47 @@ mod tests {
         }
     }
 
-    fn control(context: &Context, role: Role, name: &str) -> (NodeId, Node) {
-        context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| {
-                node.role() == role && (node.label() == Some(name) || node.value() == Some(name))
-            })
-            .unwrap_or_else(|| panic!("missing {role:?} {name}"))
+    fn shortcuts(
+        scope: ShortcutScope,
+        height: i32,
+        settings: crate::config::Settings,
+    ) -> Harness<Fixture> {
+        Harness::with(
+            Setup::new()
+                .size(560, height)
+                .theme(Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Fixture(
+                Editor {
+                    shortcut_scope: scope,
+                    ..Editor::default()
+                },
+                SettingsEditor::with_settings(settings),
+            ),
+        )
     }
 
-    fn activate(context: &mut Context, surface: &mut Offscreen, fixture: &mut Fixture, name: &str) {
-        assert!(context.accessibility_action(ActionRequest {
+    fn activate(test: &mut Harness<Fixture>, name: &str) {
+        let target_node = test.get(Role::Button, name).id;
+        assert!(test.ctx.accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
-            target_node: control(context, Role::Button, name).0,
+            target_node,
             data: None,
         }));
-        context.frame(surface, fixture);
+        test.frame();
+    }
+
+    #[test]
+    fn recorded_shortcuts_store_the_key_separately_from_modifiers() {
+        let binding = shortcut_binding(Shortcut::new(Key::F12).ctrl().shift()).unwrap();
+        assert_eq!(binding.key, "f12");
+        assert!(binding.ctrl && binding.shift && !binding.alt);
+        assert!(shortcut_binding(Shortcut::new(Key::Left)).is_none());
     }
 
     #[test]
     fn assignment_previews_clashes_and_stages_changes_only_after_confirmation() {
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
         let registered = KeyboardShortcut {
             key: "f24".to_owned(),
             enabled: true,
@@ -371,16 +383,7 @@ mod tests {
                 &workspace_shortcut_defaults(false),
             )
             .expect("valid system-wide shortcut");
-        let mut fixture = Fixture(
-            Editor {
-                shortcut_scope: ShortcutScope::SystemWide,
-                ..Editor::default()
-            },
-            SettingsEditor::with_settings(settings),
-        );
-        let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("shortcut surface");
-        let mut context = Context::new(theme);
-        context.frame(&mut surface, &mut fixture);
+        let mut test = shortcuts(ShortcutScope::SystemWide, 470, settings);
         let action = ShortcutAction::MasterAutomation;
         let row = t!(
             "settings.shortcut_binding",
@@ -391,40 +394,31 @@ mod tests {
             shortcut = t!("common.none")
         );
         let assign = t!("settings.assign_shortcut_action");
-        activate(&mut context, &mut surface, &mut fixture, &row);
-        control(&context, Role::Dialog, &t!("settings.assign_shortcut"));
+        activate(&mut test, &row);
+        assert!(test
+            .find(Role::Dialog, &t!("settings.assign_shortcut"))
+            .is_some());
 
-        context.input.shortcuts.push(Shortcut::new('k').ctrl());
-        context.frame(&mut surface, &mut fixture);
-        control(&context, Role::Label, "Ctrl+K");
-        assert!(control(&context, Role::Button, &assign).1.is_disabled());
-        assert!(context
-            .accessibility()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.role() == Role::Alert));
-        fixture.0.capture_registered_shortcut(registered);
-        surface.invalidate();
-        context.frame(&mut surface, &mut fixture);
-        control(&context, Role::Label, "Ctrl+Shift+F24");
-        assert!(control(&context, Role::Button, &assign).1.is_disabled());
-        context.input.push_key(Key::Escape);
-        context.frame(&mut surface, &mut fixture);
-        assert!(!fixture.0.recording_shortcut());
-        assert!(!fixture.1.has_unsaved_changes());
+        test.shortcut(Shortcut::new('k').ctrl());
+        assert!(test.find(Role::Label, "Ctrl+K").is_some());
+        assert!(test.get(Role::Button, &assign).node.is_disabled());
+        assert!(!test.all(Role::Alert).is_empty());
+        test.app.0.capture_registered_shortcut(registered);
+        test.frame();
+        assert!(test.find(Role::Label, "Ctrl+Shift+F24").is_some());
+        assert!(test.get(Role::Button, &assign).node.is_disabled());
+        test.key(Key::Escape);
+        assert!(!test.app.0.recording_shortcut());
+        assert!(!test.app.1.has_unsaved_changes());
 
-        activate(&mut context, &mut surface, &mut fixture, &row);
-        context
-            .input
-            .shortcuts
-            .push(Shortcut::new('m').ctrl().shift());
-        context.frame(&mut surface, &mut fixture);
-        control(&context, Role::Label, "Ctrl+Shift+M");
-        assert!(fixture.1.global().general.shortcut(action).is_none());
-        activate(&mut context, &mut surface, &mut fixture, &assign);
-        assert!(fixture.1.has_unsaved_changes());
+        activate(&mut test, &row);
+        test.shortcut(Shortcut::new('m').ctrl().shift());
+        assert!(test.find(Role::Label, "Ctrl+Shift+M").is_some());
+        assert!(test.app.1.global().general.shortcut(action).is_none());
+        activate(&mut test, &assign);
+        assert!(test.app.1.has_unsaved_changes());
         assert_eq!(
-            fixture
+            test.app
                 .1
                 .global()
                 .general
@@ -434,29 +428,20 @@ mod tests {
                 .as_deref(),
             Some("Ctrl+Shift+M")
         );
-        assert!(fixture.1.persisted().general.shortcut(action).is_none());
+        assert!(test.app.1.persisted().general.shortcut(action).is_none());
 
-        context.frame(&mut surface, &mut fixture);
-        activate(
-            &mut context,
-            &mut surface,
-            &mut fixture,
-            &t!("settings.reset_shortcuts"),
-        );
-        assert!(fixture.1.global().general.shortcut(action).is_none());
+        test.frame();
+        activate(&mut test, &t!("settings.reset_shortcuts"));
+        assert!(test.app.1.global().general.shortcut(action).is_none());
     }
 
     #[test]
     fn workspace_defaults_can_be_reassigned_cleared_and_restored() {
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut fixture = Fixture(
-            Editor::default(),
-            SettingsEditor::with_settings(crate::config::Settings::default()),
+        let mut test = shortcuts(
+            ShortcutScope::InApp,
+            600,
+            crate::config::Settings::default(),
         );
-        let mut surface = Offscreen::new(560.0, 600.0, 1.0).expect("shortcut surface");
-        let mut context = Context::new(theme);
-        context.frame(&mut surface, &mut fixture);
 
         let action = ShortcutAction::Workspace(WorkspaceShortcut::Dashboard);
         let row = |shortcut: &str| {
@@ -476,36 +461,24 @@ mod tests {
                 .map(|binding| binding.to_string())
         };
 
-        activate(&mut context, &mut surface, &mut fixture, &row("1"));
+        activate(&mut test, &row("1"));
         let assign = t!("settings.assign_shortcut_action");
-        context.input.shortcuts.push(Shortcut::new('2'));
-        context.frame(&mut surface, &mut fixture);
-        assert!(control(&context, Role::Button, &assign).1.is_disabled());
+        test.shortcut(Shortcut::new('2'));
+        assert!(test.get(Role::Button, &assign).node.is_disabled());
 
-        context.input.shortcuts.push(Shortcut::new('1').ctrl());
-        context.frame(&mut surface, &mut fixture);
-        activate(&mut context, &mut surface, &mut fixture, &assign);
-        assert_eq!(assigned(&fixture).as_deref(), Some("Ctrl+1"));
-        assert!(fixture.1.has_unsaved_changes());
+        test.shortcut(Shortcut::new('1').ctrl());
+        activate(&mut test, &assign);
+        assert_eq!(assigned(&test.app).as_deref(), Some("Ctrl+1"));
+        assert!(test.app.1.has_unsaved_changes());
 
-        context.frame(&mut surface, &mut fixture);
-        activate(&mut context, &mut surface, &mut fixture, &row("Ctrl+1"));
-        activate(
-            &mut context,
-            &mut surface,
-            &mut fixture,
-            &t!("settings.clear_shortcut"),
-        );
-        assert_eq!(assigned(&fixture), None);
+        test.frame();
+        activate(&mut test, &row("Ctrl+1"));
+        activate(&mut test, &t!("settings.clear_shortcut"));
+        assert_eq!(assigned(&test.app), None);
 
-        context.frame(&mut surface, &mut fixture);
-        activate(
-            &mut context,
-            &mut surface,
-            &mut fixture,
-            &t!("settings.reset_shortcuts"),
-        );
-        assert_eq!(assigned(&fixture).as_deref(), Some("1"));
-        assert!(!fixture.1.has_unsaved_changes());
+        test.frame();
+        activate(&mut test, &t!("settings.reset_shortcuts"));
+        assert_eq!(assigned(&test.app).as_deref(), Some("1"));
+        assert!(!test.app.1.has_unsaved_changes());
     }
 }

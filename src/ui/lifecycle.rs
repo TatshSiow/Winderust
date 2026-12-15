@@ -38,7 +38,6 @@ pub(super) struct Events {
     pub(super) error: Option<String>,
 }
 
-#[derive(Default)]
 pub(super) struct Lifecycle {
     hwnd: HWND,
     icon: Option<tray::TrayIcon>,
@@ -47,15 +46,35 @@ pub(super) struct Lifecycle {
     waker: Option<Waker>,
     hide_requested: bool,
     check_restored_position: bool,
+    session_end: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Lifecycle {
+    pub(super) fn new(session_end: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            hwnd: std::ptr::null_mut(),
+            icon: None,
+            menu_synced: false,
+            registration_attempt: None,
+            waker: None,
+            hide_requested: false,
+            check_restored_position: false,
+            session_end: Arc::new(session_end),
+        }
+    }
+
     pub(super) fn update(&mut self, app: &mut AppControl<'_>, editor: &SettingsEditor) -> Events {
         let starting = self.waker.is_none();
         if starting {
             let waker = app.waker();
             let tray_waker = waker.clone();
             tray::set_ui_wake(Some(Arc::new(move || tray_waker.wake())));
+            let session_end = Arc::clone(&self.session_end);
+            let session_waker = waker.clone();
+            tray::set_session_end_handler(Some(Arc::new(move || {
+                session_end();
+                session_waker.wake();
+            })));
             self.waker = Some(waker);
         }
 
@@ -106,9 +125,6 @@ impl Lifecycle {
             self.hwnd = hwnd;
             if !install_window_subclass(hwnd, ui.waker()) {
                 input_error = Some("Failed to attach native window events.".into());
-            }
-            if let Err(error) = window_dpi::install(hwnd) {
-                crate::backend::diagnostics::error("ui.window.dpi_install_failed", &error);
             }
             if let Err(error) = tray::set_window_icon(hwnd) {
                 crate::backend::diagnostics::error("ui.window.icon_failed", &error);
@@ -308,6 +324,7 @@ fn tray_menu_state(saved: &Settings) -> tray::MenuState {
 impl Drop for Lifecycle {
     fn drop(&mut self) {
         if self.waker.is_some() {
+            tray::set_session_end_handler(None);
             tray::set_ui_wake(None);
             tray::set_hidden_to_tray(false);
         }
@@ -366,6 +383,9 @@ unsafe extern "system" fn window_subclass(
     id: usize,
     _data: usize,
 ) -> LRESULT {
+    if let Some(result) = tray::handle_session_message(message, wparam) {
+        return result;
+    }
     if message == WM_NCDESTROY {
         WINDOW_SUBCLASS.with_borrow_mut(|window| *window = WindowSubclass::default());
         // SAFETY: remove this subclass from its live window before destruction.

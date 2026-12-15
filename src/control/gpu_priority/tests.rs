@@ -134,6 +134,8 @@ fn accepted_replacement_cancels_only_its_exact_pending_cleanup() {
 enum FakeFailure {
     BeginExited,
     QueryDenied,
+    QueryInvalidParameter,
+    VerifyInvalidParameter,
     ApplyExited,
     Open,
     Unavailable,
@@ -149,7 +151,7 @@ struct FakeRecoveryIntent {
     events: Arc<Mutex<Vec<String>>>,
 }
 
-impl GpuPriorityRecoveryIntent for FakeRecoveryIntent {
+impl ProcessRecoveryIntent for FakeRecoveryIntent {
     fn commit(self) -> Result<(), String> {
         self.events.lock().unwrap().push("commit".to_owned());
         if self.fail {
@@ -159,7 +161,7 @@ impl GpuPriorityRecoveryIntent for FakeRecoveryIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.events
             .lock()
             .unwrap()
@@ -177,7 +179,9 @@ struct FakeProcess {
 struct FakePlatform {
     processes: BTreeMap<u32, FakeProcess>,
     failures: VecDeque<FakeFailure>,
+    win32k_restricted: Option<bool>,
     events: Arc<Mutex<Vec<String>>>,
+    helper_exited: bool,
 }
 
 impl FakePlatform {
@@ -200,7 +204,9 @@ impl FakePlatform {
                 })
                 .collect(),
             failures: VecDeque::new(),
+            win32k_restricted: None,
             events: Arc::new(Mutex::new(Vec::new())),
+            helper_exited: false,
         }
     }
 
@@ -241,9 +247,11 @@ impl GpuPriorityPlatform for FakePlatform {
         Ok((process.identity.clone(), target.id))
     }
 
-    fn query(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {
+    fn query(&mut self, process: &Self::Process) -> Result<u32, GpuPriorityQueryError> {
         if self.take_failure(FakeFailure::QueryDenied) {
-            return Err(ProcessControlError::AccessDenied("query denied".into()));
+            return Err(GpuPriorityQueryError::Other(
+                ProcessControlError::AccessDenied("query denied".into()),
+            ));
         }
         let follows_apply = self
             .events
@@ -252,18 +260,35 @@ impl GpuPriorityPlatform for FakePlatform {
             .last()
             .is_some_and(|event| event.starts_with("apply:"));
         self.events.lock().unwrap().push("query".to_owned());
+        if self.take_failure(FakeFailure::QueryInvalidParameter)
+            || (follows_apply && self.take_failure(FakeFailure::VerifyInvalidParameter))
+        {
+            return Err(GpuPriorityQueryError::InvalidParameter(
+                "GPU priority query returned NTSTATUS 0xC000000D.".into(),
+            ));
+        }
         if self.take_failure(FakeFailure::Unavailable) {
-            return Err(ProcessControlError::Unavailable(
-                "GPU context unavailable".to_owned(),
+            return Err(GpuPriorityQueryError::Other(
+                ProcessControlError::Unavailable("GPU context unavailable".to_owned()),
             ));
         }
         if follows_apply && self.take_failure(FakeFailure::Verify) {
-            return Err(ProcessControlError::Failed("query failed".to_owned()));
+            return Err(GpuPriorityQueryError::Other(ProcessControlError::Failed(
+                "query failed".to_owned(),
+            )));
         }
         self.processes
             .get(process)
             .map(|process| process.priority)
-            .ok_or(ProcessControlError::ProcessExited)
+            .ok_or(GpuPriorityQueryError::Other(
+                ProcessControlError::ProcessExited,
+            ))
+    }
+
+    fn win32k_restricted(&mut self, identity: &ProcessIdentity) -> Option<bool> {
+        assert_eq!(&self.processes[&identity.id].identity, identity);
+        self.events.lock().unwrap().push("probe".into());
+        self.win32k_restricted
     }
 
     fn begin_change(
@@ -276,7 +301,7 @@ impl GpuPriorityPlatform for FakePlatform {
         if self.take_failure(FakeFailure::BeginExited) {
             return Err(ProcessControlError::ProcessExited);
         }
-        if self.take_failure(FakeFailure::Begin) {
+        if self.helper_exited || self.take_failure(FakeFailure::Begin) {
             return Err(ProcessControlError::Failed("begin failed".to_owned()));
         }
         let fail = self.take_failure(FakeFailure::Commit);
@@ -305,12 +330,16 @@ impl GpuPriorityPlatform for FakePlatform {
         Ok(())
     }
 
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.helper_exited
+    }
+
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         self.events.lock().unwrap().push(format!(
             "relinquish:{}:{}",
             identity.id, identity.creation_time
         ));
-        if self.take_failure(FakeFailure::Relinquish) {
+        if self.helper_exited || self.take_failure(FakeFailure::Relinquish) {
             Err(ProcessControlError::Failed("relinquish failed".to_owned()))
         } else {
             Ok(())
@@ -383,15 +412,19 @@ fn raw_values_match_windows_priority_hint_order_and_unknown_values_fail_closed()
 #[test]
 fn gpu_status_classifies_exit_context_unavailable_and_other_failures() {
     assert_eq!(
-        gpu_error(GpuPriorityError::ProcessExited),
+        gpu_error("query", GpuPriorityError::ProcessExited),
         ProcessControlError::ProcessExited
     );
+    for operation in ["query", "set"] {
+        assert_eq!(
+            gpu_error(operation, GpuPriorityError::ContextUnavailable(0xC000_000D)),
+            ProcessControlError::Unavailable(format!(
+                "GPU priority {operation} returned NTSTATUS 0xC000000D."
+            ))
+        );
+    }
     assert!(matches!(
-        gpu_error(GpuPriorityError::ContextUnavailable),
-        ProcessControlError::Unavailable(_)
-    ));
-    assert!(matches!(
-        gpu_error(GpuPriorityError::NtStatus(0xC000_0001)),
+        gpu_error("set", GpuPriorityError::NtStatus(0xC000_0001)),
         ProcessControlError::Failed(message) if message.contains("0xC0000001")
     ));
 }
@@ -420,6 +453,7 @@ fn unmanaged_matching_state_is_not_adopted() {
 #[test]
 fn unavailable_gpu_context_is_typed_and_does_not_create_managed_state() {
     let mut platform = FakePlatform::new(2);
+    platform.win32k_restricted = Some(true);
     platform.fail_next(FakeFailure::Unavailable);
     let mut controller = GpuPriorityController::with_platform(platform);
 
@@ -436,6 +470,226 @@ fn unavailable_gpu_context_is_typed_and_does_not_create_managed_state() {
             if message == "GPU context unavailable"
     ));
     assert!(!controller.has_managed_state());
+    assert_eq!(
+        *controller.platform.events.lock().unwrap(),
+        ["open", "query"]
+    );
+}
+
+#[test]
+fn win32k_restriction_requires_an_invalid_initial_query_and_a_positive_probe() {
+    for restriction in [Some(true), Some(false), None] {
+        let mut platform = FakePlatform::new(2);
+        platform.win32k_restricted = restriction;
+        platform.fail_next(FakeFailure::QueryInvalidParameter);
+        let mut controller = GpuPriorityController::with_platform(platform);
+        let request = claim(
+            ControlOwner::GpuPriority,
+            ProcessGpuPriority::BelowNormal,
+            GpuPriorityPreservation::Exact,
+        );
+        let result = controller.apply_policy_claim(request.clone(), true);
+        assert_eq!(
+            *controller.platform.events.lock().unwrap(),
+            ["open", "query", "probe"]
+        );
+        assert!(!controller.has_managed_state());
+        assert_eq!(controller.platform.processes[&42].priority, 2);
+        if restriction == Some(true) {
+            assert_eq!(
+                result,
+                Ok(GpuPriorityApplyOutcome::Win32kRestricted(
+                    "GPU priority query returned NTSTATUS 0xC000000D.".into(),
+                ))
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(ProcessControlError::Unavailable(
+                    "GPU priority query returned NTSTATUS 0xC000000D.".into(),
+                ))
+            );
+            assert_eq!(
+                controller.apply_policy_claim(request, true),
+                Ok(GpuPriorityApplyOutcome::Applied)
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_gpu_policy_scans_reuse_clean_checks_and_preserve_skip_behavior() {
+    use crate::{
+        action_log::{ActionLog, ActionLogLevel, ActionLogResult},
+        config::{GpuPrioritySettings, ProcessGpuPrioritySetting},
+        features::priority_control::gpu_priority::GpuPriorityManager,
+        foreground::ProcessInfo,
+        runtime::observations::CycleObservations,
+    };
+
+    let settings = GpuPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_priority: ProcessGpuPrioritySetting::Idle,
+        preserve_background_priority: false,
+        ..Default::default()
+    };
+    let observed = ProcessInfo {
+        id: 42,
+        creation_time: Some(7),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: "app-42.exe".into(),
+        image_path: Some(target(42, 7).executable_path),
+    };
+    for (restriction, failure, queries, expected_events, expected_log) in [
+        (None, None, 1, &["open", "query"][..], None),
+        (
+            Some(true),
+            Some(FakeFailure::QueryInvalidParameter),
+            1,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::SkippedInfo,
+                ActionLogLevel::Information,
+                "0xC000000D",
+            )),
+        ),
+        (
+            None,
+            Some(FakeFailure::QueryInvalidParameter),
+            10,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "0xC000000D",
+            )),
+        ),
+        (
+            None,
+            Some(FakeFailure::Unavailable),
+            10,
+            &["open", "query"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "GPU context unavailable",
+            )),
+        ),
+    ] {
+        let mut platform = FakePlatform::new(gpu_priority_raw(ProcessGpuPriority::Idle));
+        platform.win32k_restricted = restriction;
+        if let Some(failure) = failure {
+            platform.failures.extend([failure; 10]);
+        }
+        let mut controller = GpuPriorityController::with_platform(platform);
+        let mut manager = GpuPriorityManager::default();
+        let mut log = ActionLog::new(32);
+        for pass in 0..10 {
+            let mut observations = CycleObservations::with_adaptive_cpu_sample(
+                vec![observed.clone()],
+                Some(observed.id),
+                None,
+            );
+            observations.set_reuse_priority_checks(pass != 0);
+            let status = manager.update(
+                &mut controller,
+                &settings,
+                &ProcessGuardSettings::default(),
+                true,
+                true,
+                Some(observed.id),
+                &mut observations,
+                &mut log,
+            );
+            assert_eq!(status.scanned_processes, 1);
+            assert_eq!(status.skipped_processes, usize::from(failure.is_some()));
+            assert_eq!(status.failed_processes, 0);
+            assert_eq!(status.denied_processes, 0);
+            assert_eq!(status.adjusted_processes, 0);
+            assert!(status.auto_excluded_processes.is_empty());
+            assert!(status.last_error.is_none());
+        }
+        assert!(!controller.has_managed_state());
+        let events = controller.platform.events.lock().unwrap();
+        assert_eq!(*events, expected_events.repeat(queries));
+        let entries = log.entries();
+        if let Some((result, level, cause)) = expected_log {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].process_id, Some(42));
+            assert_eq!(entries[0].result, result);
+            assert_eq!(entries[0].result.level(), level);
+            assert!(entries[0].reason.contains(cause));
+        } else {
+            assert!(entries.is_empty());
+        }
+    }
+}
+
+#[test]
+fn win32k_probe_never_masks_manual_verification_or_owned_restore_errors() {
+    let mut platform = FakePlatform::new(2);
+    platform.win32k_restricted = Some(true);
+    let mut controller = GpuPriorityController::with_platform(platform);
+    let request = claim(
+        ControlOwner::GpuPriority,
+        ProcessGpuPriority::BelowNormal,
+        GpuPriorityPreservation::Exact,
+    );
+    controller
+        .platform
+        .fail_next(FakeFailure::QueryInvalidParameter);
+    assert!(matches!(
+        controller.apply_process_list_action(
+            &action_target(),
+            ProcessGpuPriority::Idle,
+            true,
+            &Default::default()
+        ),
+        Err(ProcessControlError::Unavailable(_))
+    ));
+    controller
+        .platform
+        .fail_next(FakeFailure::VerifyInvalidParameter);
+    assert!(matches!(
+        controller.apply_policy_claim(request.clone(), true),
+        Err(ProcessControlError::Unavailable(_))
+    ));
+    assert_eq!(controller.platform.processes[&42].priority, 2);
+    assert!(!controller.has_managed_state());
+
+    assert_eq!(
+        controller.apply_policy_claim(request.clone(), true),
+        Ok(GpuPriorityApplyOutcome::Applied)
+    );
+    controller
+        .platform
+        .fail_next(FakeFailure::QueryInvalidParameter);
+    assert!(matches!(
+        controller.apply_policy_claim(request, true),
+        Err(ProcessControlError::Unavailable(_))
+    ));
+    controller
+        .platform
+        .fail_next(FakeFailure::QueryInvalidParameter);
+    assert_eq!(controller.release_all_policy().failures.len(), 1);
+    assert_eq!(controller.managed_process_ids().collect::<Vec<_>>(), [42]);
+    assert!(controller.pending_releases.contains(&identity(42, 7)));
+    controller.shutdown().unwrap();
+    assert_eq!(controller.platform.processes[&42].priority, 2);
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "probe"));
 }
 
 #[test]
@@ -611,7 +865,7 @@ fn external_break_rebases_before_policy_is_reasserted() {
 }
 
 #[test]
-fn failed_external_break_relinquish_retains_the_managed_chain() {
+fn helper_exit_keeps_gpu_priority_drift_relinquished_after_rebound() {
     let platform = FakePlatform::new(2);
     let mut controller = GpuPriorityController::with_platform(platform);
     let claim = claim(
@@ -625,6 +879,20 @@ fn failed_external_break_relinquish_retains_the_managed_chain() {
 
     assert!(controller.apply_policy_claim(claim, true).is_err());
     assert!(controller.has_managed_state());
+    controller.platform.helper_exited = true;
+    controller.platform.processes.get_mut(&42).unwrap().priority = 1;
+    controller.platform.events.lock().unwrap().clear();
+
+    controller.shutdown().unwrap();
+    assert!(!controller.has_managed_state());
+    assert_eq!(controller.platform.processes[&42].priority, 1);
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.starts_with("apply:")));
 }
 
 #[test]
@@ -854,6 +1122,41 @@ fn shutdown_cleans_up_exit_during_restoration() {
     controller.platform.fail_next(FakeFailure::ApplyExited);
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "retain_pending"));
+}
+
+#[test]
+fn helper_exit_retries_unreadable_gpu_priority_restoration() {
+    let mut controller = GpuPriorityController::with_platform(FakePlatform::new(2));
+    let policy = claim(
+        ControlOwner::GpuPriority,
+        ProcessGpuPriority::BelowNormal,
+        GpuPriorityPreservation::Exact,
+    );
+    controller.apply_policy_claim(policy.clone(), true).unwrap();
+    controller.platform.helper_exited = true;
+    controller.platform.fail_next(FakeFailure::Verify);
+    assert!(controller.shutdown().is_err());
+    assert!(controller.has_managed_state());
+    assert_eq!(controller.platform.processes[&42].priority, 2);
+
+    controller.platform.events.lock().unwrap().clear();
+    controller.shutdown().unwrap();
+    assert!(!controller.has_managed_state());
+    assert!(controller.apply_policy_claim(policy, true).is_err());
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.starts_with("apply:")));
 }
 
 #[test]

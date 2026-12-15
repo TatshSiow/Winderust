@@ -246,16 +246,22 @@ fn main() {
         vec![target.clone(), stale],
         false,
         |_| Ok(()),
+        || true,
         &Default::default(),
     );
     assert!(rejected.result.is_err());
     assert!(rejected.termination_handled.is_empty());
     assert!(child.0.try_wait().map_err(|e| e.to_string())?.is_none());
 
-    let (_, process) =
-        open_process_for_restart(&ProcessControlTarget::from_action_target(&target), false)
-            .map_err(|error| error.to_string())?;
-    let prepared = process_restart::prepare(&[process], &executable)?;
+    let cancelled = restart_app(
+        vec![target.clone()],
+        false,
+        |_| Ok(()),
+        || false,
+        &Default::default(),
+    );
+    assert_eq!(cancelled.result?, RestartOutcome::Cancelled);
+    assert!(cancelled.termination_handled.is_empty());
     thread::sleep(Duration::from_millis(50));
     assert_eq!(
         fs::read_to_string(&log)
@@ -264,7 +270,6 @@ fn main() {
             .count(),
         1
     );
-    drop(prepared);
     assert!(child.0.try_wait().map_err(|e| e.to_string())?.is_none());
 
     let mut other = ChildGuard(
@@ -321,9 +326,10 @@ fn main() {
             }
             Ok(())
         },
+        || true,
         &Default::default(),
     );
-    restarted.result?;
+    assert_eq!(restarted.result?, RestartOutcome::Relaunched);
     assert_eq!(restarted.termination_handled.len(), 2);
     other.0.wait().map_err(|e| e.to_string())?;
     child.0.wait().map_err(|e| e.to_string())?;

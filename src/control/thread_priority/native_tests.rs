@@ -49,6 +49,27 @@ fn thread_priority_live_apply_and_clean_release() -> Result<(), String> {
     };
     let mut controller = ThreadPriorityController::default();
 
+    // A suspended fixture has a stable thread set across both discovery paths.
+    let policy_target = ProcessControlTarget::from_action_target(&target);
+    let (identity, _handle) = controller
+        .platform
+        .open_process(&policy_target, false)
+        .map_err(|error| error.to_string())?;
+    let mut scoped = controller
+        .platform
+        .process_thread_ids(&policy_target, &identity, false)
+        .ok_or("Could not enumerate the disposable process's threads")?;
+    let mut shared = controller
+        .platform
+        .thread_inventory()
+        .map_err(|error| error.to_string())?
+        .remove(&target.id)
+        .ok_or("Disposable process missing from shared inventory")?;
+    assert!(!scoped.is_empty());
+    scoped.sort_unstable();
+    shared.sort_unstable();
+    assert_eq!(scoped, shared);
+
     controller
         .apply_process_list_action(&target, expected, true, &Default::default())
         .map_err(|error| error.to_string())?;

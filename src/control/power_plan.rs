@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use crate::{
     backend::crash_recovery::{
-        forget_power_plan_changes, record_power_plan_change, DeferredRecoveryIntent, RecoveryIntent,
+        forget_power_plan_changes, record_power_plan_change, recovery_helper_has_exited,
+        DeferredRecoveryIntent, RecoveryIntent,
     },
     config::PowerSourceProfile,
     features::power_plan_control::ByCpuLoadMatch,
@@ -249,6 +250,7 @@ pub(crate) trait PowerPlanPlatform {
         original_guid: &str,
         expected_guid: &str,
     ) -> Result<Self::RecoveryIntent, String>;
+    fn recovery_helper_has_exited(&mut self) -> bool;
     fn forget_switches(&mut self) -> Result<(), String>;
     fn set_active(&mut self, guid: &str) -> Result<(), String>;
     fn duplicate_adaptive_plan(&mut self, source_guid: &str) -> Result<String, String>;
@@ -289,6 +291,10 @@ impl PowerPlanPlatform for WindowsPowerPlanPlatform {
 
     fn set_active(&mut self, guid: &str) -> Result<(), String> {
         set_active(guid)
+    }
+
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        recovery_helper_has_exited()
     }
 
     fn forget_switches(&mut self) -> Result<(), String> {
@@ -343,6 +349,7 @@ pub(crate) struct PowerPlanController<P: PowerPlanPlatform = WindowsPowerPlanPla
     ownership_release_pending: bool,
     uncertain_switch:
         Option<UncertainSwitch<<P::RecoveryIntent as PowerPlanRecoveryIntent>::Deferred>>,
+    local_restore_conflict: Option<String>,
     ordinary_original_guid: Option<String>,
     ordinary_expected_guid: Option<String>,
     temporary_plan: Option<TemporaryPowerPlan>,
@@ -393,6 +400,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             last_verified_application: None,
             ownership_release_pending: false,
             uncertain_switch: None,
+            local_restore_conflict: None,
             ordinary_original_guid: None,
             ordinary_expected_guid: None,
             temporary_plan: None,
@@ -519,6 +527,13 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         self.current_guid.as_deref()
     }
 
+    pub(crate) fn cpu_load_rule_index(&self) -> Option<usize> {
+        self.last_decision
+            .as_ref()
+            .filter(|decision| decision.state == DecisionState::ByCpuLoad)
+            .and_then(|decision| decision.rule_index)
+    }
+
     pub(crate) fn status(&self) -> PowerPlanStatus {
         let adaptive_target = self
             .current_guid
@@ -634,6 +649,9 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
     fn observe_active_plan(&mut self, actual_guid: &str) -> Result<(), String> {
         // The active scheme is verified even if the recovery journal cannot release ownership.
         self.current_guid = Some(actual_guid.to_owned());
+        if let Some(error) = &self.local_restore_conflict {
+            return Err(error.clone());
+        }
         if self.ownership_release_pending {
             return self.relinquish_ownership();
         }
@@ -642,13 +660,21 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             let at_target = same_guid(actual_guid, &transition.target_guid);
             let at_previous = same_guid(actual_guid, &transition.previous_guid);
             if !at_target && (!at_previous || !uncertain.allow_previous) {
+                if uncertain.recovery.is_none() {
+                    return self
+                        .stop_conflicting_local_restore(actual_guid, &transition.target_guid);
+                }
                 // Forget the whole chain in one acknowledged command. A failed
                 // Commit was never compensated, so even its previous value now
                 // represents a later external selection.
                 self.uncertain_switch = Some(uncertain);
                 return self.relinquish_ownership();
             }
-            if let Err(error) = uncertain.recovery.resolve(at_target) {
+            if let Err(error) = uncertain
+                .recovery
+                .as_mut()
+                .map_or(Ok(()), |recovery| recovery.resolve(at_target))
+            {
                 self.uncertain_switch = Some(uncertain);
                 return Err(format!(
                     "Resolving the pending power-plan change failed: {error}"
@@ -689,9 +715,13 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
 
     fn relinquish_ownership(&mut self) -> Result<(), String> {
         self.clear_decision_explanations();
-        // Keep the observed break latched until the helper acknowledges relinquishment.
+        // Keep the break latched until the journal acknowledges it or its owner has exited.
         self.ownership_release_pending = true;
-        self.platform.forget_switches()?;
+        if let Err(error) = self.platform.forget_switches() {
+            if !self.platform.recovery_helper_has_exited() {
+                return Err(error);
+            }
+        }
         self.ownership_release_pending = false;
         self.uncertain_switch = None;
         self.temporary_plan = None;
@@ -785,7 +815,27 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         target_guid: &str,
         effect: SwitchEffect,
     ) -> Result<SwitchTransition, SwitchAttemptFailure> {
-        match switch_from_verified(&mut self.platform, previous_guid.clone(), target_guid) {
+        let recovery = begin_switch_if_needed(&mut self.platform, &previous_guid, target_guid)
+            .map_err(|detail| SwitchAttemptFailure {
+                detail,
+                verified_target: false,
+            })?;
+        self.finish_switch(previous_guid, target_guid, effect, recovery)
+    }
+
+    fn finish_switch(
+        &mut self,
+        previous_guid: String,
+        target_guid: &str,
+        effect: SwitchEffect,
+        recovery: Option<P::RecoveryIntent>,
+    ) -> Result<SwitchTransition, SwitchAttemptFailure> {
+        match switch_from_verified(
+            &mut self.platform,
+            previous_guid.clone(),
+            target_guid,
+            recovery,
+        ) {
             Ok(transition) => Ok(transition),
             Err(failure) => {
                 let mut error = failure.message;
@@ -797,7 +847,9 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                     }
                 );
                 match failure.state {
-                    FailedSwitchState::Previous => self.current_guid = Some(previous_guid),
+                    FailedSwitchState::Previous => {
+                        self.current_guid = Some(previous_guid);
+                    }
                     FailedSwitchState::External(actual_guid) => {
                         self.current_guid = Some(actual_guid);
                         // The transaction has released its recovery intent (and journal lock).
@@ -819,7 +871,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                                 previous_guid,
                                 target_guid: target_guid.to_owned(),
                             },
-                            recovery,
+                            recovery: Some(recovery),
                             allow_previous,
                             effect,
                         });
@@ -845,17 +897,103 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             self.relinquish_ownership()?;
             return Ok(false);
         }
-        let transition = self
-            .switch_from_current(
-                actual_guid,
-                original_guid,
-                SwitchEffect::Automatic(temporary_effect),
-            )
-            .map_err(|failure| failure.detail)?;
+        let begin = begin_switch_if_needed(&mut self.platform, &actual_guid, original_guid);
+        let transition = match begin {
+            Ok(recovery) => {
+                if recovery.is_some() {
+                    // The active plan may have changed while the recovery helper acknowledged Begin.
+                    let current = self.read_active_guid()?;
+                    if !same_guid(&current, expected_guid) {
+                        drop(recovery);
+                        self.current_guid = Some(current);
+                        self.relinquish_ownership()?;
+                        return Ok(false);
+                    }
+                }
+                self.finish_switch(
+                    actual_guid,
+                    original_guid,
+                    SwitchEffect::Automatic(temporary_effect),
+                    recovery,
+                )
+                .map_err(|failure| failure.detail)?
+            }
+            Err(_)
+                if self.uncertain_switch.is_none()
+                    && self.local_restore_conflict.is_none()
+                    && self
+                        .last_verified_application
+                        .as_deref()
+                        .is_some_and(|guid| same_guid(guid, expected_guid))
+                    && self.platform.recovery_helper_has_exited() =>
+            {
+                let Some(transition) =
+                    self.restore_after_helper_exit(expected_guid, original_guid, temporary_effect)?
+                else {
+                    return Ok(false);
+                };
+                transition
+            }
+            Err(error) => return Err(error),
+        };
         if !matches!(temporary_effect, TemporaryEffect::Preserve) {
             self.record_ordinary_switch(&transition, temporary_effect);
         }
         Ok(true)
+    }
+
+    fn restore_after_helper_exit(
+        &mut self,
+        expected_guid: &str,
+        original_guid: &str,
+        effect: TemporaryEffect,
+    ) -> Result<Option<SwitchTransition>, String> {
+        let previous_guid = self.read_active_guid()?;
+        if !same_guid(&previous_guid, expected_guid) {
+            self.observe_active_plan(&previous_guid)?;
+            return Ok(None);
+        }
+        // A verified release may restore its original scheme after the journal owner exits.
+        let application = self.platform.set_active(original_guid);
+        match self.platform.active_guid() {
+            Ok(actual) if same_guid(&actual, original_guid) => Ok(Some(SwitchTransition {
+                previous_guid,
+                target_guid: actual,
+            })),
+            Ok(actual) if same_guid(&actual, &previous_guid) => {
+                application?;
+                Err(format!(
+                    "Power-plan restoration still reports active plan {actual}."
+                ))
+            }
+            Ok(actual) => self.stop_conflicting_local_restore(&actual, original_guid),
+            Err(error) => {
+                self.uncertain_switch = Some(UncertainSwitch {
+                    transition: SwitchTransition {
+                        previous_guid,
+                        target_guid: original_guid.to_owned(),
+                    },
+                    recovery: None,
+                    allow_previous: true,
+                    effect: SwitchEffect::Automatic(effect),
+                });
+                Err(format!("Verifying the restored power plan failed: {error}"))
+            }
+        }
+    }
+
+    fn stop_conflicting_local_restore<T>(
+        &mut self,
+        actual: &str,
+        original: &str,
+    ) -> Result<T, String> {
+        let error = format!(
+            "Power-plan restoration remains unconfirmed. Expected {original}, but Windows reported {actual}."
+        );
+        self.current_guid = Some(actual.to_owned());
+        self.local_restore_conflict = Some(error.clone());
+        self.relinquish_ownership()?;
+        Err(error)
     }
 
     fn record_ordinary_switch(
@@ -1069,6 +1207,11 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         self.cleanup_inactive_adaptive_plan()?;
 
         if self.adaptive_plan.is_none() {
+            if self.platform.recovery_helper_has_exited() {
+                return Err(
+                    "The recovery helper has exited; cannot create an Adaptive plan.".to_owned(),
+                );
+            }
             let original_guid = self.read_active_guid()?;
             self.observe_active_plan(&original_guid)?;
             let plan_guid = self.platform.duplicate_adaptive_plan(&original_guid)?;
@@ -1265,6 +1408,10 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
 
     fn restore_ordinary(&mut self, now: Instant) -> Result<(), String> {
         self.refresh_active_plan(now)?;
+        // The ordinary plan remains the Adaptive plan's baseline until that owner releases it.
+        if self.adaptive_plan.as_ref().is_some_and(|plan| plan.active) {
+            return Ok(());
+        }
         let (Some(original_guid), Some(expected_guid)) = (
             self.ordinary_original_guid.clone(),
             self.ordinary_expected_guid.clone(),
@@ -1303,6 +1450,9 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
     }
 
     fn refresh_active_plan_if_due(&mut self, now: Instant) -> Result<(), ActivePlanCheckError> {
+        if let Some(error) = &self.local_restore_conflict {
+            return Err(ActivePlanCheckError::Operation(error.clone()));
+        }
         if self.ownership_release_pending
             || self.uncertain_switch.is_some()
             || self
@@ -1456,7 +1606,8 @@ enum SwitchEffect {
 
 struct UncertainSwitch<D> {
     transition: SwitchTransition,
-    recovery: D,
+    // A local restoration after confirmed helper exit can only wait for Windows readback.
+    recovery: Option<D>,
     allow_previous: bool,
     effect: SwitchEffect,
 }
@@ -1484,25 +1635,36 @@ enum FailedSwitchState<D> {
     Pending { recovery: D, allow_previous: bool },
 }
 
+fn begin_switch_if_needed<P: PowerPlanPlatform>(
+    platform: &mut P,
+    previous_guid: &str,
+    target_guid: &str,
+) -> Result<Option<P::RecoveryIntent>, String> {
+    if same_guid(previous_guid, target_guid) {
+        return Ok(None);
+    }
+    platform.begin_switch(previous_guid, target_guid).map(Some)
+}
+
 fn switch_from_verified<P: PowerPlanPlatform>(
     platform: &mut P,
     previous_guid: String,
     target_guid: &str,
+    recovery: Option<P::RecoveryIntent>,
 ) -> Result<SwitchTransition, SwitchFailure<<P::RecoveryIntent as PowerPlanRecoveryIntent>::Deferred>>
 {
-    if same_guid(&previous_guid, target_guid) {
+    let Some(recovery) = recovery else {
+        if !same_guid(&previous_guid, target_guid) {
+            return Err(SwitchFailure {
+                message: "Missing recovery intent for a power-plan change.".to_owned(),
+                state: FailedSwitchState::Previous,
+            });
+        }
         return Ok(SwitchTransition {
             previous_guid,
             target_guid: target_guid.to_owned(),
         });
-    }
-
-    let recovery = platform
-        .begin_switch(&previous_guid, target_guid)
-        .map_err(|message| SwitchFailure {
-            message,
-            state: FailedSwitchState::Previous,
-        })?;
+    };
     if let Err(error) = platform.set_active(target_guid) {
         return compensate_failed_switch(
             platform,

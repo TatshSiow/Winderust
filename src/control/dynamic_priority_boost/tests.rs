@@ -150,7 +150,7 @@ struct FakeRecoveryIntent {
     events: Arc<Mutex<Vec<String>>>,
 }
 
-impl DynamicPriorityBoostRecoveryIntent for FakeRecoveryIntent {
+impl ProcessRecoveryIntent for FakeRecoveryIntent {
     fn commit(self) -> Result<(), String> {
         self.events.lock().unwrap().push("commit".to_owned());
         if self.fail {
@@ -160,7 +160,7 @@ impl DynamicPriorityBoostRecoveryIntent for FakeRecoveryIntent {
         }
     }
 
-    fn retain_pending(self) -> Result<(), String> {
+    fn retain_pending(self, _reason: &str) -> Result<(), String> {
         self.events
             .lock()
             .unwrap()
@@ -179,6 +179,7 @@ struct FakePlatform {
     processes: BTreeMap<u32, FakeProcess>,
     failures: VecDeque<FakeFailure>,
     events: Arc<Mutex<Vec<String>>>,
+    helper_exited: bool,
 }
 
 impl FakePlatform {
@@ -188,6 +189,7 @@ impl FakePlatform {
             processes: BTreeMap::from([(42, FakeProcess { identity, state })]),
             failures: VecDeque::new(),
             events: Arc::new(Mutex::new(Vec::new())),
+            helper_exited: false,
         }
     }
 
@@ -259,7 +261,7 @@ impl DynamicPriorityBoostPlatform for FakePlatform {
         if self.take_failure(FakeFailure::BeginExited) {
             return Err(ProcessControlError::ProcessExited);
         }
-        if self.take_failure(FakeFailure::Begin) {
+        if self.helper_exited || self.take_failure(FakeFailure::Begin) {
             return Err(ProcessControlError::Failed("begin failed".to_owned()));
         }
         let fail = self.take_failure(FakeFailure::Commit);
@@ -289,12 +291,16 @@ impl DynamicPriorityBoostPlatform for FakePlatform {
         Ok(())
     }
 
+    fn recovery_helper_has_exited(&mut self) -> bool {
+        self.helper_exited
+    }
+
     fn relinquish(&mut self, identity: &ProcessIdentity) -> Result<(), ProcessControlError> {
         self.events.lock().unwrap().push(format!(
             "relinquish:{}:{}",
             identity.id, identity.creation_time
         ));
-        if self.take_failure(FakeFailure::Relinquish) {
+        if self.helper_exited || self.take_failure(FakeFailure::Relinquish) {
             Err(ProcessControlError::Failed("relinquish failed".to_owned()))
         } else {
             Ok(())
@@ -581,69 +587,35 @@ fn process_exit_and_pid_reuse_drop_the_old_identity() {
 }
 
 #[test]
-fn begin_failure_blocks_the_mutation() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::Begin);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
+fn failed_policy_changes_leave_the_original_state_unmanaged() {
+    for failure in [
+        FakeFailure::Begin,
+        FakeFailure::Apply,
+        FakeFailure::VerificationQuery,
+    ] {
+        let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
+        platform.fail_next(failure);
+        let mut controller = DynamicPriorityBoostController::with_platform(platform);
+        let policy = claim(
+            ControlOwner::DynamicPriorityBoost,
+            DynamicPriorityBoostState::Disabled,
+        );
 
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
-}
-
-#[test]
-fn apply_failure_compensates_and_cancels_the_intent() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::Apply);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
-
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
-}
-
-#[test]
-fn verification_failure_compensates() {
-    let mut platform = FakePlatform::new(DynamicPriorityBoostState::Enabled);
-    platform.fail_next(FakeFailure::VerificationQuery);
-    let mut controller = DynamicPriorityBoostController::with_platform(platform);
-
-    assert!(controller
-        .apply_policy_claim(
-            claim(
-                ControlOwner::DynamicPriorityBoost,
-                DynamicPriorityBoostState::Disabled,
-            ),
-            true,
-        )
-        .is_err());
-    assert_eq!(
-        controller.platform.processes[&42].state,
-        DynamicPriorityBoostState::Enabled
-    );
-    assert!(!controller.has_managed_state());
+        assert!(
+            controller.apply_policy_claim(policy, true).is_err(),
+            "{failure:?}"
+        );
+        assert!(
+            controller.platform.failures.is_empty(),
+            "missed {failure:?}"
+        );
+        assert_eq!(
+            controller.platform.processes[&42].state,
+            DynamicPriorityBoostState::Enabled,
+            "{failure:?}"
+        );
+        assert!(!controller.has_managed_state(), "{failure:?}");
+    }
 }
 
 #[test]
@@ -792,6 +764,40 @@ fn shutdown_cleans_up_exit_during_restoration() {
     controller.platform.fail_next(FakeFailure::ApplyExited);
     assert!(controller.shutdown().is_ok());
     assert!(!controller.has_managed_state());
+    assert!(!controller
+        .platform
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "retain_pending"));
+}
+
+#[test]
+fn helper_exit_releases_boost_baseline_but_does_not_reacquire_it() {
+    let mut controller = DynamicPriorityBoostController::with_platform(FakePlatform::new(
+        DynamicPriorityBoostState::Enabled,
+    ));
+    let policy = claim(
+        ControlOwner::DynamicPriorityBoost,
+        DynamicPriorityBoostState::Disabled,
+    );
+    controller.apply_policy_claim(policy.clone(), true).unwrap();
+    controller.platform.fail_next(FakeFailure::Begin);
+    assert!(controller.shutdown().is_err());
+    assert_eq!(
+        controller.platform.processes[&42].state,
+        DynamicPriorityBoostState::Disabled
+    );
+
+    controller.platform.helper_exited = true;
+    controller.shutdown().unwrap();
+    assert!(!controller.has_managed_state());
+    assert!(controller.apply_policy_claim(policy, true).is_err());
+    assert_eq!(
+        controller.platform.processes[&42].state,
+        DynamicPriorityBoostState::Enabled
+    );
 }
 
 #[test]

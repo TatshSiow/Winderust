@@ -18,8 +18,8 @@ use crate::{
     },
     cpu::{process_cpu_time_percent, ProcessCpuSample},
     foreground::{
-        process_list::verified_process_executable_path, process_session_id,
-        sample_process_resources, ProcessResourceSampling,
+        process_list::verified_process_executable_path, sample_process_resources,
+        ProcessResourceSampling,
     },
     runtime::observations::CycleObservations,
 };
@@ -267,7 +267,9 @@ impl AffinityLimiter {
             None
         } else {
             Some(
-                process_session_id(self_id)
+                cycle
+                    .observations
+                    .current_session_id()
                     .ok_or("CPU Limiter could not verify the current session.")?,
             )
         };

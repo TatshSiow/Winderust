@@ -1,12 +1,7 @@
-use std::{
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
-};
-
 use cpui::accesskit::Role;
 use cpui::{
     Align, Appearance, Bitmap, Color, CursorIcon, IconName, IconSource, Key, Response, Shortcut,
-    TableColumn, Theme, Tone, Ui, Waker,
+    TableColumn, Theme, Ui, Waker,
 };
 use rust_i18n::t;
 
@@ -16,9 +11,8 @@ use super::inputs::{restrict, restrict_unsigned, stepper, InputFormat};
 use super::notifications;
 use super::table::{table_search, viewport_table, TableSortKey};
 use super::widgets::{
-    confirmation_footer, row_switch, setting_row, settings_card, settings_heading,
-    settings_section, stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure,
-    CARD_RADIUS,
+    confirmation_footer, setting_row, settings_card, settings_heading, settings_section,
+    stateful_dialog, toggle, toggle_card, with_switch_theme, CardDisclosure, CARD_RADIUS,
 };
 
 use crate::{
@@ -28,11 +22,7 @@ use crate::{
         navigation::Page,
         SettingsEditor,
     },
-    backend::{
-        diagnostics,
-        update_checker::{self, ReleaseCheck, UpdateCheckError},
-        win_util,
-    },
+    backend::{diagnostics, update_checker, win_util},
     config::{
         AccentColorSource, AccentSettings, AnimationMode, AppLanguage, AppThemeMode,
         GeneralSettings, UpdateChannel,
@@ -42,6 +32,7 @@ use crate::{
 
 mod accent_picker;
 mod shortcuts;
+mod updates;
 
 use accent_picker::AccentPicker;
 use shortcuts::{ShortcutDraft, ASSIGN_SHORTCUT_DIALOG};
@@ -59,11 +50,6 @@ pub(super) enum Action {
     Import,
     Export,
     ReplaceSettings,
-}
-
-struct PendingCheck {
-    result: Receiver<Result<ReleaseCheck, UpdateCheckError>>,
-    manual: bool,
 }
 
 struct AccentDraft {
@@ -161,11 +147,7 @@ pub(super) struct Editor {
     adjusted_custom_accents: [u32; 2],
     pub(super) contrast_theme_active: bool,
     about_icons: Option<(Color, [Bitmap; 2])>,
-    channel: Option<UpdateChannel>,
-    pending_check: Option<PendingCheck>,
-    release: Option<ReleaseCheck>,
-    update_failed: bool,
-    startup_checked: bool,
+    updates: updates::Updates,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,30 +188,23 @@ impl Editor {
     }
 
     pub(super) fn startup_update_check(&mut self, waker: Waker, settings: &SettingsEditor) {
-        if std::mem::replace(&mut self.startup_checked, true) {
-            return;
-        }
-        let saved = &settings.persisted().general;
-        if saved.check_for_updates {
-            self.begin_check(waker, saved.update_channel, false);
-        }
+        self.updates.startup(waker, &settings.persisted().general);
     }
 
     pub(super) fn update(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let general = &settings.global().general;
         self.sync_appearance(ui, general);
-        self.set_channel(general.update_channel);
-        self.receive_check(ui);
+        self.updates.poll(ui, general.update_channel);
     }
 
     pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
-        self.release.as_ref()?.available_update.as_ref()
+        self.updates.available_update()
     }
 
     #[cfg(test)]
     pub(super) fn with_test_update() -> Self {
         Self {
-            release: Some(test_release()),
+            updates: updates::Updates::with_test_update(),
             ..Self::default()
         }
     }
@@ -829,140 +804,7 @@ impl Editor {
                 }
             });
         });
-        settings_heading(ui, &t!("about.updates"));
-        settings_card(ui).children(|ui| {
-            let mut channel = settings.global().general.update_channel;
-            let previous = channel;
-            let label = t!("about.update_channel");
-            let choices = UpdateChannel::ALL.map(|v| (v, channel_label(v)));
-            let check = setting_row(ui, &label, None, |ui| {
-                ui.flow().gap(8).children(|ui| {
-                    ui.select(&mut channel, &choices).aria_label(&label).w(216);
-                    ui.button(t!("about.check_for_updates"))
-                        .outline()
-                        .disabled(self.pending_check.is_some())
-                        .clicked()
-                })
-            });
-            if channel != previous {
-                settings.edit_global(|draft| draft.general.update_channel = channel);
-                ui.request_repaint();
-            }
-            if check && !self.begin_check(ui.waker(), channel, true) {
-                notifications::error(ui, t!("about.update_check_failed"));
-            }
-            let update = self.available_update();
-            let status = if self.pending_check.is_some() {
-                Some(t!("about.checking"))
-            } else if self.update_failed {
-                Some(t!("about.update_check_failed"))
-            } else if update.is_some() {
-                None
-            } else if self.release.is_some() {
-                Some(t!("about.up_to_date"))
-            } else {
-                Some(t!("about.not_checked"))
-            };
-            ui.separator();
-            setting_row(ui, &t!("about.update_status"), None, |ui| {
-                ui.flow().gap(8).items_center().children(|ui| {
-                    if let Some(status) = status {
-                        ui.text(status);
-                    }
-                    if let Some(update) = update {
-                        if ui
-                            .button(t!("about.open_release_page"))
-                            .icon(IconName::ExternalLink)
-                            .primary()
-                            .clicked()
-                        {
-                            open_link(ui, &update.url);
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            readout(
-                ui,
-                "about.latest_version",
-                self.release
-                    .as_ref()
-                    .map_or("-", |check| &check.latest_version),
-            );
-            ui.separator();
-            readout(ui, "about.current_version", env!("CARGO_PKG_VERSION"));
-            ui.separator();
-            let mut startup = settings.global().general.check_for_updates;
-            let startup_label = t!("about.automatic_check_for_updates_on_startup");
-            if setting_row(ui, &startup_label, None, |ui| {
-                row_switch(ui, &mut startup, &startup_label)
-            }) {
-                settings.edit_global(|draft| draft.general.check_for_updates = startup);
-            }
-        });
-    }
-
-    fn set_channel(&mut self, channel: UpdateChannel) {
-        if self.channel != Some(channel) {
-            self.channel = Some(channel);
-            self.pending_check = None;
-            self.release = None;
-            self.update_failed = false;
-        }
-    }
-
-    fn begin_check(&mut self, waker: Waker, channel: UpdateChannel, manual: bool) -> bool {
-        self.set_channel(channel);
-        let (send, result) = mpsc::channel();
-        match thread::Builder::new()
-            .name("winderust-update-check".into())
-            .spawn(move || {
-                if send.send(update_checker::check(channel)).is_ok() {
-                    waker.wake();
-                }
-            }) {
-            Ok(_) => {
-                self.pending_check = Some(PendingCheck { result, manual });
-                true
-            }
-            Err(error) => {
-                diagnostics::error("settings.update_worker.start_failed", &error);
-                self.update_failed = true;
-                false
-            }
-        }
-    }
-
-    fn receive_check(&mut self, ui: &mut Ui<'_>) {
-        let Some(pending) = &self.pending_check else {
-            return;
-        };
-        let manual = pending.manual;
-        match pending.result.try_recv() {
-            Ok(Ok(release)) => {
-                if release.available_update.is_some() {
-                    let message = format!(
-                        "{}\n{} {}",
-                        t!("about.update_available"),
-                        t!("about.latest_version"),
-                        release.latest_version,
-                    );
-                    notifications::report(ui, &message, Tone::Accent);
-                }
-                self.release = Some(release);
-                self.update_failed = false;
-            }
-            Ok(Err(error)) => {
-                diagnostics::error("settings.update_check.failed", &error);
-                self.update_failed = true;
-            }
-            Err(TryRecvError::Disconnected) => self.update_failed = true,
-            Err(TryRecvError::Empty) => return,
-        }
-        self.pending_check = None;
-        if manual && self.update_failed {
-            notifications::error(ui, t!("about.update_check_failed"));
-        }
+        self.updates.view(ui, settings);
     }
 }
 
@@ -1449,7 +1291,7 @@ fn contrast_theme_keeps_the_unchecked_switch_thumb_visible() {
 
     impl cpui::App for Switch {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            row_switch(ui, &mut self.0, "Enabled");
+            super::widgets::row_switch(ui, &mut self.0, "Enabled", None);
         }
     }
 
@@ -1542,6 +1384,8 @@ fn notification_settings_stage_feature_choices_while_master_is_off() {
 
 #[test]
 fn accent_card_header_and_source_select_handle_clicks_independently() {
+    use cpui_test::{Harness, Setup};
+
     #[derive(Default)]
     struct Fixture(Editor, crate::config::AccentSettings);
 
@@ -1553,42 +1397,24 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
         }
     }
 
-    let mut theme = Theme::dark();
-    theme.motion = 0.0;
-    let mut fixture = Fixture::default();
-    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("accent card surface");
-    let mut context = cpui::Context::new(theme);
-    context.frame(&mut surface, &mut fixture);
-
-    let center = |context: &cpui::Context, role, label: &str| {
-        let bounds = context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find_map(|(_, node)| {
-                (node.role() == role && node.label() == Some(label))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
-            .expect(label);
-        (
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        )
-    };
-    let mut click = |context: &mut cpui::Context, fixture: &mut Fixture, position| {
-        context.input.pointer = Some(position);
-        (context.input.pressed, context.input.down) = (true, true);
-        context.frame(&mut surface, fixture);
-        (context.input.released, context.input.down) = (true, false);
-        context.frame(&mut surface, fixture);
+    let mut card = Harness::with(
+        Setup::new()
+            .size(560, 470)
+            .theme(Theme::dark())
+            .fonts(cpui::FontSet::default()),
+        Fixture::default(),
+    );
+    let center = |card: &Harness<Fixture>, role, label: &str| {
+        let element = card.get(role, label);
+        assert!(element.node.bounds().is_some(), "{label}");
+        element.center()
     };
     let source = t!("accent.source");
-    let header_padding = (14.0, center(&context, Role::ComboBox, &source).1);
-    click(&mut context, &mut fixture, header_padding);
-    assert_eq!(fixture.0.accent_expanded, Some(true));
-    click(&mut context, &mut fixture, header_padding);
-    assert_eq!(fixture.0.accent_expanded, Some(false));
+    let header_padding = (14.0, center(&card, Role::ComboBox, &source).1);
+    card.click_at(header_padding);
+    assert_eq!(card.app.0.accent_expanded, Some(true));
+    card.click_at(header_padding);
+    assert_eq!(card.app.0.accent_expanded, Some(false));
 
     for (label, before, after, expected_source) in [
         (t!("accent.custom"), false, true, AccentColorSource::Custom),
@@ -1599,13 +1425,11 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
             AccentColorSource::Windows,
         ),
     ] {
-        let select = center(&context, Role::ComboBox, &source);
-        click(&mut context, &mut fixture, select);
-        assert_eq!(fixture.0.accent_expanded, Some(before), "opening {label}");
-        let choice = center(&context, Role::ListBoxOption, &label);
-        click(&mut context, &mut fixture, choice);
-        assert_eq!(fixture.1.source, expected_source);
-        assert_eq!(fixture.0.accent_expanded, Some(after));
+        card.click_at(center(&card, Role::ComboBox, &source));
+        assert_eq!(card.app.0.accent_expanded, Some(before), "opening {label}");
+        card.click_at(center(&card, Role::ListBoxOption, &label));
+        assert_eq!(card.app.1.source, expected_source);
+        assert_eq!(card.app.0.accent_expanded, Some(after));
     }
 }
 
@@ -2136,64 +1960,4 @@ fn accent_feedback_keeps_saved_colors_stationary() {
             }
         }
     });
-}
-
-#[cfg(test)]
-fn test_release() -> ReleaseCheck {
-    ReleaseCheck {
-        latest_version: "v9.0.0".into(),
-        available_update: Some(update_checker::AvailableUpdate {
-            url: "https://example.invalid/release".into(),
-        }),
-    }
-}
-
-#[test]
-fn update_check_toasts_once_and_keeps_the_result_available() {
-    use std::time::{Duration, Instant};
-
-    struct Check(Editor);
-
-    impl cpui::App for Check {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.0.receive_check(ui);
-            notifications::position(ui, Some(0.0), false);
-        }
-    }
-
-    let label = t!("about.update_available");
-    for (manual, available) in [(false, true), (true, true), (false, false)] {
-        let (send, result) = mpsc::channel();
-        let mut release = test_release();
-        if !available {
-            release.available_update = None;
-        }
-        let detail = format!("{} {}", t!("about.latest_version"), release.latest_version);
-        send.send(Ok(release)).expect("deliver release check");
-        let mut fixture = Check(Editor {
-            pending_check: Some(PendingCheck { result, manual }),
-            ..Editor::default()
-        });
-        let mut theme = Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).expect("update toast surface");
-        let start = Instant::now();
-        for ms in [0, 4_999, 5_000, 5_100] {
-            context.input.time = Some(start + Duration::from_millis(ms));
-            surface.invalidate();
-            context.frame(&mut surface, &mut fixture);
-            let tree = context.accessibility();
-            let mut toasts = tree.nodes.iter().filter(|(_, node)| {
-                node.role() == Role::Status && node.label() == Some(label.as_ref())
-            });
-            let toast = toasts.next();
-            assert_eq!(toast.is_some(), available && ms < 5_000);
-            assert!(toasts.next().is_none());
-            if let Some((_, toast)) = toast {
-                assert_eq!(toast.description(), Some(detail.as_str()));
-            }
-            assert_eq!(fixture.0.available_update().is_some(), available);
-        }
-    }
 }

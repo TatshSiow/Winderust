@@ -33,6 +33,195 @@ pub(super) struct NetworkActivityThresholds {
     pub(super) bytes_out: u64,
 }
 
+#[derive(Default)]
+pub(super) struct WakePolicy {
+    pub(super) network_thresholds: Option<NetworkActivityThresholds>,
+    pub(super) audio_enabled: bool,
+}
+
+impl WakePolicy {
+    pub(super) fn from_rule(settings: &AppSuspensionSettings, rule: &AppSuspensionRule) -> Self {
+        Self {
+            network_thresholds: (settings.network_wake_enabled && rule.network_wake_enabled)
+                .then_some(NetworkActivityThresholds {
+                    bytes_in: rule.network_download_threshold_bytes,
+                    bytes_out: rule.network_upload_threshold_bytes,
+                }),
+            audio_enabled: settings.audio_wake_enabled && rule.audio_wake_enabled,
+        }
+    }
+}
+
+#[derive(Default)]
+struct WakeTargetPaths {
+    network_thresholds: NetworkActivityThresholdsByProcess,
+    audio_paths: BTreeSet<String>,
+}
+
+impl WakeTargetPaths {
+    fn for_targets(targets: &BTreeMap<u32, TargetProcess>) -> Self {
+        let mut paths = Self::default();
+        for process in targets.values() {
+            if let Some(thresholds) = process.wake.network_thresholds {
+                paths.network_thresholds.insert(process.key(), thresholds);
+            }
+            if process.wake.audio_enabled {
+                paths.audio_paths.insert(process.key());
+            }
+        }
+        paths
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WakeSample {
+    // A failed read retains the last usable baseline. Skipping a read clears the baseline.
+    pub(super) network_snapshot: Option<NetworkConnectionSnapshot>,
+    pub(super) failed_actions: usize,
+    pub(super) last_error: Option<String>,
+}
+
+type WakeReader<T> = fn(&BTreeMap<u32, TargetProcess>) -> Result<T, String>;
+
+struct WakeReaders {
+    network: WakeReader<NetworkConnectionSnapshot>,
+    audio: WakeReader<BTreeSet<String>>,
+}
+
+impl AppSuspensionManager {
+    pub(super) fn sample_wake_activity(
+        &mut self,
+        settings: &AppSuspensionSettings,
+        target_processes: &BTreeMap<u32, TargetProcess>,
+        manual_freeze_processes: &[String],
+        now: Instant,
+        action_log: &mut ActionLog,
+    ) -> WakeSample {
+        self.sample_wake_activity_with(
+            settings,
+            target_processes,
+            manual_freeze_processes,
+            now,
+            action_log,
+            WakeReaders {
+                network: network_connection_snapshot,
+                audio: audio_process_names_with_activity,
+            },
+        )
+    }
+
+    fn sample_wake_activity_with(
+        &mut self,
+        settings: &AppSuspensionSettings,
+        target_processes: &BTreeMap<u32, TargetProcess>,
+        manual_freeze_processes: &[String],
+        now: Instant,
+        action_log: &mut ActionLog,
+        readers: WakeReaders,
+    ) -> WakeSample {
+        let paths = WakeTargetPaths::for_targets(target_processes);
+        self.network_wake_windows
+            .retain(|path, _window| !contains_process(manual_freeze_processes, path));
+        self.audio_wake_windows
+            .retain(|path, _window| !contains_process(manual_freeze_processes, path));
+        if settings.network_wake_enabled {
+            self.prune_network_wake_windows(
+                |path| paths.network_thresholds.contains_key(path),
+                now,
+            );
+        } else {
+            self.network_wake_windows.clear();
+        }
+        if settings.audio_wake_enabled {
+            self.prune_audio_wake_windows(&paths.audio_paths, now);
+        } else {
+            self.audio_wake_windows.clear();
+        }
+
+        let mut sample = WakeSample::default();
+        if settings.network_wake_enabled
+            && !paths.network_thresholds.is_empty()
+            && !self.is_action_suppressed(
+                NETWORK_DETECTION_FAILURE_KEY,
+                "network activity detection",
+                action_log,
+            )
+        {
+            match (readers.network)(target_processes) {
+                Ok(snapshot) => {
+                    self.action_failure_suppression
+                        .clear_key_failure(NETWORK_DETECTION_FAILURE_KEY);
+                    let wake_paths = network_process_names_with_activity(
+                        &self.network_snapshot,
+                        &snapshot,
+                        &paths.network_thresholds,
+                    );
+                    self.extend_network_wake_windows(settings, &wake_paths, now);
+                    sample.network_snapshot = Some(snapshot);
+                }
+                Err(error) => {
+                    self.record_detector_failure(
+                        NETWORK_DETECTION_FAILURE_KEY,
+                        error,
+                        &mut sample,
+                        action_log,
+                    );
+                }
+            }
+        } else {
+            sample.network_snapshot = Some(BTreeMap::new());
+        }
+        if settings.audio_wake_enabled
+            && !self.is_action_suppressed(
+                AUDIO_DETECTION_FAILURE_KEY,
+                "audio activity detection",
+                action_log,
+            )
+        {
+            let audio_activity = if paths.audio_paths.is_empty() {
+                Ok(BTreeSet::new())
+            } else {
+                (readers.audio)(target_processes)
+            };
+            match audio_activity {
+                Ok(wake_paths) => {
+                    self.action_failure_suppression
+                        .clear_key_failure(AUDIO_DETECTION_FAILURE_KEY);
+                    self.extend_audio_wake_windows(settings, &wake_paths, now);
+                }
+                Err(error) => {
+                    self.record_detector_failure(
+                        AUDIO_DETECTION_FAILURE_KEY,
+                        error,
+                        &mut sample,
+                        action_log,
+                    );
+                }
+            }
+        }
+        sample
+    }
+
+    fn record_detector_failure(
+        &mut self,
+        key: &str,
+        error: String,
+        sample: &mut WakeSample,
+        action_log: &mut ActionLog,
+    ) {
+        sample.failed_actions += 1;
+        self.action_failure_suppression.record_key_failure(key);
+        action_log.record(
+            ActionLogFeature::AppSuspension,
+            None,
+            "",
+            ActionLogResult::Failed,
+            &error,
+        );
+        sample.last_error.get_or_insert(error);
+    }
+}
+
 pub(super) fn network_wake_duration(settings: &AppSuspensionSettings) -> Option<Duration> {
     (settings.network_wake_enabled && settings.network_wake_duration_seconds > 0)
         .then(|| bounded_suspension_duration(settings.network_wake_duration_seconds))
@@ -43,25 +232,23 @@ pub(super) fn audio_wake_duration(settings: &AppSuspensionSettings) -> Option<Du
         .then(|| bounded_suspension_duration(settings.audio_wake_duration_seconds))
 }
 
-pub(super) fn audio_process_names_with_activity(
+fn audio_process_names_with_activity(
     target_processes: &BTreeMap<u32, TargetProcess>,
 ) -> Result<BTreeSet<String>, String> {
-    if target_processes.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-
     let active_process_ids = active_audio_process_ids()?;
     Ok(target_processes
         .iter()
-        .filter(|(process_id, _process)| active_process_ids.contains(process_id))
+        .filter(|(process_id, process)| {
+            process.wake.audio_enabled && active_process_ids.contains(process_id)
+        })
         .map(|(_process_id, process)| process.key())
         .collect())
 }
 
-pub(super) fn network_connection_snapshot(
+fn network_connection_snapshot(
     target_processes: &BTreeMap<u32, TargetProcess>,
 ) -> Result<NetworkConnectionSnapshot, String> {
-    let target_ids = target_processes.keys().copied().collect::<BTreeSet<_>>();
+    let target_ids = network_target_ids(target_processes);
     let mut connections_by_pid: NetworkConnectionsByProcess = BTreeMap::new();
 
     add_tcp_connections(&mut connections_by_pid, &target_ids, AF_INET as u32)?;
@@ -69,6 +256,7 @@ pub(super) fn network_connection_snapshot(
 
     let mut snapshot = target_processes
         .values()
+        .filter(|process| process.wake.network_thresholds.is_some())
         .map(|process| (process.key(), BTreeMap::new()))
         .collect::<NetworkConnectionSnapshot>();
     for (process_id, connections) in connections_by_pid {
@@ -83,6 +271,13 @@ pub(super) fn network_connection_snapshot(
     }
 
     Ok(snapshot)
+}
+
+fn network_target_ids(targets: &BTreeMap<u32, TargetProcess>) -> BTreeSet<u32> {
+    targets
+        .iter()
+        .filter_map(|(&id, process)| process.wake.network_thresholds.is_some().then_some(id))
+        .collect()
 }
 
 pub(super) fn network_process_names_with_activity(
@@ -114,37 +309,7 @@ pub(super) fn network_process_names_with_activity(
         .collect()
 }
 
-pub(super) fn network_activity_thresholds(
-    settings: &AppSuspensionSettings,
-    target_processes: &BTreeMap<u32, TargetProcess>,
-) -> NetworkActivityThresholdsByProcess {
-    target_processes
-        .values()
-        .filter_map(|process| {
-            let (bytes_in, bytes_out) =
-                settings.network_wake_thresholds_for(&process.executable_path)?;
-            Some((
-                process.key(),
-                NetworkActivityThresholds {
-                    bytes_in,
-                    bytes_out,
-                },
-            ))
-        })
-        .collect()
-}
-
-pub(super) fn eligible_network_wake_names(
-    network_process_names: &BTreeSet<String>,
-    network_target_process_names: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    network_process_names
-        .intersection(network_target_process_names)
-        .cloned()
-        .collect()
-}
-
-pub(super) fn add_tcp_connections(
+fn add_tcp_connections(
     connections_by_pid: &mut NetworkConnectionsByProcess,
     target_ids: &BTreeSet<u32>,
     address_family: u32,
@@ -262,7 +427,7 @@ pub(super) fn tcp6_connection_activity(
 
 pub(super) fn enable_tcp4_data_stats(row: &MIB_TCPROW_LH) {
     let rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: true,
+        EnableCollection: 1,
     };
     // SAFETY: row and rw are fully initialized for the synchronous call and the supplied size
     // matches TCP_ESTATS_DATA_RW_v0.
@@ -280,7 +445,7 @@ pub(super) fn enable_tcp4_data_stats(row: &MIB_TCPROW_LH) {
 
 pub(super) fn enable_tcp6_data_stats(row: &MIB_TCP6ROW) {
     let rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: true,
+        EnableCollection: 1,
     };
     // SAFETY: row and rw are fully initialized for the synchronous call and the supplied size
     // matches TCP_ESTATS_DATA_RW_v0.
@@ -300,11 +465,11 @@ fn read_tcp_data_stats(
     read: impl FnOnce(&mut TCP_ESTATS_DATA_RW_v0, &mut TCP_ESTATS_DATA_ROD_v0) -> u32,
 ) -> Option<NetworkActivityCounters> {
     let mut rw = TCP_ESTATS_DATA_RW_v0 {
-        EnableCollection: false,
+        EnableCollection: 0,
     };
     let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
     // Windows can report success with undefined counters when collection is disabled.
-    if read(&mut rw, &mut rod) != NO_ERROR || !rw.EnableCollection {
+    if read(&mut rw, &mut rod) != NO_ERROR || rw.EnableCollection == 0 {
         return None;
     }
     Some(NetworkActivityCounters {
@@ -469,19 +634,108 @@ pub(super) fn table_rows<T: TcpOwnerRow>(
     }))
 }
 
-pub(super) fn should_skip_foreground_process(
-    process_id: u32,
-    executable_path: &Path,
-    foreground_process_id: u32,
-    foreground_executable_path: &Path,
-) -> bool {
-    process_id == foreground_process_id
-        || same_executable_path(executable_path, foreground_executable_path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_sampling_reads_only_enabled_targets_and_keeps_the_first_failure() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        static READS: AtomicU8 = AtomicU8::new(0);
+        let settings = AppSuspensionSettings {
+            network_wake_enabled: true,
+            audio_wake_enabled: true,
+            ..Default::default()
+        };
+        let process = |name: &str, path: &str, network: bool, audio| TargetProcess {
+            process_name: name.into(),
+            executable_path: path.into(),
+            creation_time: 1,
+            is_service_account: Some(false),
+            wake: WakePolicy {
+                network_thresholds: network.then_some(NetworkActivityThresholds {
+                    bytes_in: 0,
+                    bytes_out: 0,
+                }),
+                audio_enabled: audio,
+            },
+        };
+        let now = Instant::now();
+        let baseline = BTreeMap::from([(r"C:\Apps\net.exe".to_owned(), BTreeMap::new())]);
+        let mut manager = AppSuspensionManager {
+            network_snapshot: baseline.clone(),
+            ..Default::default()
+        };
+        let manual_path = r"C:\Apps\manual.exe";
+        let mut log = ActionLog::default();
+        let sample = manager.sample_wake_activity_with(
+            &settings,
+            &BTreeMap::from([
+                (1, process("net.exe", r"C:\Apps\net.exe", true, false)),
+                (2, process("audio.exe", r"C:\Apps\audio.exe", false, true)),
+                (3, process("mixed.exe", r"C:\Apps\mixed.exe", true, true)),
+                (4, process("manual.exe", manual_path, false, false)),
+            ]),
+            &[manual_path.to_owned()],
+            now,
+            &mut log,
+            WakeReaders {
+                network: |targets| {
+                    assert_eq!(READS.fetch_add(1, Ordering::Relaxed), 0);
+                    assert_eq!(network_target_ids(targets), BTreeSet::from([1, 3]));
+                    Err("Network read failed".into())
+                },
+                audio: |targets| {
+                    assert_eq!(READS.fetch_add(1, Ordering::Relaxed), 1);
+                    assert_eq!(
+                        WakeTargetPaths::for_targets(targets).audio_paths,
+                        BTreeSet::from([
+                            r"C:\Apps\audio.exe".to_owned(),
+                            r"C:\Apps\mixed.exe".to_owned()
+                        ])
+                    );
+                    Err("Audio read failed".into())
+                },
+            },
+        );
+        assert!(sample.network_snapshot.is_none());
+        assert_eq!(manager.network_snapshot, baseline);
+        assert_eq!(sample.failed_actions, 2);
+        assert_eq!(sample.last_error.as_deref(), Some("Network read failed"));
+        let mut entries = log.entries();
+        entries.sort_by_key(|entry| entry.sequence);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.reason.as_str())
+                .collect::<Vec<_>>(),
+            ["Network read failed", "Audio read failed"],
+        );
+        assert!(manager
+            .action_failure_suppression
+            .has_key_failure(NETWORK_DETECTION_FAILURE_KEY));
+        assert!(manager
+            .action_failure_suppression
+            .has_key_failure(AUDIO_DETECTION_FAILURE_KEY));
+
+        let empty_sample = manager.sample_wake_activity_with(
+            &settings,
+            &BTreeMap::new(),
+            &[],
+            now,
+            &mut log,
+            WakeReaders {
+                network: |_| panic!("no target requires network sampling"),
+                audio: |_| panic!("no target requires audio sampling"),
+            },
+        );
+        assert!(empty_sample.network_snapshot.unwrap().is_empty());
+        assert_eq!(empty_sample.failed_actions, 0);
+        assert!(!manager
+            .action_failure_suppression
+            .has_key_failure(AUDIO_DETECTION_FAILURE_KEY));
+    }
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     #[test]
@@ -556,9 +810,10 @@ mod tests {
             bytes_out: 56,
         };
         for (status, enabled, expected) in [
-            (NO_ERROR, false, None),
-            (ERROR_ACCESS_DENIED, true, None),
-            (NO_ERROR, true, Some(counters)),
+            (NO_ERROR, 0, None),
+            (ERROR_ACCESS_DENIED, 1, None),
+            (NO_ERROR, 1, Some(counters)),
+            (NO_ERROR, u8::MAX, Some(counters)),
         ] {
             let actual = read_tcp_data_stats(|rw, rod| {
                 rw.EnableCollection = enabled;

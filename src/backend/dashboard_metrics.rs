@@ -133,8 +133,8 @@ pub struct NetworkUsageSnapshot {
 
 #[derive(Default)]
 pub struct IoUsageMonitor {
-    previous: Option<IoCounterSample>,
-    handles: BTreeMap<u32, IoProcess>,
+    sampled_at: Option<Instant>,
+    processes: BTreeMap<u32, IoProcess>,
     process_ids: Vec<u32>,
 }
 
@@ -143,15 +143,11 @@ pub struct NetworkUsageMonitor {
     previous: Option<NetworkCounterSample>,
 }
 
-#[derive(Debug)]
-struct IoCounterSample {
-    processes: BTreeMap<(u32, u64), (u64, u64)>,
-    sampled_at: Instant,
-}
-
+#[derive(Default)]
 struct IoProcess {
-    handle: WinHandle,
+    handle: Option<WinHandle>,
     creation_time: u64,
+    previous: Option<(u64, u64)>,
     sampled: bool,
 }
 
@@ -200,30 +196,58 @@ fn memory_usage_from_performance(status: PERFORMANCE_INFORMATION) -> MemoryUsage
 
 impl IoUsageMonitor {
     pub fn sample(&mut self) -> IoUsageSnapshot {
-        let current = match list_process_ids(&mut self.process_ids) {
-            Ok(()) => read_system_io_counters(&mut self.handles, &self.process_ids),
-            Err(_) => {
-                self.release_handles();
-                None
-            }
-        };
-        self.update(current)
+        if list_process_ids(&mut self.process_ids).is_err() {
+            self.processes.clear();
+            self.sampled_at = None;
+            return IoUsageSnapshot::default();
+        }
+        self.update(IoProcess::read, Instant::now)
     }
 
     pub(crate) fn release_handles(&mut self) {
-        self.handles.clear();
+        // Waiting for a power source releases handles but preserves the last rate baseline.
+        for process in self.processes.values_mut() {
+            process.handle = None;
+        }
     }
 
-    fn update(&mut self, current: Option<IoCounterSample>) -> IoUsageSnapshot {
-        let previous = std::mem::replace(&mut self.previous, current);
-        let (Some(previous), Some(current)) = (previous, self.previous.as_ref()) else {
+    fn update(
+        &mut self,
+        mut read: impl FnMut(&mut IoProcess, u32) -> Option<(u64, u64)>,
+        now: impl FnOnce() -> Instant,
+    ) -> IoUsageSnapshot {
+        let mut totals = CounterDeltas::default();
+        for &pid in &self.process_ids {
+            // Unreadable PIDs can recur on every pass. Insert only after a successful read.
+            let mut entry = self.processes.entry(pid);
+            let mut fresh = IoProcess::default();
+            let process = match &mut entry {
+                Entry::Occupied(entry) => entry.get_mut(),
+                Entry::Vacant(_) => &mut fresh,
+            };
+            if process.sampled {
+                continue;
+            }
+            let Some(counters) = read(process, pid) else {
+                continue;
+            };
+            if let Some(previous) = process.previous.replace(counters) {
+                totals.add(previous, counters);
+            }
+            process.sampled = true;
+            if let Entry::Vacant(entry) = entry {
+                entry.insert(fresh);
+            }
+        }
+        // Missing or unreadable processes lose both their handle and baseline.
+        self.processes
+            .retain(|_, process| std::mem::take(&mut process.sampled));
+        let current = (!self.processes.is_empty()).then(now);
+        let previous = std::mem::replace(&mut self.sampled_at, current);
+        let Some((previous, current)) = previous.zip(current) else {
             return IoUsageSnapshot::default();
         };
-        let elapsed = current
-            .sampled_at
-            .duration_since(previous.sampled_at)
-            .as_secs_f64();
-        let Some((read, write)) = counter_rates(&previous.processes, &current.processes, elapsed)
+        let Some((read, write)) = totals.rates(current.duration_since(previous).as_secs_f64())
         else {
             return IoUsageSnapshot::default();
         };
@@ -346,9 +370,13 @@ impl NetworkUsageMonitor {
             .sampled_at
             .duration_since(previous.sampled_at)
             .as_secs_f64();
-        let Some((download, upload)) =
-            counter_rates(&previous.interfaces, &current.interfaces, elapsed)
-        else {
+        let mut totals = CounterDeltas::default();
+        for (identity, &counters) in &current.interfaces {
+            if let Some(&old) = previous.interfaces.get(identity) {
+                totals.add(old, counters);
+            }
+        }
+        let Some((download, upload)) = totals.rates(elapsed) else {
             return NetworkUsageSnapshot::default();
         };
         NetworkUsageSnapshot {
@@ -359,90 +387,56 @@ impl NetworkUsageMonitor {
     }
 }
 
-fn counter_rates<K: Ord>(
-    previous: &BTreeMap<K, (u64, u64)>,
-    current: &BTreeMap<K, (u64, u64)>,
-    elapsed: f64,
-) -> Option<(f64, f64)> {
-    if elapsed <= 0.0 {
-        return None;
-    }
-    let mut totals = None;
-    for (identity, &(first, second)) in current {
-        let Some(&(old_first, old_second)) = previous.get(identity) else {
-            continue;
-        };
-        let (Some(first), Some(second)) =
-            (first.checked_sub(old_first), second.checked_sub(old_second))
+#[derive(Default)]
+struct CounterDeltas(Option<(u64, u64)>);
+
+impl CounterDeltas {
+    fn add(&mut self, old: (u64, u64), new: (u64, u64)) {
+        let (Some(first), Some(second)) = (new.0.checked_sub(old.0), new.1.checked_sub(old.1))
         else {
-            continue;
+            return;
         };
-        let (total_first, total_second) = totals.get_or_insert((0u64, 0u64));
+        let (total_first, total_second) = self.0.get_or_insert((0, 0));
         *total_first = total_first.saturating_add(first);
         *total_second = total_second.saturating_add(second);
     }
-    totals.map(|(first, second)| (first as f64 / elapsed, second as f64 / elapsed))
-}
 
-fn read_system_io_counters(
-    handles: &mut BTreeMap<u32, IoProcess>,
-    process_ids: &[u32],
-) -> Option<IoCounterSample> {
-    let mut processes = BTreeMap::new();
-    for &process_id in process_ids {
-        let process = match handles.entry(process_id) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let Some(process) = IoProcess::open(process_id) else {
-                    continue;
-                };
-                entry.insert(process)
-            }
-        };
-        if process.sampled {
-            continue;
+    fn rates(self, elapsed: f64) -> Option<(f64, f64)> {
+        if elapsed <= 0.0 {
+            return None;
         }
-        let Some(counters) = process.counters() else {
-            continue;
-        };
-        process.sampled = true;
-        processes.insert(
-            (process_id, process.creation_time),
-            (counters.ReadTransferCount, counters.WriteTransferCount),
-        );
+        self.0
+            .map(|(first, second)| (first as f64 / elapsed, second as f64 / elapsed))
     }
-    // Retaining successful handles in place pins each PID to its sampled generation.
-    handles.retain(|_, process| std::mem::take(&mut process.sampled));
-    (!processes.is_empty()).then_some(IoCounterSample {
-        processes,
-        sampled_at: Instant::now(),
-    })
 }
 
 impl IoProcess {
-    fn open(process_id: u32) -> Option<Self> {
-        if process_id == 0 {
-            return None;
+    fn set_generation(&mut self, creation_time: u64) {
+        if self.creation_time != creation_time {
+            self.previous = None;
+            self.creation_time = creation_time;
         }
-        // SAFETY: process_id came from the system snapshot and the handle is not inheritable.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-        if handle.is_null() {
-            return None;
-        }
-        let handle = WinHandle::new(handle);
-        let creation_time = handle.process_creation_time()?;
-        Some(Self {
-            handle,
-            creation_time,
-            sampled: false,
-        })
     }
 
-    fn counters(&self) -> Option<IO_COUNTERS> {
+    fn read(&mut self, pid: u32) -> Option<(u64, u64)> {
+        if pid == 0 {
+            return None;
+        }
+        if self.handle.is_none() {
+            // SAFETY: pid came from the system snapshot and the handle is not inheritable.
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if handle.is_null() {
+                return None;
+            }
+            let handle = WinHandle::new(handle);
+            self.set_generation(handle.process_creation_time()?);
+            self.handle = Some(handle);
+        }
+        let handle = self.handle.as_ref()?;
         let mut counters = IO_COUNTERS::default();
         // SAFETY: the owned handle is still open and counters is writable for the call.
-        let ok = unsafe { GetProcessIoCounters(self.handle.raw(), &mut counters) };
-        (ok != 0).then_some(counters)
+        let ok = unsafe { GetProcessIoCounters(handle.raw(), &mut counters) };
+        (ok != 0).then_some((counters.ReadTransferCount, counters.WriteTransferCount))
     }
 }
 
@@ -586,62 +580,108 @@ mod tests {
     fn io_sampler_keeps_only_handles_for_current_processes() {
         let pid = std::process::id();
         let mut monitor = IoUsageMonitor::default();
-        let first = read_system_io_counters(&mut monitor.handles, &[pid]).unwrap();
-        let tracked = &monitor.handles[&pid];
+        monitor.process_ids.push(pid);
+        let now = Instant::now();
+        assert_eq!(
+            monitor.update(IoProcess::read, || now),
+            IoUsageSnapshot::default()
+        );
+        let tracked = &monitor.processes[&pid];
         let creation_time = tracked.creation_time;
-        let handle = tracked.handle.raw();
-        assert!(first.processes.contains_key(&(pid, creation_time)));
+        let handle = tracked.handle.as_ref().unwrap().raw();
 
-        let second = read_system_io_counters(&mut monitor.handles, &[pid, pid]).unwrap();
-        assert_eq!(second.processes.len(), 1);
-        assert!(second.processes.contains_key(&(pid, creation_time)));
-        assert_eq!(monitor.handles[&pid].handle.raw(), handle);
+        monitor.process_ids.push(pid);
+        let mut reads = 0;
+        let second = monitor.update(
+            |process, id| {
+                reads += 1;
+                process.read(id)
+            },
+            || now + Duration::from_secs(1),
+        );
+        assert!(second.bytes_per_second.is_some());
+        assert_eq!(reads, 1);
+        assert_eq!(monitor.processes.len(), 1);
+        assert_eq!(monitor.processes[&pid].creation_time, creation_time);
+        assert_eq!(
+            monitor.processes[&pid].handle.as_ref().unwrap().raw(),
+            handle
+        );
 
-        assert!(read_system_io_counters(&mut monitor.handles, &[0]).is_none());
-        assert!(monitor.handles.is_empty());
+        monitor.release_handles();
+        assert!(monitor.processes[&pid].handle.is_none());
+        let resumed = monitor.update(IoProcess::read, || now + Duration::from_secs(2));
+        assert!(resumed.bytes_per_second.is_some());
+        assert_eq!(monitor.processes[&pid].creation_time, creation_time);
+
+        monitor.process_ids = vec![0];
+        assert_eq!(
+            monitor.update(IoProcess::read, Instant::now),
+            IoUsageSnapshot::default()
+        );
+        assert!(monitor.processes.is_empty());
+        assert!(monitor.sampled_at.is_none());
     }
 
     #[test]
     fn io_rates_ignore_process_churn_and_reset_after_sampling_failure() {
         let now = Instant::now();
         type ProcessCounters = ((u32, u64), (u64, u64));
-        let sample = |seconds, processes: &[ProcessCounters]| {
-            Some(IoCounterSample {
-                processes: processes.iter().copied().collect(),
-                sampled_at: now + std::time::Duration::from_secs(seconds),
-            })
-        };
         let mut monitor = IoUsageMonitor::default();
+        let mut sample = |seconds, processes: &[ProcessCounters]| {
+            monitor.process_ids = processes.iter().map(|&((pid, _), _)| pid).collect();
+            let mut readings = processes.iter().copied();
+            monitor.update(
+                |process, pid| {
+                    let ((id, creation), counters) = readings.next().unwrap();
+                    assert_eq!(id, pid);
+                    process.set_generation(creation);
+                    Some(counters)
+                },
+                || now + Duration::from_secs(seconds),
+            )
+        };
         assert_eq!(
-            monitor.update(sample(0, &[((1, 10), (100, 200)), ((2, 20), (9000, 9000))])),
+            sample(0, &[((1, 10), (100, 200)), ((2, 20), (9000, 9000))]),
             IoUsageSnapshot::default()
         );
         // Process 2 exited; its reused PID and a newly accessible process must establish baselines.
-        let rates = monitor.update(sample(
+        let rates = sample(
             2,
             &[
                 ((1, 10), (300, 600)),
                 ((2, 30), (50000, 50000)),
                 ((3, 40), (80000, 80000)),
             ],
-        ));
+        );
         assert_eq!(rates.read_bytes_per_second, Some(100.0));
         assert_eq!(rates.write_bytes_per_second, Some(200.0));
         assert_eq!(rates.bytes_per_second, Some(300.0));
-        assert_eq!(monitor.update(None), IoUsageSnapshot::default());
+        assert_eq!(sample(3, &[]), IoUsageSnapshot::default());
         assert_eq!(
-            monitor.update(sample(4, &[((1, 10), (900, 900))])),
+            sample(4, &[((1, 10), (900, 900))]),
+            IoUsageSnapshot::default()
+        );
+        assert_eq!(sample(5, &[((1, 10), (1, 1))]), IoUsageSnapshot::default());
+        assert_eq!(sample(6, &[((1, 10), (1, 1))]).bytes_per_second, Some(0.0));
+        assert_eq!(sample(6, &[((1, 10), (2, 2))]), IoUsageSnapshot::default());
+        assert_eq!(
+            sample(7, &[((1, 10), (100, 1))]),
             IoUsageSnapshot::default()
         );
         assert_eq!(
-            monitor.update(sample(5, &[((1, 10), (1, 1))])),
+            sample(8, &[((1, 10), (101, 2))]).bytes_per_second,
+            Some(2.0)
+        );
+        // An unreadable process must re-prime even if it returns with the same creation time.
+        assert_eq!(
+            monitor.update(|_, _| None, Instant::now),
             IoUsageSnapshot::default()
         );
+        assert!(monitor.processes.is_empty());
         assert_eq!(
-            monitor
-                .update(sample(6, &[((1, 10), (1, 1))]))
-                .bytes_per_second,
-            Some(0.0)
+            monitor.update(|_, _| Some((200, 200)), Instant::now),
+            IoUsageSnapshot::default()
         );
     }
     #[test]

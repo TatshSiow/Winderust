@@ -18,8 +18,8 @@ use crate::runtime::automation::RuntimeStatusSnapshot;
 use super::{
     table::{table_empty_state, table_fill_width, TableRows, TableSortKey},
     widgets::{
-        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_bulk_heading,
-        table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
+        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_choices,
+        table_settings_dialog, table_settings_select_width,
     },
 };
 
@@ -147,14 +147,14 @@ impl Editor {
             });
             ui.separator();
             let filter_changed = settings_section(ui, &t!("action_log.filters"), |ui| {
-                let levels_changed = filters(
+                let levels_changed = table_settings_choices(
                     ui,
                     &t!("action_log.level_filter"),
                     &mut self.levels,
                     &ActionLogLevel::ALL,
                     action_log_level_label,
                 );
-                let features_changed = filters(
+                let features_changed = table_settings_choices(
                     ui,
                     &t!("action_log.feature_filter"),
                     &mut self.features,
@@ -313,11 +313,14 @@ impl Editor {
             AFFECTED_PROCESSES,
             t!("action_log.affected_processes", count = self.affected.len()),
             |ui, open| {
-                ui.scroll().w_fill().max_h(240).gap(4).children(|ui| {
-                    for process in &self.affected {
-                        process_label(ui, process);
-                    }
-                });
+                let height = ui.theme().row_height * self.affected.len() as f32;
+                let list = ui.list(self.affected.len());
+                let list = if height > 240.0 {
+                    list.h(240).scrollbar_gutter()
+                } else {
+                    list.h(height)
+                };
+                list.show(|ui, row| process_label(ui, &self.affected[row]));
                 if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) && open
                 {
                     ui.close_dialog(AFFECTED_PROCESSES);
@@ -335,39 +338,6 @@ fn process_label(ui: &mut Ui<'_>, label: &str) {
         ui.icon(IconName::FloatingWindow).size(16);
         ui.text(label).truncate().tooltip(label);
     });
-}
-
-fn filters<T: Copy + PartialEq>(
-    ui: &mut Ui<'_>,
-    heading: &str,
-    selected: &mut Vec<T>,
-    options: &[T],
-    label: impl Fn(T) -> String,
-) -> bool {
-    ui.column().w_fill().gap(4).children(|ui| {
-        let bulk_selection =
-            table_settings_bulk_heading(ui, heading, selected.len(), options.len());
-        match bulk_selection {
-            Some(BulkSelection::All) => *selected = options.to_vec(),
-            Some(BulkSelection::None) => selected.clear(),
-            None => {}
-        }
-        let mut changed = bulk_selection.is_some();
-        table_settings_grid(ui).children(|ui| {
-            for &option in options {
-                let mut checked = selected.contains(&option);
-                if ui.checkbox(&mut checked, label(option)).changed() {
-                    if checked {
-                        selected.push(option);
-                    } else {
-                        selected.retain(|item| *item != option);
-                    }
-                    changed = true;
-                }
-            }
-        });
-        changed
-    })
 }
 
 #[cfg(test)]
@@ -420,6 +390,32 @@ mod tests {
             result,
             reason: "Fixture result".into(),
         }
+    }
+
+    #[test]
+    fn informational_skips_use_the_info_filter_and_skipped_label_in_both_languages() {
+        crate::ui::test_both_languages(|language| {
+            let mut log = Log::new(Arc::from([
+                entry(1, "Informational.exe", ActionLogResult::SkippedInfo),
+                entry(2, "Warning.exe", ActionLogResult::Skipped),
+            ]));
+            let mut context = Context::new(Theme::dark());
+            context.set_locale(crate::ui::locale(language));
+            let mut surface = Offscreen::new(1080.0, 430.0, 1.0).expect("log surface");
+            let visible = |context: &Context, text: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
+            };
+            log.editor.levels = vec![ActionLogLevel::Information];
+            context.frame(&mut surface, &mut log);
+            assert!(visible(&context, "Informational.exe"));
+            assert!(visible(&context, "INFO"));
+            assert!(visible(&context, &t!("action_log.skipped")));
+            assert!(!visible(&context, "Warning.exe"));
+        });
     }
 
     #[test]
@@ -519,7 +515,11 @@ mod tests {
             &mut context,
             &mut log,
             Role::CheckBox,
-            &t!("action_log.error"),
+            &format!(
+                "{} · {}",
+                t!("action_log.level_filter"),
+                t!("action_log.error")
+            ),
         );
         assert!(!log.editor.levels.contains(&ActionLogLevel::Error));
         assert!(!log.settings.has_unsaved_changes());
@@ -670,34 +670,31 @@ mod tests {
 
     #[test]
     fn compact_log_can_scroll_to_process_groups_and_open_details() {
-        let mut log = Log::new(Arc::from([
-            entry(1, "One.exe", ActionLogResult::Failed),
-            entry(2, "Two.exe", ActionLogResult::Failed),
-        ]));
-        let mut surface = Offscreen::new(560.0, 430.0, 1.0).expect("log surface");
-        let mut context = Context::new(Theme::dark());
-        context.frame(&mut surface, &mut log);
-        context.input.pointer = Some((300.0, 80.0));
-        context.input.scroll_x = TABLE_WIDTH;
-        context.frame(&mut surface, &mut log);
+        use cpui_test::{Harness, Setup};
 
-        let tree = context.accessibility();
-        let label = t!("action_log.affected_processes", count = 2);
-        let (id, node) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&label))
-            .expect("group details control");
-        assert!(node
-            .bounds()
-            .is_some_and(|bounds| bounds.x0 >= 0.0 && bounds.x1 <= 560.0));
-        assert!(context.accessibility_action(ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: *id,
-            data: None,
-        }));
-        context.frame(&mut surface, &mut log);
-        assert_eq!(log.editor.affected, ["Two.exe (2)", "One.exe (1)"]);
+        for count in [2, 512] {
+            let entries = (1..=count)
+                .map(|pid| entry(pid, "Worker.exe", ActionLogResult::Failed))
+                .collect();
+            let mut test = Harness::with(Setup::new().size(560, 430), Log::new(entries));
+            test.scroll_at((300.0, 80.0), TABLE_WIDTH, 0.0);
+            let label = t!("action_log.affected_processes", count = count);
+            let button = test.get(Role::Button, &label).rect();
+            assert!(button.x >= 0.0 && button.x + button.w <= 560.0);
+            test.click(Role::Button, &label);
+            let first = test.get(Role::Label, &format!("Worker.exe ({count})"));
+            let close = t!("common.close");
+            let footer = test.get(Role::Button, &close).rect();
+            let last = "Worker.exe (1)";
+            if count > 2 {
+                assert!(test.find(Role::Label, last).is_none());
+                test.scroll_at(first.center(), 0.0, 100_000.0);
+                assert_eq!(test.get(Role::Button, &close).rect(), footer);
+            }
+            let row = test.get(Role::Label, last).rect();
+            assert!(row.y + row.h <= footer.y);
+            test.click(Role::Button, &close);
+            assert!(test.find(Role::Dialog, &label).is_none());
+        }
     }
 }

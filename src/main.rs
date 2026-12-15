@@ -172,7 +172,7 @@ fn main() {
         backend::diagnostics::error("ui.workspace.failed", error);
     }
     if let Err(error) =
-        crash_recovery::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
+        application::shutdown::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
     {
         backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
     }
@@ -448,52 +448,48 @@ mod tests {
         assert!(error.raw_os_error().is_some());
     }
 
+    // These checks cover ordering across startup, worker dispatch and shutdown.
+    pub(crate) fn source_scope<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        let offset = source
+            .find(start)
+            .unwrap_or_else(|| panic!("missing {start}"));
+        source[offset..]
+            .split_once(end)
+            .unwrap_or_else(|| panic!("missing {end} after {start}"))
+            .0
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_source_call_order(source: &str, start: &str, end: &str, calls: &[&str]) {
+        let body = source_scope(source, start, end);
+        let mut previous_end = 0;
+        for call in calls {
+            let index = body
+                .find(call)
+                .unwrap_or_else(|| panic!("missing {call} in {start}"));
+            assert!(index >= previous_end, "{call} out of order in {start}");
+            previous_end = index + call.len();
+        }
+    }
+
     #[test]
     fn application_startup_orders_helper_instance_and_runtime() {
-        let source = include_str!("main.rs");
-        let main_body = source
-            .split_once("fn main()")
-            .expect("main function")
-            .1
-            .split_once("struct SingleInstanceRestoreEvent")
-            .expect("main function end")
-            .0;
-        let helper_mode = main_body
-            .find("run_watchdog_if_requested")
-            .expect("helper mode");
-        let elevated_relaunch = main_body
-            .find("elevated_relaunch_requested")
-            .expect("elevated relaunch handoff");
-        let single_instance = main_body
-            .find("acquire_single_instance")
-            .expect("single-instance guard");
-        let admin_check = main_body
-            .find("is_running_as_admin")
-            .expect("administrator check");
-        let admin_relaunch = main_body
-            .find("relaunch_as_admin")
-            .expect("administrator relaunch");
-        let restore_event = main_body
-            .find("SingleInstanceRestoreEvent::create")
-            .expect("duplicate launch restore event");
-        let handoff = main_body
-            .find("with_watchdog_handoff")
-            .expect("startup recovery handoff");
-        let recovery = main_body
-            .find("RecoveryClient::start")
-            .expect("RecoveryClient startup");
-        let application = main_body.find("ui::run_workspace(").expect("CPUI startup");
-        let runtime = main_body
-            .find("RuntimeHandle::start")
-            .expect("runtime startup");
-        assert!(helper_mode < elevated_relaunch);
-        assert!(elevated_relaunch < single_instance);
-        assert!(single_instance < admin_check);
-        assert!(admin_check < admin_relaunch);
-        assert!(admin_relaunch < restore_event);
-        assert!(restore_event < handoff);
-        assert!(handoff < recovery);
-        assert!(recovery < runtime);
-        assert!(runtime < application);
+        assert_source_call_order(
+            include_str!("main.rs"),
+            "fn main()",
+            "struct SingleInstanceRestoreEvent",
+            &[
+                "run_watchdog_if_requested",
+                "elevated_relaunch_requested",
+                "acquire_single_instance",
+                "is_running_as_admin",
+                "relaunch_as_admin",
+                "SingleInstanceRestoreEvent::create",
+                "with_watchdog_handoff",
+                "RecoveryClient::start",
+                "RuntimeHandle::start",
+                "ui::run_workspace(",
+            ],
+        );
     }
 }

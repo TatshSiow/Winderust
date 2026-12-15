@@ -2,7 +2,7 @@
 
 use super::colors::{contrast_ratio, relative_luminance};
 use super::widgets::{
-    dialog_footer, power_profile_control, reveal_progress_with_exit, selection_surface, CARD_RADIUS,
+    power_profile_control, reveal_progress_with_exit, selection_surface, CARD_RADIUS,
 };
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -18,7 +18,7 @@ use crate::application::navigation::{
 };
 use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
-use crate::backend::crash_recovery::{shutdown_runtime_and_recovery, RecoveryClient};
+use crate::backend::crash_recovery::RecoveryClient;
 use crate::backend::power_source;
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings, ShortcutAction};
@@ -26,17 +26,18 @@ use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
-    App, AppControl, Appearance, ButtonVariant, Color, CursorIcon, FileDialog, FileDialogOutcome,
-    Font, IconName, Key, KeyCode, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui,
-    Window,
+    App, AppControl, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, Font, IconName,
+    Key, KeyCode, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
 use std::{
     io,
-    sync::{mpsc, Arc, Mutex},
+    sync::{Arc, Mutex},
 };
 
-const EXIT_DIALOG: &str = "workspace-exit";
+mod exit;
+use exit::{ExitAction, Shutdown, EXIT_DIALOG};
+
 const SETTINGS_IMPORT: &str = "workspace-settings-import";
 const SETTINGS_EXPORT: &str = "workspace-settings-export";
 const LOG_EXPORT: &str = "workspace-action-log-export";
@@ -59,18 +60,6 @@ enum PowerPlanTab {
     Setup,
     Automation,
     Advanced,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExitAction {
-    Exit,
-    SaveAndExit,
-    ExitWithoutSaving,
-}
-
-struct Shutdown {
-    done: mpsc::Receiver<()>,
-    action: ExitAction,
 }
 
 pub(crate) fn run_workspace(
@@ -108,6 +97,7 @@ impl Workspace {
         warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
     ) -> Self {
+        let session_runtime = Arc::downgrade(&runtime);
         Self {
             settings,
             runtime,
@@ -118,7 +108,11 @@ impl Workspace {
             shortcut_toast: None,
             recovery_client,
             shutdown: None,
-            lifecycle: lifecycle::Lifecycle::default(),
+            lifecycle: lifecycle::Lifecycle::new(move || {
+                if let Some(runtime) = session_runtime.upgrade() {
+                    runtime.request_session_end();
+                }
+            }),
             reader: ReaderState::Parked,
             metrics_reader: ReaderState::Parked,
             dashboard: dashboard::Dashboard::default(),
@@ -185,17 +179,12 @@ struct Workspace {
 
 impl App for Workspace {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(shutdown) = &self.shutdown {
-            if shutdown.done.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                self.exit_dialog(ui);
-            } else {
-                ui.quit();
-            }
+        if self.render_shutdown(ui) {
             return;
         }
         let window_events = self.refresh(ui);
         self.settings_pages.update(ui, &mut self.settings);
-        self.power_pages.poll_switch(ui);
+        self.power_pages.update(ui, &self.status.power_plan_status);
         self.interrupt_timing.poll(ui);
         self.watchdog.poll_actions(ui);
         self.processes.poll_action(ui);
@@ -217,6 +206,10 @@ impl App for Workspace {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.runtime.session_ending() {
+            app.quit();
+            return;
+        }
         if self.shutdown.is_some() {
             return;
         }
@@ -256,6 +249,10 @@ impl App for Workspace {
 
 impl Workspace {
     fn workspace(&mut self, ui: &mut Ui<'_>) {
+        if !self.navigation_available(ui) {
+            // A dialog can raise the toast stack above its footer during layout.
+            notifications::position(ui, Some(0.0), false);
+        }
         let title_height = ui.theme().control_height_lg;
         let window_width = ui.window_size().0;
         let side_space = TITLE_SIDE_SPACE.max(3.0 * title_height + SEARCH_CAPTION_GAP);
@@ -492,9 +489,9 @@ impl Workspace {
             self.settings_pages.invalidate_appearance();
         }
         if self.navigation_available(ui) {
-            if ui.input().back {
+            if ui.back_pressed() {
                 self.navigate_history(false);
-            } else if ui.input().forward {
+            } else if ui.forward_pressed() {
                 self.navigate_history(true);
             }
             if window_events.context_menu_key && self.page == Page::Dashboard {
@@ -518,6 +515,7 @@ impl Workspace {
             ReadRequest::Dashboard {
                 gpu_usage: self.settings.global().process_list.gpu_usage_visible(),
                 gpu_memory: self.settings.global().process_list.gpu_memory_visible(),
+                priorities: super::PriorityRequest::from_settings(self.settings.persisted()),
             }
         } else {
             self.metrics_reader.park();
@@ -525,11 +523,16 @@ impl Workspace {
                 generation: self.status.generation,
             }
         };
-        if let Some(Reading::Dashboard(processes)) =
-            self.reader
-                .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
+        match self
+            .reader
+            .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
         {
-            self.processes.record(processes);
+            Some(Reading::Dashboard(processes)) => self.processes.record(processes),
+            Some(Reading::DashboardRows(snapshot)) => self.processes.record(Ok(snapshot)),
+            Some(Reading::DashboardGpuMemory(memory)) => {
+                self.processes.record_initial_gpu_memory(memory);
+            }
+            _ => {}
         }
         window_events
     }
@@ -562,6 +565,7 @@ impl Workspace {
         self.reader.park();
         self.metrics_reader.park();
         self.processes.clear_snapshot();
+        self.power_pages.invalidate_catalog();
     }
 
     fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
@@ -910,6 +914,9 @@ impl Workspace {
             .scrollbar_gutter()
             .gap(12)
             .children(|ui| {
+                if self.page.supports_power_source_profiles() {
+                    super::table::sync_rule_profile(ui, self.settings.selected_power_source());
+                }
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
                         ui,
@@ -1126,6 +1133,9 @@ impl Workspace {
         }
         self.history.visit(page);
         if self.page != page {
+            if self.page == Page::AdvancedPowerPlanTuning {
+                self.advanced_power_plan.cancel_refresh();
+            }
             self.settings_pages.cancel_shortcut_capture();
             self.page = page;
         }
@@ -1296,7 +1306,9 @@ impl Workspace {
             Motion::new(if available { 0.125 } else { 0.0 }).cubic_bezier(0.4, 0.0, 1.0, 1.0);
         let save_reveal = reveal_progress_with_exit(ui, "unsaved-settings-notice", unsaved, exit);
         if !unsaved && save_reveal == 0.0 {
-            notifications::position(ui, Some(0.0), available);
+            if available {
+                notifications::position(ui, Some(0.0), true);
+            }
             return;
         }
         let inline = notifications::inline_actions(ui);
@@ -1483,6 +1495,9 @@ impl Workspace {
     }
 
     fn file_results(&mut self, ui: &mut Ui<'_>) {
+        if ui.input().file_dialog_unavailable.is_some() {
+            notifications::error(ui, t!("status.file_dialog_unavailable"));
+        }
         if let Some([path]) = ui.file_dialog_result(SETTINGS_IMPORT) {
             let saved_shortcuts =
                 lifecycle::system_wide_shortcuts(self.settings.persisted()).collect();
@@ -1547,77 +1562,6 @@ impl Workspace {
         }
     }
 
-    fn exit_dialog(&mut self, ui: &mut Ui<'_>) {
-        let action = self.shutdown.as_ref().map(|shutdown| shutdown.action);
-        let exiting = action.is_some();
-        if std::mem::take(&mut self.request_exit) {
-            self.advanced_power_plan.cancel_review(ui);
-            self.exit_after_tuning_review = false;
-            ui.open_dialog(EXIT_DIALOG);
-        }
-        if exiting && !ui.is_dialog_open(EXIT_DIALOG) {
-            ui.open_dialog(EXIT_DIALOG);
-        }
-        let pending = action.map_or_else(
-            || self.pending_changes(),
-            |action| action != ExitAction::Exit,
-        );
-        let blocking = if self.interrupt_timing.export_writing() {
-            Some("interrupt_timing.export_saving")
-        } else {
-            self.power_pages
-                .switch_pending()
-                .then_some("power_plan_control.switching")
-        };
-        ui.dialog(EXIT_DIALOG)
-            .title(t!("exit_prompt.title"))
-            .children(|ui| {
-                ui.scroll().w_fill().h(88).gap(8).children(|ui| {
-                    ui.text(t!(if exiting {
-                        "exit_prompt.restoring"
-                    } else if let Some(blocking) = blocking {
-                        blocking
-                    } else if pending {
-                        "exit_prompt.unsaved"
-                    } else {
-                        "exit_prompt.message"
-                    }));
-                });
-                dialog_footer(ui, |ui| {
-                    if ui
-                        .button(t!("common.cancel"))
-                        .outline()
-                        .disabled(exiting)
-                        .clicked()
-                    {
-                        ui.close_dialog(EXIT_DIALOG);
-                    }
-                    if pending
-                        && exit_button(
-                            ui,
-                            ExitAction::SaveAndExit,
-                            action,
-                            blocking.is_some() || !self.can_save(),
-                        )
-                    {
-                        self.request_save(ui, true);
-                    }
-                    let exit = if pending {
-                        ExitAction::ExitWithoutSaving
-                    } else {
-                        ExitAction::Exit
-                    };
-                    if exit_button(ui, exit, action, blocking.is_some()) {
-                        self.begin_shutdown(ui, exit);
-                    }
-                });
-            });
-        if exiting && !ui.is_dialog_open(EXIT_DIALOG) {
-            ui.open_dialog(EXIT_DIALOG);
-            ui.request_repaint();
-        }
-    }
-
     fn tuning_review(&mut self, ui: &mut Ui<'_>) {
         if self.advanced_power_plan.review_dialog(ui, &self.status) {
             let exit = std::mem::take(&mut self.exit_after_tuning_review);
@@ -1629,67 +1573,6 @@ impl Workspace {
             ui.request_repaint();
         }
     }
-
-    fn begin_shutdown(&mut self, ui: &mut Ui<'_>, action: ExitAction) {
-        crate::backend::diagnostics::event(
-            "application.exit.requested",
-            "Exit requested; restoring managed state.",
-        );
-        let runtime = Arc::clone(&self.runtime);
-        let recovery = self.recovery_client.clone();
-        let capture = self.interrupt_timing.take_capture();
-        let (finished, done) = mpsc::channel();
-        let wake = ui.waker();
-        match std::thread::Builder::new()
-            .name("winderust-shutdown".into())
-            .spawn(move || {
-                if let Err(error) = shutdown_runtime_and_recovery(&runtime, recovery.as_deref()) {
-                    crate::backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
-                }
-                if let Some(capture) = capture {
-                    if let Err(error) = capture.finish() {
-                        crate::backend::diagnostics::error(
-                            "interrupt_timing.capture.finish_failed",
-                            &error,
-                        );
-                    }
-                }
-                let _ = finished.send(());
-                wake.wake();
-            }) {
-            Ok(_) => {
-                self.shutdown = Some(Shutdown { done, action });
-                ui.request_repaint();
-            }
-            Err(error) => {
-                crate::backend::diagnostics::error("ui.shutdown_worker.start_failed", &error);
-                ui.quit();
-            }
-        }
-    }
-}
-
-fn exit_button(
-    ui: &mut Ui<'_>,
-    action: ExitAction,
-    shutdown: Option<ExitAction>,
-    blocked: bool,
-) -> bool {
-    let loading = shutdown == Some(action);
-    let (label, variant) = if loading {
-        ("exit_prompt.exiting", ButtonVariant::Secondary)
-    } else {
-        match action {
-            ExitAction::Exit => ("tray.exit", ButtonVariant::Danger),
-            ExitAction::SaveAndExit => ("exit_prompt.save_and_exit", ButtonVariant::Primary),
-            ExitAction::ExitWithoutSaving => ("exit_prompt.without_saving", ButtonVariant::Danger),
-        }
-    };
-    ui.button(t!(label))
-        .variant(variant)
-        .loading(loading)
-        .disabled(shutdown.is_some() || blocked)
-        .clicked()
 }
 
 impl Drop for Workspace {
@@ -1739,37 +1622,15 @@ fn appearance(theme: AppThemeMode) -> Appearance {
 }
 
 fn cpui_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
-    const FUNCTION_KEYS: [Key; 12] = [
-        Key::F1,
-        Key::F2,
-        Key::F3,
-        Key::F4,
-        Key::F5,
-        Key::F6,
-        Key::F7,
-        Key::F8,
-        Key::F9,
-        Key::F10,
-        Key::F11,
-        Key::F12,
-    ];
     if !binding.enabled {
         return None;
     }
-    let key = if let Some(number) = binding
-        .key
-        .strip_prefix(['f', 'F'])
-        .filter(|key| !key.is_empty())
-    {
-        let index = number.parse::<usize>().ok()?.checked_sub(1)?;
-        KeyCode::Named(*FUNCTION_KEYS.get(index)?)
+    let key = if let Ok(character) = binding.key.parse::<char>() {
+        KeyCode::from(character)
     } else {
-        let mut chars = binding.key.chars();
-        let character = chars.next()?;
-        if chars.next().is_some() {
-            return None;
-        }
-        KeyCode::Char(character.to_ascii_lowercase())
+        // Match the numeric function keys accepted by the settings validator.
+        let number = binding.key.strip_prefix(['f', 'F'])?.parse::<u8>().ok()?;
+        Shortcut::parse(&format!("f{number}"))?.key
     };
     Some(Shortcut {
         key,
@@ -1786,6 +1647,33 @@ fn cpui_shortcut(binding: &KeyboardShortcut) -> Option<Shortcut> {
 mod tests {
     use super::*;
     use crate::ui::widgets::tab_bar;
+    use cpui_test::{Harness, Setup};
+    use exit::EXIT_DELAY_NOTICE_AFTER;
+    use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn workspace_shortcuts_accept_function_numbers_and_single_characters_only() {
+        let mut binding = KeyboardShortcut {
+            key: "F01".into(),
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        assert_eq!(
+            cpui_shortcut(&binding),
+            Some(Shortcut::new(Key::F1).ctrl().shift())
+        );
+        binding.key = "-".into();
+        assert_eq!(
+            cpui_shortcut(&binding),
+            Some(Shortcut::new('-').ctrl().shift())
+        );
+        for invalid in ["f13", "escape", "ctrl-k"] {
+            binding.key = invalid.into();
+            assert_eq!(cpui_shortcut(&binding), None);
+        }
+    }
 
     #[test]
     fn shortcut_dispatch_uses_saved_bindings_and_preserves_other_drafts() {
@@ -1821,67 +1709,61 @@ mod tests {
                 .unwrap();
         });
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut app = Fixture(
-            Workspace::new(editor, runtime, Vec::new(), None),
-            false,
-            false,
-            String::new(),
+        let mut test = Harness::with(
+            Setup::new()
+                .size(560, 470)
+                .theme(cpui::Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            Fixture(
+                Workspace::new(editor, runtime, Vec::new(), None),
+                false,
+                false,
+                String::new(),
+            ),
         );
-        let mut context = cpui::Context::new(cpui::Theme::dark());
-        context.set_window_focused(true);
-        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
-        let press = |context: &mut cpui::Context,
-                     surface: &mut cpui::Offscreen,
-                     app: &mut Fixture,
-                     shortcut| {
-            context.input.shortcuts.push(shortcut);
-            surface.invalidate();
-            context.frame(surface, app);
-        };
-        app.0
+        test.ctx.set_window_focused(true);
+        test.app
+            .0
             .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
-        assert!(!app.0.settings.persisted().keep_running.enabled);
-        app.0.settings.save().unwrap();
-        app.0
+        assert!(!test.app.0.settings.persisted().keep_running.enabled);
+        test.app.0.settings.save().unwrap();
+        test.app
+            .0
             .settings
             .edit_global(|settings| settings.memory_trim.enabled = true);
-        assert!(!app.0.settings.persisted().memory_trim.enabled);
+        assert!(!test.app.0.settings.persisted().memory_trim.enabled);
 
-        press(
-            &mut context,
-            &mut surface,
-            &mut app,
-            cpui_shortcut(&chord).unwrap(),
-        );
-        assert!(!app.0.settings.persisted().keep_running.enabled);
-        context.set_window_focused(false);
-        app.0
+        test.shortcut(cpui_shortcut(&chord).unwrap());
+        assert!(!test.app.0.settings.persisted().keep_running.enabled);
+        test.ctx.set_window_focused(false);
+        test.app
+            .0
             .handle_system_wide_shortcuts(vec![ShortcutAction::KeepRunning]);
-        assert!(app.0.settings.persisted().keep_running.enabled);
-        assert!(app.0.settings.global().memory_trim.enabled);
-        assert!(!app.0.settings.persisted().memory_trim.enabled);
+        assert!(test.app.0.settings.persisted().keep_running.enabled);
+        assert!(test.app.0.settings.global().memory_trim.enabled);
+        assert!(!test.app.0.settings.persisted().memory_trim.enabled);
 
-        app.1 = true;
-        context.set_window_focused(true);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        app.1 = false;
-        context.set_window_focused(false);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        context.set_window_focused(true);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::Watchdog);
-        app.0.navigate(Page::KeepRunning);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('2'));
-        assert_eq!(app.0.page, Page::KeepRunning);
+        test.app.1 = true;
+        test.ctx.set_window_focused(true);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.app.1 = false;
+        test.ctx.set_window_focused(false);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.ctx.set_window_focused(true);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::Watchdog);
+        test.app.0.navigate(Page::KeepRunning);
+        test.shortcut(Shortcut::new('2'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
 
         let remapped = KeyboardShortcut {
             key: "0".into(),
             ctrl: false,
             ..chord.clone()
         };
-        app.0.settings.edit_global(|settings| {
+        test.app.0.settings.edit_global(|settings| {
             settings
                 .general
                 .set_shortcut(
@@ -1891,37 +1773,37 @@ mod tests {
                 )
                 .unwrap();
         });
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.0.page, Page::KeepRunning);
-        app.0.settings.save().unwrap();
-        press(&mut context, &mut surface, &mut app, Shortcut::new('1'));
-        assert_eq!(app.0.page, Page::KeepRunning);
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.0.page, Page::Dashboard);
-        app.0.navigate(Page::KeepRunning);
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
+        test.app.0.settings.save().unwrap();
+        test.shortcut(Shortcut::new('1'));
+        assert_eq!(test.app.0.page, Page::KeepRunning);
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.0.page, Page::Dashboard);
+        test.app.0.navigate(Page::KeepRunning);
 
-        context.input.shortcuts.push(Shortcut {
-            key: KeyCode::Char('/'),
-            mods: Mods::default(),
-        });
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
-        assert!(!app.0.search.is_open());
+        test.shortcut(Shortcut::new('/'));
+        assert!(!test.app.0.search.is_open());
 
-        let search = &app.0.settings.persisted().general.search_shortcut.primary;
-        context.input.shortcuts.push(cpui_shortcut(search).unwrap());
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
-        assert!(app.0.search.is_open());
+        let search = cpui_shortcut(
+            &test
+                .app
+                .0
+                .settings
+                .persisted()
+                .general
+                .search_shortcut
+                .primary,
+        );
+        test.shortcut(search.unwrap());
+        assert!(test.app.0.search.is_open());
 
-        app.0.search = search::Editor::default();
-        app.2 = true;
-        surface.invalidate();
-        context.frame(&mut surface, &mut app);
-        context.input.text.push('0');
-        press(&mut context, &mut surface, &mut app, Shortcut::new('0'));
-        assert_eq!(app.3, "0");
-        assert_eq!(app.0.page, Page::KeepRunning);
+        test.app.0.search = search::Editor::default();
+        test.app.2 = true;
+        test.frame();
+        test.shortcut(Shortcut::new('0'));
+        assert_eq!(test.app.3, "0");
+        assert_eq!(test.app.0.page, Page::KeepRunning);
     }
 
     #[test]
@@ -1956,13 +1838,24 @@ mod tests {
                     context.frame(&mut window, &mut app);
                     let tree = context.accessibility();
                     let bounds = |role, label: &str| {
-                        tree.nodes
+                        let rect = tree
+                            .nodes
                             .iter()
                             .find(|(_, node)| node.role() == role && node.label() == Some(label))
                             .and_then(|(_, node)| node.bounds())
-                            .expect("visible title bar control")
+                            .expect("visible title bar control");
+                        assert!(
+                            context.title_bar_widget_at(
+                                rect.x0.midpoint(rect.x1) as f32,
+                                rect.y0.midpoint(rect.y1) as f32,
+                            ),
+                            "{label} must receive pointer input at {width}px, scale {scale}"
+                        );
+                        rect
                     };
                     let search = bounds(Role::TextInput, &t!("dashboard.search_placeholder"));
+                    let title_midline = search.y0.midpoint(search.y1) as f32;
+                    assert!(!context.title_bar_widget_at(6.0, title_midline));
                     assert!(search.x1 > search.x0, "{width}px at {scale}: {search:?}");
                     let scaled_theme = theme.with_text_scale(scale);
                     let icon_and_gap =
@@ -2091,6 +1984,45 @@ mod tests {
                 node.role() == Role::Label && node.value() == Some(update_label.as_ref())
             }));
         }
+    }
+
+    #[test]
+    fn file_dialog_failure_notifies_while_cancellation_is_silent() {
+        struct Export(Workspace, Option<action_log::Action>);
+
+        impl App for Export {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.file_results(ui);
+                self.0.handle_log_action(ui, self.1.take());
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            saved.general.language = language;
+            let mut settings = SettingsEditor::with_memory_storage(saved);
+            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let workspace = Workspace::new(settings, runtime, Vec::new(), None);
+            let mut test = Harness::new(Export(workspace, None));
+            test.ctx.set_locale(crate::ui::locale(language));
+
+            for unavailable in [false, true] {
+                test.app.1 = Some(action_log::Action::Export(Arc::default()));
+                let (id, _) = test.frame().file_dialog.expect("Action Log export");
+                assert!(test.app.0.log_export.is_some());
+                if unavailable {
+                    test.ctx.input.file_dialog_unavailable = Some(id);
+                } else {
+                    test.ctx.input.file_dialog = Some((id, Vec::new()));
+                }
+                test.frame();
+                assert!(test.app.0.log_export.is_none());
+                assert_eq!(test.all(Role::Status).len(), usize::from(unavailable));
+            }
+            let error = t!("status.file_dialog_unavailable");
+            assert!(test.find(Role::Status, &error).is_some());
+        });
     }
 
     #[test]
@@ -2642,20 +2574,84 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shutdown_keeps_the_confirmation_and_replaces_the_chosen_action() {
-        struct Prompt(Workspace);
+    struct ExitPrompt(Workspace);
 
-        impl App for Prompt {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                if self.0.shutdown.is_some() {
-                    self.0.ui(ui);
-                } else {
-                    self.0.exit_dialog(ui);
-                }
+    impl App for ExitPrompt {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if self.0.shutdown.is_some() {
+                self.0.ui(ui);
+            } else {
+                self.0.exit_dialog(ui);
             }
         }
+    }
 
+    #[test]
+    fn cancelling_exit_preserves_unsaved_settings() {
+        crate::ui::test_both_languages(check_cancel_exit);
+    }
+
+    fn check_cancel_exit(language: crate::config::AppLanguage) {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.general.language = language;
+        saved.general.show_feature_status_on_cards = true;
+        let mut settings = SettingsEditor::with_memory_storage(saved);
+        settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None));
+        app.0.request_exit = true;
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        context.set_locale(crate::ui::locale(language));
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        assert!(!context.frame(&mut surface, &mut app).quit);
+        let cancel = t!("common.cancel");
+        let (target_node, _) = context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(&cancel) && !node.is_disabled()
+            })
+            .expect("Cancel button before cleanup starts");
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+        assert!(!context.frame(&mut surface, &mut app).quit);
+        surface.invalidate();
+        assert!(!context.frame(&mut surface, &mut app).quit);
+
+        assert!(!app.0.request_exit);
+        assert!(app.0.shutdown.is_none());
+        assert!(app.0.settings.has_unsaved_changes());
+        assert!(!app.0.settings.global().general.show_feature_status_on_cards);
+        assert!(
+            app.0
+                .settings
+                .persisted()
+                .general
+                .show_feature_status_on_cards
+        );
+        assert!(context
+            .accessibility()
+            .nodes
+            .iter()
+            .all(|(_, node)| node.role() != Role::Dialog));
+    }
+
+    #[test]
+    fn shutdown_keeps_the_confirmation_and_replaces_the_chosen_action() {
+        crate::ui::test_both_languages(check_shutdown_confirmation);
+    }
+
+    fn check_shutdown_confirmation(language: crate::config::AppLanguage) {
         for (action, label) in [
             (ExitAction::Exit, t!("tray.exit")),
             (ExitAction::SaveAndExit, t!("exit_prompt.save_and_exit")),
@@ -2666,16 +2662,18 @@ mod tests {
         ] {
             let mut saved = Settings::default();
             saved.general.enabled = false;
+            saved.general.language = language;
             let mut settings = SettingsEditor::with_settings(saved);
             if action != ExitAction::Exit {
                 settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
             }
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Prompt(Workspace::new(settings, runtime, Vec::new(), None));
+            let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None));
             app.0.request_exit = true;
             let mut theme = cpui::Theme::dark();
             theme.motion = 0.0;
             let mut context = cpui::Context::new(theme);
+            context.set_locale(crate::ui::locale(language));
             let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
             context.frame(&mut surface, &mut app);
 
@@ -2713,8 +2711,12 @@ mod tests {
             if action == ExitAction::SaveAndExit {
                 app.0.settings.cancel();
             }
-            let (_finished, done) = mpsc::channel();
-            app.0.shutdown = Some(Shutdown { done, action });
+            let (finished, done) = mpsc::channel();
+            app.0.shutdown = Some(Shutdown::Restoring {
+                done,
+                action,
+                notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+            });
             surface.invalidate();
             context.frame(&mut surface, &mut app);
 
@@ -2733,7 +2735,116 @@ mod tests {
             surface.invalidate();
             context.frame(&mut surface, &mut app);
             assert_eq!(dialog(&context), before);
+
+            if let Some(Shutdown::Restoring { notice_at, .. }) = &mut app.0.shutdown {
+                *notice_at = Instant::now();
+            }
+            let shows_message = |context: &cpui::Context, label: &str| {
+                context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            };
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog(&context), before);
+            assert!(shows_message(&context, &t!("exit_prompt.still_restoring")));
+
+            finished
+                .send(Err("simulated restore failure".into()))
+                .unwrap();
+            surface.invalidate();
+            context.frame(&mut surface, &mut app);
+            assert_eq!(dialog(&context), before);
+            assert!(shows_message(&context, &t!("exit_prompt.unconfirmed")));
+            assert!(!button(&context, &t!("tray.exit")).1.is_disabled());
         }
+    }
+
+    #[test]
+    fn successful_cleanup_keeps_requesting_exit_across_render_passes() {
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let (finished, done) = mpsc::channel();
+        workspace.shutdown = Some(Shutdown::Restoring {
+            done,
+            action: ExitAction::Exit,
+            notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+        });
+        finished.send(Ok(())).unwrap();
+        drop(finished);
+
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        for _ in 0..2 {
+            surface.invalidate();
+            assert!(context.frame(&mut surface, &mut workspace).quit);
+            assert!(matches!(workspace.shutdown, Some(Shutdown::Confirmed)));
+        }
+    }
+
+    #[test]
+    fn shutdown_worker_disconnect_without_result_requires_explicit_exit() {
+        crate::ui::test_both_languages(check_disconnected_exit);
+    }
+
+    fn check_disconnected_exit(language: crate::config::AppLanguage) {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        let mut saved = Settings::default();
+        saved.general.enabled = false;
+        saved.general.language = language;
+        let mut settings = SettingsEditor::with_settings(saved);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let (finished, done) = mpsc::channel();
+        workspace.shutdown = Some(Shutdown::Restoring {
+            done,
+            action: ExitAction::Exit,
+            notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
+        });
+        drop(finished);
+
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        context.set_locale(crate::ui::locale(language));
+        let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        assert!(!context.frame(&mut surface, &mut workspace).quit);
+        assert!(matches!(workspace.shutdown, Some(Shutdown::Unconfirmed)));
+
+        context.input.push_key(Key::Escape);
+        assert!(!context.frame(&mut surface, &mut workspace).quit);
+        surface.invalidate();
+        assert!(!context.frame(&mut surface, &mut workspace).quit);
+        assert!(matches!(workspace.shutdown, Some(Shutdown::Unconfirmed)));
+
+        let nodes = context.accessibility().nodes;
+        let message = t!("exit_prompt.unconfirmed");
+        assert!(nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(&message) || node.value() == Some(&message)));
+        let exit = t!("tray.exit");
+        let (target_node, _) = nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(&exit) && !node.is_disabled()
+            })
+            .expect("Exit button for unconfirmed cleanup");
+        assert!(!context.accessibility().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some(t!("common.cancel").as_ref())
+        }));
+        assert!(context.accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        }));
+        assert!(context.frame(&mut surface, &mut workspace).quit);
     }
 
     #[test]
@@ -2758,73 +2869,52 @@ mod tests {
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
-        let tuning = advanced_power_plan::Editor::with_pending_fixture(&mut settings);
+        let tuning = advanced_power_plan::Editor::with_pending_fixture();
         let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
-        let mut app = ReviewFlow(workspace, None);
-        let mut theme = cpui::Theme::dark();
-        theme.motion = 0.0;
-        let mut context = cpui::Context::new(theme);
-        let mut surface = cpui::Offscreen::new(840.0, 620.0, 1.0).expect("review test surface");
-
-        let button = |context: &cpui::Context, label: &str| {
-            context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find_map(|(_, node)| {
-                    (node.role() == cpui::accesskit::Role::Button
-                        && node.label() == Some(label)
-                        && !node.is_disabled())
-                    .then(|| node.bounds())
-                    .flatten()
-                })
+        let mut test = Harness::with(
+            Setup::new()
+                .size(840, 620)
+                .theme(cpui::Theme::dark())
+                .fonts(cpui::FontSet::default()),
+            ReviewFlow(workspace, None),
+        );
+        let button = |test: &Harness<ReviewFlow>, label: &str| {
+            test.find(Role::Button, label)
+                .filter(|button| !button.node.is_disabled())?
+                .node
+                .bounds()
         };
         for (exit, label) in [
             (false, t!("common.save")),
             (true, t!("exit_prompt.save_and_exit")),
         ] {
-            app.0.request_exit = exit;
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
-            let bounds = button(&context, &label).expect("enabled save button");
-            context.input.pointer = Some((
-                ((bounds.x0 + bounds.x1) * 0.5) as f32,
-                ((bounds.y0 + bounds.y1) * 0.5) as f32,
-            ));
-            (context.input.pressed, context.input.down) = (true, true);
-            context.frame(&mut surface, &mut app);
-            (context.input.released, context.input.down) = (true, false);
-            context.frame(&mut surface, &mut app);
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
+            test.app.0.request_exit = exit;
+            test.frame();
+            assert!(button(&test, &label).is_some());
+            test.click(Role::Button, &label);
+            test.frame();
 
-            assert!(button(&context, &t!("settings.apply")).is_some());
-            assert_eq!(app.0.exit_after_tuning_review, exit);
-            assert!(app.0.settings.has_unsaved_changes());
+            assert!(button(&test, &t!("settings.apply")).is_some());
+            assert_eq!(test.app.0.exit_after_tuning_review, exit);
+            assert!(test.app.0.settings.has_unsaved_changes());
 
-            context.input.push_key(Key::Escape);
-            context.frame(&mut surface, &mut app);
-            surface.invalidate();
-            context.frame(&mut surface, &mut app);
+            test.key(Key::Escape);
+            test.frame();
 
-            assert!(button(&context, &t!("settings.apply")).is_none());
-            assert!(button(&context, &label).is_some());
-            assert!(app.0.settings.has_unsaved_changes());
-            assert!(app.0.advanced_power_plan.has_pending_changes());
-            assert!(app.0.shutdown.is_none());
+            assert!(button(&test, &t!("settings.apply")).is_none());
+            let footer = button(&test, &label).expect("enabled save button after cancellation");
+            assert!(test.app.0.settings.has_unsaved_changes());
+            assert!(test.app.0.advanced_power_plan.has_pending_changes());
+            assert!(test.app.0.shutdown.is_none());
             if exit {
-                let footer = button(&context, &label);
-                app.1 = Some("The settings file could not be saved.".into());
-                surface.invalidate();
-                context.frame(&mut surface, &mut app);
-                assert_eq!(button(&context, &label), footer);
-                assert!(context.accessibility().nodes.iter().any(|(_, node)| {
-                    node.role() == Role::Status
-                        && node.label() == Some("The settings file could not be saved.")
-                }));
+                let error = "The settings file could not be saved.";
+                test.app.1 = Some(error.into());
+                test.frame();
+                assert_eq!(button(&test, &label), Some(footer));
+                assert!(test.find(Role::Status, error).is_some());
             }
         }
     }

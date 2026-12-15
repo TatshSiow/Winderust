@@ -28,7 +28,7 @@ impl LocalZone {
 
     fn static_rules(&self) -> Option<TIME_ZONE_INFORMATION> {
         let zone = &self.0;
-        if !zone.DynamicDaylightTimeDisabled && zone.TimeZoneKeyName[0] != 0 {
+        if zone.DynamicDaylightTimeDisabled == 0 && zone.TimeZoneKeyName[0] != 0 {
             return None;
         }
         // Disabling dynamic history can still leave fixed transition dates in this snapshot.
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn disabled_daylight_saving_uses_the_captured_fixed_bias() {
         let mut zone = test_zone("Eastern Standard Time");
-        zone.0.DynamicDaylightTimeDisabled = true;
+        zone.0.DynamicDaylightTimeDisabled = 1;
         zone.0.DaylightDate = SYSTEMTIME::default();
         zone.0.StandardDate = SYSTEMTIME::default();
         let local = date(2026, 7, 1).at(8, 0, 0, 123_456_789);

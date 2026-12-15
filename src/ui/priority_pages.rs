@@ -5,10 +5,10 @@ use super::table::{
     app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column, rule_enabled,
     rule_remove, rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
-use super::widgets::{row_switch, setting_row, settings_card, settings_section, toggle_card};
+use super::widgets::{setting_row, settings_card, settings_section, toggle, toggle_card};
 use crate::application::efficiency_mode;
-use crate::application::navigation::Page;
-use crate::application::priority_control::{self, Kind, Message, Tier, Value};
+use crate::application::navigation::{feature_page_enabled, feature_toggle, Page};
+use crate::application::priority_control::{Kind, Tier, Value};
 use crate::application::SettingsEditor;
 use crate::config::{
     ExecutableSelector, ProcessGpuPrioritySetting, ProcessIoPrioritySetting,
@@ -89,13 +89,21 @@ impl Editor {
             Page::MemoryPriority => Kind::Memory,
             Page::DynamicPriorityBoost => Kind::DynamicBoost,
             Page::EfficiencyMode => {
-                self.efficiency_view(ui, settings, tab);
+                if tab == Tab::Rules {
+                    self.efficiency_rules(ui, settings);
+                } else {
+                    setup_toggle(ui, settings, page, "efficiency_mode");
+                    Self::efficiency_setup(ui, settings);
+                }
                 return;
             }
             _ => return,
         };
         match tab {
-            Tab::Setup => Self::priority_setup(ui, kind, settings),
+            Tab::Setup => {
+                setup_toggle(ui, settings, page, kind.key());
+                Self::priority_setup(ui, kind, settings);
+            }
             Tab::Rules => self.priority_rules(ui, kind, settings),
             Tab::AtLaunch => ui.key("process-priority-at-launch", |ui| {
                 self.at_launch_rules(ui, settings, kind)
@@ -108,16 +116,6 @@ impl Editor {
     }
 
     fn priority_setup(ui: &mut Ui<'_>, kind: Kind, settings: &mut SettingsEditor) {
-        let mut enabled = kind.enabled(settings);
-        toggle_card(
-            ui,
-            &mut enabled,
-            &t!(format!("{}.enable", kind.key())),
-            Some(&t!(format!("{}.enable_help", kind.key()))),
-        );
-        if enabled != kind.enabled(settings) {
-            priority_control::update(settings, kind, Message::Enabled(enabled));
-        }
         let choices: Vec<_> = kind
             .choices(settings.advanced.expose_all_priority_values)
             .into_iter()
@@ -128,18 +126,14 @@ impl Editor {
             priority_section(ui, tier, |ui| {
                 if let Some(detection_key) = tier.detection_key() {
                     let mut detected = kind.detection(settings, tier);
-                    if priority_switch(ui, detection_key, &mut detected) {
-                        priority_control::update(
-                            settings,
-                            kind,
-                            Message::Detection(tier, detected),
-                        );
+                    if toggle(ui, &mut detected, detection_key, None) {
+                        kind.set_detection(settings, tier, detected);
                     }
                     ui.separator();
                 }
                 let mut value = kind.value(settings, tier);
                 if setting_select(ui, &tier_setting(tier, &setting), &mut value, &choices) {
-                    priority_control::update(settings, kind, Message::Default(tier, value));
+                    kind.set_value(settings, tier, value);
                 }
                 if let Some(mut preserve) = kind.preserve(settings, tier) {
                     ui.separator();
@@ -148,20 +142,20 @@ impl Editor {
                         Tier::VisibleWindow => "common.preserve_visible_window_priority",
                         Tier::Background => "common.preserve_background_priority",
                     };
-                    if priority_switch(ui, key, &mut preserve) {
-                        priority_control::update(settings, kind, Message::Preserve(tier, preserve));
+                    if toggle(ui, &mut preserve, key, None) {
+                        kind.set_preserve(settings, tier, preserve);
                     }
                 }
                 if let Some(protection) = tier.child_protection() {
                     ui.separator();
                     let mut current = protection.enabled(kind.child_protection(settings));
-                    if priority_switch(ui, "priority_control.protect_child_processes", &mut current)
-                    {
-                        priority_control::update(
-                            settings,
-                            kind,
-                            Message::ProtectChildren(protection, current),
-                        );
+                    if toggle(
+                        ui,
+                        &mut current,
+                        "priority_control.protect_child_processes",
+                        None,
+                    ) {
+                        protection.set(kind.child_protection_mut(settings), current);
                     }
                 }
             });
@@ -191,15 +185,16 @@ impl Editor {
             }
         });
         policy_table(ui, rows, |row, index, icons| {
-            let rule = kind.rules(settings)[index].clone();
+            let rule = &kind.rules(settings)[index];
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
-            if enabled != rule.enabled {
-                priority_control::update(settings, kind, Message::RuleEnabled(index, enabled));
-            }
             row.cell(|ui| icons.target(ui, &rule.selector));
+            if enabled != rule.enabled {
+                kind.rules_mut(settings)[index].enabled = enabled;
+            }
             for tier in Tier::ALL {
-                let current = kind.rule_value(&rule, tier);
+                let rule = &kind.rules(settings)[index];
+                let current = kind.rule_value(rule, tier);
                 if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
@@ -210,19 +205,15 @@ impl Editor {
                         &default_help,
                     )
                 }) {
-                    priority_control::update(
-                        settings,
-                        kind,
-                        Message::RuleValue(index, tier, value),
-                    );
+                    kind.set_rule_value(settings, index, tier, value);
                 }
             }
             if row.cell(rule_remove) {
                 remove = Some(index);
             }
         });
-        if let Some(index) = remove {
-            priority_control::update(settings, kind, Message::Remove(index));
+        if let Some(index) = remove.filter(|&index| index < kind.rules(settings).len()) {
+            kind.rules_mut(settings).remove(index);
         }
         if let Some(target) = self.path.add_rule_dialog(
             ui,
@@ -231,26 +222,11 @@ impl Editor {
             &settings.global().advanced.process_guard,
             |target| kind.can_add(settings, target),
         ) {
-            priority_control::update(settings, kind, Message::Add(target));
+            kind.add_rule(settings, target);
         }
     }
 
-    fn efficiency_view(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, tab: Tab) {
-        use efficiency_mode::Message;
-        if tab == Tab::Rules {
-            self.efficiency_rules(ui, settings);
-            return;
-        }
-        let mut enabled = settings.efficiency_mode.enabled;
-        toggle_card(
-            ui,
-            &mut enabled,
-            &t!("efficiency_mode.enable"),
-            Some(&t!("efficiency_mode.enable_help")),
-        );
-        if enabled != settings.efficiency_mode.enabled {
-            efficiency_mode::update(settings, Message::Enabled(enabled));
-        }
+    fn efficiency_setup(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
         let choices = [(false, t!("common.disabled")), (true, t!("common.enabled"))];
         for tier in [Tier::Background, Tier::Focus, Tier::VisibleWindow] {
             priority_section(ui, tier, |ui| {
@@ -267,8 +243,15 @@ impl Editor {
                     Tier::Background => (true, current.background_efficiency_mode),
                 };
                 if let Some(key) = tier.detection_key() {
-                    if priority_switch(ui, key, &mut detection) {
-                        efficiency_mode::update(settings, Message::Detection(tier, detection));
+                    if toggle(ui, &mut detection, key, None) {
+                        let mode = &mut settings.efficiency_mode;
+                        match tier {
+                            Tier::Focus => mode.foreground_detection_enabled = detection,
+                            Tier::VisibleWindow => {
+                                mode.visible_window_detection_enabled = detection
+                            }
+                            Tier::Background => unreachable!("Background has no detection switch"),
+                        }
                     }
                     ui.separator();
                 }
@@ -278,21 +261,24 @@ impl Editor {
                     &mut value,
                     &choices,
                 ) {
-                    efficiency_mode::update(settings, Message::Default(tier, value));
+                    let mode = &mut settings.efficiency_mode;
+                    match tier {
+                        Tier::Focus => mode.foreground_efficiency_mode = value,
+                        Tier::VisibleWindow => mode.visible_window_efficiency_mode = value,
+                        Tier::Background => mode.background_efficiency_mode = value,
+                    }
                 }
                 if let Some(protection) = tier.child_protection() {
                     ui.separator();
                     let mut protected =
                         protection.enabled(settings.efficiency_mode.child_protection);
-                    if priority_switch(
+                    if toggle(
                         ui,
-                        "priority_control.protect_child_processes",
                         &mut protected,
+                        "priority_control.protect_child_processes",
+                        None,
                     ) {
-                        efficiency_mode::update(
-                            settings,
-                            Message::ProtectChildren(protection, protected),
-                        );
+                        protection.set(&mut settings.efficiency_mode.child_protection, protected);
                     }
                 }
             });
@@ -300,7 +286,6 @@ impl Editor {
     }
 
     fn efficiency_rules(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
-        use efficiency_mode::Message;
         let choices = ProcessRuleMode::ALL.map(|mode| {
             let label = match mode {
                 ProcessRuleMode::Default => "common.default",
@@ -327,15 +312,16 @@ impl Editor {
             }
         });
         policy_table(ui, rows, |row, index, icons| {
-            let rule = settings.efficiency_mode.custom_rules[index].clone();
+            let rule = &settings.efficiency_mode.custom_rules[index];
             let mut enabled = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut enabled));
-            if enabled != rule.enabled {
-                efficiency_mode::update(settings, Message::RuleEnabled(index, enabled));
-            }
             row.cell(|ui| icons.target(ui, &rule.selector));
+            if enabled != rule.enabled {
+                settings.efficiency_mode.custom_rules[index].enabled = enabled;
+            }
             for tier in Tier::ALL {
-                let current = efficiency_mode::rule_mode(&rule, tier);
+                let rule = &settings.efficiency_mode.custom_rules[index];
+                let current = efficiency_mode::rule_mode(rule, tier);
                 if let Some(value) = row.cell(|ui| {
                     rule_select(
                         ui,
@@ -346,15 +332,17 @@ impl Editor {
                         &default_help,
                     )
                 }) {
-                    efficiency_mode::update(settings, Message::RuleMode(index, tier, value));
+                    efficiency_mode::set_rule_mode(settings, index, tier, value);
                 }
             }
             if row.cell(rule_remove) {
                 remove = Some(index);
             }
         });
-        if let Some(index) = remove {
-            efficiency_mode::update(settings, Message::Remove(index));
+        if let Some(index) =
+            remove.filter(|&index| index < settings.efficiency_mode.custom_rules.len())
+        {
+            settings.efficiency_mode.custom_rules.remove(index);
         }
         if let Some(target) = self.path.add_rule_dialog(
             ui,
@@ -363,8 +351,26 @@ impl Editor {
             &settings.global().advanced.process_guard,
             |target| efficiency_mode::can_add(settings, target),
         ) {
-            efficiency_mode::update(settings, Message::Add(target));
+            efficiency_mode::add_rule(settings, target);
         }
+    }
+}
+
+fn setup_toggle(ui: &mut Ui<'_>, settings: &mut SettingsEditor, page: Page, key: &str) {
+    let (Some(current), Some(toggle)) =
+        (feature_page_enabled(settings, page), feature_toggle(page))
+    else {
+        unreachable!("Every Priority Control page has a feature toggle");
+    };
+    let mut enabled = current;
+    toggle_card(
+        ui,
+        &mut enabled,
+        &t!(format!("{key}.enable")),
+        Some(&t!(format!("{key}.enable_help"))),
+    );
+    if enabled != current {
+        *toggle(settings) = enabled;
     }
 }
 
@@ -453,11 +459,6 @@ fn setting_select<V: Clone + PartialEq, L: std::fmt::Display>(
     setting_row(ui, label, None, |ui| {
         ui.select(value, choices).w(204).aria_label(label).changed()
     })
-}
-
-fn priority_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
-    let label = t!(key);
-    setting_row(ui, &label, None, |ui| row_switch(ui, value, &label))
 }
 
 #[cfg(test)]

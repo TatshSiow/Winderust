@@ -15,19 +15,16 @@ use crate::{
     },
     control::{
         cpu_limiter::{
-            CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget,
+            CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget, CpuLimiterTargetError,
             CpuLimiterTargetObservation,
         },
-        process::ProcessTargetKey,
-        suspension::SuspensionTarget,
+        process::{ProcessControlError, ProcessTargetKey},
+        suspension::{SuspensionError, SuspensionTarget},
     },
     foreground::{
-        is_foreground_process, process_failure_key,
-        process_list::{
-            catalog_process_executable_path, power_profile_executable_path_key,
-            verified_process_executable_path,
-        },
-        process_session_id, ProcessInfo, ProtectedProcesses,
+        process_failure_key,
+        process_list::{power_profile_executable_path_key, verified_process_executable_path},
+        ProcessInfo,
     },
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
@@ -116,16 +113,16 @@ impl CpuLimiterManager {
             let Ok(process_ids) = observations.visible_window_process_ids() else {
                 return self.paused(controller, action_log);
             };
-            process_ids
+            Some(process_ids)
         } else {
-            Default::default()
+            None
         };
 
         let current_process_id = std::process::id();
         let current_session_id = if allow_cross_session_process_control {
             None
         } else {
-            let Some(session_id) = process_session_id(current_process_id) else {
+            let Some(session_id) = observations.current_session_id() else {
                 return self.paused(controller, action_log);
             };
             Some(session_id)
@@ -139,19 +136,15 @@ impl CpuLimiterManager {
             }
         };
         let foreground_executable_path =
-            foreground_process_id.and_then(|id| catalog_process_executable_path(&processes, id));
+            foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
         if needs_foreground && foreground_executable_path.is_none() {
             return self.paused(controller, action_log);
         }
         self.release_pending = false;
 
         let scanned_processes = processes.len();
-        let visible_processes = ProtectedProcesses::capture(
-            processes.as_ref(),
-            false,
-            None,
-            visible_window_process_ids,
-        );
+        let visible_processes = visible_window_process_ids
+            .map(|owners| observations.visible_apps_for_owners(&processes, owners));
         let processes_by_id = processes
             .iter()
             .map(|process| (process.id, process))
@@ -160,7 +153,7 @@ impl CpuLimiterManager {
         let mut auto_excluded_processes = BTreeSet::new();
         let mut selected = BTreeMap::new();
         let mut active_failure_keys = BTreeSet::new();
-        for process in processes.iter() {
+        for (index, process) in processes.iter().enumerate() {
             let (Some(creation_time), Some(executable_path)) = (
                 process.creation_time,
                 verified_process_executable_path(process),
@@ -179,12 +172,13 @@ impl CpuLimiterManager {
             )) {
                 continue;
             }
-            let (focus, visible_window) = detected_process_tier(
-                process.id,
+            let (focus, visible_window) = observations.process_window_flags(
+                index,
+                process,
                 &executable_path,
                 foreground_process_id,
                 foreground_executable_path.as_deref(),
-                &visible_processes,
+                visible_processes.as_deref(),
             );
             let executable_path = executable_path.to_string_lossy().into_owned();
             let failure_key = process_failure_key(&executable_path);
@@ -282,13 +276,7 @@ impl CpuLimiterManager {
                         .to_string_lossy()
                         .into_owned();
                     let process_name = failure.suspension_target.process.name.clone();
-                    if failure.error.is_access_denied() {
-                        self.failure_suppression
-                            .suppress_process_failure(&executable_path);
-                    } else if failure.error.should_report() {
-                        self.failure_suppression
-                            .record_process_failure(&executable_path);
-                    }
+                    self.track_target_failure(&executable_path, &failure.error);
                     if failure.error.should_report() {
                         failed_apps.insert(executable_path.clone());
                         failed_processes += 1;
@@ -469,6 +457,28 @@ impl CpuLimiterManager {
         self.release_pending
     }
 
+    fn track_target_failure(&mut self, executable_path: &str, error: &CpuLimiterTargetError) {
+        fn attributable_to_target(error: &CpuLimiterTargetError) -> bool {
+            match error {
+                CpuLimiterTargetError::Job(SuspensionError::Recovery(_))
+                | CpuLimiterTargetError::Process(ProcessControlError::Recovery(_))
+                | CpuLimiterTargetError::Recovery(_) => false,
+                CpuLimiterTargetError::Rollback { cause, rollback } => {
+                    attributable_to_target(cause) || attributable_to_target(rollback)
+                }
+                _ => error.should_report(),
+            }
+        }
+
+        if error.is_access_denied() {
+            self.failure_suppression
+                .suppress_process_failure(executable_path);
+        } else if attributable_to_target(error) {
+            self.failure_suppression
+                .record_process_failure(executable_path);
+        }
+    }
+
     fn is_suppressed(
         &mut self,
         process_name: &str,
@@ -560,25 +570,6 @@ pub(crate) fn matching_rule<'a>(
         .min_by_key(|rule| rule.selector.specificity())
 }
 
-fn detected_process_tier(
-    process_id: u32,
-    executable_path: &Path,
-    foreground_process_id: Option<u32>,
-    foreground_executable_path: Option<&Path>,
-    visible_processes: &ProtectedProcesses,
-) -> (bool, bool) {
-    let focus = is_foreground_process(
-        process_id,
-        executable_path,
-        foreground_process_id,
-        foreground_executable_path,
-    );
-    (
-        focus,
-        !focus && visible_processes.contains(process_id, executable_path),
-    )
-}
-
 fn resolved_allowed_cpu_time_percent(
     settings: &CpuLimiterSettings,
     rule: &CpuLimiterRule,
@@ -613,7 +604,7 @@ fn resolved_allowed_cpu_time_percent(
     .filter(|percent| (1..=99).contains(percent))
 }
 
-fn requires_foreground_observation(settings: &CpuLimiterSettings) -> bool {
+pub(crate) fn requires_foreground_observation(settings: &CpuLimiterSettings) -> bool {
     settings
         .rules
         .iter()
@@ -809,6 +800,40 @@ mod tests {
     }
 
     #[test]
+    fn recovery_failures_are_reportable_without_suppressing_cpu_limiter_targets() {
+        use crate::action_log::MUTATION_RECOVERY_BLOCKED;
+
+        let mut manager = CpuLimiterManager::default();
+        let path = r"C:\Apps\encoder.exe";
+        let job =
+            CpuLimiterTargetError::Job(SuspensionError::Recovery(MUTATION_RECOVERY_BLOCKED.into()));
+        let thread = CpuLimiterTargetError::Recovery(MUTATION_RECOVERY_BLOCKED.into());
+        let cleanup = CpuLimiterTargetError::Rollback {
+            cause: Box::new(job.clone()),
+            rollback: Box::new(thread.clone()),
+        };
+        for error in [job, thread, cleanup] {
+            assert!(error.should_report());
+            manager.track_target_failure(path, &error);
+        }
+        assert!(manager.failure_suppression.is_empty());
+
+        let mixed = CpuLimiterTargetError::Rollback {
+            cause: Box::new(CpuLimiterTargetError::Recovery("commit failed".into())),
+            rollback: Box::new(SuspensionError::Failed("thaw failed".into()).into()),
+        };
+        manager.track_target_failure(path, &mixed);
+        assert!(!manager.failure_suppression.is_empty());
+        manager.track_target_failure(path, &SuspensionError::AccessDenied.into());
+        assert!(
+            manager
+                .failure_suppression
+                .process_suppression(path)
+                .suppressed
+        );
+    }
+
+    #[test]
     fn disabling_process_guard_keeps_cpu_limiter_session_and_service_safety() {
         let mut process = ProcessInfo {
             id: 7,
@@ -925,27 +950,32 @@ mod tests {
             name: "browser.exe".to_owned(),
             image_path: Some(Path::new("c:/apps/browser/browser.exe").to_path_buf()),
         };
-        let processes = [visible_process];
-        let foreground_path = catalog_process_executable_path(&processes, 7);
-        let visible_processes = crate::foreground::ProtectedProcesses::capture(
-            &processes,
-            false,
-            None,
-            BTreeSet::from([7]),
-        );
+        let sibling = ProcessInfo {
+            id: 8,
+            creation_time: Some(8),
+            image_path: Some(app_path.to_path_buf()),
+            ..visible_process.clone()
+        };
+        let mut pass = CycleObservations::with_processes(vec![visible_process, sibling])
+            .with_visible_windows(BTreeSet::from([7]));
+        let processes = pass.processes_with_paths().unwrap();
+        let foreground_path = pass.foreground_path_in(&processes, 7);
+        let owners = pass.visible_window_process_ids().unwrap();
+        let visible = pass.visible_apps_for_owners(&processes, owners);
 
         assert_eq!(
-            detected_process_tier(
-                8,
+            pass.process_window_flags(
+                1,
+                &processes[1],
                 app_path,
                 Some(7),
                 foreground_path.as_deref(),
-                &visible_processes,
+                Some(&visible),
             ),
             (true, false)
         );
         assert_eq!(
-            detected_process_tier(8, app_path, Some(9), None, &visible_processes),
+            pass.process_window_flags(1, &processes[1], app_path, Some(9), None, Some(&visible)),
             (false, true)
         );
     }

@@ -8,10 +8,13 @@ use crate::config::{
     CpuLimiterRule, ExecutableSelector, ProcessRuleMode, ProcessThreadPrioritySetting,
     TimerResolutionRule, WeekdaySetting,
 };
+use crate::tests::{assert_source_call_order, source_scope};
 
+pub(super) mod idle_profile;
 mod instance_limits_native;
 mod keep_running_native;
 mod memory_trim_native;
+mod priority_control_native;
 
 fn runtime_settings(snapshot: Settings) -> RuntimeSettingsSnapshot {
     runtime_settings_with_runtime_and_persisted_revisions(
@@ -25,6 +28,8 @@ fn runtime_settings(snapshot: Settings) -> RuntimeSettingsSnapshot {
 fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
     assert!(!automation_worker_required(&settings));
     settings.resource_thresholds.enabled = true;
     settings
@@ -34,6 +39,24 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
             r"C:\Apps\test.exe".into(),
         ));
     assert!(automation_worker_required(&settings));
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::SuspendResumeWithOptionalSession)
+    );
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::SuspendResume
+    ));
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::SessionChanged
+    ));
+    for event in [
+        WindowsAutomationEvent::ForegroundChanged,
+        WindowsAutomationEvent::WindowCreated,
+    ] {
+        assert!(!windows_event_wake_required(&settings, event));
+    }
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -42,13 +65,64 @@ fn resource_thresholds_alone_keeps_automation_alive_without_power_plan_rules() {
     settings.battery_profile_mut();
     settings.resource_thresholds.rules[0].enabled = false;
     assert!(!automation_worker_required(&settings));
-    assert!(!windows_event_wake_required(
-        &settings,
-        WindowsAutomationEvent::PowerChanged
-    ));
+    assert_eq!(windows_event_watcher_mode(&settings), None);
+    for event in [
+        WindowsAutomationEvent::PowerChanged,
+        WindowsAutomationEvent::SessionChanged,
+    ] {
+        assert!(!windows_event_wake_required(&settings, event));
+    }
     settings.resource_thresholds.rules[0].enabled = true;
     settings.general.enabled = false;
     assert!(!automation_worker_required(&settings));
+    assert_eq!(windows_event_watcher_mode(&settings), None);
+}
+
+#[test]
+fn restored_session_notifications_leave_temporary_sleep_prevention_running() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    settings.resource_thresholds.enabled = true;
+    settings
+        .resource_thresholds
+        .rules
+        .push(crate::config::ResourceThresholdsRule::new(
+            r"C:\Apps\test.exe".into(),
+        ));
+    let shared = shared_automation_state(settings);
+    let mut manager = SleepPreventionManager::default();
+    let now = Instant::now();
+    manager.set_temporary(
+        TemporarySleepPrevention::KeepAwake,
+        TemporarySleepPreventionDuration::from_minutes(17),
+        now,
+    );
+    let before = shared.lock_state().change_generation;
+    notify_windows_event(
+        &shared,
+        WindowsAutomationEvent::SessionNotificationsRestored,
+    );
+    notify_windows_event(
+        &shared,
+        WindowsAutomationEvent::SessionNotificationsRestored,
+    );
+    let snapshot = automation_snapshot(&shared).unwrap();
+    assert_eq!(snapshot.change_generation, before + 1);
+    let events = snapshot.wake_events;
+    assert!(events.resource_thresholds_observations_interrupted());
+    assert!(!events.session_changed);
+    assert!(!manager.end_temporary_if_due(
+        now,
+        events.temporary_sleep_prevention_interrupted_at.is_none()
+    ));
+    notify_windows_event(&shared, WindowsAutomationEvent::SessionChanged);
+    let events = automation_snapshot(&shared).unwrap().wake_events;
+    assert!(manager.end_temporary_if_due(
+        now,
+        events.temporary_sleep_prevention_interrupted_at.is_none()
+    ));
 }
 
 #[test]
@@ -133,6 +207,103 @@ fn restored_watcher_retains_a_coalesced_rule_watcher_loss() {
         .wake_events
         .temporary_sleep_prevention_interrupted_at
         .is_none());
+}
+
+#[test]
+fn staged_sleep_prevention_start_rechecks_shutdown_and_clear_can_release() {
+    use TemporarySleepPrevention::{KeepAwake, KeepDisplayOn};
+
+    let shared = shared_automation_state(Settings::default());
+    let mut runner = RuntimeCore::default();
+    let requested_at = Instant::now();
+    let duration = TemporarySleepPreventionDuration::from_minutes(17);
+    let command = |kind, duration| {
+        ProcessControlCommand::TemporarySleepPrevention(TemporarySleepPreventionCommand {
+            kind,
+            duration,
+            requested_at,
+            result: sync_channel(1).0,
+        })
+    };
+    let statuses = runner.run_process_control_commands(
+        &shared,
+        VecDeque::from([command(KeepDisplayOn, duration), command(KeepAwake, None)]),
+        &mut CycleObservations::default(),
+    );
+    let [start, clear] = statuses.temporary_sleep_prevention.as_slice() else {
+        panic!("both commands should be staged before shutdown");
+    };
+    runner.sleep_prevention_manager.set_temporary(
+        KeepAwake,
+        TemporarySleepPreventionDuration::from_minutes(60),
+        requested_at,
+    );
+    assert!(matches!(
+        commit_temporary_sleep_prevention(
+            &shared,
+            &mut runner.sleep_prevention_manager,
+            start,
+            None,
+            || {
+                shared.request_session_end();
+                Ok(())
+            },
+        ),
+        Err(RuntimeCommandError::RuntimeStopped)
+    ));
+    assert_eq!(
+        runner.sleep_prevention_manager.temporary_wait(requested_at),
+        Some(Duration::from_secs(3600))
+    );
+    assert!(matches!(
+        commit_temporary_sleep_prevention(
+            &shared,
+            &mut runner.sleep_prevention_manager,
+            clear,
+            None,
+            || panic!("clearing a request does not start a watcher"),
+        ),
+        Ok(TemporarySleepPreventionCommit::ReleaseForShutdown)
+    ));
+    let cleared = runner.release_sleep_prevention();
+    assert!(!cleared.temporary.any_active());
+    assert!(!cleared.system_requested && !cleared.display_requested);
+}
+
+#[test]
+fn staged_sleep_prevention_start_rejects_both_snapshotted_and_pending_interruptions() {
+    let requested_at = Instant::now();
+    let command = TemporarySleepPreventionCommand {
+        kind: TemporarySleepPrevention::KeepAwake,
+        duration: TemporarySleepPreventionDuration::from_minutes(17),
+        requested_at,
+        result: sync_channel(1).0,
+    };
+    for interrupted_in_snapshot in [false, true] {
+        let shared = shared_automation_state(Settings::default());
+        let mut manager = SleepPreventionManager::default();
+        let interrupted = interrupted_in_snapshot.then_some(requested_at);
+        let start_watcher = || {
+            if !interrupted_in_snapshot {
+                shared
+                    .lock_state()
+                    .pending_events
+                    .temporary_sleep_prevention_interrupted_at = Some(requested_at);
+            }
+            Ok(())
+        };
+        assert!(matches!(
+            commit_temporary_sleep_prevention(
+                &shared,
+                &mut manager,
+                &command,
+                interrupted,
+                start_watcher
+            ),
+            Err(RuntimeCommandError::CommandFailed(_))
+        ));
+        assert!(manager.temporary_wait(requested_at).is_none());
+    }
 }
 
 #[test]
@@ -243,35 +414,6 @@ fn app_suspension_rule(executable_path: &str) -> AppSuspensionRule {
     }
 }
 
-// These scoped source assertions lock runtime ordering and ownership boundaries that span
-// multiple managers.
-fn source_scope<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let body_start = source
-        .find(start)
-        .expect("characterized function body should have its start marker");
-    let body = &source[body_start..];
-    let body_end = body
-        .find(end)
-        .expect("characterized function body should have its end marker");
-    &body[..body_end]
-}
-
-fn assert_source_call_order(source: &str, start: &str, end: &str, calls: &[&str]) {
-    let body = source_scope(source, start, end);
-
-    let mut previous = 0;
-    for call in calls {
-        let index = body
-            .find(call)
-            .unwrap_or_else(|| panic!("characterized function body should call {call}"));
-        assert!(
-            index >= previous,
-            "{call} should follow the preceding feature operation"
-        );
-        previous = index;
-    }
-}
-
 #[test]
 fn process_appearance_detector_ignores_initial_snapshot() {
     let mut known = Vec::new();
@@ -296,14 +438,91 @@ fn process_appearance_detector_reports_new_process_ids() {
 }
 
 #[test]
-fn poisoned_automation_mutex_is_recovered() {
-    let mutex = Mutex::new(42);
-    let _ = std::panic::catch_unwind(|| {
-        let _guard = mutex.lock().expect("test mutex starts healthy");
-        panic!("poison test mutex");
-    });
+fn poisoned_automation_state_rejects_queued_and_new_commands() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let (result, receiver) = sync_channel(1);
+    assert!(std::panic::catch_unwind(|| {
+        let mut state = runtime.shared.state.lock().expect("healthy runtime state");
+        state
+            .process_control_commands
+            .push_back(ProcessControlCommand::DynamicPriorityBoost {
+                targets: Vec::new(),
+                state: DynamicPriorityBoostState::Enabled,
+                result,
+            });
+        panic!("interrupted command admission");
+    })
+    .is_err());
 
-    assert_eq!(*lock_unpoisoned(&mutex), 42);
+    let generation = runtime.status_generation();
+    assert!(automation_snapshot(&runtime.shared).is_none());
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(Err(RuntimeCommandError::RuntimeStopped))
+    ));
+    assert_eq!(
+        runtime.sync_worker(None),
+        Err(RuntimeCommandError::RuntimeStopped)
+    );
+    let status = runtime
+        .status_snapshot_since(generation)
+        .expect("published failure");
+    assert!(status
+        .worker_error
+        .unwrap()
+        .contains("runtime state failure"));
+}
+
+#[test]
+fn shutdown_rejects_admission_while_existing_worker_is_draining() {
+    let runtime = Arc::new(RuntimeHandle::start(&runtime_settings(Settings::default())));
+    let (release, blocked) = sync_channel::<()>(1);
+    *lock_unpoisoned(&runtime.thread) = Some(thread::spawn(move || {
+        blocked.recv().map_err(|error| error.to_string())
+    }));
+    let (finished, done) = sync_channel(1);
+    let stopping = Arc::clone(&runtime);
+    let shutdown = thread::spawn(move || {
+        let _ = finished.send(stopping.shutdown());
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !runtime.shared.lock_state().stop_requested && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    let (admitted, replied) = sync_channel(1);
+    let accepting = Arc::clone(&runtime);
+    let admission = thread::spawn(move || {
+        let _ = admitted.send(accepting.sync_worker(None));
+    });
+    let result = replied.recv_timeout(Duration::from_secs(2));
+    assert!(done.try_recv().is_err());
+    release.send(()).expect("test worker still waiting");
+    shutdown.join().expect("shutdown caller");
+    admission.join().expect("admission caller");
+    assert_eq!(result, Ok(Err(RuntimeCommandError::RuntimeStopped)));
+    assert_eq!(done.try_recv(), Ok(Ok(())));
+}
+
+#[test]
+fn shutdown_rejects_a_command_already_taken_from_the_queue() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let mut runner = RuntimeCore::for_worker(&runtime.shared).expect("idle runtime");
+    let (result, receiver) = sync_channel(1);
+    let commands = VecDeque::from([ProcessControlCommand::DynamicPriorityBoost {
+        targets: Vec::new(),
+        state: DynamicPriorityBoostState::Enabled,
+        result,
+    }]);
+    runtime.shared.lock_state().stop_requested = true;
+    runner.run_process_control_commands(
+        &runtime.shared,
+        commands,
+        &mut CycleObservations::default(),
+    );
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(Err(RuntimeCommandError::RuntimeStopped))
+    ));
 }
 
 #[test]
@@ -394,6 +613,7 @@ fn power_plan_status_is_published_as_an_independent_runtime_segment() {
 
 #[test]
 fn power_plan_action_logs_are_attributed_to_the_winning_rule_family() {
+    use crate::rules::DecisionState;
     assert_eq!(
         power_plan_action_log_feature(DecisionState::ByFocus),
         Some(ActionLogFeature::ByFocus)
@@ -690,43 +910,60 @@ fn process_termination_request_starts_worker_and_replies() {
     automation.shutdown().expect("shutdown");
 }
 
-#[test]
-fn manual_dynamic_priority_boost_request_starts_worker_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
-        .expect("request should queue");
-    let batch = receiver
+#[track_caller]
+fn assert_no_action_targets(request: Result<ProcessControlActionReceiver, RuntimeCommandError>) {
+    let batch = request
+        .expect("request should queue")
         .recv_timeout(Duration::from_secs(2))
         .expect("worker should reply")
         .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
+    assert_eq!(
+        batch.into_process_list_result(),
+        Err(t!("process_list.no_action_targets").into_owned())
+    );
 }
 
 #[test]
-fn manual_process_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+fn manual_process_actions_start_the_worker_and_reply_for_empty_targets() {
+    #[track_caller]
+    fn check(
+        request: impl FnOnce(
+            &RuntimeHandle,
+        ) -> Result<ProcessControlActionReceiver, RuntimeCommandError>,
+    ) {
+        let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+        assert_no_action_targets(request(&runtime));
+        runtime.shutdown().expect("shutdown");
+    }
 
-    let receiver = automation
-        .request_process_priority_action(Vec::new(), ProcessPrioritySetting::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
+    check(|runtime| {
+        runtime
+            .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled)
+    });
+    check(|runtime| runtime.request_efficiency_mode_action(Vec::new(), true));
+    check(|runtime| {
+        runtime.request_thread_priority_action(Vec::new(), ProcessThreadPrioritySetting::Normal)
+    });
+    check(|runtime| runtime.request_io_priority_action(Vec::new(), ProcessIoPriority::Normal));
+    check(|runtime| runtime.request_gpu_priority_action(Vec::new(), ProcessGpuPriority::Normal));
+    check(|runtime| {
+        runtime.request_memory_priority_action(Vec::new(), ProcessMemoryPriority::Normal)
+    });
+    check(|runtime| runtime.request_app_suspension_process_action(Vec::new(), true));
+}
 
-    assert!(batch.into_process_list_result().is_err());
+#[test]
+fn empty_process_priority_request_leaves_no_override_to_restore() {
+    let runtime = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let priority = ProcessPrioritySetting::Normal;
+    assert_no_action_targets(runtime.request_process_priority_action(Vec::new(), priority));
 
-    let receiver = automation
+    let result = runtime
         .request_restore_process_list_setting(
             Vec::new(),
-            ProcessListSetting::ProcessPriority(ProcessPrioritySetting::Normal),
+            ProcessListSetting::ProcessPriority(priority),
         )
-        .expect("restore should queue");
-    let result = receiver
+        .expect("restore should queue")
         .recv_timeout(Duration::from_secs(2))
         .expect("worker should reply");
     assert!(matches!(
@@ -734,104 +971,7 @@ fn manual_process_priority_request_uses_the_shared_worker_queue_and_replies() {
         Err(RuntimeCommandError::InvalidRequest(message))
             if message == t!("process_list.no_override_to_restore")
     ));
-
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_efficiency_mode_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_efficiency_mode_action(Vec::new(), true)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_thread_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_thread_priority_action(Vec::new(), ProcessThreadPrioritySetting::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_io_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_io_priority_action(Vec::new(), ProcessIoPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_gpu_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_gpu_priority_action(Vec::new(), ProcessGpuPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_memory_priority_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_memory_priority_action(Vec::new(), ProcessMemoryPriority::Normal)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
-}
-
-#[test]
-fn manual_app_suspension_request_uses_the_shared_worker_queue_and_replies() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-
-    let receiver = automation
-        .request_app_suspension_process_action(Vec::new(), true)
-        .expect("request should queue");
-    let batch = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("worker should reply")
-        .expect("runtime should process the batch");
-
-    assert!(batch.into_process_list_result().is_err());
-    automation.shutdown().expect("shutdown");
+    runtime.shutdown().expect("shutdown");
 }
 
 #[test]
@@ -896,159 +1036,128 @@ fn process_control_command_queue_is_bounded_and_drained_on_shutdown() {
 }
 
 #[test]
-fn process_control_queue_preserves_cross_property_fifo_order() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-    let (priority_result, _priority_receiver) = sync_channel(1);
-    let (efficiency_result, _efficiency_receiver) = sync_channel(1);
-    let (boost_result, _boost_receiver) = sync_channel(1);
-    let (thread_result, _thread_receiver) = sync_channel(1);
-    let (io_result, _io_receiver) = sync_channel(1);
-    let (gpu_result, _gpu_receiver) = sync_channel(1);
-    let (memory_result, _memory_receiver) = sync_channel(1);
-    let (app_suspension_result, _app_suspension_receiver) = sync_channel(1);
-    let (app_suspension_path_result, _app_suspension_path_receiver) = sync_channel(1);
-    let (memory_trim_result, _memory_trim_receiver) = sync_channel(1);
-    let (termination_result, _termination_receiver) = sync_channel(1);
-    {
-        let mut state = lock_unpoisoned(&automation.shared.state);
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::ProcessPriority {
-                targets: Vec::new(),
-                priority: ProcessPrioritySetting::Normal,
-                result: priority_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::EfficiencyMode {
-                targets: Vec::new(),
-                enabled: true,
-                result: efficiency_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::DynamicPriorityBoost {
-                targets: Vec::new(),
-                state: DynamicPriorityBoostState::Enabled,
-                result: boost_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::ThreadPriority {
-                targets: Vec::new(),
-                priority: ProcessThreadPrioritySetting::Normal,
-                result: thread_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::IoPriority {
-                targets: Vec::new(),
-                priority: ProcessIoPriority::Normal,
-                result: io_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::GpuPriority {
-                targets: Vec::new(),
-                priority: ProcessGpuPriority::Normal,
-                result: gpu_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::MemoryPriority {
-                targets: Vec::new(),
-                priority: ProcessMemoryPriority::Normal,
-                result: memory_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::AppSuspension {
-                targets: Vec::new(),
-                suspend: true,
-                result: app_suspension_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::AppSuspensionPathAction {
-                executable_path: r"C:\Apps\app.exe".to_owned(),
-                freeze: true,
-                result: app_suspension_path_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::MemoryTrim {
-                result: memory_trim_result,
-            });
-        state
-            .process_control_commands
-            .push_back(ProcessControlCommand::StopProcesses {
-                targets: Vec::new(),
-                result: termination_result,
-            });
-    }
+fn automation_snapshot_drains_process_commands_once_in_fifo_order() {
+    use ProcessControlCommand::*;
 
-    let snapshot = automation_snapshot(&automation.shared).expect("runtime should be active");
-    let commands = snapshot
+    let shared = shared_automation_state(Settings::default());
+    let commands = [
+        ProcessPriority {
+            targets: Vec::new(),
+            priority: ProcessPrioritySetting::Normal,
+            result: sync_channel(1).0,
+        },
+        EfficiencyMode {
+            targets: Vec::new(),
+            enabled: true,
+            result: sync_channel(1).0,
+        },
+        DynamicPriorityBoost {
+            targets: Vec::new(),
+            state: DynamicPriorityBoostState::Enabled,
+            result: sync_channel(1).0,
+        },
+        ThreadPriority {
+            targets: Vec::new(),
+            priority: ProcessThreadPrioritySetting::Normal,
+            result: sync_channel(1).0,
+        },
+        IoPriority {
+            targets: Vec::new(),
+            priority: ProcessIoPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        GpuPriority {
+            targets: Vec::new(),
+            priority: ProcessGpuPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        MemoryPriority {
+            targets: Vec::new(),
+            priority: ProcessMemoryPriority::Normal,
+            result: sync_channel(1).0,
+        },
+        AppSuspension {
+            targets: Vec::new(),
+            suspend: true,
+            result: sync_channel(1).0,
+        },
+        AppSuspensionPathAction {
+            executable_path: r"C:\Apps\app.exe".to_owned(),
+            freeze: true,
+            result: sync_channel(1).0,
+        },
+        MemoryTrim {
+            result: sync_channel(1).0,
+        },
+        StopProcesses {
+            targets: Vec::new(),
+            result: sync_channel(1).0,
+        },
+    ];
+    let expected = commands.each_ref().map(std::mem::discriminant);
+    shared
+        .lock_state()
         .process_control_commands
-        .into_iter()
+        .extend(commands);
+
+    let snapshot = automation_snapshot(&shared).expect("active runtime");
+    let received = snapshot
+        .process_control_commands
+        .iter()
+        .map(std::mem::discriminant)
         .collect::<Vec<_>>();
-    assert!(matches!(
-        commands.first(),
-        Some(ProcessControlCommand::ProcessPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(1),
-        Some(ProcessControlCommand::EfficiencyMode { .. })
-    ));
-    assert!(matches!(
-        commands.get(2),
-        Some(ProcessControlCommand::DynamicPriorityBoost { .. })
-    ));
-    assert!(matches!(
-        commands.get(3),
-        Some(ProcessControlCommand::ThreadPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(4),
-        Some(ProcessControlCommand::IoPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(5),
-        Some(ProcessControlCommand::GpuPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(6),
-        Some(ProcessControlCommand::MemoryPriority { .. })
-    ));
-    assert!(matches!(
-        commands.get(7),
-        Some(ProcessControlCommand::AppSuspension { .. })
-    ));
-    assert!(matches!(
-        commands.get(8),
-        Some(ProcessControlCommand::AppSuspensionPathAction { .. })
-    ));
-    assert!(matches!(
-        commands.get(9),
-        Some(ProcessControlCommand::MemoryTrim { .. })
-    ));
-    assert!(matches!(
-        commands.get(10),
-        Some(ProcessControlCommand::StopProcesses { .. })
-    ));
-    automation.shutdown().expect("shutdown");
+    assert_eq!(received, expected);
+    assert!(shared.lock_state().process_control_commands.is_empty());
 }
 
 #[test]
 fn managed_process_state_keeps_an_otherwise_idle_worker_alive() {
-    assert!(!automation_worker_can_exit(None, false, true));
-    assert!(automation_worker_can_exit(None, false, false));
+    assert!(!automation_worker_can_exit(None, || false, || true));
+    assert!(automation_worker_can_exit(None, || false, || false));
     assert!(!automation_worker_can_exit(
-        Some(Duration::from_secs(1)),
-        false,
-        false,
+        None,
+        || true,
+        || panic!("already required")
     ));
-    assert!(!automation_worker_can_exit(None, true, false));
+}
+
+#[test]
+fn a_scheduled_wake_skips_exit_only_scans_even_when_due_now() {
+    for delay in [Duration::ZERO, Duration::from_secs(1)] {
+        assert!(!automation_worker_can_exit(
+            Some(delay),
+            || panic!("scheduled pass rescanned settings for exit"),
+            || panic!("scheduled pass queried managed process state for exit"),
+        ));
+    }
+}
+
+#[test]
+fn sleep_adjusts_only_the_deadlines_captured_before_publication() {
+    let elapsed = Duration::from_secs(3);
+    let retry = Duration::from_millis(400);
+    assert_eq!(remaining_worker_wait(None, elapsed, None, false), None);
+    assert_eq!(
+        remaining_worker_wait(None, elapsed, None, true),
+        Some(POWER_SOURCE_RECHECK_INTERVAL)
+    );
+    assert_eq!(
+        remaining_worker_wait(None, elapsed, Some(retry), true),
+        Some(retry)
+    );
+    assert_eq!(
+        remaining_worker_wait(
+            Some(elapsed + Duration::from_millis(10)),
+            elapsed,
+            Some(retry),
+            true
+        ),
+        Some(Duration::from_millis(10)),
+    );
+    assert_eq!(
+        remaining_worker_wait(Some(Duration::from_secs(1)), elapsed, Some(retry), false),
+        Some(Duration::ZERO),
+    );
 }
 
 #[test]
@@ -1071,6 +1180,10 @@ fn worker_exit_commit_yields_to_a_concurrent_request_generation() {
         generation
     };
 
+    assert!(!worker_exit_is_still_idle(
+        &automation.shared,
+        original_generation
+    ));
     assert!(!commit_worker_exit(&automation.shared, original_generation));
     assert!(lock_unpoisoned(&automation.shared.state).worker_accepting_work);
     let current_generation = lock_unpoisoned(&automation.shared.state).change_generation;
@@ -1181,6 +1294,24 @@ fn runtime_handle_shutdown_surfaces_thread_panic() {
         .shutdown()
         .expect_err("worker panic should surface on shutdown");
     assert!(error.contains("panicked during shutdown"));
+}
+
+#[test]
+fn worker_panic_stops_admission_even_without_poisoning_shared_state() {
+    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    let shared = Arc::clone(&automation.shared);
+    let crashed = thread::spawn(move || {
+        let _exit = AutomationWorkerExitGuard { shared: &shared };
+        panic!("simulated panic while owning runtime state");
+    });
+    assert!(crashed.join().is_err());
+    assert!(!automation.shared.state.is_poisoned());
+
+    assert_eq!(
+        automation.sync_worker_with_spawn(None, |_| panic!("must not start a replacement worker")),
+        Err(RuntimeCommandError::RuntimeStopped)
+    );
+    assert!(automation.shared.lock_state().status.worker_error.is_some());
 }
 
 #[test]
@@ -1528,19 +1659,157 @@ fn explicit_cpu_allocation_rules_exclude_only_active_usable_rules() {
 }
 
 #[test]
+fn only_active_priority_controls_request_visible_windows() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.gpu_priority.visible_window_detection_enabled = true;
+    settings.io_priority.enabled = true;
+    settings.io_priority.visible_window_detection_enabled = false;
+    let needed = |settings: &Settings, blocked| {
+        PriorityPlan::new(settings, settings, Some(true), true, false, blocked)
+            .needs_visible_windows(settings)
+    };
+    assert!(!needed(&settings, false));
+    settings.gpu_priority.enabled = true;
+    assert!(needed(&settings, false));
+    assert!(!needed(&settings, true));
+}
+
+#[test]
+fn priority_plan_keeps_each_domain_independent_across_source_changes() {
+    fn enablement(settings: &mut Settings) -> [&mut bool; 7] {
+        [
+            &mut settings.efficiency_mode.enabled,
+            &mut settings.process_priority.enabled,
+            &mut settings.thread_priority.enabled,
+            &mut settings.dynamic_priority_boost.enabled,
+            &mut settings.io_priority.enabled,
+            &mut settings.gpu_priority.enabled,
+            &mut settings.memory_priority.enabled,
+        ]
+    }
+    for selected in 0..7 {
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.efficiency_mode.background_efficiency_mode = true;
+        *enablement(settings.battery_profile_mut())[selected] = true;
+        let plan = |source, watcher, changed, blocked| {
+            PriorityPlan::new(
+                &settings,
+                active_power_source_settings(&settings, source),
+                source,
+                watcher,
+                changed,
+                blocked,
+            )
+        };
+        let ac = plan(Some(true), false, false, false);
+        assert!(!ac.any_active() && ac.source_recheck());
+        assert!(!plan(Some(true), true, false, false).source_recheck());
+
+        let battery = plan(Some(false), false, false, false);
+        assert!(battery.any_active() && !battery.source_recheck());
+        let paused = plan(Some(false), false, false, true);
+        assert!(!paused.any_active() && paused.source_recheck());
+        let unknown = plan(None, true, true, false);
+        assert!(!unknown.any_active() && unknown.source_recheck());
+        let schedules = |plan: PriorityPlan| {
+            [
+                plan.efficiency_mode,
+                plan.process_priority,
+                plan.thread_priority,
+                plan.dynamic_priority_boost,
+                plan.io_priority,
+                plan.gpu_priority,
+                plan.memory_priority,
+            ]
+        };
+        for (index, (active, waiting)) in schedules(battery)
+            .into_iter()
+            .zip(schedules(unknown))
+            .enumerate()
+        {
+            assert_eq!(active.active, index == selected);
+            assert_eq!(active.refresh_required, index == selected);
+            assert_eq!(waiting.waiting_for_source, index == selected);
+            assert!(
+                waiting.refresh_required,
+                "a transition must withdraw obsolete claims"
+            );
+        }
+    }
+}
+
+#[test]
+fn priority_plan_ignores_inactive_efficiency_mode_tiers_on_an_unknown_source() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    let battery = &mut settings.battery_profile_mut().efficiency_mode;
+    battery.enabled = true;
+    battery.background_efficiency_mode = false;
+    let plan = PriorityPlan::new(&settings, &settings, None, false, false, false);
+    assert!(!plan.any_active() && !plan.source_recheck());
+    assert!(!plan.efficiency_mode.waiting_for_source);
+}
+
+#[test]
+fn blocked_recovery_pauses_priority_scans_but_keeps_withdrawals_and_source_checks() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.process_priority.enabled = true;
+    settings.battery_profile_mut().process_priority.enabled = false;
+    let schedule = |source, watcher, changed, blocked| {
+        PriorityPlan::new(
+            &settings,
+            active_power_source_settings(&settings, source),
+            source,
+            watcher,
+            changed,
+            blocked,
+        )
+        .process_priority
+    };
+    let healthy = schedule(Some(true), false, false, false);
+    assert!(healthy.active && healthy.refresh_required && !healthy.source_recheck);
+    let paused = schedule(Some(true), false, false, true);
+    assert!(!paused.active && !paused.refresh_required && paused.source_recheck);
+    let watched = schedule(Some(true), true, false, true);
+    assert!(!watched.active && !watched.refresh_required && !watched.source_recheck);
+    let withdraw = schedule(Some(false), true, true, true);
+    assert!(!withdraw.active && withdraw.refresh_required);
+    let unknown = schedule(None, true, false, true);
+    assert!(unknown.waiting_for_source && unknown.source_recheck && !unknown.refresh_required);
+}
+
+#[test]
+fn blocked_recovery_does_not_wake_an_idle_worker_for_helper_checks() {
+    let mut runner = RuntimeCore::default();
+    let now = Instant::now();
+    assert!(!runner.recovery_blocked());
+    runner.pause_priority_updates(now);
+    assert!(runner.recovery_blocked());
+    let shared = shared_automation_state(Settings::default());
+    for time in [now, now + Duration::from_secs(2)] {
+        assert_eq!(runner.control_release_retry_delay(time), None);
+        assert_eq!(runner.retry_control_releases(&shared, time), None);
+    }
+}
+
+#[test]
 fn priority_source_schedule_preserves_verified_and_common_policy_cadence() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.battery_profile_mut().process_priority.enabled = true;
     let schedule = |settings: &Settings, source, watcher, changed| {
-        priority_source_schedule(
+        PriorityPlan::new(
             settings,
             active_power_source_settings(settings, source),
             source,
             watcher,
             changed,
-            |profile| (&profile.process_priority, profile.process_priority.enabled),
+            false,
         )
+        .process_priority
     };
     assert!(!schedule(&settings, Some(true), true, false).source_recheck);
     assert!(schedule(&settings, Some(true), false, false).source_recheck);
@@ -1618,7 +1887,17 @@ fn efficiency_mode_source_difference_needs_an_enabled_policy() {
 }
 
 #[test]
-fn timer_resolution_requests_power_events_only_for_different_profile_enablement() {
+fn timer_resolution_wakes_on_focus_for_usable_rules_in_either_profile() {
+    use WindowsAutomationEvent::{ForegroundChanged, WindowCreated};
+
+    let assert_focus = |settings: &Settings| {
+        assert_eq!(
+            windows_event_watcher_mode(settings),
+            Some(WindowsEventWatcherMode::Full)
+        );
+        assert!(windows_event_wake_required(settings, ForegroundChanged));
+        assert!(!windows_event_wake_required(settings, WindowCreated));
+    };
     let mut settings = Settings::default();
     settings.general.theme_mode = AppThemeMode::Dark;
     settings.timer_resolution.enabled = true;
@@ -1628,12 +1907,9 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
         desired_100ns: 10_000,
     });
     settings.general.accent.source = AccentColorSource::Windows;
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
     settings.general.accent.source = AccentColorSource::Custom;
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
     assert!(!timer_resolution_policy_varies_by_source(&settings));
 
     let battery = &mut settings.battery_profile_mut().timer_resolution;
@@ -1644,23 +1920,24 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
         desired_100ns: 100_000,
     });
     assert!(!timer_resolution_policy_varies_by_source(&settings));
+    assert_focus(&settings);
+    settings.adaptive_engine.enabled = true;
+    settings.battery_profile_mut().adaptive_engine.enabled = true;
+    assert_focus(&settings);
 
     settings.battery_profile_mut().timer_resolution.rules[0].desired_100ns = 100_000;
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
 
     let rule = &mut settings.battery_profile_mut().timer_resolution.rules[0];
     rule.desired_100ns = 10_000;
     rule.selector = "C:\\Apps\\editor.exe\u{3000}".into();
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
 
     settings.battery_profile_mut().timer_resolution.enabled = false;
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -1668,11 +1945,9 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
 
     settings.timer_resolution.rules[0].enabled = false;
     assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert!(!windows_event_wake_required(&settings, ForegroundChanged));
     settings.battery_profile_mut().timer_resolution.enabled = true;
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
 }
 
 #[test]
@@ -1900,10 +2175,8 @@ fn explicit_priority_discovery_rechecks_on_source_recovery() {
             changed
         );
         let effective = active_power_source_settings(&configured, source);
-        let schedule =
-            priority_source_schedule(&configured, effective, source, true, changed, |profile| {
-                (&profile.process_priority, profile.process_priority.enabled)
-            });
+        let schedule = PriorityPlan::new(&configured, effective, source, true, changed, false)
+            .process_priority;
         let fast = schedule.active
             && has_actionable_process_rule(effective, RefreshDomain::ProcessPriority);
         assert_eq!(
@@ -2074,21 +2347,171 @@ fn runtime_settings_snapshot_revision_noop_update_does_not_bump_worker_settings(
 }
 
 #[test]
-fn sleep_prevention_discards_the_whole_burst_when_intermediate_saves_overflow() {
-    let settings = Arc::new(Settings::default());
+fn sleep_prevention_preserves_a_whole_feature_reset_after_complex_history_overflows() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.theme_mode = AppThemeMode::Amoled;
+    settings.general.accent.source = AccentColorSource::Custom;
+    settings.sleep_prevention.enabled = true;
+    settings
+        .sleep_prevention
+        .rules
+        .push(crate::config::SleepPreventionRule {
+            enabled: true,
+            selector: r"C:\Apps\worker.exe".into(),
+            keep_display_on: false,
+        });
+    settings.app_suspension.enabled = true;
+    settings
+        .app_suspension
+        .suspendable_apps
+        .push(app_suspension_rule(r"C:\Apps\other.exe"));
+
     let mut pending = PendingSleepPreventionSettings::default();
-    for _ in 0..4 {
-        pending.record(&settings);
+    let mut previous = Arc::new(settings);
+    for index in 0..5 {
+        let mut next = previous.as_ref().clone();
+        next.sleep_prevention.rules[0].selector = format!(r"C:\Apps\worker{index}.exe").into();
+        pending.record(&previous, &next);
+        previous = Arc::new(next);
     }
-    assert_eq!(pending.intermediate.len(), 4);
+    assert!(pending.replay().is_empty());
 
-    pending.record(&settings);
-    pending.record(&settings);
-    assert!(std::mem::take(&mut pending).intermediate.is_empty());
+    let mut disabled = previous.clone();
+    Arc::make_mut(&mut disabled).sleep_prevention.enabled = false;
+    pending.record(&previous, &disabled);
+    pending.record(&disabled, &previous);
+    assert_eq!(pending.replay(), std::slice::from_ref(&disabled));
 
-    pending.record(&settings);
-    assert_eq!(pending.intermediate.len(), 1);
-    assert!(Arc::ptr_eq(&pending.intermediate[0], &settings));
+    let mut uncovered = disabled.as_ref().clone();
+    uncovered.app_suspension.enabled = false;
+    pending.record(&Arc::new(uncovered), &previous);
+    pending.record(&disabled, &previous);
+    assert!(pending.replay().is_empty());
+}
+
+#[test]
+fn sleep_prevention_rearms_only_the_changed_rule_after_many_saves() {
+    use crate::{
+        config::SleepPreventionRule,
+        features::watchdog::sleep_prevention::SleepPreventionEnvironment,
+        foreground::ProcessInfo,
+        platform::windows::sleep_prevention::{
+            RequestKind, SleepPreventionError, SleepPreventionPlatform,
+        },
+    };
+
+    struct RequestPlatform;
+
+    impl SleepPreventionPlatform for RequestPlatform {
+        type Handle = ();
+
+        fn create(&self, _: &str) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+
+        fn set(&self, _: &(), _: RequestKind) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+
+        fn clear(&self, _: &(), _: RequestKind) -> Result<(), SleepPreventionError> {
+            Ok(())
+        }
+    }
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.allow_cross_session_process_control = true;
+    settings.sleep_prevention.enabled = true;
+    let processes: Vec<_> = [(1, "worker.exe", false), (2, "video.exe", true)]
+        .into_iter()
+        .map(|(id, name, keep_display_on)| {
+            let path = format!(r"C:\Apps\{name}");
+            settings.sleep_prevention.rules.push(SleepPreventionRule {
+                enabled: true,
+                selector: ExecutableSelector::from(path.clone()),
+                keep_display_on,
+            });
+            ProcessInfo {
+                id,
+                creation_time: Some(u64::from(id)),
+                parent_id: None,
+                session_id: Some(1),
+                user_name: None,
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+                name: name.into(),
+                image_path: Some(path.into()),
+            }
+        })
+        .collect();
+    let settings = Arc::new(settings);
+    let mut runner = RuntimeCore::default();
+    runner.note_settings(&settings, AutomationWakeEvents::default(), Some(true));
+    let mut controller = SleepPreventionController::new(RequestPlatform);
+    let mut action_log = ActionLog::default();
+    let mut observe = |runner: &mut RuntimeCore| {
+        runner.sleep_prevention_manager.update(
+            &mut controller,
+            &settings,
+            SleepPreventionEnvironment {
+                windows_event_watcher_active: true,
+                suspended_instances: &[],
+            },
+            &mut CycleObservations::with_processes(processes.clone()),
+            &mut action_log,
+        )
+    };
+    assert!(observe(&mut runner).display_requested);
+    runner.sleep_prevention_manager.suppress_and_release(
+        &mut SleepPreventionController::default(),
+        &settings,
+        &mut ActionLog::default(),
+    );
+    assert!(!observe(&mut runner).system_requested);
+
+    let shared = shared_automation_state(settings.as_ref().clone());
+    {
+        let mut state = lock_unpoisoned(&shared.state);
+        let pending = &mut state.pending_sleep_prevention_settings;
+        let mut previous = Arc::clone(&settings);
+        for interval in 5_000..5_008 {
+            let mut unrelated = settings.as_ref().clone();
+            unrelated.general.check_interval_ms = interval;
+            unrelated.sleep_prevention.rules[0].keep_display_on = interval % 2 == 0;
+            pending.record(&previous, &unrelated);
+            previous = Arc::new(unrelated);
+        }
+        let mut disabled = previous.as_ref().clone();
+        disabled.sleep_prevention.rules[0].enabled = false;
+        pending.record(&previous, &disabled);
+        pending.record(&Arc::new(disabled), &settings);
+    }
+    let mut snapshot = automation_snapshot(&shared).unwrap();
+    for events in [
+        AutomationWakeEvents {
+            suspend_resume: true,
+            ..Default::default()
+        },
+        AutomationWakeEvents {
+            session_changed: true,
+            ..Default::default()
+        },
+        AutomationWakeEvents {
+            windows_event_watcher_change: Some(WindowsEventWatcherChange::Lost),
+            ..Default::default()
+        },
+    ] {
+        snapshot.wake_events = events;
+        runner.replay_sleep_prevention_settings(&snapshot);
+        assert!(!observe(&mut runner).system_requested);
+    }
+    snapshot.wake_events = AutomationWakeEvents::default();
+    runner.replay_sleep_prevention_settings(&snapshot);
+    let reapplied = observe(&mut runner);
+    assert!(reapplied.system_requested);
+    assert!(!reapplied.display_requested);
 }
 
 #[test]
@@ -2425,33 +2848,29 @@ fn automation_worker_runs_for_enabled_memory_trim() {
 }
 
 #[test]
-fn adaptive_engine_process_behaviours_independently_drive_polling() {
-    let mut settings = Settings::default();
-    settings.adaptive_engine.enabled = true;
-    settings.adaptive_engine_process.process_priority_enabled = false;
-    settings
-        .adaptive_engine_process
-        .background_efficiency_enabled = false;
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
+fn adaptive_engine_process_polling_requires_the_engine_and_a_cpu_policy() {
+    for priority_and_efficiency in [false, true] {
+        for (pressure, limit) in [(false, false), (true, false), (false, true)] {
+            let mut settings = Settings::default();
+            settings.general.enabled = true;
+            let policies = &mut settings.adaptive_engine_process;
+            policies.process_priority_enabled = priority_and_efficiency;
+            policies.background_efficiency_enabled = priority_and_efficiency;
+            policies.cpu_pressure_restraint_enabled = pressure;
+            policies.limit_background_processors_enabled = limit;
 
-    assert!(!adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = true;
-
-    assert!(adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
-    settings
-        .adaptive_engine_process
-        .limit_background_processors_enabled = true;
-
-    assert!(adaptive_engine_process_required(&settings));
+            assert!(
+                !adaptive_engine_process_required(&settings),
+                "engine disabled"
+            );
+            settings.adaptive_engine.enabled = true;
+            assert_eq!(
+                adaptive_engine_process_required(&settings),
+                pressure || limit,
+                "priority/efficiency={priority_and_efficiency}, pressure={pressure}, limit={limit}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2776,6 +3195,49 @@ fn adaptive_engine_skips_appearance_only_windows_events() {
 }
 
 #[test]
+fn adaptive_engine_keeps_priority_focus_events_in_either_profile() {
+    use WindowsAutomationEvent::{ForegroundChanged, WindowCreated};
+
+    let mut base = Settings::default();
+    base.adaptive_engine.enabled = true;
+    base.adaptive_engine.adaptive_processor_power_enabled = false;
+    let check = |settings: Settings, expected: bool| {
+        assert_eq!(
+            windows_event_watcher_mode(&settings),
+            expected.then_some(WindowsEventWatcherMode::Full)
+        );
+        let shared = shared_automation_state(settings);
+        notify_windows_event(&shared, WindowCreated);
+        notify_windows_event(&shared, ForegroundChanged);
+        let events = automation_snapshot(&shared).unwrap().wake_events;
+        assert_eq!(events.foreground_changed, expected);
+        assert!(!events.window_created);
+    };
+    macro_rules! check_policy {
+        ($feature:ident) => {
+            for (focus, visible) in [(true, false), (false, true), (false, false)] {
+                let mut settings = base.clone();
+                let policy = &mut settings.$feature;
+                policy.enabled = true;
+                policy.foreground_detection_enabled = focus;
+                policy.visible_window_detection_enabled = visible;
+                check(settings.clone(), focus || visible);
+                settings.battery_profile_mut();
+                settings.$feature.enabled = false;
+                check(settings, focus || visible);
+            }
+        };
+    }
+    check_policy!(efficiency_mode);
+    check_policy!(process_priority);
+    check_policy!(thread_priority);
+    check_policy!(dynamic_priority_boost);
+    check_policy!(io_priority);
+    check_policy!(gpu_priority);
+    check_policy!(memory_priority);
+}
+
+#[test]
 fn event_driven_power_checks_drop_idle_polling_for_focus_only_rules() {
     let mut settings = Settings::default();
     settings.by_activity.enabled = false;
@@ -3026,41 +3488,31 @@ fn workload_reaction_interval_is_independent_from_adaptive_power_sampling() {
 }
 
 #[test]
-fn adaptive_engine_process_requires_adaptive_engine() {
-    let mut settings = Settings::default();
-    settings.general.enabled = true;
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = true;
-
-    assert!(!adaptive_engine_process_required(&settings));
-
-    settings.adaptive_engine.enabled = true;
-    assert!(adaptive_engine_process_required(&settings));
-
-    settings
-        .adaptive_engine_process
-        .cpu_pressure_restraint_enabled = false;
-    settings
-        .adaptive_engine_process
-        .limit_background_processors_enabled = true;
-    assert!(adaptive_engine_process_required(&settings));
-}
-#[test]
 fn automation_feature_execution_order_is_characterized() {
     assert_source_call_order(
-        include_str!("../automation.rs"),
-        "if efficiency_mode_refresh_required",
-        "runner.publish_action_log_if_changed(&shared);",
+        include_str!("priority_dispatch.rs"),
+        "fn before_adaptive(",
+        "schedule.schedule_next(scheduler, RefreshDomain::MemoryPriority, now)",
         &[
             "runner.run_efficiency_mode_update(",
             "runner.run_process_priority_update(",
-            "runner.run_adaptive_engine_process_update(",
+            "fn after_adaptive(",
             "runner.run_io_priority_update(",
             "runner.run_thread_priority_update(",
             "runner.run_dynamic_priority_boost_update(",
             "runner.run_gpu_priority_update(",
             "runner.run_memory_priority_update(",
+        ],
+    );
+    assert_source_call_order(
+        include_str!("../automation.rs"),
+        "let priority = PriorityDispatch {",
+        "runner.publish_action_log_if_changed(&shared);",
+        &[
+            "priority.before_adaptive(",
+            "runner.run_adaptive_engine_process_update(",
+            "sample_bottleneck(",
+            "priority.after_adaptive(",
             "runner.run_process_control_commands(",
             "runner.run_app_suspension_update(",
             "runner.run_cpu_sets_soft_update(",
@@ -3115,12 +3567,22 @@ fn shared_control_inputs_are_characterized() {
     assert!(workload
         .contains("explicit_cpu_allocation_rules(settings, alternate_cpu_allocation_profile)"));
 
-    let process_priority = source_scope(
-        source,
-        "pub(super) fn run_process_priority_update",
-        "pub(super) fn run_thread_priority_update",
-    );
-    assert!(process_priority.contains("priority_efficiency_controller"));
+    let priority_control = include_str!("runner/priority_control.rs");
+    for feature in ["efficiency_mode", "process_priority"] {
+        let method = format!("fn run_{feature}_update(");
+        let update = source_scope(priority_control, &method, "\n    }");
+        for call in [".pause_for_power_source(", ".update("] {
+            let (_, arguments) = update
+                .split_once(call)
+                .unwrap_or_else(|| panic!("{feature} should call {call}"));
+            assert!(
+                arguments
+                    .trim_start()
+                    .starts_with("&mut self.priority_efficiency_controller,"),
+                "{feature} must use the shared controller for {call}"
+            );
+        }
+    }
 
     let cpu_limiter = source_scope(
         source,
@@ -3206,7 +3668,7 @@ fn automation_shutdown_restores_reversible_features_in_reverse_order() {
         "pub(super) fn shutdown(&mut self)",
         "pub(super) fn note_settings",
         &[
-            "self.sleep_prevention_manager",
+            "self.release_sleep_prevention(",
             "self.run_timer_resolution_update(",
             "self.run_by_running_app_update(",
             "self.run_cpu_limiter_update(",
@@ -3280,20 +3742,13 @@ fn unrelated_wakes_preserve_periodic_power_plan_checks() {
             now,
             Duration::from_millis(250),
         );
-        assert!(
-            scheduler
-                .minimum_wait(
-                    wait,
-                    now,
-                    [(
-                        true,
-                        RefreshDomain::ControllerActivity,
-                        Duration::from_millis(250)
-                    )]
-                )
-                .unwrap()
-                <= Duration::from_millis(250)
+        let mut plan = RefreshSchedule::default();
+        plan.set(
+            RefreshDomain::ControllerActivity,
+            true,
+            Duration::from_millis(250),
         );
+        assert!(plan.minimum_wait(&scheduler, wait, now).unwrap() <= Duration::from_millis(250));
     }
     assert_eq!(checks, [0, 1000, 2000, 3000]);
     let now = start + Duration::from_millis(3100);
@@ -3335,6 +3790,7 @@ fn shared_automation_state(settings: Settings) -> SharedAutomationState {
         status_generation: AtomicU64::new(0),
         pending_auto_exclusions_generation: AtomicU64::new(0),
         auto_exclusion_wake: Mutex::new(None),
+        session_ending: AtomicBool::new(false),
     }
 }
 
@@ -3610,7 +4066,250 @@ fn battery_only_system_bottleneck_detects_source_changes_without_full_event_cove
 }
 
 #[test]
-fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session_transition() {
+fn resource_thresholds_requalify_after_policy_edits_that_restore_the_original_settings() {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        config::{ResourceThresholdsAction, ResourceThresholdsRule},
+        cpu::ProcessCpuSample,
+        foreground::{ProcessInfo, ProcessResourceSample},
+    };
+
+    let path = r"C:\Apps\test.exe";
+    let mut rule = ResourceThresholdsRule::new(path.into());
+    rule.cpu.enabled = false;
+    rule.memory.enabled = true;
+    rule.memory.critical.action = ResourceThresholdsAction::Terminate;
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.resource_thresholds.enabled = true;
+    settings.resource_thresholds.sustained_seconds = 2;
+    settings.resource_thresholds.rules.push(rule);
+
+    let process = ProcessInfo {
+        id: u32::MAX,
+        creation_time: Some(10),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: "test.exe".into(),
+        image_path: Some(path.into()),
+    };
+    let shared = shared_automation_state(settings.clone());
+    let save = |next: &Settings| {
+        let mut state = shared.lock_state();
+        let previous = Arc::clone(&state.settings);
+        state
+            .pending_events
+            .record_resource_thresholds_policy_change(&previous, next);
+        state.pending_events.settings_changed = true;
+        state.settings = Arc::new(next.clone());
+    };
+    let mut runner = RuntimeCore::default();
+    let start = Instant::now();
+    for second in 0..=6 {
+        match second {
+            1 => {
+                let mut disabled = settings.clone();
+                disabled.resource_thresholds.enabled = false;
+                save(&disabled);
+                save(&settings);
+            }
+            2 => {
+                settings.resource_thresholds.rules[0].notify = false;
+                settings.memory_trim.enabled = true;
+                save(&settings);
+            }
+            4 => {
+                let mut edited = settings.clone();
+                edited.resource_thresholds.rules[0].memory.critical.action =
+                    ResourceThresholdsAction::Alert;
+                save(&edited);
+                save(&settings);
+            }
+            _ => {}
+        }
+        let snapshot = automation_snapshot(&shared).expect("automation remains open");
+        runner.note_settings(&snapshot.settings, snapshot.wake_events, Some(true));
+        let now = start + Duration::from_secs(second);
+        let sample = ProcessResourceSample {
+            cpu: ProcessCpuSample {
+                cpu_time_100ns: 1,
+                sampled_at: now,
+            },
+            creation_time: 10,
+            working_set_bytes: Some(950),
+            private_commit_bytes: None,
+            efficiency_mode: None,
+        };
+        let (_, events) = runner.resource_thresholds_manager.evaluate(
+            &snapshot.settings.resource_thresholds,
+            std::slice::from_ref(&process),
+            &BTreeMap::from([(process.id, sample)]),
+            Some(1000),
+            now,
+        );
+        assert_eq!(
+            events.len(),
+            usize::from(matches!(second, 3 | 6)),
+            "t={second}s"
+        );
+    }
+}
+
+#[test]
+fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fired_incidents() {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        config::{ResourceThresholdsMetric, ResourceThresholdsRule},
+        cpu::ProcessCpuSample,
+        foreground::{ProcessInfo, ProcessResourceSample},
+    };
+    use ResourceThresholdsMetric::{CpuPercent, MemoryPercent};
+    use WindowsAutomationEvent::{SessionChanged, SessionNotificationsRestored, SuspendResume};
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.resource_thresholds.enabled = true;
+    settings.resource_thresholds.sustained_seconds = 2;
+    let processes = ["fired.exe", "qualifying.exe"].map(|name| {
+        let path = format!(r"C:\Apps\{name}");
+        let mut rule = ResourceThresholdsRule::new(path.clone());
+        rule.memory.enabled = true;
+        let id = u32::MAX - settings.resource_thresholds.rules.len() as u32;
+        settings.resource_thresholds.rules.push(rule);
+        ProcessInfo {
+            id,
+            creation_time: Some(10),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            name: name.into(),
+            image_path: Some(path.into()),
+        }
+    });
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    assert_eq!(
+        windows_event_watcher_mode(&settings),
+        Some(WindowsEventWatcherMode::SuspendResumeWithOptionalSession)
+    );
+    // Timer Resolution needs full coverage for power changes but does not request session wakes.
+    let mut full_settings = settings.clone();
+    full_settings.timer_resolution.enabled = true;
+    full_settings
+        .timer_resolution
+        .rules
+        .push(TimerResolutionRule {
+            enabled: true,
+            selector: r"C:\Apps\editor.exe".into(),
+            desired_100ns: 10_000,
+        });
+    full_settings.battery_profile_mut().timer_resolution.enabled = false;
+    assert_eq!(
+        windows_event_watcher_mode(&full_settings),
+        Some(WindowsEventWatcherMode::Full)
+    );
+    for (settings, event) in [
+        (&settings, Some(SuspendResume)),
+        (&settings, Some(SessionChanged)),
+        (&settings, Some(SessionNotificationsRestored)),
+        (&full_settings, Some(SessionChanged)),
+        (&settings, None),
+    ] {
+        let shared = shared_automation_state(settings.clone());
+        let mode = windows_event_watcher_mode(settings).expect("event watcher is required");
+        shared.lock_state().windows_event_watcher_active = mode == WindowsEventWatcherMode::Full;
+        let mut runner = RuntimeCore::default();
+        let start = Instant::now();
+        for second in 0..=8 {
+            if second == 4 {
+                match event {
+                    Some(event) => notify_windows_event(&shared, event),
+                    None => {
+                        let before_loss = shared.lock_state().change_generation;
+                        notify_windows_event_watcher_lost(&shared, mode);
+                        notify_windows_event_watcher_lost(&shared, mode);
+                        assert_eq!(shared.lock_state().change_generation, before_loss + 1);
+                    }
+                }
+                assert!(current_resource_thresholds_settings(
+                    &shared,
+                    settings,
+                    None,
+                    "qualifying.exe"
+                )
+                .is_none());
+            }
+            let snapshot = automation_snapshot(&shared).expect("automation remains open");
+            assert_eq!(
+                snapshot
+                    .wake_events
+                    .resource_thresholds_observations_interrupted(),
+                second == 4
+            );
+            runner.note_settings(&snapshot.settings, snapshot.wake_events, Some(true));
+            let now = start + Duration::from_secs(second);
+            let samples =
+                BTreeMap::from_iter(processes.iter().enumerate().map(|(index, process)| {
+                    let active_seconds = if index == 0 {
+                        second
+                    } else {
+                        second.saturating_sub(2)
+                    };
+                    (
+                        process.id,
+                        ProcessResourceSample {
+                            cpu: ProcessCpuSample {
+                                cpu_time_100ns: active_seconds * 100_000_000_000,
+                                sampled_at: now,
+                            },
+                            creation_time: 10,
+                            working_set_bytes: Some(if index == 0 || second >= 3 {
+                                950
+                            } else {
+                                0
+                            }),
+                            private_commit_bytes: None,
+                            efficiency_mode: None,
+                        },
+                    )
+                }));
+            let (_, events) = runner.resource_thresholds_manager.evaluate(
+                &snapshot.settings.resource_thresholds,
+                &processes,
+                &samples,
+                Some(1000),
+                now,
+            );
+            let expected = match second {
+                2 => &[("fired.exe", MemoryPercent)][..],
+                3 => &[("fired.exe", CpuPercent)][..],
+                6 => &[("qualifying.exe", MemoryPercent)][..],
+                7 => &[("qualifying.exe", CpuPercent)][..],
+                _ => &[],
+            };
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| (event.name.as_str(), event.metric))
+                    .collect::<Vec<_>>(),
+                expected,
+                "t={second}s"
+            );
+        }
+    }
+}
+
+#[test]
+fn resource_thresholds_actions_require_current_policy_and_ongoing_observation_context() {
     let mut settings = Settings::default();
     settings.general.enabled = true;
     settings.resource_thresholds.enabled = true;
@@ -3625,8 +4324,6 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
 
     {
         let mut state = lock_unpoisoned(&shared.state);
-        state.windows_event_watcher_active = false;
-        state.pending_events.windows_event_watcher_change = Some(WindowsEventWatcherChange::Lost);
         state.pending_events.settings_changed = true;
         state.pending_events.power_changed = true;
         let current = Arc::make_mut(&mut state.settings);
@@ -3673,20 +4370,38 @@ fn resource_thresholds_actions_require_current_policy_and_no_shutdown_or_session
     for (name, change) in settings_changes {
         let mut current = settings.clone();
         change(&mut current);
-        let shared = shared_automation_state(current);
+        let shared = shared_automation_state(current.clone());
         assert!(
             current_resource_thresholds_settings(&shared, &settings, None, "test.exe").is_none(),
             "{name}"
         );
+        let restored = shared_automation_state(settings.clone());
+        {
+            let mut state = restored.lock_state();
+            state
+                .pending_events
+                .record_resource_thresholds_policy_change(&settings, &current);
+            state
+                .pending_events
+                .record_resource_thresholds_policy_change(&current, &settings);
+        }
+        assert!(
+            current_resource_thresholds_settings(&restored, &settings, None, "test.exe").is_none(),
+            "{name} followed by restoring the original policy"
+        );
     }
 
-    let intents: [Change<AutomationWorkerState>; 3] = [
+    let intents: [Change<AutomationWorkerState>; 4] = [
         ("shutdown", |state| state.stop_requested = true),
         ("suspend or resume", |state| {
             state.pending_events.suspend_resume = true
         }),
         ("session change", |state| {
             state.pending_events.session_changed = true
+        }),
+        ("full watcher loss", |state| {
+            state.pending_events.windows_event_watcher_change =
+                Some(WindowsEventWatcherChange::Lost)
         }),
     ];
     for (name, queue) in intents {

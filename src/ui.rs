@@ -31,12 +31,15 @@ pub(super) use workspace::run_workspace;
 
 use table::rule_table;
 
+use crate::application::process_list_values::PriorityRequest;
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
 use crate::config::AppLanguage;
+use crate::platform::windows::gpu_memory::GpuMemorySample;
 use crate::runtime::automation::RuntimeHandle;
 use cpui::{Locale, Ui, Waker};
 use rust_i18n::t;
 use std::{
+    collections::BTreeMap,
     io,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -84,18 +87,26 @@ fn test_both_languages(run: impl FnOnce(AppLanguage)) {
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ReadRequest {
     Preview,
     Metrics,
-    Dashboard { gpu_usage: bool, gpu_memory: bool },
-    Status { generation: u64 },
+    Dashboard {
+        gpu_usage: bool,
+        gpu_memory: bool,
+        priorities: PriorityRequest,
+    },
+    Status {
+        generation: u64,
+    },
 }
 
 enum Reading {
     Preview(process_list::Snapshot),
     Metrics(Sample),
     Dashboard(process_list::LiveSnapshot),
+    DashboardRows(crate::application::process_list_values::Snapshot),
+    DashboardGpuMemory(BTreeMap<u32, GpuMemorySample>),
     Status,
 }
 
@@ -140,7 +151,29 @@ impl Reader {
                         ReadRequest::Dashboard {
                             gpu_usage,
                             gpu_memory,
-                        } => Reading::Dashboard(live_processes.sample(gpu_usage, gpu_memory)),
+                            priorities,
+                        } => match live_processes.sample_initial_rows(
+                            gpu_usage,
+                            gpu_memory,
+                            &priorities,
+                        ) {
+                            Some(Ok(snapshot)) => {
+                                if readings.send(Reading::DashboardRows(snapshot)).is_err() {
+                                    break;
+                                }
+                                waker.wake();
+                                if worker_status_urgent.strong_count() == 0 {
+                                    break;
+                                }
+                                Reading::DashboardGpuMemory(
+                                    live_processes.sample_initial_gpu_memory(gpu_usage, gpu_memory),
+                                )
+                            }
+                            Some(Err(error)) => Reading::Dashboard(Err(error)),
+                            None => Reading::Dashboard(
+                                live_processes.sample(gpu_usage, gpu_memory, priorities),
+                            ),
+                        },
                         ReadRequest::Status { generation } => {
                             let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
                             wake = wait_for_status(fallback, || {
@@ -185,13 +218,29 @@ impl Reader {
         waker: Waker,
     ) -> Result<Option<Reading>, TryRecvError> {
         let reading = match self.readings.try_recv() {
-            Ok(reading) => {
-                self.in_flight = None;
-                Some(reading)
-            }
+            // Both wake notifications can be represented by the same frame.
+            Ok(Reading::DashboardRows(mut snapshot)) => match self.readings.try_recv() {
+                Ok(Reading::DashboardGpuMemory(memory)) => {
+                    snapshot.population.gpu_memory = memory;
+                    Some(Reading::Dashboard(Ok(snapshot)))
+                }
+                Err(TryRecvError::Empty) => Some(Reading::DashboardRows(snapshot)),
+                Err(error) => return Err(error),
+                Ok(_) => {
+                    crate::backend::diagnostics::error(
+                        "ui.readings.invalid_dashboard_response",
+                        "Expected the initial GPU Memory response after Process List rows.",
+                    );
+                    return Err(TryRecvError::Disconnected);
+                }
+            },
+            Ok(reading) => Some(reading),
             Err(TryRecvError::Empty) => None,
             Err(error) => return Err(error),
         };
+        if !matches!(reading, None | Some(Reading::DashboardRows(_))) {
+            self.in_flight = None;
+        }
         // Only a UI frame can renew the request. When CPUI stops drawing a minimized
         // window, a final response may arrive, then the worker waits without sampling.
         if self.in_flight.is_none() {
@@ -199,7 +248,7 @@ impl Reader {
                 self.status_urgent.store(false, Ordering::Relaxed);
             }
             self.request
-                .send((request, waker))
+                .send((request.clone(), waker))
                 .map_err(|_| TryRecvError::Disconnected)?;
             self.in_flight = Some(request);
         }
@@ -278,6 +327,56 @@ fn wait_for_status(fallback: Instant, mut poll: impl FnMut() -> StatusPoll) -> b
 }
 
 #[cfg(test)]
+#[test]
+#[ignore = "times the first live Process List rows and GPU Memory response"]
+fn profile_dashboard_start() {
+    let start = Instant::now();
+    let mut metrics = Reader::start(None).unwrap();
+    metrics
+        .refresh(ReadRequest::Metrics, Waker::new(|| {}))
+        .unwrap();
+    let mut dashboard = Reader::start(None).unwrap();
+    dashboard
+        .refresh(
+            ReadRequest::Dashboard {
+                gpu_usage: true,
+                gpu_memory: true,
+                priorities: PriorityRequest::default(),
+            },
+            Waker::new(|| {}),
+        )
+        .unwrap();
+    let timeout = Duration::from_secs(8);
+    let reading = dashboard.readings.recv_timeout(timeout).unwrap();
+    let rows_us = start.elapsed().as_micros();
+    let Reading::DashboardRows(first) = reading else {
+        panic!("expected first Process List rows");
+    };
+    let reading = dashboard.readings.recv_timeout(timeout).unwrap();
+    let gpu_us = start.elapsed().as_micros();
+    let Reading::DashboardGpuMemory(memory) = reading else {
+        panic!("expected initial GPU Memory response");
+    };
+    assert!(first.population.samples.contains_key(&std::process::id()));
+    assert!(first.cpu.is_empty() && first.population.gpu_usage.is_empty());
+    assert!(first.population.gpu_memory.is_empty());
+    assert!(memory
+        .keys()
+        .all(|pid| first.population.samples.contains_key(pid)));
+    assert!(matches!(
+        metrics.readings.recv_timeout(timeout).unwrap(),
+        Reading::Metrics(_)
+    ));
+    println!(
+        "\nrows_us={rows_us} gpu_us={gpu_us} both_us={} processes={} samples={} gpu_pids={}",
+        start.elapsed().as_micros(),
+        first.population.processes.len(),
+        first.population.samples.len(),
+        memory.len()
+    );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -304,6 +403,7 @@ mod tests {
         let dashboard = || ReadRequest::Dashboard {
             gpu_usage: false,
             gpu_memory: true,
+            priorities: PriorityRequest::default(),
         };
         assert!(reader
             .refresh(dashboard(), waker.clone())
@@ -323,11 +423,74 @@ mod tests {
             Ok((
                 ReadRequest::Dashboard {
                     gpu_usage: false,
-                    gpu_memory: true
+                    gpu_memory: true,
+                    ..
                 },
                 _
             ))
         ));
+    }
+
+    #[test]
+    fn initial_dashboard_rows_release_the_request_only_after_gpu_memory() {
+        let dashboard = ReadRequest::Dashboard {
+            gpu_usage: true,
+            gpu_memory: true,
+            priorities: PriorityRequest::default(),
+        };
+        for coalesced in [false, true] {
+            let next_request = if coalesced {
+                dashboard.clone()
+            } else {
+                ReadRequest::Status { generation: 8 }
+            };
+            let (request, requests) = mpsc::channel();
+            let (samples, readings) = mpsc::channel();
+            let mut reader = Reader {
+                request,
+                readings,
+                in_flight: Some(dashboard.clone()),
+                status_urgent: Arc::new(AtomicBool::new(false)),
+            };
+            let waker = Waker::new(|| {});
+            let rows = process_list::grouped_fixture().unwrap();
+            let pid = rows.population.processes[0].id;
+            assert!(samples.send(Reading::DashboardRows(rows)).is_ok());
+            let memory = if coalesced {
+                BTreeMap::from([(
+                    pid,
+                    GpuMemorySample {
+                        dedicated_bytes: Some(8192),
+                        shared_bytes: None,
+                    },
+                )])
+            } else {
+                assert!(matches!(
+                    reader.refresh(next_request.clone(), waker.clone()).unwrap(),
+                    Some(Reading::DashboardRows(_))
+                ));
+                assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
+                BTreeMap::new()
+            };
+            assert!(samples.send(Reading::DashboardGpuMemory(memory)).is_ok());
+            match reader.refresh(next_request, waker).unwrap() {
+                Some(Reading::Dashboard(Ok(snapshot))) if coalesced => {
+                    assert_eq!(
+                        snapshot.population.gpu_memory[&pid].dedicated_bytes,
+                        Some(8192)
+                    );
+                }
+                Some(Reading::DashboardGpuMemory(memory)) if !coalesced => {
+                    assert!(memory.is_empty());
+                }
+                _ => panic!("expected completion of the initial Dashboard request"),
+            }
+            match requests.try_recv() {
+                Ok((ReadRequest::Dashboard { .. }, _)) if coalesced => {}
+                Ok((ReadRequest::Status { generation: 8 }, _)) if !coalesced => {}
+                _ => panic!("expected the current page's next request"),
+            }
+        }
     }
 
     #[test]

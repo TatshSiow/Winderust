@@ -55,8 +55,7 @@ fn sleep_prevention_is_opt_in_and_round_trips_shared_policy() {
     let mut settings = Settings::default();
     assert!(!settings.sleep_prevention.enabled);
     assert!(settings.sleep_prevention.rules.is_empty());
-    assert!(!settings.battery_profile().sleep_prevention.enabled);
-    settings.battery_profile_mut();
+    assert!(!settings.battery_profile_mut().sleep_prevention.enabled);
     settings.sleep_prevention.enabled = true;
     settings.sleep_prevention.rules.push(SleepPreventionRule {
         enabled: true,
@@ -127,6 +126,55 @@ fn keep_running_and_resource_thresholds_validate_shared_settings() {
 }
 
 #[test]
+fn power_plan_control_keeps_input_detection_defaults_and_has_no_selected_plan() {
+    let settings = Settings::default();
+    let from_existing_toml: ByActivitySettings = toml::from_str(
+        "enabled = false\nidle_timeout_seconds = 300\nswitch_to_performance_on_resume = true",
+    )
+    .unwrap();
+    assert_eq!(from_existing_toml, settings.by_activity);
+    let input = from_existing_toml.input_detection;
+    assert!(input.keyboard && input.mouse && input.controller);
+    assert_eq!(
+        from_existing_toml.power_plans,
+        PowerPlanSettings {
+            power_save_guid: None,
+            performance_guid: None,
+        }
+    );
+    assert!(!settings.by_focus.enabled && settings.by_focus.rules.is_empty());
+    assert!(!settings.by_running_app.enabled && settings.by_running_app.rules.is_empty());
+    assert!(!settings.by_time.enabled);
+    assert_eq!(settings.by_time.rules.len(), 1);
+    let night = &settings.by_time.rules[0];
+    assert!(night.enabled);
+    assert_eq!(night.name, "Night Idle Plan");
+    assert_eq!(night.days, WeekdaySetting::all());
+    assert_eq!(night.start_time.to_string(), "22:00");
+    assert_eq!(night.end_time.to_string(), "08:00");
+    assert_eq!(night.configured_plan(), None);
+    assert!(!settings.by_cpu_load.enabled);
+    assert_eq!(
+        settings
+            .by_cpu_load
+            .rules
+            .iter()
+            .map(|rule| (
+                rule.name.as_str(),
+                rule.threshold_percent.get(),
+                rule.duration_seconds
+            ))
+            .collect::<Vec<_>>(),
+        [("Low CPU Idle", 15, 60), ("High CPU Active", 50, 10)],
+    );
+    assert!(settings
+        .by_cpu_load
+        .rules
+        .iter()
+        .all(|rule| rule.enabled && rule.power_plan_guid.is_none() && !rule.else_enabled));
+}
+
+#[test]
 fn cpu_load_percent_preserves_numeric_toml_and_rejects_out_of_range_values() {
     #[derive(Debug, Serialize, Deserialize)]
     struct Threshold {
@@ -144,12 +192,16 @@ fn cpu_load_percent_preserves_numeric_toml_and_rejects_out_of_range_values() {
     assert!(CpuLoadPercent::new(101).is_err());
 }
 
+fn cpu_load_percent(value: u8) -> CpuLoadPercent {
+    CpuLoadPercent::new(value).unwrap()
+}
+
 #[test]
 fn cpu_load_ranges_match_inclusive_bounds_without_reordering() {
     let mut rule = ByCpuLoadRule {
         comparison: CpuUsageComparison::Between,
-        threshold_percent: CpuLoadPercent(20),
-        upper_threshold_percent: Some(CpuLoadPercent(80)),
+        threshold_percent: cpu_load_percent(20),
+        upper_threshold_percent: Some(cpu_load_percent(80)),
         ..ByCpuLoadRule::default()
     };
     assert!(rule.validate().is_ok());
@@ -159,10 +211,10 @@ fn cpu_load_ranges_match_inclusive_bounds_without_reordering() {
     for usage in [0.0, 19.9, 80.1, 100.0] {
         assert!(!rule.matches_usage(usage));
     }
-    rule.threshold_percent = CpuLoadPercent(80);
+    rule.threshold_percent = cpu_load_percent(80);
     assert!(rule.validate().is_ok());
     assert!(rule.matches_usage(80.0));
-    rule.upper_threshold_percent = Some(CpuLoadPercent(20));
+    rule.upper_threshold_percent = Some(cpu_load_percent(20));
     assert!(rule.validate().is_err());
     assert!(!rule.matches_usage(50.0));
 }
@@ -186,11 +238,11 @@ fn automatic_cpu_load_stability_widens_only_available_release_ranges() {
         (CpuUsageComparison::Between, 0, None, 0, Some(100)),
     ] {
         rule.comparison = comparison;
-        rule.threshold_percent = CpuLoadPercent(entry);
-        rule.upper_threshold_percent = upper.map(CpuLoadPercent);
+        rule.threshold_percent = cpu_load_percent(entry);
+        rule.upper_threshold_percent = upper.map(cpu_load_percent);
         let expected = Some(ByCpuLoadStability {
-            exit_threshold_percent: CpuLoadPercent(release),
-            exit_upper_threshold_percent: release_upper.map(CpuLoadPercent),
+            exit_threshold_percent: cpu_load_percent(release),
+            exit_upper_threshold_percent: release_upper.map(cpu_load_percent),
             minimum_hold_seconds: 0,
         });
         assert_eq!(rule.automatic_stability(), expected);
@@ -240,11 +292,11 @@ fn custom_cpu_load_release_bounds_must_enclose_entry_bounds() {
         (CpuUsageComparison::Else, 40, None, 30, None, false),
     ] {
         rule.comparison = comparison;
-        rule.threshold_percent = CpuLoadPercent(entry);
-        rule.upper_threshold_percent = upper.map(CpuLoadPercent);
+        rule.threshold_percent = cpu_load_percent(entry);
+        rule.upper_threshold_percent = upper.map(cpu_load_percent);
         rule.stability = Some(ByCpuLoadStability {
-            exit_threshold_percent: CpuLoadPercent(exit),
-            exit_upper_threshold_percent: exit_upper.map(CpuLoadPercent),
+            exit_threshold_percent: cpu_load_percent(exit),
+            exit_upper_threshold_percent: exit_upper.map(cpu_load_percent),
             minimum_hold_seconds: 0,
         });
         assert_eq!(rule.validate().is_ok(), valid, "{rule:?}");
@@ -697,13 +749,8 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         background_delay_seconds: 60,
         suspend_visible_window_apps: false,
         suspend_background_apps: true,
-        temporary_thaw_enabled: false,
-        temporary_thaw_interval_seconds: default_temporary_thaw_interval_seconds(),
-        temporary_thaw_duration_seconds: default_temporary_thaw_duration_seconds(),
         network_wake_enabled: true,
-        network_wake_duration_seconds: default_network_wake_duration_seconds(),
         audio_wake_enabled: true,
-        audio_wake_duration_seconds: default_audio_wake_duration_seconds(),
         suspendable_apps: vec![AppSuspensionRule {
             enabled: false,
             selector: excluded.into(),
@@ -715,6 +762,7 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
             network_upload_threshold_bytes: 0,
             network_upload_threshold_unit: NetworkThresholdUnit::Bytes,
         }],
+        ..AppSuspensionSettings::default()
     };
 
     let custom = AppSuspensionWindowPolicy {
@@ -733,14 +781,19 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         settings.window_policy_for(excluded),
         settings.window_policy()
     );
-    assert!(!settings.network_wake_enabled_for(excluded));
-    assert!(!settings.audio_wake_enabled_for(excluded));
-    assert_eq!(settings.network_wake_thresholds_for(excluded), None);
+    assert!(settings.matching_suspendable_app(excluded).is_none());
     assert!(settings.suspendable_app_enabled_for(matched));
     assert_eq!(settings.window_policy_for(matched), custom);
-    assert!(settings.network_wake_enabled_for(matched));
-    assert!(settings.audio_wake_enabled_for(matched));
-    assert_eq!(settings.network_wake_thresholds_for(matched), Some((1, 0)));
+    let matched_rule = settings.matching_suspendable_app(matched).unwrap();
+    assert!(matched_rule.network_wake_enabled);
+    assert!(matched_rule.audio_wake_enabled);
+    assert_eq!(
+        (
+            matched_rule.network_download_threshold_bytes,
+            matched_rule.network_upload_threshold_bytes,
+        ),
+        (1, 0)
+    );
 
     settings.suspendable_apps[1].enabled = true;
     assert!(settings.suspendable_app_enabled_for(excluded));

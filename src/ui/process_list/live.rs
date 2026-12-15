@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
     sync::Arc,
@@ -11,14 +11,14 @@ use cpui::{
     Align, Color, IconName, Key, Response, Shortcut, Sizing, Sort, SortDirection, TableColumn,
     Theme, Tone, Ui,
 };
-use foldhash::fast::RandomState;
 use rust_i18n::t;
 
 use crate::{
     application::{
         process_list_values::{
-            compare_measurements, compare_process_names, format_cpu_time, format_mebibytes,
-            format_memory_usage, live_action_available, load_population, protected, Population,
+            compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
+            live_action_available, percentage_sort_key, protected, LiveSnapshot, PriorityState,
+            Snapshot,
         },
         SettingsEditor,
     },
@@ -26,18 +26,17 @@ use crate::{
         ProcessGuardSettings, ProcessListColumn as Column, ProcessListSettings,
         ProcessListStatus as Status,
     },
-    cpu::process_cpu_usage_batch,
-    foreground::{executable_grouping_key, ProcessInfo, ProcessResourceSample},
+    foreground::{executable_grouping_key, ProcessInfo},
     memory_units::MEBIBYTE,
-    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
+    platform::windows::gpu_memory::GpuMemorySample,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         notifications::{self, Observed},
         table::{table_empty_state, table_fill_width, ExecutableIcons},
         widgets::{
             reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
-            table_settings_dialog, table_settings_grid, table_settings_select_width,
-            uses_contrast_palette, BulkSelection,
+            table_settings_choices, table_settings_dialog, table_settings_grid,
+            table_settings_select_width, uses_contrast_palette, BulkSelection,
         },
     },
 };
@@ -45,60 +44,17 @@ use crate::{
 use super::{actions, menu, search_placeholder};
 
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use crate::{application::process_list_values::Population, foreground::ProcessResourceSample};
+#[cfg(test)]
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 const ROW_HEIGHT: f32 = 36.0;
 const NAME_GAP: f32 = 6.0;
 const SETTINGS_DIALOG: &str = "cpui-process-list-settings";
 const CONTEXT_MENU_REVEAL: &str = "process-context-menu";
-
-#[derive(Default)]
-pub(in crate::ui) struct LiveSampler {
-    gpu_usage_query: Option<GpuUsageQuery>,
-    gpu_memory: GpuMemorySampler,
-    previous: Arc<BTreeMap<u32, ProcessResourceSample>>,
-}
-
-pub(in crate::ui) type LiveSnapshot = Result<Snapshot, String>;
-
-pub(in crate::ui) struct Snapshot {
-    population: Population,
-    cpu: HashMap<u32, f32, RandomState>,
-}
-
-impl LiveSampler {
-    pub(in crate::ui) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
-        if !gpu_usage {
-            self.gpu_usage_query = None;
-        }
-        if !gpu_memory {
-            self.gpu_memory = GpuMemorySampler::default();
-        }
-        let population = load_population(
-            gpu_memory.then_some(&mut self.gpu_memory),
-            gpu_usage.then_some(&mut self.gpu_usage_query),
-        )?;
-        let cpu = self.sample_cpu(&population.samples);
-        Ok(Snapshot { population, cpu })
-    }
-
-    fn sample_cpu(
-        &mut self,
-        samples: &Arc<BTreeMap<u32, ProcessResourceSample>>,
-    ) -> HashMap<u32, f32, RandomState> {
-        let mut measure = process_cpu_usage_batch();
-        let cpu = samples
-            .iter()
-            .filter_map(|(&pid, sample)| {
-                let previous = self.previous.get(&pid)?;
-                (previous.creation_time == sample.creation_time).then_some(())?;
-                Some((pid, measure(previous.cpu, sample.cpu)?))
-            })
-            .collect();
-        self.previous = Arc::clone(samples);
-        cpu
-    }
-}
 
 impl Status {
     const ALL: [Self; 6] = [
@@ -123,7 +79,8 @@ impl Status {
 }
 
 impl Column {
-    const ALL: [Self; 11] = [
+    const COUNT: usize = Self::STANDARD.len() + Self::PRIORITY.len();
+    const STANDARD: [Self; 11] = [
         Self::Name,
         Self::Pid,
         Self::Status,
@@ -150,6 +107,13 @@ impl Column {
             Self::DedicatedGpuMemory => "process_list.dedicated_gpu_memory",
             Self::SharedGpuMemory => "process_list.shared_gpu_memory",
             Self::User => "process_list.user",
+            Self::ProcessPriority => "nav.process_priority",
+            Self::ThreadPriority => "nav.thread_priority",
+            Self::IoPriority => "nav.io_priority",
+            Self::GpuPriority => "nav.gpu_priority",
+            Self::MemoryPriority => "nav.memory_priority",
+            Self::DynamicPriorityBoost => "nav.dynamic_priority_boost",
+            Self::EfficiencyMode => "nav.efficiency_mode",
         })
         .into_owned()
     }
@@ -159,6 +123,7 @@ impl Column {
         match self {
             Self::Name => column.w(name_width),
             Self::Status | Self::User => column.w(self.default_width()),
+            _ if Self::PRIORITY.contains(&self) => column.w(self.default_width()),
             _ => column.w(self.default_width()).align(Align::End),
         }
     }
@@ -167,9 +132,10 @@ impl Column {
         match self {
             Self::Name => 220.0,
             Self::Pid | Self::Cpu | Self::Gpu => 78.0,
-            Self::Status | Self::User => 145.0,
             Self::CpuTime | Self::WorkingSet | Self::PrivateCommit => 110.0,
             Self::DedicatedGpuMemory | Self::SharedGpuMemory => 142.0,
+            Self::DynamicPriorityBoost => 190.0,
+            _ => 145.0,
         }
     }
 }
@@ -249,7 +215,7 @@ pub(in crate::ui) struct List {
     search: String,
     preferences: ProcessListSettings,
     guard: ProcessGuardSettings,
-    column_widths: [f32; 11],
+    column_widths: [f32; Column::COUNT],
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
     selected: Option<RowKey>,
@@ -268,7 +234,7 @@ impl Default for List {
             search: String::new(),
             preferences: ProcessListSettings::default(),
             guard: ProcessGuardSettings::default(),
-            column_widths: [-1.0; 11],
+            column_widths: [-1.0; Column::COUNT],
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
             selected: None,
@@ -292,6 +258,22 @@ impl List {
         }
         self.snapshot = Some(snapshot);
         self.projection = RowProjection::default();
+    }
+
+    pub(in crate::ui) fn record_initial_gpu_memory(
+        &mut self,
+        memory: BTreeMap<u32, GpuMemorySample>,
+    ) {
+        let by_gpu_memory = matches!(
+            self.effective_sort().0,
+            Column::DedicatedGpuMemory | Column::SharedGpuMemory
+        );
+        if let Some(Ok(snapshot)) = &mut self.snapshot {
+            snapshot.population.gpu_memory = memory;
+            if by_gpu_memory {
+                self.projection.sort = None;
+            }
+        }
     }
 
     pub(in crate::ui) fn clear_snapshot(&mut self) {
@@ -333,6 +315,11 @@ impl List {
             self.guard.clone_from(guard);
             self.projection.sort = None;
         }
+        if let Some(Ok(snapshot)) = &mut self.snapshot {
+            if snapshot.discard_stale_priorities(settings.persisted()) {
+                self.projection.sort = None;
+            }
+        }
         self.refresh_rows(status);
         if let Some(snapshot) = &self.snapshot {
             self.sample_error.update(
@@ -364,8 +351,13 @@ impl List {
             let row = &rows[index];
             actions::Selection::new(row.processes(snapshot).cloned().collect(), row.nested)
         };
-        let columns: Vec<_> = Column::ALL
-            .into_iter()
+        // Keep the selected priority readings next to Name, PID and Status.
+        let (identity, metrics) = Column::STANDARD.split_at(3);
+        let columns: Vec<_> = identity
+            .iter()
+            .chain(&Column::PRIORITY)
+            .chain(metrics)
+            .copied()
             .filter(|&column| self.preferences.shows_column(column))
             .collect();
         let labels: Vec<_> = columns.iter().map(|column| column.label()).collect();
@@ -545,7 +537,7 @@ impl List {
                             let body = table.rect();
                             rect.w > 0.0
                                 && rect.x >= body.x
-                                && rect.x + rect.w <= body.x + body.w
+                                && rect.right() <= body.right()
                                 && rect.y >= body.y + ROW_HEIGHT
                                 && rect.bottom() <= body.bottom()
                         });
@@ -704,7 +696,7 @@ impl List {
                     ui,
                     &t!("process_list.columns"),
                     &mut self.preferences.hidden_columns,
-                    &Column::ALL[1..],
+                    &Column::STANDARD[1..],
                 );
                 let groups = [
                     (
@@ -744,6 +736,14 @@ impl List {
                     }
                 });
             });
+            ui.separator();
+            table_settings_choices(
+                ui,
+                &t!("nav.priority_control"),
+                &mut self.preferences.priority_columns,
+                &Column::PRIORITY,
+                Column::label,
+            );
             ui.separator();
             ui.column().w_fill().gap(8).children(|ui| {
                 visibility_heading(
@@ -884,32 +884,15 @@ impl List {
         }
         let (column, direction) = self.effective_sort();
         let descending = direction == SortDirection::Descending;
-        let pid = |row: &Row| processes[row.members()[0]].id;
-        let compare = |left: &Row, right: &Row| {
-            left.compare(right, column, snapshot, descending)
-                .then_with(|| pid(left).cmp(&pid(right)))
-        };
-        match column {
-            Column::Status => {
-                sort_rows_by_key(
-                    &mut rows,
-                    descending,
-                    |row| row.status(snapshot, status, &self.guard),
-                    pid,
-                );
-            }
-            Column::User => {
-                sort_rows_by_key(&mut rows, descending, |row| row.user(snapshot), pid);
-            }
-            _ => rows.sort_by(compare),
-        }
+        self.sort_rows(&mut rows, column, snapshot, status, descending);
         if self.expanded.is_empty() {
             return rows;
         }
-        let sort_children = matches!(
-            column,
-            Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
-        );
+        let sort_children = Column::PRIORITY.contains(&column)
+            || matches!(
+                column,
+                Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
+            );
         let mut expanded = Vec::with_capacity(rows.len());
         for row in rows {
             let open = matches!(&row.key, RowKey::Group(key) if self.expanded.contains(key));
@@ -925,11 +908,60 @@ impl List {
                     });
                 }
                 if sort_children {
-                    expanded[start..].sort_by(compare);
+                    self.sort_rows(&mut expanded[start..], column, snapshot, status, descending);
                 }
             }
         }
         expanded
+    }
+
+    fn sort_rows(
+        &self,
+        rows: &mut [Row],
+        column: Column,
+        snapshot: &Snapshot,
+        status: &RuntimeFeatureStatus,
+        descending: bool,
+    ) {
+        let first = |row: &Row| &snapshot.population.processes[row.members()[0]];
+        let pid = |row: &Row| first(row).id;
+        match column {
+            Column::Name | Column::Pid => rows.sort_by(|left, right| {
+                let order = if column == Column::Name {
+                    compare_process_names(&first(left).name, &first(right).name)
+                } else {
+                    pid(left).cmp(&pid(right))
+                };
+                (if descending { order.reverse() } else { order })
+                    .then_with(|| pid(left).cmp(&pid(right)))
+            }),
+            Column::Status => sort_rows_by_key(
+                rows,
+                descending,
+                |row| Some(row.status(snapshot, status, &self.guard)),
+                pid,
+            ),
+            Column::User => sort_rows_by_key(rows, descending, |row| Some(row.user(snapshot)), pid),
+            Column::Cpu | Column::Gpu => sort_rows_by_key(
+                rows,
+                descending,
+                |row| row.percent(column, snapshot).map(percentage_sort_key),
+                pid,
+            ),
+            Column::CpuTime
+            | Column::WorkingSet
+            | Column::PrivateCommit
+            | Column::DedicatedGpuMemory
+            | Column::SharedGpuMemory => {
+                sort_rows_by_key(rows, descending, |row| row.quantity(column, snapshot), pid);
+            }
+            _ => sort_rows_by_key(
+                rows,
+                descending,
+                |row| row.priority(column, snapshot).map(PriorityState::sort_key),
+                pid,
+            ),
+        }
     }
 }
 
@@ -969,13 +1001,26 @@ fn visibility_checkbox<T: Copy + PartialEq>(
 fn sort_rows_by_key<K: Ord>(
     rows: &mut [Row],
     descending: bool,
-    key: impl Fn(&Row) -> K,
+    key: impl Fn(&Row) -> Option<K>,
     pid: impl Fn(&Row) -> u32,
 ) {
+    fn sort<T: Ord>(rows: &mut [Row], key: impl Fn(&Row) -> T) {
+        // Two expanded children need one comparison and no allocation for keys.
+        if rows.len() <= 2 {
+            rows.sort_by_key(key);
+        } else {
+            rows.sort_by_cached_key(key);
+        }
+    }
+
+    // Missing measurements sort last in either direction. PID ties always ascend.
     if descending {
-        rows.sort_by_cached_key(|row| (Reverse(key(row)), pid(row)));
+        sort(rows, |row| (Reverse(key(row)), pid(row)));
     } else {
-        rows.sort_by_cached_key(|row| (key(row), pid(row)));
+        sort(rows, |row| {
+            let value = key(row);
+            (value.is_none(), value, pid(row))
+        });
     }
 }
 
@@ -1089,6 +1134,19 @@ impl Row {
         })
     }
 
+    fn priority(&self, column: Column, snapshot: &Snapshot) -> Option<PriorityState> {
+        let mut values = self
+            .processes(snapshot)
+            .map(|p| snapshot.priority(p.id, column));
+        let mut state = values.next()??;
+        for value in values {
+            if value? != state {
+                state = PriorityState::Mixed;
+            }
+        }
+        Some(state)
+    }
+
     fn user(&self, snapshot: &Snapshot) -> String {
         let first = &snapshot.population.processes[self.members()[0]];
         if self
@@ -1137,49 +1195,14 @@ impl Row {
                     _ => format_mebibytes(bytes),
                 })
             }
+            _ => self.priority(column, snapshot).map(|state| match state {
+                PriorityState::Value(value) => value.to_string(),
+                PriorityState::EfficiencyMode(true) => t!("common.enabled").into_owned(),
+                PriorityState::EfficiencyMode(false) => t!("common.disabled").into_owned(),
+                PriorityState::Mixed => t!("process_list.mixed").into_owned(),
+            }),
         };
         value.unwrap_or_else(|| "—".to_owned())
-    }
-
-    fn compare(
-        &self,
-        other: &Row,
-        column: Column,
-        snapshot: &Snapshot,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        let processes = &snapshot.population.processes;
-        let order = match column {
-            Column::Name => compare_process_names(
-                &processes[self.members()[0]].name,
-                &processes[other.members()[0]].name,
-            ),
-            Column::Pid => processes[self.members()[0]]
-                .id
-                .cmp(&processes[other.members()[0]].id),
-            Column::Status | Column::User => unreachable!("column uses cached keys"),
-            Column::Cpu | Column::Gpu => {
-                return compare_measurements(
-                    self.percent(column, snapshot),
-                    other.percent(column, snapshot),
-                    descending,
-                    |left, right| left.total_cmp(&right),
-                );
-            }
-            _ => {
-                return compare_measurements(
-                    self.quantity(column, snapshot),
-                    other.quantity(column, snapshot),
-                    descending,
-                    |left, right| left.cmp(&right),
-                );
-            }
-        };
-        if descending {
-            order.reverse()
-        } else {
-            order
-        }
     }
 }
 
@@ -1248,6 +1271,8 @@ pub(in crate::ui) fn grouped_fixture() -> LiveSnapshot {
             total_memory_bytes: None,
         },
         cpu: HashMap::default(),
+        priorities: Default::default(),
+        priority_request: Default::default(),
     })
 }
 
@@ -1255,8 +1280,8 @@ pub(in crate::ui) fn grouped_fixture() -> LiveSnapshot {
 mod interaction_tests {
     use super::*;
     use crate::application::priority_control::Kind;
-    use crate::platform::windows::gpu_memory::GpuMemorySample;
-    use cpui::{accesskit::Role, App, Offscreen};
+    use cpui::App;
+    use cpui_test::{Element, Harness, Role, Setup};
 
     #[test]
     fn status_text_keeps_contrast_on_hovered_and_selected_rows() {
@@ -1283,7 +1308,7 @@ mod interaction_tests {
 
     #[test]
     fn status_hover_explains_only_protection_and_access_denial() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         struct Status {
             value: super::Status,
@@ -1307,80 +1332,34 @@ mod interaction_tests {
                 Some("process_list.access_denied_help"),
             ),
         ] {
-            let mut context = cpui::Context::new(Theme::dark());
-            let mut surface = Offscreen::new(540.0, 120.0, 1.0).expect("status tooltip surface");
-            let mut app = Status {
-                value,
-                icon: cpui::Rect::default(),
-            };
-            context.frame(&mut surface, &mut app);
-            context.frame(&mut surface, &mut app);
-
-            let start = Instant::now();
-            let icon = app.icon;
-            context.input.pointer = Some((icon.x + icon.w * 0.5, icon.y + icon.h * 0.5));
-            context.input.time = Some(start);
-            context.frame(&mut surface, &mut app);
-            context.input.time = Some(start + Duration::from_millis(150));
-            context.frame(&mut surface, &mut app);
-
-            let tree = context.accessibility();
+            let mut test = Harness::with(
+                Setup::new()
+                    .size(540, 120)
+                    .theme(Theme::dark())
+                    .motion(true)
+                    .fonts(cpui::FontSet::default()),
+                Status {
+                    value,
+                    icon: cpui::Rect::default(),
+                },
+            );
+            test.frame();
+            let icon = test.app.icon;
+            test.move_to((icon.x + icon.w * 0.5, icon.y + icon.h * 0.5));
+            test.advance(Duration::from_millis(150));
             assert_eq!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.role() == Role::Tooltip),
+                !test.all(Role::Tooltip).is_empty(),
                 expected.is_some(),
                 "{value:?}"
             );
             if let Some(help) = expected {
                 let label = t!(help);
-                assert!(tree.nodes.iter().any(|(_, node)| {
-                    node.role() == Role::Label && node.value() == Some(label.as_ref())
-                }));
+                assert_eq!(
+                    test.get(Role::Label, &label).node.value(),
+                    Some(label.as_ref())
+                );
             }
         }
-    }
-
-    #[cfg(not(miri))]
-    #[test]
-    fn cpu_samples_share_whole_generations_without_reusing_a_replaced_pid() {
-        use crate::cpu::ProcessCpuSample;
-        use std::time::{Duration, Instant};
-
-        let mut sampler = LiveSampler::default();
-        let pid = 101;
-        let start = Instant::now();
-        let sample = |second, creation_time, cpu_time_100ns| {
-            Arc::new(BTreeMap::from([(
-                pid,
-                ProcessResourceSample {
-                    cpu: ProcessCpuSample {
-                        cpu_time_100ns,
-                        sampled_at: start + Duration::from_secs(second),
-                    },
-                    creation_time,
-                    working_set_bytes: None,
-                    private_commit_bytes: None,
-                    efficiency_mode: None,
-                },
-            )]))
-        };
-        let first = sample(0, 1, 1_000);
-        assert!(sampler.sample_cpu(&first).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &first));
-
-        let later = sample(1, 1, 10_000);
-        assert!(sampler.sample_cpu(&later)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later));
-
-        let replacement = sample(2, 2, 20_000);
-        assert!(sampler.sample_cpu(&replacement).is_empty());
-        assert!(Arc::ptr_eq(&sampler.previous, &replacement));
-
-        let later_replacement = sample(3, 2, 30_000);
-        assert!(sampler.sample_cpu(&later_replacement)[&pid] > 0.0);
-        assert!(Arc::ptr_eq(&sampler.previous, &later_replacement));
-        assert_eq!(first[&pid].cpu.cpu_time_100ns, 1_000);
     }
 
     #[test]
@@ -1421,6 +1400,74 @@ mod interaction_tests {
             let rows = &list.projection.rows;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].members(), [expected]);
+        }
+    }
+
+    #[test]
+    fn numeric_sort_uses_group_totals_with_pid_ties_and_missing_values_last() {
+        use crate::cpu::ProcessCpuSample;
+
+        let mut snapshot = grouped_fixture().expect("process fixture");
+        let template = snapshot.population.processes[0].clone();
+        snapshot.population.processes.clear();
+        let sampled_at = std::time::Instant::now();
+        for (id, group, value) in [
+            (40, 40, 4u64),
+            (41, 40, 6),
+            (20, 20, 10),
+            (10, 10, 0),
+            (50, 50, u64::MAX),
+            (51, 50, 1),
+            (30, 30, 7),
+        ] {
+            snapshot.population.processes.push(ProcessInfo {
+                id,
+                image_path: Some(PathBuf::from(format!(r"C:\Apps\group{group}.exe"))),
+                ..template.clone()
+            });
+            if id == 10 {
+                continue;
+            }
+            // Group 50 has incomplete CPU data and overflows a byte sum.
+            if id != 50 {
+                snapshot.cpu.insert(id, value as f32);
+            }
+            Arc::make_mut(&mut snapshot.population.samples).insert(
+                id,
+                ProcessResourceSample {
+                    cpu: ProcessCpuSample {
+                        cpu_time_100ns: value,
+                        sampled_at,
+                    },
+                    creation_time: template.creation_time.unwrap(),
+                    working_set_bytes: Some(value),
+                    private_commit_bytes: Some(value),
+                    efficiency_mode: None,
+                },
+            );
+        }
+        let status = RuntimeFeatureStatus::default();
+        for column in [
+            Column::Cpu,
+            Column::WorkingSet,
+            Column::PrivateCommit,
+            Column::CpuTime,
+        ] {
+            for (direction, expected) in [
+                (SortDirection::Ascending, [30, 20, 40, 10, 50]),
+                (SortDirection::Descending, [20, 40, 30, 10, 50]),
+            ] {
+                let list = List {
+                    sort: Some((column, direction)),
+                    ..List::default()
+                };
+                let ids: Vec<_> = list
+                    .rows(&snapshot, &status)
+                    .iter()
+                    .map(|row| snapshot.population.processes[row.members()[0]].id)
+                    .collect();
+                assert_eq!(ids, expected, "{column:?} {direction:?}");
+            }
         }
     }
 
@@ -1477,6 +1524,51 @@ mod interaction_tests {
             Row::process(1, second).text(Column::SharedGpuMemory, &snapshot, false),
             "0.1 MiB"
         );
+    }
+
+    #[test]
+    fn priority_columns_show_verified_groups_and_sort_expanded_members() {
+        use crate::{
+            application::priority_control::Value, config::ProcessPrioritySetting as Priority,
+        };
+
+        let mut snapshot = grouped_fixture().unwrap();
+        let processes = &snapshot.population.processes;
+        let (first, second) = (processes[0].id, processes[1].id);
+        let key = executable_grouping_key(processes[0].image_path.as_deref().unwrap()).into_owned();
+        let column = Column::ProcessPriority;
+        let mut list = List::default();
+        list.preferences.priority_columns.push(column);
+        list.expanded.insert(key);
+        let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+        let group = &rows[0];
+        let state = |level| PriorityState::Value(Value::Process(level));
+        snapshot
+            .priorities
+            .insert((first, column), state(Priority::High));
+        assert_eq!(group.text(column, &snapshot, false), "—");
+        snapshot
+            .priorities
+            .insert((second, column), state(Priority::High));
+        assert_eq!(
+            group.text(column, &snapshot, false),
+            Value::Process(Priority::High).to_string()
+        );
+        snapshot
+            .priorities
+            .insert((second, column), state(Priority::Idle));
+        assert_eq!(
+            group.text(column, &snapshot, false),
+            t!("process_list.mixed")
+        );
+        for (direction, index) in [
+            (SortDirection::Ascending, 1),
+            (SortDirection::Descending, 0),
+        ] {
+            list.sort = Some((column, direction));
+            let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+            assert_eq!(rows[1].members(), [index]);
+        }
     }
 
     #[test]
@@ -1607,6 +1699,37 @@ mod interaction_tests {
         assert_eq!(list.projection.rows[0].members(), [0, 1]);
     }
 
+    #[test]
+    fn initial_gpu_memory_updates_sort_without_changing_selection() {
+        let mut list = List {
+            preferences: ProcessListSettings {
+                grouped: false,
+                ..Default::default()
+            },
+            sort: Some((Column::DedicatedGpuMemory, SortDirection::Ascending)),
+            ..List::default()
+        };
+        let snapshot = grouped_fixture().unwrap();
+        let first = &snapshot.population.processes[0];
+        let pid = first.id;
+        let selected = RowKey::Process(pid, first.creation_time);
+        list.selected = Some(selected.clone());
+        list.record(Ok(snapshot));
+        let status = RuntimeFeatureStatus::default();
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows[0].members(), [1]);
+        list.record_initial_gpu_memory(BTreeMap::from([(
+            pid,
+            GpuMemorySample {
+                dedicated_bytes: Some(8192),
+                shared_bytes: None,
+            },
+        )]));
+        list.refresh_rows(&status);
+        assert_eq!(list.projection.rows[0].members(), [0]);
+        assert!(list.selected == Some(selected));
+    }
+
     struct Fixture {
         list: List,
         runtime: Arc<RuntimeHandle>,
@@ -1629,122 +1752,81 @@ mod interaction_tests {
         }
     }
 
-    fn center(bounds: cpui::accesskit::Rect) -> (f32, f32) {
-        (
-            ((bounds.x0 + bounds.x1) * 0.5) as f32,
-            ((bounds.y0 + bounds.y1) * 0.5) as f32,
-        )
-    }
-
-    struct Harness {
-        surface: Offscreen,
-        context: cpui::Context,
-        fixture: Fixture,
-    }
-
-    impl Harness {
-        fn new(width: f32, height: f32) -> Self {
-            Self::with_theme(width, height, Theme::dark())
-        }
-
-        fn with_theme(width: f32, height: f32, mut theme: Theme) -> Self {
-            let mut settings = crate::config::Settings::default();
-            settings.general.enabled = false;
-            let mut settings = SettingsEditor::with_memory_storage(settings);
-            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut fixture = Fixture {
-                list: List::default(),
-                runtime,
-                settings,
-                launch_path: None,
-            };
-            fixture.list.record(grouped_fixture());
-            theme.motion = 0.0;
-            let mut test = Self {
-                surface: Offscreen::new(width, height, 1.0).expect("create process list surface"),
-                context: cpui::Context::new(theme),
-                fixture,
-            };
-            test.frame();
-            test
-        }
-
-        fn frame(&mut self) {
-            self.context.frame(&mut self.surface, &mut self.fixture);
-            self.context.frame(&mut self.surface, &mut self.fixture);
-        }
-
-        fn press(&mut self, key: Key) {
-            self.context.input.push_key(key);
-            self.frame();
-        }
-
-        fn click(&mut self) {
-            self.context.input.pressed = true;
-            self.frame();
-            self.context.input.released = true;
-            self.frame();
-        }
-
-        fn bounds(&self, role: Role, label: &str) -> Option<cpui::accesskit::Rect> {
-            self.context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find_map(|(_, node)| {
-                    (node.role() == role
-                        && (node.label() == Some(label) || node.value() == Some(label)))
-                    .then(|| node.bounds())
-                    .flatten()
-                })
-        }
-
-        fn focused(&self) -> Option<String> {
-            let tree = self.context.accessibility();
-            tree.nodes.iter().find_map(|(id, node)| {
-                (*id == tree.focus)
-                    .then(|| node.label().map(str::to_owned))
-                    .flatten()
-            })
-        }
-
-        fn move_to(&mut self, role: Role, label: &str) {
-            self.context.input.pointer = Some(center(self.bounds(role, label).expect(label)));
-            self.frame();
-        }
-
+    impl Fixture {
         fn stop(self) {
-            self.fixture
-                .runtime
+            self.runtime
                 .shutdown()
                 .expect("stop isolated process list runtime");
         }
     }
 
+    fn process_list(width: f32, height: f32) -> Harness<Fixture> {
+        process_list_with(Setup::new().size(width, height).theme(Theme::dark()))
+    }
+
+    fn process_list_with(setup: Setup) -> Harness<Fixture> {
+        let mut settings = crate::config::Settings::default();
+        settings.general.enabled = false;
+        let mut settings = SettingsEditor::with_memory_storage(settings);
+        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let mut list = List::default();
+        list.record(grouped_fixture());
+        let mut test = Harness::with(
+            setup.fonts(cpui::FontSet::default()),
+            Fixture {
+                list,
+                runtime,
+                settings,
+                launch_path: None,
+            },
+        );
+        test.frame();
+        test
+    }
+
+    fn first_group_member(test: &Harness<Fixture>) -> Element {
+        let mut members = test
+            .all(Role::Label)
+            .into_iter()
+            .filter(|node| node.name() == Some("grouped.exe"));
+        let first = members.next().expect("first group member");
+        assert_eq!(members.count(), 1, "expected one more group member");
+        first
+    }
+
+    fn request_context_menu(test: &mut Harness<Fixture>) {
+        test.app.list.request_context_menu();
+        test.frame();
+        // Scrolling the selected row into view takes effect on the next frame.
+        test.frame();
+    }
+
+    fn bounds(test: &Harness<Fixture>, role: Role, name: &str) -> Option<cpui::accesskit::Rect> {
+        test.find(role, name)?.node.bounds()
+    }
+
     #[test]
     fn process_rule_details_open_at_launch_with_the_selected_exact_path() {
-        let mut test = Harness::new(560.0, 470.0);
-        test.move_to(Role::Label, "grouped.exe (2)");
-        test.context.input.secondary = true;
+        let mut test = process_list(560.0, 470.0);
+        test.secondary_click(Role::Label, "grouped.exe (2)");
+        test.click(Role::MenuItem, &t!("process_list.open_rule_details"));
         test.frame();
-        test.move_to(Role::MenuItem, &t!("process_list.open_rule_details"));
-        test.click();
         let title = t!("process_list.rule_details");
         let close = t!("common.close");
         let copy = t!("process_list.copy_executable_path");
-        let dialog = test.bounds(Role::Dialog, &title);
-        let footer = test.bounds(Role::Button, &close).expect("visible Close");
-        let identity = test
-            .bounds(Role::Button, &copy)
-            .expect("visible executable");
+        let dialog = bounds(&test, Role::Dialog, &title).expect("visible dialog");
+        let footer = bounds(&test, Role::Button, &close).expect("visible Close");
+        let identity = bounds(&test, Role::Button, &copy).expect("visible executable");
 
-        test.move_to(Role::ComboBox, &t!("process_list.priority_type"));
-        test.click();
-        test.move_to(Role::ListBoxOption, &t!("nav.io_priority"));
-        test.click();
-        assert!(test
-            .bounds(Role::ComboBox, &t!("nav.io_priority"))
-            .is_some());
+        test.click(Role::ComboBox, &t!("process_list.priority_type"));
+        test.click(Role::ListBoxOption, &t!("nav.io_priority"));
+        test.frame();
+        assert_eq!(
+            test.get(Role::ComboBox, &t!("process_list.priority_type"))
+                .node
+                .value(),
+            Some(t!("nav.io_priority").as_ref())
+        );
 
         for (tab, role, control) in [
             (
@@ -1764,84 +1846,73 @@ mod interaction_tests {
                 "process_list.priority_type",
             ),
         ] {
-            test.move_to(Role::Tab, &t!(tab));
-            test.click();
+            test.click(Role::Tab, &t!(tab));
+            test.frame();
             assert!(
-                test.bounds(role, &t!(control)).is_some(),
+                bounds(&test, role, &t!(control)).is_some(),
                 "missing {control}"
             );
-            assert_eq!(test.bounds(Role::Dialog, &title), dialog);
-            assert_eq!(test.bounds(Role::Button, &close), Some(footer));
-            assert_eq!(test.bounds(Role::Button, &copy), Some(identity));
+            assert_eq!(bounds(&test, Role::Dialog, &title), Some(dialog));
+            assert_eq!(bounds(&test, Role::Button, &close), Some(footer));
+            assert_eq!(bounds(&test, Role::Button, &copy), Some(identity));
         }
-        test.move_to(Role::Button, &t!("process_priority.at_launch_open"));
-        test.click();
+        test.click(Role::Button, &t!("process_priority.at_launch_open"));
+        test.frame();
         assert_eq!(
-            test.fixture.launch_path.as_deref(),
+            test.app.launch_path.as_deref(),
             Some(r"C:\Apps\grouped.exe")
         );
-        assert!(!test.fixture.settings.has_unsaved_changes());
-        test.stop();
+        assert!(!test.app.settings.has_unsaved_changes());
+        test.app.stop();
     }
 
     #[test]
     fn process_rule_details_keep_close_visible_with_large_text() {
-        let mut test = Harness::with_theme(560.0, 470.0, Theme::dark().with_text_scale(2.25));
-        test.move_to(Role::Label, "grouped.exe (2)");
-        test.context.input.secondary = true;
+        let mut test = process_list_with(
+            Setup::new()
+                .size(560, 470)
+                .theme(Theme::dark().with_text_scale(2.25)),
+        );
+        test.secondary_click(Role::Label, "grouped.exe (2)");
+        test.click(Role::MenuItem, &t!("process_list.open_rule_details"));
         test.frame();
-        test.move_to(Role::MenuItem, &t!("process_list.open_rule_details"));
-        test.click();
-        let dialog = test
-            .bounds(Role::Dialog, &t!("process_list.rule_details"))
-            .expect("visible dialog");
-        let footer = test
-            .bounds(Role::Button, &t!("common.close"))
+        let dialog =
+            bounds(&test, Role::Dialog, &t!("process_list.rule_details")).expect("visible dialog");
+        let footer = bounds(&test, Role::Button, &t!("common.close"))
             .expect("visible Close at maximum text scaling");
         assert!(
             footer.y1 <= dialog.y1,
             "Close {footer:?}, dialog {dialog:?}"
         );
-        test.move_to(Role::Button, &t!("common.close"));
-        test.click();
-        assert!(test
-            .bounds(Role::Dialog, &t!("process_list.rule_details"))
-            .is_none());
-        test.stop();
+        test.click(Role::Button, &t!("common.close"));
+        test.frame();
+        assert!(bounds(&test, Role::Dialog, &t!("process_list.rule_details")).is_none());
+        test.app.stop();
     }
 
     #[test]
     fn process_toolbar_shows_count_in_search_and_opens_display_settings() {
         for width in [560.0, 1120.0] {
-            let mut test = Harness::new(width, 470.0);
-            let tree = test.context.accessibility();
+            let mut test = process_list(width, 470.0);
             let search = t!("process_list.search_placeholder");
             let placeholder = t!("process_list.search_count_placeholder", count = 2);
-            assert!(tree.nodes.iter().any(|(_, node)| {
-                node.role() == Role::TextInput
-                    && node.label() == Some(search.as_ref())
-                    && node.placeholder() == Some(placeholder.as_ref())
-            }));
-            assert!(test
-                .bounds(Role::Label, &t!("process_list.count", count = 2))
-                .is_none());
-            assert!(test
-                .bounds(Role::Dialog, &t!("process_list.rule_details"))
-                .is_none());
+            assert_eq!(
+                test.get(Role::TextInput, &search).node.placeholder(),
+                Some(placeholder.as_ref())
+            );
+            assert!(bounds(&test, Role::Label, &t!("process_list.count", count = 2)).is_none());
+            assert!(bounds(&test, Role::Dialog, &t!("process_list.rule_details")).is_none());
 
             let title = t!("process_list.settings");
-            let button = test.bounds(Role::Button, &title).expect("settings button");
+            let button = bounds(&test, Role::Button, &title).expect("settings button");
             assert!(button.x1 - button.x0 > button.y1 - button.y0);
             assert!(button.x1 <= f64::from(width));
-            test.move_to(Role::Button, &title);
-            test.click();
-            let dialog = test.bounds(Role::Dialog, &title).expect("settings dialog");
-            assert!(test
-                .bounds(Role::Heading, &t!("process_list.display_options"))
-                .is_some());
+            test.click(Role::Button, &title);
+            test.frame();
+            let dialog = bounds(&test, Role::Dialog, &title).expect("settings dialog");
+            assert!(bounds(&test, Role::Heading, &t!("process_list.display_options")).is_some());
             let column_bounds = |column: Column| {
-                test.bounds(Role::CheckBox, &column.label())
-                    .expect("column toggle")
+                bounds(&test, Role::CheckBox, &column.label()).expect("column toggle")
             };
             let pid = column_bounds(Column::Pid);
             let working_set = column_bounds(Column::WorkingSet);
@@ -1849,154 +1920,161 @@ mod interaction_tests {
             assert_eq!(pid.y0, working_set.y0);
             assert_eq!(pid.x0, column_bounds(Column::CpuTime).x0);
             assert_eq!(working_set.x0, column_bounds(Column::SharedGpuMemory).x0);
-            for column in Column::ALL.into_iter().skip(1) {
+            for column in Column::STANDARD.into_iter().skip(1) {
                 let toggle = column_bounds(column);
                 assert!(toggle.x1 <= dialog.x1 && toggle.y1 <= dialog.y1);
             }
-            test.move_to(Role::CheckBox, &t!("process_list.group_by_app"));
-            test.click();
-            assert!(!test.fixture.list.preferences.grouped);
-
-            assert!(test.fixture.list.preferences.gpu_usage_visible());
-            test.move_to(Role::CheckBox, &Column::Gpu.label());
-            test.click();
-            assert!(!test.fixture.list.preferences.gpu_usage_visible());
-
-            test.move_to(Role::ComboBox, &t!("process_list.working_set_units"));
-            test.click();
-            assert!(test.bounds(Role::ListBoxOption, "MiB").is_some());
-            test.move_to(Role::ListBoxOption, "%");
-            test.click();
-            assert!(test.fixture.list.preferences.memory_percentage);
-
-            test.context.input.scroll = 220.0;
+            test.click(Role::CheckBox, &t!("process_list.group_by_app"));
             test.frame();
+            assert!(!test.app.list.preferences.grouped);
+
+            assert!(test.app.list.preferences.gpu_usage_visible());
+            test.click(Role::CheckBox, &Column::Gpu.label());
+            test.frame();
+            assert!(!test.app.list.preferences.gpu_usage_visible());
+
+            test.click(Role::ComboBox, &t!("process_list.working_set_units"));
+            assert!(bounds(&test, Role::ListBoxOption, "MiB").is_some());
+            test.click(Role::ListBoxOption, "%");
+            test.frame();
+            assert!(test.app.list.preferences.memory_percentage);
+
+            let units = test.get(Role::ComboBox, &t!("process_list.working_set_units"));
+            test.scroll_at(units.center(), 0.0, 960.0);
             for status in Status::ALL {
                 let label = t!(status.label_key());
-                let bounds = test.bounds(Role::CheckBox, &label).expect("status filter");
+                let bounds = bounds(&test, Role::CheckBox, &label).expect("status filter");
                 assert!(bounds.y1 <= dialog.y1);
             }
             let active = t!(Status::Active.label_key());
-            test.move_to(Role::CheckBox, &active);
-            test.click();
-            assert!(test.fixture.list.projection.rows.is_empty());
+            test.click(Role::CheckBox, &active);
+            test.frame();
+            assert!(test.app.list.projection.rows.is_empty());
             assert!(test
-                .fixture
+                .app
                 .settings
                 .persisted()
                 .process_list
                 .hidden_statuses
                 .contains(&Status::Active));
-            test.click();
+            test.click(Role::CheckBox, &active);
 
-            test.move_to(Role::Button, &t!("common.close"));
-            test.click();
-            assert!(test.bounds(Role::Dialog, &title).is_none());
-            assert!(test.bounds(Role::Label, "grouped.exe (2)").is_none());
-
-            test.move_to(Role::Label, "grouped.exe");
-            test.context.input.secondary = true;
+            test.click(Role::Button, &t!("common.close"));
             test.frame();
-            assert!(test
-                .bounds(Role::MenuItem, &t!("process_list.open_rule_details"))
-                .is_some());
-            test.stop();
+            assert!(bounds(&test, Role::Dialog, &title).is_none());
+            assert!(bounds(&test, Role::Label, "grouped.exe (2)").is_none());
+
+            test.secondary_click_at(first_group_member(&test).center());
+            assert!(bounds(&test, Role::MenuItem, &t!("process_list.open_rule_details")).is_some());
+            test.app.stop();
         }
     }
 
     #[test]
+    fn priority_columns_can_be_selected_together_or_individually() {
+        crate::ui::test_both_languages(|language| {
+            for (width, height, theme) in [(560, 470, Theme::dark()), (1120, 760, Theme::light())] {
+                let mut test = process_list_with(Setup::new().size(width, height).theme(theme));
+                test.ctx.set_locale(crate::ui::locale(language));
+                test.click(Role::Button, &t!("process_list.settings"));
+                test.frame();
+                let hide = format!(
+                    "{} · {}",
+                    t!("process_list.columns"),
+                    t!("common.deselect_all")
+                );
+                test.click(Role::Button, &hide);
+                let group = test.get(Role::CheckBox, &t!("process_list.group_by_app"));
+                test.scroll_at(group.center(), 0.0, 960.0);
+                let heading = t!("nav.priority_control");
+                let all = format!("{heading} · {}", t!("common.select_all"));
+                let none = format!("{heading} · {}", t!("common.deselect_all"));
+                assert!(test.get(Role::Button, &none).node.is_disabled());
+                test.click(Role::Button, &all);
+                assert_eq!(
+                    test.app.settings.persisted().process_list.priority_columns,
+                    Column::PRIORITY
+                );
+                test.click(Role::Button, &none);
+                let column = Column::EfficiencyMode;
+                test.click(Role::CheckBox, &format!("{heading} · {}", column.label()));
+                test.click(Role::Button, &t!("common.close"));
+                test.frame();
+                assert_eq!(
+                    test.app.settings.persisted().process_list.priority_columns,
+                    [column]
+                );
+                assert!(test.find(Role::ColumnHeader, &column.label()).is_some());
+                test.app.stop();
+            }
+        });
+    }
+
+    #[test]
     fn process_settings_bulk_selection_keeps_name_and_restores_filtered_rows() {
-        let mut test = Harness::new(560.0, 470.0);
-        test.fixture.list.sort = Some((Column::Cpu, SortDirection::Descending));
-        test.move_to(Role::Button, &t!("process_list.settings"));
-        test.click();
+        let mut test = process_list(560.0, 470.0);
+        test.app.list.sort = Some((Column::Cpu, SortDirection::Descending));
+        test.click(Role::Button, &t!("process_list.settings"));
+        test.frame();
 
         let select = t!("common.select_all");
         let deselect = t!("common.deselect_all");
         let columns = t!("process_list.columns");
         let select_columns = format!("{columns} · {select}");
-        assert!(test.context.accessibility().nodes.iter().any(|(_, node)| {
-            node.role() == Role::Button
-                && node.label() == Some(&select_columns)
-                && node.is_disabled()
-        }));
-        test.move_to(Role::Button, &format!("{columns} · {deselect}"));
-        test.click();
-        let preferences = &test.fixture.settings.persisted().process_list;
-        assert_eq!(preferences.hidden_columns, Column::ALL[1..]);
+        assert!(test.get(Role::Button, &select_columns).node.is_disabled());
+        test.click(Role::Button, &format!("{columns} · {deselect}"));
+        let preferences = &test.app.settings.persisted().process_list;
+        assert_eq!(preferences.hidden_columns, Column::STANDARD[1..]);
         assert!(preferences.shows_column(Column::Name));
         assert_eq!(
-            test.fixture.list.effective_sort(),
+            test.app.list.effective_sort(),
             (Column::Name, SortDirection::Ascending)
         );
-        test.move_to(Role::Button, &select_columns);
-        test.click();
+        test.click(Role::Button, &select_columns);
         assert!(test
-            .fixture
+            .app
             .settings
             .persisted()
             .process_list
             .hidden_columns
             .is_empty());
 
-        test.context.input.scroll = 960.0;
-        test.frame();
+        let columns = test.get(Role::Button, &select_columns);
+        test.scroll_at(columns.center(), 0.0, 960.0);
         let statuses = t!("process_list.visible_statuses");
-        test.move_to(Role::Button, &format!("{statuses} · {deselect}"));
-        test.click();
-        assert!(test.fixture.list.projection.rows.is_empty());
+        test.click(Role::Button, &format!("{statuses} · {deselect}"));
+        assert!(test.app.list.projection.rows.is_empty());
         assert_eq!(
-            test.fixture
-                .settings
-                .persisted()
-                .process_list
-                .hidden_statuses,
+            test.app.settings.persisted().process_list.hidden_statuses,
             Status::ALL
         );
-        test.move_to(Role::Button, &format!("{statuses} · {select}"));
-        test.click();
-        assert!(!test.fixture.list.projection.rows.is_empty());
+        test.click(Role::Button, &format!("{statuses} · {select}"));
+        assert!(!test.app.list.projection.rows.is_empty());
         assert!(test
-            .fixture
+            .app
             .settings
             .persisted()
             .process_list
             .hidden_statuses
             .is_empty());
-        test.stop();
+        test.app.stop();
     }
 
     #[test]
     fn process_search_keeps_the_table_and_header_when_no_rows_match() {
         use cpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 
-        let mut test = Harness::new(560.0, 470.0);
+        let mut test = process_list(560.0, 470.0);
         let search = t!("process_list.search_placeholder");
         let name = Column::Name.label();
         let empty = t!("process_list.no_filter_matches");
-        let table_bounds = |test: &Harness| {
-            test.context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find(|(_, node)| node.role() == Role::Table)
-                .and_then(|(_, node)| node.bounds())
-                .expect("process table")
-        };
+        let table_bounds =
+            |test: &Harness<Fixture>| test.only(Role::Table).node.bounds().expect("process table");
         let table = table_bounds(&test);
-        let header = test
-            .bounds(Role::ColumnHeader, &name)
-            .expect("process name header");
-        let search_id = test
-            .context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::TextInput && node.label() == Some(&search))
-            .expect("process search")
-            .0;
+        let header = bounds(&test, Role::ColumnHeader, &name).expect("process name header");
+        let search_id = test.get(Role::TextInput, &search).id;
         for query in ["missing.exe", ""] {
-            assert!(test.context.accessibility_action(ActionRequest {
+            assert!(test.ctx.accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
                 target_node: search_id,
@@ -2004,25 +2082,52 @@ mod interaction_tests {
             }));
             test.frame();
             assert_eq!(table_bounds(&test), table);
-            assert_eq!(test.bounds(Role::ColumnHeader, &name), Some(header));
+            assert_eq!(bounds(&test, Role::ColumnHeader, &name), Some(header));
             if query.is_empty() {
-                assert!(test.bounds(Role::Label, &empty).is_none());
-                assert!(test.bounds(Role::Label, "grouped.exe (2)").is_some());
+                assert!(bounds(&test, Role::Label, &empty).is_none());
+                assert!(bounds(&test, Role::Label, "grouped.exe (2)").is_some());
             } else {
-                let message = test
-                    .bounds(Role::Label, &empty)
-                    .expect("empty table message");
+                let message = bounds(&test, Role::Label, &empty).expect("empty table message");
                 assert!(message.y0 >= header.y1 && message.y1 <= table.y1);
-                assert!(test.bounds(Role::Label, "grouped.exe (2)").is_none());
+                assert!(bounds(&test, Role::Label, "grouped.exe (2)").is_none());
             }
         }
-        test.stop();
+        test.app.stop();
+    }
+
+    #[test]
+    fn initial_gpu_memory_keeps_visible_process_groups_expanded() {
+        crate::ui::test_both_languages(|language| {
+            for theme in [Theme::light(), Theme::dark()] {
+                for width in [560.0, 1680.0] {
+                    let mut test = process_list_with(Setup::new().size(width, 520.0).theme(theme));
+                    test.ctx.set_locale(crate::ui::locale(language));
+                    test.click(Role::Button, &t!("process_list.expand_group"));
+                    test.frame();
+                    let before = first_group_member(&test).node.bounds();
+                    assert!(test.find(Role::Label, "8.0 MiB").is_none());
+                    test.app.list.record_initial_gpu_memory(BTreeMap::from([(
+                        u32::MAX - 1,
+                        GpuMemorySample {
+                            dedicated_bytes: Some(8 * MEBIBYTE),
+                            shared_bytes: None,
+                        },
+                    )]));
+                    test.frame();
+                    assert_eq!(first_group_member(&test).node.bounds(), before);
+                    if width == 1680.0 {
+                        assert!(test.find(Role::Label, "8.0 MiB").is_some());
+                    }
+                    test.app.stop();
+                }
+            }
+        });
     }
 
     #[test]
     fn process_names_share_a_disclosure_gutter() {
         for width in [560.0, 840.0] {
-            let mut test = Harness::new(width, 520.0);
+            let mut test = process_list(width, 520.0);
             let mut snapshot = grouped_fixture().expect("process fixture");
             let standalone = ProcessInfo {
                 id: u32::MAX - 3,
@@ -2031,67 +2136,55 @@ mod interaction_tests {
                 ..snapshot.population.processes[0].clone()
             };
             snapshot.population.processes.push(standalone);
-            test.fixture.list.record(Ok(snapshot));
+            test.app.list.record(Ok(snapshot));
             test.frame();
 
-            let group = test
-                .bounds(Role::Label, "grouped.exe (2)")
-                .expect("group name");
-            let standalone = test
-                .bounds(Role::Label, "standalone.exe")
-                .expect("standalone name");
+            let group = bounds(&test, Role::Label, "grouped.exe (2)").expect("group name");
+            let standalone = bounds(&test, Role::Label, "standalone.exe").expect("standalone name");
             assert_eq!(group.x0, standalone.x0);
 
-            test.move_to(Role::Button, &t!("process_list.expand_group"));
-            test.click();
+            test.click(Role::Button, &t!("process_list.expand_group"));
+            test.frame();
 
-            let member = test
-                .bounds(Role::Label, "grouped.exe")
+            let member = first_group_member(&test)
+                .node
+                .bounds()
                 .expect("expanded member name");
             assert!(member.x0 > group.x0);
-            test.stop();
+            test.app.stop();
         }
     }
 
     #[test]
     fn double_click_toggles_a_group_and_enter_opens_details() {
         for width in [560.0, 840.0] {
-            let mut test = Harness::new(width, 520.0);
-            test.context.input.time = Some(std::time::Instant::now());
-            test.move_to(Role::Label, "grouped.exe (2)");
-            test.click();
-            assert!(test.fixture.list.expanded.is_empty());
-            test.click();
-            assert_eq!(test.fixture.list.expanded.len(), 1);
-
-            let group = test
-                .bounds(Role::Label, "grouped.exe (2)")
-                .expect("group name");
-            test.context.input.pointer = Some((group.x0 as f32 - NAME_GAP - 9.0, center(group).1));
+            let mut test = process_list(width, 520.0);
+            test.click(Role::Label, "grouped.exe (2)");
+            assert!(test.app.list.expanded.is_empty());
+            test.click(Role::Label, "grouped.exe (2)");
+            assert_eq!(test.app.list.expanded.len(), 1);
             test.frame();
-            test.click();
-            test.click();
-            assert!(test.fixture.list.expanded.is_empty());
-
-            test.press(Key::Enter);
-            assert!(test
-                .bounds(Role::Dialog, &t!("process_list.rule_details"))
-                .is_some());
-            test.stop();
+            let group = test.get(Role::Label, "grouped.exe (2)");
+            let icon = (group.rect().x - NAME_GAP - 9.0, group.center().1);
+            test.click_at(icon);
+            test.click_at(icon);
+            assert!(test.app.list.expanded.is_empty());
+            test.key(Key::Enter);
+            test.frame();
+            assert!(bounds(&test, Role::Dialog, &t!("process_list.rule_details")).is_some());
+            test.app.stop();
         }
     }
 
     #[test]
     fn process_menu_opens_from_text_and_expander_and_preserves_group_actions() {
-        let mut test = Harness::new(840.0, 520.0);
+        let mut test = process_list(840.0, 520.0);
         for (role, caption) in [
             (Role::Label, "grouped.exe (2)"),
             (Role::Button, t!("process_list.expand_group").as_ref()),
         ] {
-            test.move_to(role, caption);
-            test.context.input.secondary = true;
-            test.frame();
-            assert!(test.fixture.list.context.is_some());
+            test.secondary_click(role, caption);
+            assert!(test.app.list.context.is_some());
             for (key, visible) in [
                 ("process_list.stop_process_tree", true),
                 ("process_list.stop_process", false),
@@ -2099,115 +2192,96 @@ mod interaction_tests {
                 ("process_list.open_rule_details", true),
             ] {
                 assert_eq!(
-                    test.bounds(Role::MenuItem, &t!(key)).is_some(),
+                    bounds(&test, Role::MenuItem, &t!(key)).is_some(),
                     visible,
                     "{key}"
                 );
             }
-            test.press(Key::Escape);
-            assert!(test.fixture.list.context.is_none());
+            test.key(Key::Escape);
+            assert!(test.app.list.context.is_none());
         }
-        test.stop();
+        test.app.stop();
     }
 
     #[test]
     fn process_menu_fades_in_at_a_fixed_position_and_dismisses_immediately() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         for motion in [0.0, 0.1] {
-            let mut test = Harness::new(840.0, 520.0);
             let mut theme = Theme::dark();
             theme.motion = motion;
-            test.context = cpui::Context::new(theme);
-            let start = Instant::now();
-            test.context.input.time = Some(start);
-            test.surface.invalidate();
-            test.frame();
-            test.move_to(Role::Label, "grouped.exe (2)");
-            test.context.input.time = Some(start + Duration::from_millis(16));
-            test.context.input.secondary = true;
-            test.frame();
+            let mut test = process_list_with(Setup::new().size(840, 520).theme(theme).motion(true));
+            test.hover(Role::Label, "grouped.exe (2)");
+            test.advance(Duration::from_millis(16));
+            test.secondary_click(Role::Label, "grouped.exe (2)");
 
             let label = t!("process_list.open_rule_details");
-            let bounds = test.bounds(Role::MenuItem, &label).expect("entering item");
-            let pixel = |surface: &Offscreen| {
-                let snapshot = surface.snapshot();
-                let (_, y) = center(bounds);
-                snapshot.pixels[y as usize * snapshot.width as usize + bounds.x1 as usize - 8]
+            let item = test.get(Role::MenuItem, &label);
+            let rect = item.node.bounds().expect("entering item");
+            let pixel = |test: &Harness<Fixture>| {
+                let snapshot = test.snapshot();
+                snapshot.pixels
+                    [item.center().1 as usize * snapshot.width as usize + rect.x1 as usize - 8]
             };
-            let entering = pixel(&test.surface);
-            for tick in 2..=16 {
-                test.context.input.time = Some(start + Duration::from_millis(16 * tick));
-                test.frame();
+            let entering = pixel(&test);
+            for _ in 0..15 {
+                test.advance(Duration::from_millis(16));
             }
-            assert_eq!(test.bounds(Role::MenuItem, &label), Some(bounds));
-            assert_eq!(entering != pixel(&test.surface), motion > 0.0);
-
-            test.press(Key::Escape);
-            assert!(test.bounds(Role::MenuItem, &label).is_none());
-            test.stop();
+            assert_eq!(test.get(Role::MenuItem, &label).node.bounds(), Some(rect));
+            assert_eq!(entering != pixel(&test), motion > 0.0);
+            test.key(Key::Escape);
+            assert!(test.find(Role::MenuItem, &label).is_none());
+            test.app.stop();
         }
     }
 
     #[test]
     fn process_menu_keyboard_cascade_at_compact_size_and_dismissal() {
-        let mut test = Harness::new(560.0, 470.0);
-        let advanced = &test.fixture.settings.global().advanced;
+        let mut test = process_list(560.0, 470.0);
+        let advanced = &test.app.settings.global().advanced;
         assert!(!advanced.show_advanced_controls);
         let priority = t!("nav.priority_control");
         let process_priority = t!(actions::priority_label(Kind::Process));
         let efficiency = t!("process_list.efficiency_mode");
-        test.move_to(Role::Label, "grouped.exe (2)");
-        test.click();
-        test.press(Key::Space);
-        assert!(!test.fixture.list.expanded.is_empty());
-        let selected = test.fixture.list.selected.clone();
-        test.context.input.secondary = true;
+        test.click(Role::Label, "grouped.exe (2)");
+        test.key(Key::Space);
+        assert!(!test.app.list.expanded.is_empty());
+        let selected = test.app.list.selected.clone();
+        let focused = |test: &Harness<Fixture>, name: &str| {
+            test.focused() == Some(test.get(Role::MenuItem, name))
+        };
+        test.secondary_click(Role::Label, "grouped.exe (2)");
+        assert!(!focused(&test, &efficiency));
+        test.key(Key::Down);
         test.frame();
-        assert_ne!(test.focused().as_deref(), Some(efficiency.as_ref()));
-        test.press(Key::Down);
-        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
-        assert!(test.fixture.list.selected == selected);
+        assert!(focused(&test, &efficiency));
+        assert!(test.app.list.selected == selected);
         let suspend = t!("process_list.suspend_process");
-        let (_, suspend) = test
-            .context
-            .accessibility()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| {
-                node.role() == Role::MenuItem && node.label() == Some(suspend.as_ref())
-            })
-            .expect("Suspend in the default context menu");
-        assert!(suspend.is_disabled());
-        test.press(Key::Escape);
+        assert!(test.get(Role::MenuItem, &suspend).node.is_disabled());
+        test.key(Key::Escape);
 
-        test.context
-            .input
-            .shortcuts
-            .push(Shortcut::new(Key::F10).shift());
+        test.shortcut(Shortcut::new(Key::F10).shift());
         test.frame();
-        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
-        test.press(Key::Tab);
-        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
-        test.context.input.shift = true;
-        test.press(Key::Tab);
-        test.context.input.shift = false;
-        assert_eq!(test.focused().as_deref(), Some(efficiency.as_ref()));
-        test.press(Key::Down);
-        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
-        test.press(Key::Enter);
-        assert_eq!(test.focused().as_deref(), Some(process_priority.as_ref()));
-        test.press(Key::Right);
+        assert!(focused(&test, &efficiency));
+        test.key(Key::Tab);
+        test.frame();
+        assert!(focused(&test, &priority));
+        test.shortcut(Shortcut::new(Key::Tab).shift());
+        test.frame();
+        assert!(focused(&test, &efficiency));
+        test.key(Key::Down);
+        test.frame();
+        assert!(focused(&test, &priority));
+        test.key(Key::Enter);
+        test.frame();
+        assert!(focused(&test, &process_priority));
+        test.key(Key::Right);
+        test.frame();
         let values = test
-            .context
-            .accessibility()
-            .nodes
+            .all(Role::MenuItem)
             .into_iter()
-            .filter_map(|(_, node)| {
-                (node.role() == Role::MenuItem && node.value().is_some())
-                    .then(|| node.bounds())
-                    .flatten()
-            })
+            .filter(|item| item.node.value().is_some())
+            .filter_map(|item| item.node.bounds())
             .collect::<Vec<_>>();
         assert!(values.len() >= 3);
         for bounds in values {
@@ -2222,58 +2296,52 @@ mod interaction_tests {
             .find(|value| !ordinary.contains(value))
             .expect("advanced priority choice")
             .to_string();
-        assert!(test.bounds(Role::MenuItem, &advanced_value).is_none());
-        test.fixture.settings.edit_global(|settings| {
+        assert!(bounds(&test, Role::MenuItem, &advanced_value).is_none());
+        test.app.settings.edit_global(|settings| {
             settings.advanced.expose_all_priority_values = true;
         });
-        test.surface.invalidate();
         test.frame();
-        assert!(test.bounds(Role::MenuItem, &advanced_value).is_some());
+        assert!(bounds(&test, Role::MenuItem, &advanced_value).is_some());
 
-        test.press(Key::Left);
-        assert_eq!(test.focused().as_deref(), Some(process_priority.as_ref()));
-        test.press(Key::Left);
-        assert_eq!(test.focused().as_deref(), Some(priority.as_ref()));
-        test.press(Key::Escape);
-        test.press(Key::Delete);
-        assert!(test
-            .bounds(Role::Button, &t!("process_list.stop_process"))
-            .is_some());
-        assert!(test
-            .bounds(Role::Button, &t!("process_list.stop_process_tree"))
-            .is_none());
-        test.press(Key::Escape);
-
-        test.fixture.list.request_context_menu();
-        test.surface.invalidate();
+        test.key(Key::Left);
         test.frame();
-        assert!(test.fixture.list.context.is_some());
-        test.move_to(Role::MenuItem, &priority);
-        test.move_to(Role::MenuItem, &process_priority);
+        assert!(focused(&test, &process_priority));
+        test.key(Key::Left);
+        test.frame();
+        assert!(focused(&test, &priority));
+        test.key(Key::Escape);
+        test.key(Key::Delete);
+        test.frame();
+        assert!(bounds(&test, Role::Button, &t!("process_list.stop_process")).is_some());
+        assert!(bounds(&test, Role::Button, &t!("process_list.stop_process_tree")).is_none());
+        test.key(Key::Escape);
+
+        request_context_menu(&mut test);
+        assert!(test.app.list.context.is_some());
+        test.hover(Role::MenuItem, &priority);
+        test.frame();
+        test.hover(Role::MenuItem, &process_priority);
+        test.frame();
         assert!(test
-            .context
-            .accessibility()
-            .nodes
+            .all(Role::MenuItem)
             .iter()
-            .any(|(_, node)| node.role() == Role::MenuItem && node.value().is_some()));
-        test.context.input.pointer = Some((555.0, 465.0));
-        test.context.input.pressed = true;
-        test.frame();
-        assert!(test.fixture.list.context.is_none());
-        test.stop();
+            .any(|item| item.node.value().is_some()));
+        test.press_at((555.0, 465.0));
+        assert!(test.app.list.context.is_none());
+        test.app.stop();
     }
 
     #[test]
     fn open_audio_menu_refreshes_permissions_for_the_same_process() {
-        let mut test = Harness::new(560.0, 470.0);
-        test.fixture.settings.edit_global(|settings| {
+        let mut test = process_list(560.0, 470.0);
+        test.app.settings.edit_global(|settings| {
             settings.process_list.hidden_statuses.clear();
             settings
                 .advanced
                 .process_guard
                 .set_enabled("audiodg.exe", false);
         });
-        test.fixture.settings.save().expect("save disabled guard");
+        test.app.settings.save().expect("save disabled guard");
 
         let audio = |can_set_information, creation_time| {
             let mut snapshot = grouped_fixture().expect("process snapshot fixture");
@@ -2287,46 +2355,37 @@ mod interaction_tests {
             process.can_set_information = can_set_information;
             Ok(snapshot)
         };
-        let disabled = |test: &Harness, label: &str| {
-            test.context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find(|(_, node)| node.role() == Role::MenuItem && node.label() == Some(label))
-                .expect("context menu item")
-                .1
-                .is_disabled()
+        let disabled = |test: &Harness<Fixture>, label: &str| {
+            test.get(Role::MenuItem, label).node.is_disabled()
         };
         let priority = t!("nav.priority_control");
         let efficiency = t!("process_list.efficiency_mode");
         let suspend = t!("process_list.suspend_process");
-        test.fixture.list.record(audio(false, 1));
+        test.app.list.record(audio(false, 1));
         test.frame();
-        test.move_to(Role::Label, "audiodg.exe");
-        test.context.input.secondary = true;
-        test.frame();
+        test.secondary_click(Role::Label, "audiodg.exe");
         assert!(disabled(&test, &priority));
         assert!(disabled(&test, &efficiency));
 
-        test.fixture.list.record(audio(true, 1));
+        test.app.list.record(audio(true, 1));
         test.frame();
         assert!(!disabled(&test, &priority));
         assert!(!disabled(&test, &efficiency));
         assert!(disabled(&test, &suspend));
 
-        test.fixture.list.record(audio(false, 1));
+        test.app.list.record(audio(false, 1));
         test.frame();
         assert!(disabled(&test, &priority));
 
-        test.fixture.list.record(audio(true, 2));
+        test.app.list.record(audio(true, 2));
         test.frame();
         assert!(disabled(&test, &priority));
-        test.stop();
+        test.app.stop();
     }
 
     #[test]
     fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
-        let mut test = Harness::new(560.0, 470.0);
+        let mut test = process_list(560.0, 470.0);
         let mut snapshot = grouped_fixture().expect("process list fixture");
         let template = snapshot.population.processes[0].clone();
         snapshot.population.processes.extend((3..=80).map(|id| {
@@ -2338,46 +2397,31 @@ mod interaction_tests {
                 ..template.clone()
             }
         }));
-        test.fixture.list.record(Ok(snapshot));
-        test.surface.invalidate();
+        test.app.list.record(Ok(snapshot));
+        test.frame();
         test.frame();
         let name = "grouped.exe (2)";
-        test.move_to(Role::Label, name);
-        test.context.input.secondary = true;
-        test.frame();
-        test.press(Key::Escape);
-        test.context.input.scroll = 1800.0;
-        test.frame();
-        assert!(test.bounds(Role::Label, name).is_none());
+        test.secondary_click(Role::Label, name);
+        test.key(Key::Escape);
+        test.scroll_at(test.get(Role::Label, name).center(), 0.0, 1800.0);
+        assert!(bounds(&test, Role::Label, name).is_none());
 
-        test.fixture.list.request_context_menu();
-        test.surface.invalidate();
-        test.frame();
-        assert!(test.fixture.list.context.is_none());
-        assert!(test.bounds(Role::Label, name).is_some());
+        request_context_menu(&mut test);
+        assert!(test.app.list.context.is_none());
+        assert!(bounds(&test, Role::Label, name).is_some());
 
-        test.fixture.list.request_context_menu();
-        test.surface.invalidate();
-        test.frame();
-        assert!(test.fixture.list.context.is_some());
-        test.press(Key::Escape);
+        request_context_menu(&mut test);
+        assert!(test.app.list.context.is_some());
+        test.key(Key::Escape);
 
-        test.move_to(Role::Label, name);
-        test.context.input.scroll_x = 320.0;
-        test.frame();
-        let hidden_name = test
-            .bounds(Role::Label, name)
-            .expect("retained process row");
+        test.scroll_at(test.get(Role::Label, name).center(), 320.0, 0.0);
+        let hidden_name = bounds(&test, Role::Label, name).expect("retained process row");
         assert!(hidden_name.x1 < 0.0);
 
-        test.fixture.list.request_context_menu();
-        test.surface.invalidate();
-        test.frame();
-        assert!(test.fixture.list.context.is_none());
-        test.fixture.list.request_context_menu();
-        test.surface.invalidate();
-        test.frame();
-        assert!(test.fixture.list.context.is_some());
-        test.stop();
+        request_context_menu(&mut test);
+        assert!(test.app.list.context.is_none());
+        request_context_menu(&mut test);
+        assert!(test.app.list.context.is_some());
+        test.app.stop();
     }
 }

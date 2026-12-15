@@ -6,7 +6,7 @@ mod processor_grid;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    ops::{Add, RangeInclusive, Sub},
+    ops::RangeInclusive,
     str::FromStr,
 };
 
@@ -25,7 +25,7 @@ use crate::{
 };
 
 use super::{
-    inputs::{bounded_number_input, percentage_number_input, restrict_unsigned, step_button},
+    inputs::{bounded_number_input, draft_stepper, percentage_number_input},
     notifications::{self, Observed},
     rule_picker::PathField,
     widgets::{setting_row, with_switch_theme},
@@ -500,9 +500,7 @@ fn percentage_setting(
     })
 }
 
-fn numeric_setting<
-    N: cpui::Num + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
->(
+fn numeric_setting<N: cpui::Num + Ord + FromStr + ToString>(
     ui: &mut Ui<'_>,
     key: &'static str,
     value: &mut N,
@@ -518,9 +516,7 @@ fn numeric_setting<
     })
 }
 
-fn limit_number<
-    N: Copy + Ord + From<u8> + FromStr + ToString + Add<Output = N> + Sub<Output = N>,
->(
+fn limit_number<N: cpui::Num + Ord + FromStr + ToString>(
     ui: &mut Ui<'_>,
     key: &'static str,
     label: &str,
@@ -532,17 +528,9 @@ fn limit_number<
     let mut raw = numbers
         .remove(key)
         .map_or_else(|| value.to_string(), |draft| draft.text);
-    let (min, max) = (*range.start(), *range.end());
     ui.row().gap(4).items_center().children(|ui| {
-        if step_button(ui, false, *value > min) {
-            raw = (*value - N::from(1)).clamp(min, max).to_string();
-        }
-        restrict_unsigned(ui, &mut raw, &range, |ui, raw| {
-            ui.text_input(raw).w(72).aria_label(label).response()
-        });
-        if step_button(ui, true, *value < max) {
-            raw = (*value + N::from(1)).clamp(min, max).to_string();
-        }
+        let step = N::from_f64(1.0);
+        draft_stepper(ui, &mut raw, Some(original), &range, step, label, 72);
     });
     // A saved value can be valid for persistence even when its editor limits new input.
     if let Some(parsed) = raw
@@ -552,7 +540,7 @@ fn limit_number<
     {
         *value = parsed;
     } else {
-        let (min, max) = (min.to_string(), max.to_string());
+        let (min, max) = (range.start().to_string(), range.end().to_string());
         let message = format!("{label} · {min}–{max}");
         numbers.insert(key, InvalidNumber { text: raw, message });
     }

@@ -1051,12 +1051,14 @@ mod tests {
         let toast = node(&context, Role::Status, ERROR).1;
         let toast_bounds = toast.bounds().expect("visible toast bounds");
         assert!(((toast_bounds.x0 + toast_bounds.x1) / 2.0 - 280.0).abs() < 1.0);
+        let close_bounds = initial.1.expect("visible Close button");
+        let gap = close_bounds.y0 - toast_bounds.y1;
         assert!(
-            toast_bounds.y0 > 350.0 && toast_bounds.y1 <= 470.0,
-            "{toast_bounds:?}"
+            (gap - f64::from(theme.spacing)).abs() < 1.0,
+            "{toast_bounds:?} should sit just above {close_bounds:?}"
         );
         assert_eq!(bounds(&context), initial);
-        assert!(initial.1.is_some_and(|button| button.y1 <= 454.0));
+        assert!(close_bounds.y1 <= 454.0);
 
         for (tab, label) in [
             (Tab::Priority, t!("process_list.details_priority")),

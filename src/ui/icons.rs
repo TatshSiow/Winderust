@@ -1,8 +1,16 @@
 use std::{path::Path, sync::LazyLock};
 
-use cpui::{Bitmap, Color, IconName};
+use cpui::{accesskit::Role, Bitmap, Color, IconName, Rect, Ui};
 
 use crate::application::navigation::Page;
+
+// CPUI routes icon presses to ancestors. A control behind the icon is a sibling instead.
+pub(super) fn overlay_icon(ui: &mut Ui<'_>, icon: IconName, size: f32, color: Color) {
+    ui.canvas(size, size)
+        .pointer_events_none()
+        .aria_role(Role::GenericContainer)
+        .paint(|p| p.icon(icon, Rect::new(0.0, 0.0, size, size), color));
+}
 
 pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
     let pixels = crate::process_icon::load_process_icon(path)?;
@@ -21,15 +29,9 @@ pub(super) fn about_brand_icons(foreground: Color) -> [Bitmap; 2] {
             include_bytes!("../../image/discord-mask.png").as_slice(),
         ]
         .map(|bytes| {
-            let (width, height, rgba) =
-                cpui_render::png::decode(bytes, (MASK_EDGE * MASK_EDGE) as usize)
-                    .expect("valid bundled brand mask");
-            assert_eq!((width, height), (MASK_EDGE, MASK_EDGE));
-            rgba.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[0])
-                .collect()
+            let mask = Bitmap::from_png(bytes).expect("valid bundled brand mask");
+            assert_eq!(mask.size(), (MASK_EDGE, MASK_EDGE));
+            mask.rgba().iter().step_by(4).copied().collect()
         })
     });
     let [red, green, blue] =

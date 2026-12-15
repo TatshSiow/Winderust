@@ -104,6 +104,8 @@ impl RuntimeCore {
         // Native queries use one fresh catalog and never hold the shared intake mutex.
         let observed =
             instance_limits::collect_selectors(&selectors, &settings.advanced.process_guard);
+        #[cfg(test)]
+        super::tests::idle_profile::record_scan(&observed);
         if observed.len() == enabled.len() {
             for ((index, _), count) in enabled.into_iter().zip(observed) {
                 counts[index] = count;
@@ -114,7 +116,7 @@ impl RuntimeCore {
             ));
         }
         let events = {
-            let state = lock_unpoisoned(&shared.state);
+            let state = shared.lock_state();
             if sample_is_current(&state, settings, watcher_active) {
                 self.instance_limits.observe_groups(
                     &counts,
@@ -444,19 +446,17 @@ mod tests {
             now,
             INSTANCE_LIMITS_REFRESH_INTERVAL,
         );
+        let mut plan = RefreshSchedule::default();
+        plan.set(
+            RefreshDomain::InstanceLimits,
+            true,
+            INSTANCE_LIMITS_REFRESH_INTERVAL,
+        );
         for (tray, adaptive) in [(false, false), (true, false), (true, true)] {
             let automation_interval =
                 automation_refresh_interval(tray, adaptive, HIDDEN_AUTOMATION_REFRESH_INTERVAL);
             assert_eq!(
-                scheduler.minimum_wait(
-                    Some(automation_interval),
-                    now,
-                    [(
-                        true,
-                        RefreshDomain::InstanceLimits,
-                        INSTANCE_LIMITS_REFRESH_INTERVAL
-                    )]
-                ),
+                plan.minimum_wait(&scheduler, Some(automation_interval), now),
                 Some(Duration::from_secs(1))
             );
         }

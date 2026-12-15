@@ -6,7 +6,7 @@ on:
       - v*
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
@@ -15,9 +15,24 @@ jobs:
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Validate release commit
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $headCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($headCommit -cne $tagCommit) { throw "Checked-out commit does not match tag $tag" }
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git merge-base --is-ancestor $tagCommit refs/remotes/origin/main
+          if ($LASTEXITCODE -eq 1) { throw "Tag $tag does not point to a commit on origin/main" }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install Rust
         run: |
@@ -46,6 +61,9 @@ jobs:
 
       - name: Check legacy names
         run: .\scripts\check_legacy_names.ps1
+
+      - name: Check documentation
+        run: .\scripts\check_documentation.ps1
 
       - name: Check formatting
         run: cargo fmt -- --check
@@ -79,10 +97,11 @@ jobs:
           if ($previousTag) {
               $notes += "`r`n`r`n**Full Changelog**: https://github.com/$env:GITHUB_REPOSITORY/compare/$previousTag...$tag"
           }
-          New-Item -ItemType Directory -Path dist\Winderust\image, dist\Winderust\resources | Out-Null
-          Copy-Item target\release\winderust.exe, LICENSE, README.md, CHANGELOG.md dist\Winderust
-          Copy-Item image\icon-design.png dist\Winderust\image
-          Copy-Item resources\discord-button.svg, resources\download-button.svg, resources\Dashboard.png dist\Winderust\resources
+          New-Item -ItemType Directory -Path dist\Winderust | Out-Null
+          Copy-Item target\release\winderust.exe, LICENSE, CHANGELOG.md dist\Winderust
+          $assetBase = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$tag/"
+          (Get-Content README.md -Raw) -replace '(?<=\bsrc=")(?=(?:image|resources)/)', $assetBase |
+              Set-Content -Encoding utf8 -NoNewline dist\Winderust\README.md
           $notes | Set-Content -Encoding utf8 dist\release-notes.md
           Compress-Archive -Path dist\Winderust -DestinationPath $bundlePath
           Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256 |
@@ -90,16 +109,32 @@ jobs:
               Set-Content -Encoding ascii "$bundlePath.sha256"
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Winderust-${{ github.ref_name }}-windows-x64
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/release-notes.md
           if-no-files-found: error
+
+  draft:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download workflow artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Winderust-${{ github.ref_name }}-windows-x64
+          path: dist
 
       - name: Create draft prerelease
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |

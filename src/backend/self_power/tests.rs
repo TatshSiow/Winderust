@@ -2,12 +2,17 @@ use super::*;
 use crate::platform::windows::priority_efficiency::{
     POWER_IGNORE_TIMER_RESOLUTION, PRIORITY_ABOVE_NORMAL, PRIORITY_NORMAL,
 };
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+
+struct StalledQuery {
+    entered: Sender<()>,
+    release: Receiver<()>,
+}
 
 #[derive(Clone)]
 struct SharedPlatform {
     platform: Arc<Mutex<FakePlatform>>,
-    block_query: Arc<Mutex<Option<Receiver<()>>>>,
+    block_query: Arc<Mutex<Option<StalledQuery>>>,
 }
 
 impl SharedPlatform {
@@ -17,13 +22,21 @@ impl SharedPlatform {
             block_query: Arc::new(Mutex::new(None)),
         }
     }
+
+    fn stall_query(&self) -> (Receiver<()>, Sender<()>) {
+        let (entered, waiting) = channel();
+        let (resume, release) = channel();
+        *lock_unpoisoned(&self.block_query) = Some(StalledQuery { entered, release });
+        (waiting, resume)
+    }
 }
 
 impl SelfPowerPlatform for SharedPlatform {
     fn query(&mut self) -> Result<SelfPowerState, String> {
         let gate = lock_unpoisoned(&self.block_query).take();
         if let Some(gate) = gate {
-            gate.recv().unwrap();
+            gate.entered.send(()).unwrap();
+            gate.release.recv().unwrap();
         }
         lock_unpoisoned(&self.platform).query()
     }
@@ -41,10 +54,7 @@ fn retry_watcher(
     platform: SharedPlatform,
     retry_interval: Duration,
     shutdown_timeout: Duration,
-) -> (
-    SelfPowerRetryWatcher<SharedPlatform>,
-    Receiver<Result<(), String>>,
-) {
+) -> (SelfPowerRetryWatcher, Receiver<Result<(), String>>) {
     let (reported, reports) = channel();
     let mut controller = SelfPowerController::with_platform(platform);
     controller.retry_interval = retry_interval;
@@ -59,6 +69,12 @@ fn retry_watcher(
     (watcher, reports)
 }
 
+fn next_report(reports: &Receiver<Result<(), String>>) -> Result<(), String> {
+    reports
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|error| format!("Self-power worker did not report its result: {error}"))?
+}
+
 #[test]
 fn tray_priority_tracks_saved_policy_without_reapplying_eco_qos() {
     let platform = SharedPlatform::new();
@@ -67,14 +83,16 @@ fn tray_priority_tracks_saved_policy_without_reapplying_eco_qos() {
         state.snapshot.priority_class = PRIORITY_ABOVE_NORMAL;
         state.snapshot
     };
-    let (mut watcher, _reports) = retry_watcher(
+    let (mut watcher, reports) = retry_watcher(
         platform.clone(),
         Duration::from_secs(5),
         Duration::from_secs(1),
     );
     let request = watcher.request();
     request.set_preserve_priority_in_tray(true);
+    next_report(&reports).unwrap();
     request.set_hidden_mode(true);
+    next_report(&reports).unwrap();
     let tray_power = {
         let state = lock_unpoisoned(&platform.platform);
         assert_eq!(state.priority_writes, 0);
@@ -86,11 +104,13 @@ fn tray_priority_tracks_saved_policy_without_reapplying_eco_qos() {
     };
 
     request.set_preserve_priority_in_tray(false);
+    next_report(&reports).unwrap();
     assert_eq!(
         lock_unpoisoned(&platform.platform).snapshot.priority_class,
         PRIORITY_IDLE
     );
     request.set_preserve_priority_in_tray(true);
+    next_report(&reports).unwrap();
     {
         let state = lock_unpoisoned(&platform.platform);
         assert_eq!(state.snapshot.priority_class, baseline.priority_class);
@@ -99,6 +119,7 @@ fn tray_priority_tracks_saved_policy_without_reapplying_eco_qos() {
     }
 
     request.set_hidden_mode(false);
+    next_report(&reports).unwrap();
     assert_eq!(lock_unpoisoned(&platform.platform).snapshot, baseline);
     watcher.shutdown().unwrap();
 }
@@ -113,7 +134,7 @@ fn tray_policy_restores_priority_and_eco_qos_after_external_timer_change() {
     external_power.state_mask |= POWER_IGNORE_TIMER_RESOLUTION;
     controller.platform.snapshot.power_throttling = external_power;
 
-    controller.preserve_priority_in_tray = true;
+    controller.policy.preserve_priority_in_tray = true;
     controller.reconcile().unwrap();
     assert_eq!(
         controller.platform.snapshot,
@@ -169,12 +190,20 @@ fn showing_window_preserves_external_execution_speed_change() {
 fn native_tray_priority_policy_restores_captured_state() -> Result<(), String> {
     let mut platform = WindowsSelfPowerPlatform;
     let baseline = platform.query()?;
-    let mut watcher = SelfPowerRetryWatcher::start(true, Arc::new(|_| {}))?;
+    let (reported, reports) = channel();
+    let mut watcher = SelfPowerRetryWatcher::start(
+        true,
+        Arc::new(move |result| {
+            let _ = reported.send(result);
+        }),
+    )?;
     let request = watcher.request();
 
     request.set_hidden_mode(true);
+    next_report(&reports)?;
     let hidden_with_policy = platform.query()?;
     request.set_preserve_priority_in_tray(false);
+    next_report(&reports)?;
     let hidden_without_policy = platform.query()?;
     watcher.shutdown()?;
     let restored = platform.query()?;
@@ -246,11 +275,9 @@ fn visible_restore_retries_without_visibility_settings_or_automation_work() {
 fn repeated_restore_failures_wait_for_retry_cadence_and_preserve_baseline() {
     let platform = SharedPlatform::new();
     let baseline = lock_unpoisoned(&platform.platform).snapshot;
-    let (mut watcher, reports) = retry_watcher(
-        platform.clone(),
-        Duration::from_millis(100),
-        Duration::from_secs(1),
-    );
+    let retry_interval = Duration::from_millis(100);
+    let (mut watcher, reports) =
+        retry_watcher(platform.clone(), retry_interval, Duration::from_secs(1));
     let request = watcher.request();
     request.set_hidden_mode(true);
     assert!(reports
@@ -265,22 +292,25 @@ fn repeated_restore_failures_wait_for_retry_cadence_and_preserve_baseline() {
         .is_err());
 
     for _ in 0..2 {
-        let query_count = lock_unpoisoned(&platform.platform).query_count;
-        assert_eq!(
-            reports.recv_timeout(Duration::from_millis(30)),
-            Err(RecvTimeoutError::Timeout)
-        );
-        assert_eq!(lock_unpoisoned(&platform.platform).query_count, query_count);
         assert!(reports
             .recv_timeout(Duration::from_secs(1))
             .unwrap()
             .is_err());
     }
-    lock_unpoisoned(&platform.platform).query_error = false;
-    assert!(reports
+    {
+        let mut observed = lock_unpoisoned(&platform.platform);
+        assert!(observed.failed_queries.len() >= 3);
+        assert!(observed
+            .failed_queries
+            .windows(2)
+            .all(|attempts| attempts[1] - attempts[0] >= retry_interval));
+        observed.query_error = false;
+    }
+    while reports
         .recv_timeout(Duration::from_secs(1))
         .unwrap()
-        .is_ok());
+        .is_err()
+    {}
     assert!(same_snapshot(
         lock_unpoisoned(&platform.platform).snapshot,
         baseline
@@ -292,13 +322,14 @@ fn repeated_restore_failures_wait_for_retry_cadence_and_preserve_baseline() {
 fn retry_shutdown_restores_once_and_rejects_late_visibility_requests() {
     let platform = SharedPlatform::new();
     let baseline = lock_unpoisoned(&platform.platform).snapshot;
-    let (mut watcher, _) = retry_watcher(
+    let (mut watcher, reports) = retry_watcher(
         platform.clone(),
         Duration::from_secs(5),
         Duration::from_secs(1),
     );
     let request = watcher.request();
     request.set_hidden_mode(true);
+    next_report(&reports).unwrap();
     watcher.shutdown().unwrap();
     watcher.shutdown().unwrap();
     let writes = lock_unpoisoned(&platform.platform).priority_writes;
@@ -312,51 +343,63 @@ fn retry_shutdown_restores_once_and_rejects_late_visibility_requests() {
 }
 
 #[test]
-fn visibility_request_waiting_for_controller_cannot_mutate_after_stop() {
+fn publishing_visibility_and_settings_never_waits_for_a_stalled_native_query() {
     let platform = SharedPlatform::new();
     let baseline = lock_unpoisoned(&platform.platform).snapshot;
-    let (mut watcher, _) = retry_watcher(
+    let (mut watcher, reports) = retry_watcher(
         platform.clone(),
         Duration::from_secs(5),
         Duration::from_secs(1),
     );
-    let controller = lock_unpoisoned(&watcher.request.shared.controller);
-    let request = watcher.request();
-    let (started, waiting) = channel();
-    let visibility = thread::spawn(move || {
-        started.send(()).unwrap();
-        request.set_hidden_mode(true);
-    });
-    waiting.recv_timeout(Duration::from_secs(1)).unwrap();
-    thread::sleep(Duration::from_millis(10));
-    lock_unpoisoned(&watcher.request.shared.wake).stopped = true;
-    drop(controller);
+    let (entered, release) = platform.stall_query();
+    let initial_request = watcher.request();
+    let initializer = thread::spawn(move || initial_request.set_hidden_mode(true));
+    entered.recv_timeout(Duration::from_secs(1)).unwrap();
 
-    visibility.join().unwrap();
+    let request = watcher.request();
+    let (published, publication) = channel();
+    let publisher = thread::spawn(move || {
+        request.set_hidden_mode(false);
+        request.set_preserve_priority_in_tray(true);
+        request.set_hidden_mode(true);
+        published.send(()).unwrap();
+    });
+    let published_while_stalled = publication.recv_timeout(Duration::from_secs(1));
+    release.send(()).unwrap();
+    initializer.join().unwrap();
+    publisher.join().unwrap();
+    assert_eq!(published_while_stalled, Ok(()));
+
+    next_report(&reports).unwrap();
+    next_report(&reports).unwrap();
+    assert_eq!(
+        lock_unpoisoned(&platform.platform).snapshot,
+        SelfPowerState {
+            power_throttling: power_throttling_enabled_state(baseline.power_throttling),
+            ..baseline
+        }
+    );
     watcher.shutdown().unwrap();
-    let observed = lock_unpoisoned(&platform.platform);
-    assert_eq!(observed.snapshot, baseline);
-    assert_eq!(observed.power_writes, 0);
-    assert_eq!(observed.priority_writes, 0);
+    assert_eq!(lock_unpoisoned(&platform.platform).snapshot, baseline);
 }
 
 #[test]
-fn retry_shutdown_reports_restore_failure_and_keeps_original_baseline() {
+fn retry_shutdown_reports_restore_failure_and_compensates() {
     let platform = SharedPlatform::new();
-    let baseline = lock_unpoisoned(&platform.platform).snapshot;
-    let (mut watcher, _) = retry_watcher(
+    let (mut watcher, reports) = retry_watcher(
         platform.clone(),
         Duration::from_secs(5),
         Duration::from_secs(1),
     );
     watcher.request().set_hidden_mode(true);
+    next_report(&reports).unwrap();
+    let hidden = lock_unpoisoned(&platform.platform).snapshot;
     lock_unpoisoned(&platform.platform).priority_error = true;
     assert!(watcher
         .shutdown()
         .unwrap_err()
         .contains("injected priority failure"));
-    let controller = lock_unpoisoned(&watcher.request.shared.controller);
-    assert_eq!(controller.state.unwrap().baseline, baseline);
+    assert_eq!(lock_unpoisoned(&platform.platform).snapshot, hidden);
 }
 
 #[test]
@@ -380,31 +423,21 @@ fn retry_shutdown_does_not_wait_forever_for_an_inflight_platform_call() {
         .recv_timeout(Duration::from_secs(1))
         .unwrap()
         .is_err());
-    let (release, blocked) = channel();
-    *lock_unpoisoned(&platform.block_query) = Some(blocked);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while lock_unpoisoned(&platform.block_query).is_some() {
-        assert!(
-            Instant::now() < deadline,
-            "retry should enter the injected query"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
+    let (entered, release) = platform.stall_query();
+    entered.recv_timeout(Duration::from_secs(1)).unwrap();
+    request.set_hidden_mode(true);
 
     let started = Instant::now();
     assert!(watcher.shutdown().unwrap_err().contains("timed out"));
     assert!(started.elapsed() < Duration::from_millis(250));
-    request.set_hidden_mode(true);
+    request.set_preserve_priority_in_tray(true);
     lock_unpoisoned(&platform.platform).query_error = false;
     release.send(()).unwrap();
-    assert!(reports
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap()
-        .is_ok());
-    assert!(same_snapshot(
-        lock_unpoisoned(&platform.platform).snapshot,
-        baseline
-    ));
+    next_report(&reports).unwrap();
+    next_report(&reports).unwrap();
+    let observed = lock_unpoisoned(&platform.platform);
+    assert_eq!(observed.snapshot, baseline);
+    assert_eq!(observed.priority_writes, 2);
 }
 
 struct FakePlatform {
@@ -412,6 +445,7 @@ struct FakePlatform {
     query_error: bool,
     query_error_at: Option<usize>,
     query_count: usize,
+    failed_queries: Vec<Instant>,
     priority_error: bool,
     power_writes: usize,
     priority_writes: usize,
@@ -427,6 +461,7 @@ impl FakePlatform {
             query_error: false,
             query_error_at: None,
             query_count: 0,
+            failed_queries: Vec::new(),
             priority_error: false,
             power_writes: 0,
             priority_writes: 0,
@@ -438,6 +473,7 @@ impl SelfPowerPlatform for FakePlatform {
     fn query(&mut self) -> Result<SelfPowerState, String> {
         self.query_count += 1;
         if self.query_error || self.query_error_at == Some(self.query_count) {
+            self.failed_queries.push(Instant::now());
             Err("injected baseline read failure".to_owned())
         } else {
             Ok(self.snapshot)

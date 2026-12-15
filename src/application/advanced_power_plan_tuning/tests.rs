@@ -75,7 +75,7 @@ impl FakeStore {
 impl AdvancedPowerPlanTuningService {
     pub(crate) fn fake(values: AdvancedPowerPlanTuningReadback) -> (Self, FakeStore) {
         let store = FakeStore::new(values);
-        (Self::with_store(Box::new(store.clone())), store)
+        (Self::with_store(store.clone()), store)
     }
 }
 
@@ -134,7 +134,7 @@ fn values(percent: u32) -> AdvancedPowerPlanTuningSourceValues {
 fn reviewed_apply_rejects_stale_values_and_rechecks_before_writing() {
     let actual = values(75);
     let store = FakeStore::new(actual);
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+    let service = AdvancedPowerPlanTuningService::with_store(store.clone());
 
     assert_eq!(
         service.apply_reviewed_values("plan", values(70).into(), actual),
@@ -194,8 +194,7 @@ fn apply_requires_matching_values_for_both_power_sources() {
                     actual_source.energy_performance_preference = Some(40.try_into().unwrap());
                 }
             }
-            let service =
-                AdvancedPowerPlanTuningService::with_store(Box::new(FakeStore::new(actual)));
+            let service = AdvancedPowerPlanTuningService::with_store(FakeStore::new(actual));
             let outcome = service.apply_values("plan", values(30), expected);
             assert!(!outcome.applied, "source={battery}, field={field}");
             assert_eq!(outcome.actual_values, Some(actual.into()));
@@ -212,7 +211,7 @@ fn reviewed_apply_cannot_write_unavailable_energy_preference() {
     let mut current = AdvancedPowerPlanTuningReadback::from(values(75));
     current.ac.energy_performance_preference = PowerSettingReadback::Unknown(101);
     let store = FakeStore::new(current);
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+    let service = AdvancedPowerPlanTuningService::with_store(store.clone());
     let mut draft = current.writable();
     draft.ac.energy_performance_preference = Some(25.try_into().unwrap());
 
@@ -281,7 +280,7 @@ fn apply_verifies_requested_settings_but_preserves_unowned_fields() {
     actual.battery.scheduling_policy = PowerSettingReadback::Unreadable;
     actual.battery.short_scheduling_policy =
         PowerSettingReadback::Known(ProcessorSchedulingPolicy::Automatic);
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(FakeStore::new(actual)));
+    let service = AdvancedPowerPlanTuningService::with_store(FakeStore::new(actual));
     let mut unowned = values(75);
     unowned.ac.processor.boost_mode = None;
     for requested in [unowned, actual.writable()] {
@@ -308,7 +307,7 @@ fn reviewed_apply_preserves_unknown_ac_policy_and_can_edit_battery_policy() {
         .lock()
         .expect("power tuning lock")
         .apply_readback = Some(Ok(actual));
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+    let service = AdvancedPowerPlanTuningService::with_store(store.clone());
     let requested = actual.writable();
 
     let outcome = service
@@ -326,7 +325,7 @@ fn reviewed_apply_rejects_changed_or_unavailable_scheduling_policy() {
     let mut current = AdvancedPowerPlanTuningReadback::from(values(75));
     current.ac.scheduling_policy = PowerSettingReadback::Unknown(42);
     let store = FakeStore::new(current);
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+    let service = AdvancedPowerPlanTuningService::with_store(store.clone());
     let mut stale = current;
     stale.ac.scheduling_policy = PowerSettingReadback::Unknown(43);
     assert_eq!(
@@ -350,7 +349,7 @@ fn apply_and_restore_preserve_unknown_ac_boost_mode() {
     let mut edited = original;
     edited.battery.processor.boost_mode = PowerSettingReadback::Known(ProcessorBoostMode::Disabled);
     let store = FakeStore::new(original);
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+    let service = AdvancedPowerPlanTuningService::with_store(store.clone());
 
     let mut stale = original;
     stale.ac.processor.boost_mode = PowerSettingReadback::Unknown(43);
@@ -394,7 +393,7 @@ fn successful_write_with_failed_readback_is_not_verified() {
     store.state.lock().expect("power tuning lock").values = Err(
         AdvancedPowerPlanTuningError::ReadValues("read failed".to_owned()),
     );
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store));
+    let service = AdvancedPowerPlanTuningService::with_store(store);
     let outcome = service.apply_values("plan", values(30), values(75));
     assert!(!outcome.applied);
     assert!(outcome.actual_values.is_none());
@@ -420,7 +419,7 @@ fn partial_apply_failure_still_returns_actual_values_and_stage() {
         store.state.lock().expect("power tuning lock").apply_error = Some(
             ProcessorPowerApplyError::at(stage, "write failed".to_owned()),
         );
-        let service = AdvancedPowerPlanTuningService::with_store(Box::new(store.clone()));
+        let service = AdvancedPowerPlanTuningService::with_store(store.clone());
         let outcome = service.apply_values("plan", actual, values(80));
         assert!(!outcome.applied);
         assert_eq!(outcome.actual_values, Some(actual.into()));
@@ -444,7 +443,7 @@ fn apply_and_readback_failures_are_both_retained() {
             "read failed".to_owned(),
         ));
     }
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store));
+    let service = AdvancedPowerPlanTuningService::with_store(store);
 
     let outcome = service.apply_values("plan", values(30), values(80));
 
@@ -466,7 +465,7 @@ fn read_errors_remain_typed_by_operation() {
     store.state.lock().expect("power tuning lock").personality = Err(
         AdvancedPowerPlanTuningError::ReadPersonality("unsupported".to_owned()),
     );
-    let service = AdvancedPowerPlanTuningService::with_store(Box::new(store));
+    let service = AdvancedPowerPlanTuningService::with_store(store);
 
     assert!(matches!(
         service.read_personality("plan"),

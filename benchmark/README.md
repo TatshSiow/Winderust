@@ -6,6 +6,30 @@ Keep machine-specific reports, raw results, and captures local under ignored
 methodology; retain hardware, build, settings, test conditions, and limitations
 alongside each local run.
 
+## CPU, allocation and I/O comparisons
+
+Use the same optimized profile and inputs for both revisions. Warm each
+workload, alternate the order of repeated runs and report the median and
+spread. [Google Benchmark's guide](https://google.github.io/benchmark/user_guide.html)
+describes repetitions and warmup. Record elapsed time separately from
+[thread cycles](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime).
+Measure heap allocations in a separate run so counting them does not affect
+the timing. Distinguish cumulative requested bytes, peak live heap and the
+process working set.
+
+| Workload | What to compare | Correctness check |
+| --- | --- | --- |
+| Adaptive Processor Power | Prime the I/O sampler with 512 stable process IDs, then repeat with turnover, duplicate IDs and failed reads. Measure live Windows reads separately. | Compare all rates and tracked identities. Release handles and retry with the same PID and a new creation time. |
+| Process List | Exercise a snapshot with many repeated account SIDs. Include unresolved names. | Compare account and service flags, count successful lookups per SID and retry failures. |
+| Process List sorting | Sort two expanded members, then 256 groups of four. Use shuffled, sorted and tied measurements, and count temporary bytes per sort. | Compare row identities in both directions. Check missing readings, equal values, PID order and expanded GPU rows. |
+| Exclusion picker | Run installed discovery with one name and with all built-in executable names. Count direct file probes and package listings separately. | Compare the complete candidate maps, including access flags and running instances. |
+| Action Log | Measure empty, first entry, full history and Clear. | Check eviction order, retained export snapshots and recording modes. |
+| Action Log search | Filter and group 512 entries with default and partial selections, ASCII and Unicode names, and numeric queries. Include batches with repeated or missing PIDs. | Compare every group and its entry order. A numeric query can match both an exact PID and text in a name. |
+| Recovery | Insert batches of 1, 32 and 256 distinct process identities into an empty journal. Separately exercise repeated changes to one property. Count writes and flushes per watchdog frame. | Verify final baselines, pending intents and short writes. Run the [subprocess checks](../docs/development.md#recovery-subprocess-tests) for actual restoration. |
+
+These workloads isolate individual costs. Report their scope alongside any
+result. File probes and pipe writes alone cannot establish physical disk traffic.
+
 For CPU Limiter duty cycling versus fixed half-pool Processor Affinity (Hard),
 use the [disposable-worker comparison](../docs/development.md#cpu-limiter-mechanism-comparison).
 It measures synthetic work, CPU time, and response latency inside the target,
@@ -130,6 +154,66 @@ For a read-only observation-cost probe, run
 alone on an interactive Windows desktop. It checks that the visible-process
 prefilter preserves membership and prints observation and path-grouping timings.
 These component timings are not ST/MT throughput results.
+
+To measure Process List refreshes with GPU Usage and GPU Memory enabled, run
+`cargo test --locked --bin winderust profile_live_process_list_refresh -- --ignored --nocapture`.
+Run alone with the same open applications for each build. Separate the first
+refresh, which primes the counters, from the next 24. Compare timings alongside
+the process, resource sample and distinct GPU PID counts. A missing GPU reading
+can reduce work, so check coverage before interpreting differences.
+The probe times enumeration and metadata together in `catalog_us`, then GPU
+Usage, GPU Memory, resource sampling and CPU deltas separately. `residual_us`
+includes GPU identity filtering and work outside the timed stages. Check the
+PID counts for each GPU column as well as their union.
+
+To time the Dashboard's first Process List rows, run
+`cargo test --locked --bin winderust ui::profile_dashboard_start -- --ignored --exact --nocapture`
+in fresh processes. Both Dashboard readers run. Compare `rows_us` for row
+availability, `gpu_us` for the first GPU Memory response and `both_us` for
+both readers to finish. These times exclude drawing. Keep GPU PID counts
+and process sample counts alongside the timings.
+
+To measure idle automation, run
+`cargo test --locked --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
+The default case checks that no worker starts. The second case counts one
+absent executable with a read-only Instance Limits rule. After warmup, compare
+loop passes, returns from the worker wait (including spurious wakes) and
+completed scans during each 5.5-second window. The fixture supplies stable
+power and watcher state and excludes the UI, tray and native event hooks.
+
+To exercise Thread Priority on focus changes, run
+`cargo test --locked --bin winderust thread_priority_follows_focus_and_restores_on_exit -- --ignored --nocapture --test-threads=1`.
+The test alternates simulated focus between the test process and one suspended
+disposable child. It also compares repeated focus notifications with full checks
+and with reuse enabled. The simulated clock crosses the verification deadline
+after an independent controller changes the child's priority at 999 ms.
+Include the final full check when comparing the two sequences.
+It measures each automatic Thread Priority pass and separately
+reads back the child's priority after every switch and after shutdown. The
+timings exclude Windows event delivery, process catalog capture, the other
+policies and verification reads. Run with no competing policy on the child.
+Use `live_snapshot_matches_toolhelp_for_the_calling_thread` with the same test
+flags to require that native thread discovery succeeds without fallback.
+
+To compare full and incremental Dynamic Priority Boost checks, run
+`cargo test --locked --bin winderust window_changes_preserve_background_ownership_and_match_full_checks -- --ignored --nocapture --test-threads=1`.
+The fixture supplies focus and visibility for two suspended Windows child processes
+and keeps eight more in the background. It reads all ten states after each pass
+and verifies restoration on shutdown. A separate controller changes one background
+process at 999 ms. The incremental path must correct it at 1100 ms, one second after
+the first skip, without another focus event. Compare the five notifications after
+initialization against the same five plus verification. The last two switches check
+that a full pass can replace a pending wake. Elapsed time and [thread CPU cycles](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+are measured separately around policy dispatch with a supplied catalog and
+window observations. They exclude external readback, desktop event delivery
+and other automations. Run with no competing policy on these processes.
+
+For optimized timings, add `--release` before the test name. Run the command
+in several fresh processes. Record the first `bottleneck` sample separately
+from later samples. To investigate a slow first sample, time GPU Engine query
+creation and counter registration separately from collection. Keep the first
+unavailable value distinct from zero usage. [Windows performance counters](https://learn.microsoft.com/en-us/windows/win32/perfctrs/collecting-performance-data)
+can require two readings to report a rate.
 
 Run from the repository root:
 

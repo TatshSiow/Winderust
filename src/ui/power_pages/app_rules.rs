@@ -5,7 +5,7 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use cpui::{Align, IconName, TableColumn, Ui, Waker};
@@ -22,6 +22,7 @@ use crate::{
     rules::{decision_engine::matching_by_focus_rules, DecisionState},
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
+        job::{refresh_due, Job},
         notifications,
         table::{
             app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column,
@@ -35,9 +36,8 @@ use crate::{
 };
 
 use super::{
-    apply_rule_action, plan_choices, plan_field, receive, rule_editor, rule_name_label,
-    rule_table_actions, visible_rule_name, Editor, RuleDraft, RuleTab, RuleTableStatus, PREVIEW,
-    RULE_EDITOR,
+    apply_rule_action, plan_choices, plan_field, rule_editor, rule_name_label, rule_table_actions,
+    visible_rule_name, Editor, RuleDraft, RuleTab, RuleTableStatus, PREVIEW, RULE_EDITOR,
 };
 
 impl Editor {
@@ -70,29 +70,29 @@ impl Editor {
         }
         settings_heading(ui, &t!("common.rules"));
         let (preview, add_rule) = if focus {
-            let (rules, preview, add_rule) = app_rules(
+            app_rules(
                 ui,
-                &settings.by_focus.rules,
                 &mut self.focus_rule,
-                RuleTableStatus::new(settings, status, DecisionState::ByFocus, enabled, |s| {
-                    &s.by_focus.rules
-                }),
+                RuleTableStatus::new(
+                    settings,
+                    status,
+                    DecisionState::ByFocus,
+                    enabled,
+                    |s| &s.by_focus.rules,
+                    |s| &mut s.by_focus.rules,
+                ),
                 &self.plans,
                 |rule| AppRuleFields {
                     name: &rule.name,
-                    enabled: &mut rule.enabled,
+                    enabled: rule.enabled,
                     selector: &rule.selector,
-                    plan: &mut rule.power_plan_guid,
+                    plan: &rule.power_plan_guid,
                 },
-            );
-            if let Some(rules) = rules {
-                settings.by_focus.rules = rules;
-            }
-            (preview, add_rule)
+                |rule| (&mut rule.enabled, &mut rule.power_plan_guid),
+            )
         } else {
-            let (rules, preview, add_rule) = app_rules(
+            app_rules(
                 ui,
-                &settings.by_running_app.rules,
                 &mut self.running_rule,
                 RuleTableStatus::new(
                     settings,
@@ -100,19 +100,17 @@ impl Editor {
                     DecisionState::ByRunningApp,
                     enabled,
                     |s| &s.by_running_app.rules,
+                    |s| &mut s.by_running_app.rules,
                 ),
                 &self.plans,
                 |rule| AppRuleFields {
                     name: &rule.name,
-                    enabled: &mut rule.enabled,
+                    enabled: rule.enabled,
                     selector: &rule.selector,
-                    plan: &mut rule.power_plan_guid,
+                    plan: &rule.power_plan_guid,
                 },
-            );
-            if let Some(rules) = rules {
-                settings.by_running_app.rules = rules;
-            }
-            (preview, add_rule)
+                |rule| (&mut rule.enabled, &mut rule.power_plan_guid),
+            )
         };
         if preview {
             self.reset_preview();
@@ -157,9 +155,7 @@ impl Editor {
                     ui.text_input(&mut self.focus_preview.input)
                         .aria_label(&label)
                         .placeholder(&label);
-                }
-                ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
-                    if focus {
+                    ui.scroll().w_fill().h(body_height).gap(8).children(|ui| {
                         self.focus_preview.view(
                             ui,
                             &settings.by_focus,
@@ -167,7 +163,9 @@ impl Editor {
                             &self.plans,
                             open,
                         );
-                    } else {
+                    });
+                } else {
+                    ui.column().w_fill().h(body_height).children(|ui| {
                         if open && self.running_preview.is_none() && !self.preview_start_failed {
                             match RunningPreview::start(
                                 settings.by_running_app.clone(),
@@ -189,8 +187,8 @@ impl Editor {
                         } else {
                             ui.text(t!("common.unavailable")).muted();
                         }
-                    }
-                });
+                    });
+                }
                 dialog_footer(ui, |ui| ui.button(t!("common.done")).primary().clicked())
             });
         if done == Some(true) {
@@ -202,14 +200,12 @@ impl Editor {
     }
 }
 
-type FocusResult = Result<Vec<FocusMatch>, String>;
-
 #[derive(Default)]
 pub(super) struct FocusPreview {
     input: String,
     checked_path: Option<PathBuf>,
-    result: Option<FocusResult>,
-    reading: Option<Receiver<FocusResult>>,
+    result: Option<Result<Vec<FocusMatch>, String>>,
+    reading: Job<Vec<FocusMatch>>,
 }
 
 struct FocusMatch {
@@ -228,8 +224,7 @@ impl FocusPreview {
         open: bool,
     ) {
         let path = process_rules::power_rule_path(&self.input).map(Path::new);
-        if let Some(result) = self.reading.as_ref().filter(|_| open).and_then(receive) {
-            self.reading = None;
+        if let Some(result) = open.then(|| self.reading.take()).flatten() {
             if let Some(error) = result
                 .as_ref()
                 .err()
@@ -245,34 +240,23 @@ impl FocusPreview {
             }
             return;
         };
-        if open && self.checked_path.as_deref() != Some(path) && self.reading.is_none() {
-            let (send, read) = mpsc::channel();
-            let checked = path.to_path_buf();
-            let candidate = checked.clone();
+        if open && self.checked_path.as_deref() != Some(path) && !self.reading.pending() {
+            let candidate = path.to_path_buf();
             let guard = guard.clone();
             let settings = settings.clone();
-            let wake = ui.waker();
-            self.checked_path = Some(checked);
+            self.checked_path = Some(candidate.clone());
             self.result = None;
-            match thread::Builder::new()
-                .name("winderust-focus-preview".into())
-                .spawn(move || {
-                    let matches = matching_by_focus_rules(&settings, &guard, &candidate)
-                        .map(|(index, rule, plan)| FocusMatch {
-                            index,
-                            rule: rule.selector.value().to_owned(),
-                            plan: plan.to_owned(),
-                        })
-                        .collect();
-                    if send.send(Ok(matches)).is_ok() {
-                        wake.wake();
-                    }
-                }) {
-                Ok(_) => self.reading = Some(read),
-                Err(error) => {
-                    notifications::warning(ui, t!("by_focus.preview_failed", error = error));
-                    self.result = Some(Err(error.to_string()));
-                }
+            if let Err(error) = self.reading.start(ui, move || {
+                Ok(matching_by_focus_rules(&settings, &guard, &candidate)
+                    .map(|(index, rule, plan)| FocusMatch {
+                        index,
+                        rule: rule.selector.value().to_owned(),
+                        plan: plan.to_owned(),
+                    })
+                    .collect())
+            }) {
+                notifications::warning(ui, t!("by_focus.preview_failed", error = error));
+                self.result = Some(Err(error));
             }
         }
         let path_matches = self.checked_path.as_deref() == Some(path);
@@ -313,7 +297,7 @@ pub(super) struct RunningPreview {
     request: Sender<Waker>,
     responses: Receiver<Result<ByRunningAppPreview, String>>,
     last: Option<Result<ByRunningAppPreview, String>>,
-    waiting: bool,
+    next_refresh: Option<Duration>,
 }
 
 impl RunningPreview {
@@ -325,11 +309,8 @@ impl RunningPreview {
         thread::Builder::new()
             .name("winderust-running-app-preview".into())
             .spawn(move || {
-                let mut next = Instant::now();
                 for wake in requests {
-                    thread::sleep(next.saturating_duration_since(Instant::now()));
                     let result = preview_matches(&snapshot, &guard);
-                    next = Instant::now() + Duration::from_secs(1);
                     if send.send(result).is_err() {
                         break;
                     }
@@ -341,7 +322,7 @@ impl RunningPreview {
             request,
             responses,
             last: None,
-            waiting: false,
+            next_refresh: Some(Duration::ZERO),
         })
     }
 
@@ -356,105 +337,124 @@ impl RunningPreview {
     }
 
     fn view(&mut self, ui: &mut Ui<'_>, plans: &[PowerPlan], open: bool) {
-        if let Some(result) = open.then(|| receive(&self.responses)).flatten() {
-            self.record(ui, result);
-            self.waiting = false;
-        }
-        if open && !self.waiting {
-            if self.request.send(ui.waker()).is_err() {
-                self.record(ui, Err(t!("common.unavailable").into_owned()));
+        if open {
+            if self.next_refresh.is_none() {
+                match self.responses.try_recv() {
+                    Ok(result) => {
+                        self.record(ui, result);
+                        self.next_refresh = Some(ui.elapsed() + Duration::from_secs(1));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.record(ui, Err(t!("common.unavailable").into_owned()));
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
             }
-            self.waiting = true;
+            if self.next_refresh.is_some_and(|at| refresh_due(ui, at)) {
+                self.next_refresh = None;
+                if self.request.send(ui.waker()).is_err() {
+                    self.record(ui, Err(t!("common.unavailable").into_owned()));
+                }
+            }
         }
-        match &self.last {
+        let preview = match &self.last {
             None => {
                 ui.text(t!("by_running_app.preview_loading")).muted();
+                return;
             }
             Some(Err(_)) => {
                 ui.text(t!("common.unavailable")).muted();
+                return;
             }
-            Some(Ok(preview)) => {
-                if let Some((index, rule)) = preview
-                    .winner
-                    .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
-                {
-                    winner(
-                        ui,
-                        &rule_label(index, rule_name(rule)),
-                        rule.configured_plan(),
-                        plans,
-                    );
-                } else {
-                    ui.text(t!("power_plan_control.preview_no_winner")).muted();
+            Some(Ok(preview)) => preview,
+        };
+        let count = self.settings.rules.len().min(preview.rules.len());
+        ui.list(count + 1)
+            .estimated_row_height(100)
+            .h_fill()
+            .scrollbar_gutter()
+            .show(|ui, row| {
+                if row == 0 {
+                    if let Some((index, rule)) = preview
+                        .winner
+                        .and_then(|i| self.settings.rules.get(i).map(|r| (i, r)))
+                    {
+                        winner(
+                            ui,
+                            &rule_label(index, rule_name(rule)),
+                            rule.configured_plan(),
+                            plans,
+                        );
+                    } else {
+                        ui.text(t!("power_plan_control.preview_no_winner")).muted();
+                    }
+                    return;
                 }
-                for (index, (rule, rows)) in
-                    self.settings.rules.iter().zip(&preview.rules).enumerate()
-                {
-                    ui.card().children(|ui| {
-                        settings_heading(ui, &rule_label(index, rule_name(rule)));
-                        if !rule.enabled {
-                            ui.text(t!("common.disabled")).muted();
-                        } else if rule.configured_plan().is_none() {
-                            ui.text(t!("by_running_app.preview_no_plan")).muted();
-                        } else if preview.winner.is_some_and(|winner| winner < index)
-                            && rows
-                                .iter()
-                                .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
-                        {
-                            ui.text(t!(
-                                "by_running_app.preview_lower_priority",
-                                plan = plan_name(plans, rule.configured_plan())
-                            ))
-                            .muted();
+                let index = row - 1;
+                let rule = &self.settings.rules[index];
+                let rows = &preview.rules[index];
+                ui.card().mt(8).children(|ui| {
+                    settings_heading(ui, &rule_label(index, rule_name(rule)));
+                    if !rule.enabled {
+                        ui.text(t!("common.disabled")).muted();
+                    } else if rule.configured_plan().is_none() {
+                        ui.text(t!("by_running_app.preview_no_plan")).muted();
+                    } else if preview.winner.is_some_and(|winner| winner < index)
+                        && rows
+                            .iter()
+                            .any(|row| row.kind == ByRunningAppPreviewMatch::Match)
+                    {
+                        ui.text(t!(
+                            "by_running_app.preview_lower_priority",
+                            plan = plan_name(plans, rule.configured_plan())
+                        ))
+                        .muted();
+                    }
+                    if rows.is_empty() {
+                        ui.text(t!("by_running_app.preview_no_matches")).muted();
+                    }
+                    for (kind, label) in [
+                        (
+                            ByRunningAppPreviewMatch::Match,
+                            "by_running_app.preview_matches",
+                        ),
+                        (
+                            ByRunningAppPreviewMatch::SameNameDifferentPath,
+                            "by_running_app.preview_same_name",
+                        ),
+                        (
+                            ByRunningAppPreviewMatch::Unavailable,
+                            "by_running_app.preview_unavailable",
+                        ),
+                    ] {
+                        let mut rows = rows.iter().filter(|entry| entry.kind == kind).peekable();
+                        if rows.peek().is_none() {
+                            continue;
                         }
-                        if rows.is_empty() {
-                            ui.text(t!("by_running_app.preview_no_matches")).muted();
-                        }
-                        for (kind, label) in [
-                            (
-                                ByRunningAppPreviewMatch::Match,
-                                "by_running_app.preview_matches",
-                            ),
-                            (
-                                ByRunningAppPreviewMatch::SameNameDifferentPath,
-                                "by_running_app.preview_same_name",
-                            ),
-                            (
-                                ByRunningAppPreviewMatch::Unavailable,
-                                "by_running_app.preview_unavailable",
-                            ),
-                        ] {
-                            let mut rows =
-                                rows.iter().filter(|entry| entry.kind == kind).peekable();
-                            if rows.peek().is_none() {
-                                continue;
-                            }
-                            ui.text(t!(label)).muted();
-                            for entry in rows {
-                                let name = entry
-                                    .path
-                                    .as_deref()
-                                    .unwrap_or_else(|| Path::new(rule.selector.value()))
-                                    .file_name()
-                                    .and_then(|value| value.to_str())
-                                    .unwrap_or_else(|| rule.selector.value());
-                                ui.row().items_center().gap(8).children(|ui| {
-                                    ui.icon(IconName::Monitor);
-                                    ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
-                                    ui.text(name).truncate().tooltip(name);
-                                });
-                                if let Some(path) = &entry.path {
-                                    ui.text(path.display()).truncate().tooltip(path.display());
-                                } else {
-                                    ui.text(t!("by_running_app.preview_path_unavailable"))
-                                        .muted();
-                                }
+                        ui.text(t!(label)).muted();
+                        for entry in rows {
+                            let name = entry
+                                .path
+                                .as_deref()
+                                .unwrap_or_else(|| Path::new(rule.selector.value()))
+                                .file_name()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or_else(|| rule.selector.value());
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.icon(IconName::Monitor);
+                                ui.text(t!("by_running_app.preview_pid", pid = entry.pid));
+                                ui.text(name).truncate().tooltip(name);
+                            });
+                            if let Some(path) = &entry.path {
+                                ui.text(path.display()).truncate().tooltip(path.display());
+                            } else {
+                                ui.text(t!("by_running_app.preview_path_unavailable"))
+                                    .muted();
                             }
                         }
-                    });
-                }
-            }
-        }
+                    }
+                });
+            });
     }
 }
 
@@ -488,33 +488,31 @@ fn plan_name(plans: &[PowerPlan], guid: Option<&str>) -> String {
 
 struct AppRuleFields<'a> {
     name: &'a str,
-    enabled: &'a mut bool,
+    enabled: bool,
     selector: &'a ExecutableSelector,
-    plan: &'a mut Option<String>,
+    plan: &'a Option<String>,
 }
 
 fn app_rules<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
-    rules: &[T],
     draft: &mut Option<RuleDraft<T>>,
-    status: RuleTableStatus<'_>,
+    mut status: RuleTableStatus<'_, T>,
     plans: &[PowerPlan],
-    fields: impl Fn(&mut T) -> AppRuleFields<'_>,
-) -> (Option<Vec<T>>, bool, bool) {
-    let mut edited = rules.to_vec();
+    fields: impl Fn(&T) -> AppRuleFields<'_>,
+    fields_mut: impl Fn(&mut T) -> (&mut bool, &mut Option<String>),
+) -> (bool, bool) {
     let (rows, preview, add_rule) = rule_toolbar_with_action(
         ui,
-        rules,
-        |query, _| {
-            let index = query.source_index;
-            let rule = fields(&mut edited[index]);
-            query.matches(&visible_rule_name(rule.name, index))
+        status.rules(),
+        |query, rule| {
+            let rule = fields(rule);
+            query.matches(&visible_rule_name(rule.name, query.source_index))
                 || query.matches(rule.selector.value())
         },
         |ui| {
             ui.button(t!("common.preview_matches"))
                 .outline()
-                .disabled(rules.is_empty())
+                .disabled(status.rules().is_empty())
                 .clicked()
         },
     );
@@ -551,12 +549,12 @@ fn app_rules<T: Clone + PartialEq>(
         )
     };
     let rows = rows.sorted(ui, |index, column| {
-        let rule = fields(&mut edited[index]);
+        let rule = fields(&status.rules()[index]);
         match column {
-            0 => TableSortKey::number(*rule.enabled),
+            0 => TableSortKey::number(rule.enabled),
             1 => TableSortKey::text(t!(status.key(
                 index,
-                *rule.enabled,
+                rule.enabled,
                 !rule.selector.value().trim().is_empty(),
                 [rule.plan.as_deref(), None],
             ))),
@@ -568,17 +566,18 @@ fn app_rules<T: Clone + PartialEq>(
     app_rule_table(ui, &columns, rows, 52, |row, index, icons| {
         let AppRuleFields {
             name,
-            enabled,
+            enabled: was_enabled,
             selector,
             plan: selected,
-        } = fields(&mut edited[index]);
-        row.cell(|ui| rule_enabled(ui, enabled));
+        } = fields(&status.rules()[index]);
+        let mut enabled = was_enabled;
+        row.cell(|ui| rule_enabled(ui, &mut enabled));
         let target = selector.value();
         row.cell(|ui| {
             status.badge(
                 ui,
                 index,
-                *enabled,
+                enabled,
                 !target.trim().is_empty(),
                 [selected.as_deref(), None],
             )
@@ -594,83 +593,96 @@ fn app_rules<T: Clone + PartialEq>(
                 });
             });
         });
-        if let Some(value) = row.cell(|ui| {
-            ui.key(
-                (
-                    status.source as u8,
-                    status.state as u8,
-                    index,
-                    selector,
-                    selected.as_deref(),
-                ),
-                |ui| {
-                    let reading = plan_display(selected.as_deref());
-                    let trigger = quick_edit_trigger(ui, &plan, target, &reading);
-                    quick_edit_popover(ui, &trigger, |ui| {
-                        let mut value = ui.local("plan", || selected.clone());
-                        let choices = plan_choices(plans, value.as_ref(), false);
-                        ui.field(&plan).children(|ui| {
-                            ui.select(&mut value, &choices).w_fill();
-                        });
-                        ui.local_mut(
-                            "plan",
-                            || selected.clone(),
-                            |draft| draft.clone_from(&value),
-                        );
-                        Some(value)
-                    })
-                },
-            )
-        }) {
-            *selected = value;
+        let new_plan = row
+            .cell(|ui| {
+                ui.key(
+                    (
+                        status.source as u8,
+                        status.state as u8,
+                        index,
+                        selector,
+                        selected.as_deref(),
+                    ),
+                    |ui| {
+                        let reading = plan_display(selected.as_deref());
+                        let trigger = quick_edit_trigger(ui, &plan, target, &reading);
+                        quick_edit_popover(ui, &trigger, |ui| {
+                            let mut value = ui.local("plan", || selected.clone());
+                            let choices = plan_choices(plans, value.as_ref(), false);
+                            ui.field(&plan).children(|ui| {
+                                ui.select(&mut value, &choices).w_fill();
+                            });
+                            ui.local_mut(
+                                "plan",
+                                || selected.clone(),
+                                |draft| draft.clone_from(&value),
+                            );
+                            Some(value)
+                        })
+                    },
+                )
+            })
+            .filter(|value| value != selected);
+        if enabled != was_enabled || new_plan.is_some() {
+            let (active, plan) = fields_mut(&mut status.rules_mut()[index]);
+            *active = enabled;
+            if let Some(value) = new_plan {
+                *plan = value;
+            }
         }
         row.cell(|ui| {
-            if let Some(value) = rule_table_actions(ui, index, rules.len()) {
+            if let Some(value) = rule_table_actions(ui, index, status.rules().len()) {
                 action = Some((index, value));
             }
         });
     });
-    if rules.is_empty() && draft.as_ref().is_some_and(|draft| draft.index.is_some()) {
+    if status.rules().is_empty() && draft.as_ref().is_some_and(|draft| draft.index.is_some()) {
         *draft = None;
     }
-    let source = status.source;
-    apply_rule_action(ui, &mut edited, draft, source, action);
-    rule_editor(
-        ui,
-        &mut edited,
-        draft,
-        source,
-        |ui, open, editing, rule, inputs| {
-            let AppRuleFields { selector, plan, .. } = fields(rule);
-            let height = rule_editor_body_height(ui);
-            rule_target(ui, selector);
-            let tabs = [
-                (RuleTab::Setup, t!("common.setup")),
-                (RuleTab::Preview, t!("common.preview_matches")),
-            ];
-            if editing {
-                rule_editor_tabs(
-                    ui,
-                    &mut inputs.tab,
-                    &tabs,
-                    height,
-                    |_| false,
-                    |ui, tab| {
-                        if tab == RuleTab::Preview {
-                            inputs.preview.view(ui, open, selector, height);
-                        } else {
-                            inputs.preview = Default::default();
-                            plan_field(ui, "common.power_plan", plan, plans, false, false);
-                        }
-                    },
-                );
-            } else {
-                plan_field(ui, "common.power_plan", plan, plans, false, false);
-            }
-            true
-        },
-    );
-    ((edited != rules).then_some(edited), preview, add_rule)
+    apply_rule_action(ui, &mut status, draft, action);
+    rule_editor(ui, &mut status, draft, |ui, open, editing, rule, inputs| {
+        let height = rule_editor_body_height(ui);
+        rule_target(ui, fields(rule).selector);
+        let tabs = [
+            (RuleTab::Setup, t!("common.setup")),
+            (RuleTab::Preview, t!("common.preview_matches")),
+        ];
+        if editing {
+            rule_editor_tabs(
+                ui,
+                &mut inputs.tab,
+                &tabs,
+                height,
+                |_| false,
+                |ui, tab| {
+                    if tab == RuleTab::Preview {
+                        inputs.preview.view(ui, open, fields(rule).selector, height);
+                    } else {
+                        inputs.preview = Default::default();
+                        plan_field(
+                            ui,
+                            "common.power_plan",
+                            fields_mut(rule).1,
+                            plans,
+                            false,
+                            false,
+                        );
+                    }
+                },
+            );
+        } else {
+            plan_field(
+                ui,
+                "common.power_plan",
+                fields_mut(rule).1,
+                plans,
+                false,
+                false,
+            );
+        }
+        true
+    });
+    (preview, add_rule)
 }
 
 #[cfg(test)]
