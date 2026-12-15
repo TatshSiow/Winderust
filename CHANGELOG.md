@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.14.0-alpha - 2026-12-15
+
+### Added
+
+- You can now see each app's current priorities on the **Dashboard**. Open **Process List Settings → Priority Control** to turn on any of the seven new sortable columns.
+  - Process Priority, Thread Priority, I/O Priority, GPU Priority, and Memory Priority
+  - Dynamic Priority Boost and Efficiency Mode
+- If a group shows **Mixed**, expand it to see how the processes differ. **Thread Priority** can also vary within a single process. A dash means Winderust couldn't read the value.
+
+### Changed
+
+- Winderust now shares focus, window, and session checks across automations to reduce CPU usage when you switch apps. It also skips unnecessary timer checks while idle.
+- The **Process List** appears while GPU readings are still loading.
+- **About** checks **Stable** and **Pre-release** together, so you can switch channels without waiting for another check. You can check again after a minute.
+- When you exit, Winderust lets you know if it needs more time to restore your settings or can't confirm they were restored.
+
+### Fixed
+
+- **Efficiency Mode** sometimes stayed on when you switched back to an app. With **Focus App** set to **Disabled**, Winderust now restores the app's previous setting. If the app had already enabled Efficiency Mode, it stays on.
+- **Priority Control**, **CPU Sets (Soft)**, **Processor Affinity (Hard)**, **CPU Limiter**, and **Timer Resolution** now respond to app switches even when **Adaptive Engine** is running.
+- **Resource Thresholds** resets unfinished timers when your PC wakes up, you switch sessions, or you edit a rule. Before closing an app for a restart, Winderust checks that the rule still applies.
+- If the recovery helper stops unexpectedly, Winderust checks whether you or another app changed priorities, Efficiency Mode, CPU placement, or the power plan before restoring them.
+- Fixed a bug that could add apps to exclusion lists and fill the **Action Log** with repeated warnings when recovery failed.
+- If you change power plans in Windows, **Power Plan Control** refreshes the list when you switch back to Winderust.
+- Moving Winderust between monitors with different scaling settings could resize the window incorrectly. The update to [CPUI 0.3.0](https://github.com/DEEIX-AI/cpui) fixes this and restores clicks on menu icons and processor tiles.
+- If you keep multiple portable copies of Winderust, turning off **Start Winderust when you sign in** now affects only the copy you're using.
+
 ## 0.13.0-alpha - 2026-12-11
 
 ### Added
