@@ -31,7 +31,10 @@ The automation worker in `src/runtime/observations.rs` shares the catalog from
 `src/foreground/process_list.rs`. Keep the Toolhelp fallback for unavailable or unusable snapshots.
 
 [Thread Priority discovery](windows-priority.md#shared-thread-priority-inventory)
-uses [SystemProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
+in `src/control/thread_priority.rs` can request
+[thread-only process snapshots](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags)
+through `src/platform/windows/thread_suspension.rs`. The shared inventory uses
+[SystemProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
 in `src/platform/windows/thread_priority/inventory.rs`. The bounded query buffer
 in `src/platform/windows/process_snapshot.rs` is shared code. Each information
 class has independent storage and availability.

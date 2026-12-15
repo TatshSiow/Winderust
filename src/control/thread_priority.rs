@@ -12,14 +12,17 @@ use crate::{
     },
     config::ProcessThreadPrioritySetting,
     foreground::ProcessActionTarget,
-    platform::windows::thread_priority::{self as windows_thread_priority, ThreadPriorityError},
+    platform::windows::{
+        thread_priority::{self as windows_thread_priority, ThreadPriorityError},
+        thread_suspension,
+    },
     win_util::WinHandle,
 };
 
 use super::process::{
     apply_journaled_change, open_process_for_property_query, open_process_for_thread_control,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity,
-    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    open_process_for_thread_snapshot, ControlOwner, ProcessControlError, ProcessControlTarget,
+    ProcessIdentity, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[cfg(test)]
@@ -113,9 +116,18 @@ struct ManagedThreadPriority {
 #[derive(Default)]
 pub(crate) struct ThreadInventory {
     result: Option<Result<BTreeMap<u32, Vec<u32>>, ProcessControlError>>,
+    process_snapshots_left: usize,
 }
 
 impl ThreadInventory {
+    pub(crate) fn for_policy(target_count: usize) -> Self {
+        // Keep the cost bounded even if more targets need work than the planner estimated.
+        Self {
+            process_snapshots_left: if target_count <= 4 { target_count } else { 0 },
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn failed(&self) -> bool {
         matches!(self.result, Some(Err(_)))
     }
@@ -146,6 +158,12 @@ pub(crate) trait ThreadPriorityPlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError>;
     fn thread_inventory(&mut self) -> Result<BTreeMap<u32, Vec<u32>>, ProcessControlError>;
+    fn process_thread_ids(
+        &mut self,
+        target: &ProcessControlTarget,
+        identity: &ProcessIdentity,
+        allow_cross_session_process_control: bool,
+    ) -> Option<Vec<u32>>;
     fn open_thread(
         &mut self,
         process: &Self::Process,
@@ -221,6 +239,22 @@ impl ThreadPriorityPlatform for WindowsThreadPriorityPlatform {
 
     fn thread_inventory(&mut self) -> Result<BTreeMap<u32, Vec<u32>>, ProcessControlError> {
         windows_thread_priority::thread_inventory().map_err(map_thread_priority_error)
+    }
+
+    fn process_thread_ids(
+        &mut self,
+        target: &ProcessControlTarget,
+        identity: &ProcessIdentity,
+        allow_cross_session_process_control: bool,
+    ) -> Option<Vec<u32>> {
+        // This optional discovery path requires more query access than ordinary thread control.
+        let (observed, handle) =
+            open_process_for_thread_snapshot(target, allow_cross_session_process_control).ok()?;
+        if observed != *identity {
+            return None;
+        }
+        let threads = thread_suspension::capture_threads(handle.raw()).ok()?;
+        Some(threads.into_iter().map(|thread| thread.id).collect())
     }
 
     fn open_thread(
@@ -430,9 +464,34 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
             Err(error) => return Err(error),
         };
         self.relinquish_reused_process_identities(&process_identity)?;
-        let thread_ids = inventory.ids(&mut self.platform, process_identity.id)?;
+        let candidates = if claim.owner == ControlOwner::ThreadPriority
+            && inventory.result.is_none()
+            && inventory.process_snapshots_left > 0
+        {
+            inventory.process_snapshots_left -= 1;
+            self.platform.process_thread_ids(
+                &claim.target,
+                &process_identity,
+                allow_cross_session_process_control,
+            )
+        } else {
+            None
+        };
+        let mut thread_ids = candidates.as_deref().unwrap_or_default();
+        let mut seen_thread_ids = thread_ids.iter().copied().collect::<BTreeSet<_>>();
+        // Resolve an incomplete or contradictory capture before writing any thread. All
+        // remaining targets share the same fallback, including a discovery failure.
+        if thread_ids.is_empty()
+            || seen_thread_ids.len() != thread_ids.len()
+            || seen_thread_ids.contains(&0)
+            || self
+                .managed_threads_for_pid(process_identity.id)
+                .any(|(thread, _)| !seen_thread_ids.contains(&thread.id))
+        {
+            thread_ids = inventory.ids(&mut self.platform, process_identity.id)?;
+            seen_thread_ids = thread_ids.iter().copied().collect();
+        }
         let process_identity = Arc::new(process_identity);
-        let seen_thread_ids = thread_ids.iter().copied().collect::<BTreeSet<_>>();
         let mut outcome = ThreadPriorityApplyOutcome::default();
         let mut first_error = None;
         for &thread_id in thread_ids {
@@ -1181,6 +1240,7 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum FakeFailure {
         IdentityUnavailable,
+        ProcessSnapshot,
         Inventory,
         OpenExited,
         OpenDenied,
@@ -1234,6 +1294,8 @@ mod tests {
     struct FakePlatform {
         process: FakeProcess,
         other_threads: BTreeMap<u32, Vec<u32>>,
+        snapshot_ids: Option<Vec<u32>>,
+        snapshot_sessions: Vec<bool>,
         process_opens: usize,
         thread_opens: usize,
         queries: usize,
@@ -1264,6 +1326,8 @@ mod tests {
                     threads,
                 },
                 other_threads: BTreeMap::new(),
+                snapshot_ids: None,
+                snapshot_sessions: Vec::new(),
                 process_opens: 0,
                 thread_opens: 0,
                 queries: 0,
@@ -1323,6 +1387,25 @@ mod tests {
                 self.process.threads.keys().copied().collect(),
             );
             Ok(inventory)
+        }
+
+        fn process_thread_ids(
+            &mut self,
+            target: &ProcessControlTarget,
+            identity: &ProcessIdentity,
+            allow_cross_session_process_control: bool,
+        ) -> Option<Vec<u32>> {
+            assert_eq!(target.key(), identity.key());
+            self.snapshot_sessions
+                .push(allow_cross_session_process_control);
+            if self.take_failure(FakeFailure::ProcessSnapshot) {
+                return None;
+            }
+            Some(
+                self.snapshot_ids
+                    .clone()
+                    .unwrap_or_else(|| self.process.threads.keys().copied().collect()),
+            )
         }
 
         fn open_thread(
@@ -1739,6 +1822,96 @@ mod tests {
     }
 
     #[test]
+    fn small_policy_passes_bound_process_snapshots_and_keep_live_checks() {
+        let policy = claim(
+            ControlOwner::ThreadPriority,
+            ProcessThreadPrioritySetting::AboveNormal,
+            ThreadPriorityPreservation::Exact,
+        );
+        for (count, attempts) in [(0, 0), (1, 1), (4, 4), (5, 0)] {
+            let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0]));
+            let mut inventory = ThreadInventory::for_policy(count);
+            for _ in 0..6 {
+                controller
+                    .apply_policy_claim(&mut inventory, policy.clone(), false)
+                    .unwrap();
+            }
+            assert_eq!(controller.platform.snapshot_sessions, vec![false; attempts]);
+            assert_eq!(controller.platform.process_opens, 6);
+            assert_eq!(controller.platform.thread_opens, 6);
+            assert_eq!(
+                controller
+                    .platform
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| *e == "inventory")
+                    .count(),
+                1
+            );
+        }
+
+        let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0]));
+        let mut inventory = ThreadInventory::for_policy(2);
+        controller
+            .platform
+            .fail_next(FakeFailure::IdentityUnavailable);
+        assert!(matches!(
+            controller.apply_policy_claim(&mut inventory, policy.clone(), true),
+            Err(ProcessControlError::Unavailable(_))
+        ));
+        assert_eq!(controller.platform.thread_opens, 0);
+        let mut adaptive = policy;
+        adaptive.owner = ControlOwner::AdaptiveEngine;
+        controller
+            .apply_policy_claim(&mut inventory, adaptive, true)
+            .unwrap();
+        assert!(controller.platform.snapshot_sessions.is_empty());
+    }
+
+    #[test]
+    fn unusable_process_snapshots_fall_back_before_writing_and_share_discovery() {
+        let policy = claim(
+            ControlOwner::ThreadPriority,
+            ProcessThreadPrioritySetting::AboveNormal,
+            ThreadPriorityPreservation::Exact,
+        );
+        for invalid in [
+            None,
+            Some(vec![]),
+            Some(vec![0, 100, 101]),
+            Some(vec![100, 100, 101]),
+            Some(vec![100]),
+        ] {
+            let mut controller =
+                ThreadPriorityController::with_platform(FakePlatform::new(&[0, 0]));
+            controller
+                .apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true)
+                .unwrap();
+            controller.platform.events.lock().unwrap().clear();
+            if invalid.is_none() {
+                controller.platform.fail_next(FakeFailure::ProcessSnapshot);
+            }
+            controller.platform.snapshot_ids = invalid;
+            let mut changed = policy.clone();
+            changed.priority = ProcessThreadPrioritySetting::BelowNormal;
+            let mut inventory = ThreadInventory::for_policy(2);
+            for expected in [2, 0] {
+                let outcome = controller
+                    .apply_policy_claim(&mut inventory, changed.clone(), true)
+                    .unwrap();
+                assert_eq!(outcome.applied_threads, expected);
+            }
+            assert_eq!(controller.platform.snapshot_sessions, [true]);
+            assert!(!inventory.failed());
+            let events = controller.platform.events.lock().unwrap();
+            assert_eq!(events[0], "inventory");
+            assert_eq!(events.iter().filter(|e| *e == "inventory").count(), 1);
+        }
+    }
+
+    #[test]
     fn inventory_failure_is_cached_and_does_not_block_release() {
         let mut controller = ThreadPriorityController::with_platform(FakePlatform::new(&[0]));
         let policy = claim(
@@ -1746,12 +1919,13 @@ mod tests {
             ProcessThreadPrioritySetting::BelowNormal,
             ThreadPriorityPreservation::Exact,
         );
+        let mut inventory = ThreadInventory::for_policy(3);
         controller
-            .apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true)
+            .apply_policy_claim(&mut inventory, policy.clone(), true)
             .unwrap();
         controller.platform.events.lock().unwrap().clear();
+        controller.platform.fail_next(FakeFailure::ProcessSnapshot);
         controller.platform.fail_next(FakeFailure::Inventory);
-        let mut inventory = ThreadInventory::default();
         for _ in 0..3 {
             assert!(controller
                 .apply_policy_claim(&mut inventory, policy.clone(), true)
@@ -1759,6 +1933,7 @@ mod tests {
             assert_eq!(controller.managed.len(), 1);
         }
         assert!(inventory.failed());
+        assert_eq!(controller.platform.snapshot_sessions, [true, true]);
         assert_eq!(
             controller
                 .platform
@@ -2163,7 +2338,7 @@ mod tests {
             ThreadPriorityPreservation::Exact,
         );
         controller
-            .apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true)
+            .apply_policy_claim(&mut ThreadInventory::for_policy(1), policy.clone(), true)
             .unwrap();
         controller.platform.process.threads.insert(
             101,
@@ -2173,12 +2348,20 @@ mod tests {
             },
         );
         controller
-            .apply_policy_claim(&mut ThreadInventory::default(), policy.clone(), true)
+            .apply_policy_claim(&mut ThreadInventory::for_policy(1), policy.clone(), true)
             .unwrap();
         assert_eq!(controller.managed.len(), 2);
+        assert_eq!(controller.platform.snapshot_sessions, [true, true]);
+        assert!(!controller
+            .platform
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e == "inventory"));
         controller.platform.process.threads.remove(&100);
         controller
-            .apply_policy_claim(&mut ThreadInventory::default(), policy, true)
+            .apply_policy_claim(&mut ThreadInventory::for_policy(1), policy, true)
             .unwrap();
 
         assert_eq!(controller.managed.len(), 1);

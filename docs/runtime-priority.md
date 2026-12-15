@@ -196,10 +196,13 @@
 - When a preservation rule releases a previously managed thread during an update, the controller reuses
   that update's verified process and thread handles. It rechecks the thread identity and priority before
   restoring the baseline. Independent releases, retries and shutdown reopen the target.
-- Automatic Thread Priority reconciliation uses one lazy PID-indexed thread inventory per pass, including cached
-  capture/enumeration failure. Discovery failure stops the pass without process failure suppression. Process List
-  mutations and priority queries capture fresh operation-local inventories. A grouped priority query shares its
-  inventory across the selected processes. No inventory survives on the controller.
+- When up to four processes need a Thread Priority update, Winderust can collect their threads directly.
+  Each collection is fresh, so a newly created worker can follow its process on the next tier change.
+  Larger updates share one lazy system-wide inventory. If a per-process snapshot is unavailable or unusable,
+  the current and remaining targets use the shared inventory for that pass.
+- Failure of the shared inventory stops the pass without process failure suppression. Process List
+  mutations and priority queries keep their own fresh system-wide inventories. A grouped priority query
+  shares its inventory across the selected processes. No inventory survives on the controller.
   For a single PID, ownership checks search the ordered range containing all its generations.
   Creation times and normalized paths still distinguish old and current instances.
 - Discovery is not mutation authorization: exact process/thread checks, priority readback, preservation, baselines

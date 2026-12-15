@@ -86,6 +86,7 @@ impl ThreadPriorityManager {
         focus_only: bool,
     ) -> ThreadPrioritySnapshot {
         let previous = std::mem::take(&mut self.checked);
+        let previous = focus_only.then_some(&previous);
         self.non_release_failures = PriorityFailures::default();
         if !automation_enabled {
             let failures = record_release(
@@ -172,7 +173,7 @@ impl ThreadPriorityManager {
             settings.visible_window_detection_enabled,
             settings.child_protection,
         );
-        let mut targets = BTreeMap::<ProcessTargetKey, AutomaticTarget>::new();
+        let mut targets = BTreeMap::<ProcessTargetKey, AutomaticTarget<'_>>::new();
         let target_filter =
             super::PriorityTargetFilter::new(current_process_id, current_session_id, process_guard);
         for (index, process) in processes.iter().enumerate() {
@@ -230,18 +231,17 @@ impl ThreadPriorityManager {
                         preservation,
                     },
                     process_name: process.name.clone(),
-                    executable_path: path.to_owned(),
+                    executable_path: path,
                 },
             );
         }
 
-        let active_targets = targets.keys().cloned().collect::<BTreeSet<_>>();
         retain_active_paths(
             &mut self.failure_suppression,
-            targets
-                .values()
-                .map(|target| target.executable_path.as_str()),
+            targets.values().map(|target| target.executable_path),
         );
+        let (active_targets, discovery_targets) =
+            thread_discovery_plan(&targets, previous, &self.failure_suppression);
         let release = record_release(
             controller.release_policy_except(&active_targets),
             action_log,
@@ -253,13 +253,13 @@ impl ThreadPriorityManager {
         let mut applied_threads = 0;
         let mut auto_excluded_processes = BTreeSet::new();
 
-        let mut inventory = ThreadInventory::default();
+        let mut inventory = ThreadInventory::for_policy(discovery_targets);
         for (key, target) in targets {
             let process_id = target.claim.target.id;
             if self.is_process_suppressed(
                 process_id,
                 &target.process_name,
-                &target.executable_path,
+                target.executable_path,
                 action_log,
                 &mut auto_excluded_processes,
             ) {
@@ -268,19 +268,12 @@ impl ThreadPriorityManager {
             }
             let priority = target.claim.priority;
             let preservation = target.claim.preservation;
-            if focus_only {
-                if let Some(checked) = previous.get(&key).filter(|checked| {
-                    checked.reusable(
-                        priority,
-                        preservation,
-                        &target.executable_path,
-                        &self.failure_suppression,
-                    )
-                }) {
-                    skipped_processes += usize::from(checked.only_preserved);
-                    self.checked.insert(key, *checked);
-                    continue;
-                }
+            // Outcomes for earlier instances can change this path's failure state.
+            if let Some(checked) = target.reusable_check(&key, previous, &self.failure_suppression)
+            {
+                skipped_processes += usize::from(checked.only_preserved);
+                self.checked.insert(key, checked);
+                continue;
             }
             match controller.apply_policy_claim(
                 &mut inventory,
@@ -302,7 +295,7 @@ impl ThreadPriorityManager {
                         );
                     }
                     self.failure_suppression
-                        .clear_process_failure(&target.executable_path);
+                        .clear_process_failure(target.executable_path);
                 }
                 Err(error) if inventory.failed() => {
                     // A shared observation failure is not a failure of any application.
@@ -314,7 +307,7 @@ impl ThreadPriorityManager {
                 Err(ProcessControlError::AccessDenied(message)) => {
                     skipped_processes += 1;
                     self.failure_suppression
-                        .suppress_process_failure(&target.executable_path);
+                        .suppress_process_failure(target.executable_path);
                     action_log.record(
                         ActionLogFeature::ThreadPriority,
                         Some(process_id),
@@ -326,7 +319,7 @@ impl ThreadPriorityManager {
                 Err(error) => {
                     record_process_mutation_failure(
                         &mut self.failure_suppression,
-                        &target.executable_path,
+                        target.executable_path,
                         &error,
                     );
                     failures.record(
@@ -447,10 +440,49 @@ impl ThreadPriorityManager {
     }
 }
 
-struct AutomaticTarget {
+struct AutomaticTarget<'a> {
     claim: ThreadPriorityClaim,
     process_name: String,
-    executable_path: String,
+    executable_path: &'a str,
+}
+
+impl AutomaticTarget<'_> {
+    fn reusable_check(
+        &self,
+        key: &ProcessTargetKey,
+        previous: Option<&BTreeMap<ProcessTargetKey, CheckedPolicy>>,
+        failures: &ExecutionFailureTracker,
+    ) -> Option<CheckedPolicy> {
+        previous?.get(key).copied().filter(|checked| {
+            checked.reusable(
+                self.claim.priority,
+                self.claim.preservation,
+                self.executable_path,
+                failures,
+            )
+        })
+    }
+}
+
+fn thread_discovery_plan(
+    targets: &BTreeMap<ProcessTargetKey, AutomaticTarget<'_>>,
+    previous: Option<&BTreeMap<ProcessTargetKey, CheckedPolicy>>,
+    failures: &ExecutionFailureTracker,
+) -> (BTreeSet<ProcessTargetKey>, usize) {
+    let mut discovery_targets = 0;
+    let active_targets = targets
+        .iter()
+        .map(|(key, target)| {
+            let suppressed = !failures.is_empty()
+                && failures
+                    .is_key_suppressed(normalize_path_slashes(target.executable_path).as_ref());
+            if !suppressed && target.reusable_check(key, previous, failures).is_none() {
+                discovery_targets += 1;
+            }
+            key.clone()
+        })
+        .collect();
+    (active_targets, discovery_targets)
 }
 
 fn inactive_snapshot(failures: PriorityFailures) -> ThreadPrioritySnapshot {
@@ -569,6 +601,72 @@ mod tests {
         ));
         failures.record_process_failure("C:/active.exe");
         assert!(!checked.reusable(priority, exact, path, &failures));
+    }
+
+    #[test]
+    fn discovery_plan_counts_changed_targets_with_current_failure_state() {
+        let normal = ProcessThreadPrioritySetting::Normal;
+        let changed = ProcessThreadPrioritySetting::AboveNormal;
+        let exact = ThreadPriorityPreservation::Exact;
+        let path = r"C:\Apps\active.exe";
+        let blocked = r"C:\Apps\blocked.exe";
+        let make_target = |id, executable_path: &'static str, priority| {
+            let target = ProcessControlTarget::automatic(
+                id,
+                "app.exe".to_owned(),
+                executable_path.into(),
+                1,
+            );
+            (
+                target.key(),
+                AutomaticTarget {
+                    claim: ThreadPriorityClaim {
+                        target,
+                        owner: ControlOwner::ThreadPriority,
+                        priority,
+                        preservation: exact,
+                    },
+                    process_name: "app.exe".to_owned(),
+                    executable_path,
+                },
+            )
+        };
+        let mut targets: BTreeMap<_, _> =
+            (1..=6).map(|pid| make_target(pid, path, normal)).collect();
+        targets.extend([
+            make_target(1, path, changed),
+            make_target(7, blocked, normal),
+        ]);
+        let previous = targets
+            .keys()
+            .cloned()
+            .map(|key| {
+                (
+                    key,
+                    CheckedPolicy {
+                        priority: normal,
+                        preservation: exact,
+                        only_preserved: false,
+                    },
+                )
+            })
+            .collect();
+        let mut failures = ExecutionFailureTracker::default();
+        failures.suppress_process_failure(blocked);
+        let (active, count) = thread_discovery_plan(&targets, Some(&previous), &failures);
+        assert_eq!(active, targets.keys().cloned().collect());
+        assert_eq!(count, 1);
+        assert_eq!(thread_discovery_plan(&targets, None, &failures).1, 6);
+
+        failures.record_process_failure(path);
+        let (key, target) = targets.iter().nth(1).unwrap();
+        assert!(target
+            .reusable_check(key, Some(&previous), &failures)
+            .is_none());
+        assert_eq!(
+            thread_discovery_plan(&targets, Some(&previous), &failures).1,
+            6
+        );
     }
 
     #[test]

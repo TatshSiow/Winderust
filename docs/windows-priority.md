@@ -192,10 +192,21 @@ WDK boundary or supported Windows versions change.
 
 ## Shared Thread Priority inventory
 
-`src/platform/windows/thread_priority.rs::thread_inventory` captures all threads once and returns a complete
-PID-indexed map. `src/control/thread_priority.rs::ThreadInventory` scopes lazy discovery to one
-reconciliation or manual operation. The adapter opens and validates each selected thread
-and queries its live relative priority. Snapshot base priorities never drive a write or restoration.
+`src/control/thread_priority.rs::ThreadInventory` scopes discovery to one reconciliation or manual operation.
+For up to four automatic targets requiring a check, the controller can use
+`src/control/process.rs::open_process_for_thread_snapshot` and
+`src/platform/windows/thread_suspension.rs::capture_threads`. This calls
+[PssCaptureSnapshot](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psscapturesnapshot)
+with [PSS_CAPTURE_THREADS](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags)
+and reads thread IDs with [PssWalkSnapshot](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psswalksnapshot).
+The snapshot handle requires a separate process open with `PROCESS_QUERY_INFORMATION` here.
+Limited query access failed in local Windows testing. If the stronger access is unavailable or the snapshot
+is unusable, the controller switches to the shared inventory for the rest of the pass.
+
+Larger updates, manual actions and grouped readbacks use
+`src/platform/windows/thread_priority.rs::thread_inventory` to capture a complete PID-indexed map once.
+Both discovery paths keep the ordinary process and thread access checks. The adapter opens and validates each
+selected thread and queries its live relative priority. Snapshot priorities never drive a write or restoration.
 
 `src/platform/windows/process_snapshot.rs` calls
 [NtQuerySystemInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systemprocessinformation)
