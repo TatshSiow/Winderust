@@ -83,10 +83,9 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
         .unwrap();
     assert_eq!(selection.target_guid.as_deref(), Some("game-plan"));
     assert_eq!(runner.by_running_app_manager.active_process_id(), Some(43));
-    assert_eq!(
-        runner.trace_adaptive_candidates(&settings, &mut healthy).1,
-        [45]
-    );
+    let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut healthy);
+    assert_eq!(reads, [45]);
+    println!("S1 healthy selection, selected=43, sampled={reads:?}");
     assert_eq!(READS.load(Ordering::Relaxed), 1);
 
     // Ordinary deadline, with no settings change or intervening invalidation.
@@ -107,8 +106,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
         .run_by_running_app_update(&settings, &mut failed)
         .unwrap();
     assert!(!lost.observation_known);
-    eprintln!(
-        "Session unavailable, Process Priority and Adaptive paused, selected={:?}, sampled={reads:?}",
+    println!(
+        "S1 session unavailable, Process Priority and Adaptive paused, selected={:?}, sampled={reads:?}",
         runner.by_running_app_manager.active_process_id(),
     );
     schedule.schedule_next(&mut scheduler, ByRunningApp, now);
@@ -121,8 +120,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut recovered);
     assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
     assert!(reads.contains(&45));
-    eprintln!(
-        "Adaptive at +{:?}, By Running App due in {remaining:?}, known={}, selected={:?}, sampled={reads:?}",
+    println!(
+        "S1 Adaptive at +{:?}, By Running App due in {remaining:?}, known={}, selected={:?}, sampled={reads:?}",
         next - now,
         runner.by_running_app_manager.observation_known(),
         runner.by_running_app_manager.active_process_id(),
@@ -137,7 +136,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
     assert_eq!(reads, [45]);
     assert_eq!(READS.load(Ordering::Relaxed), 5);
-    eprintln!("After selection refresh, selected=43, sampled={reads:?}");
+    println!("S1 after selection refresh, selected=43, sampled={reads:?}");
 }
 
 fn fixed_cpu_rules() -> Settings {

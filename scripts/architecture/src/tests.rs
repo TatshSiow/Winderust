@@ -148,6 +148,107 @@ fn w4_inherited_field_access_does_not_authorize_extra_calls() {
 }
 
 #[test]
+fn w4_inherited_parameter_types_do_not_authorize_new_method_calls() {
+    let scan = |function: &str, method: &str| {
+        graph(&format!(
+            r#"
+            mod runtime {{ pub struct RuntimeHandle; }}
+            mod application {{ pub use crate::runtime::RuntimeHandle as Handle; }}
+            mod ui {{
+                use super::application::Handle;
+                fn show(handle: &Handle) {{ {function} }}
+                struct Page;
+                impl Page {{
+                    fn act(&self, handle: &mut std::sync::Arc<crate::runtime::RuntimeHandle>) {{ {method} }}
+                }}
+            }}
+        "#
+        ))
+    };
+    let base = scan("handle.status();", "");
+    let changed = scan(
+        "handle.status(); let h = &handle; h.clear();",
+        "let h = Arc::clone(handle); h.shutdown();",
+    );
+    let errors = changed.regressions(&base);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (caller, method) in [("show", "clear"), ("Page::act", "shutdown")] {
+        let call = format!("desktop\truntime\tui#{caller}\truntime::RuntimeHandle::{method}");
+        assert!(errors.iter().any(|e| e.contains(&call)), "{errors:?}");
+    }
+    let repeated = scan("handle.status(); (*handle).status();", "");
+    assert_eq!(repeated.regressions(&base).len(), 1);
+    let shadowed = scan(
+        "fn nested(handle: Vec<u8>) { handle.clear(); }
+         { let handle = Vec::new(); handle.clear(); }
+         let _ = |handle| handle.clear();
+         match None { Some(handle) => handle.clear(), None => handle.status() }",
+        "",
+    );
+    assert!(shadowed.violations.keys().eq(base.violations.keys()));
+}
+
+#[test]
+fn w4_conditional_returns_and_match_arms_cannot_promote_test_access() {
+    for body in [
+        "#[cfg(test)] return crate::control::write();",
+        "match flag { #[cfg(test)] true => crate::control::write(), _ => () }",
+        "#[cfg(test)] match flag { true => crate::control::write(), _ => () }",
+    ] {
+        let scan = |body: &str| {
+            graph(&format!(
+                "mod control {{pub fn write() {{}}}} mod ui {{fn show(flag: bool) {{ {body} }} }}"
+            ))
+        };
+        let base = scan(body);
+        let change = scan(&body.replace("#[cfg(test)]", ""));
+        let key = "desktop\tcontrol\tui#show\tcontrol::write";
+        assert!(base.violations.contains_key(&format!("test\t{key}")));
+        for (build, edges) in base.builds() {
+            assert_eq!(
+                edges.contains(&("desktop".into(), "control".into())),
+                build.ends_with("+test")
+            );
+        }
+        let errors = change.regressions(&base);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&format!("default\t{key}"))),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn match_arm_configuration_applies_to_guard_and_body_only() {
+    let scan = graph(
+        r#"
+        mod runtime { pub struct Handle; }
+        mod ui {
+            #[cfg(feature="runtime-benchmark")]
+            fn show(h: &crate::runtime::Handle) {
+                match () {
+                    #[cfg(test)] _ if h.active() => return h.write(),
+                    _ => h.read(),
+                }
+                h.close();
+            }
+        }
+    "#,
+    );
+    for (method, guard) in [
+        ("active", "+test"),
+        ("write", "+test"),
+        ("read", ""),
+        ("close", ""),
+    ] {
+        let key = format!("feature=runtime-benchmark{guard}\tdesktop\truntime\tui#show\truntime::Handle::{method}");
+        assert!(scan.violations.contains_key(&key), "{key}");
+    }
+}
+
+#[test]
 fn mixed_files_and_exclusive_configurations_keep_their_own_edges() {
     let scan=graph("mod action_log { struct ActionLog; impl ActionLog {fn f(){crate::control::set();}} }
         mod control {#[cfg(test)] use crate::runtime;} mod runtime {#[cfg(not(test))] use crate::control;}");

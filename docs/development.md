@@ -318,10 +318,17 @@ Keep native tray ownership until a replacement handles Resource Thresholds ballo
 
 ## Architecture checks
 
-Run `.\scripts\check_architecture_ownership.ps1` from the repository root. It compares the working tree
-with `HEAD` by default. For a committed change pass `-BaseCommit` with the reviewed revision, for example
-`-BaseCommit HEAD^` for a single commit. CI uses the PR base or the previous branch tip. Manual and release
-checks compare with the first parent. The base must be available in the local Git history.
+Run `.\scripts\check_architecture_ownership.ps1` from the repository root with full Git history.
+Every run compares the candidate with the [reviewed source](../scripts/architecture/reviewed-base.txt).
+For local review, pass `-BaseCommit` with the last successful target revision to enforce removals since
+that checkpoint too. Changing the checkpoint requires architectural review.
+
+CI checks the proposed merge on PRs. [Baseline selection](../scripts/architecture/baseline.ps1) walks
+first parents starting before the candidate. It accepts a later checkpoint only for the exact commit
+and target branch of a successful, completed `ci.yml` push run. Release tags use `main`. Failed,
+cancelled, pending and skipped runs cannot authorize debt. The two release-era branches share the
+same initial tree. Missing reviewed history, API errors and incomplete responses fail the check.
+The selected commit is in `base.commit`. A repair can pass without accepting a failed revision.
 
 The checker is an independent Cargo tool under `scripts/architecture/`. It parses both trees without
 executing the base. Its [owner map](../scripts/architecture/src/policy.rs) assigns mixed files by module
@@ -340,15 +347,19 @@ Inspect `target/architecture/base/` and `target/architecture/current/`. CI also 
 | `violations.tsv` | Configuration, responsible owner, target, caller, symbol, locations and removal milestone |
 | `references.tsv` | Individual cross-component uses and checked native or UI dependencies |
 
+The artifact also includes the checker test log. Run `.\scripts\architecture\observations.ps1` to
+capture the session recovery, visibility and parking diagnostics in `observation-traces.txt`.
+These tests log disputed outcomes so the traces can be compared after a separately reviewed correction.
+
 The check compares each forbidden caller and symbol, including its number of uses. Moving a line alone
 does not create debt. Removing an exception from the reviewed tree retires it. Keep policy, native writer
 and duplicate-owner tests active even when Cargo reports a single product package.
 
 The graph describes Rust source dependencies. It follows imports, aliases, qualified paths, ordinary macro
-arguments and calls through typed fields, including simple local borrows and clones.
-It cannot resolve all macro expansions, inferred receivers,
-dynamic dispatch or runtime ownership. Review these paths, compile all relevant configurations and exercise
-behavioral tests. Keep compiler visibility checks separate from source checks.
+arguments and calls through typed fields and named function parameters, including simple local borrows
+and clones. Conditional returns and match arms retain their configuration. The checker cannot resolve
+all macro expansions, inferred receivers, generic dispatch or runtime ownership. Review these paths,
+compile relevant configurations and exercise behavioral tests. Keep compiler visibility checks separate.
 
 ## Routine chores
 

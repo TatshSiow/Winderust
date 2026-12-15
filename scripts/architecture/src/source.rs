@@ -122,16 +122,18 @@ fn join(module: &str, name: &str) -> String {
     }
 }
 
-fn field_type(ty: &syn::Type) -> Option<String> {
-    if let syn::Type::Reference(r) = ty {
-        return field_type(&r.elem);
-    }
-    let syn::Type::Path(ty) = ty else { return None };
+fn receiver_type(ty: &syn::Type) -> Option<String> {
+    let ty = match ty {
+        syn::Type::Reference(r) => return receiver_type(&r.elem),
+        syn::Type::Paren(p) => return receiver_type(&p.elem),
+        syn::Type::Path(p) => p,
+        _ => return None,
+    };
     let last = ty.path.segments.last()?;
     if matches!(last.ident.to_string().as_str(), "Arc" | "Box" | "Rc") {
         if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
             if let Some(syn::GenericArgument::Type(t)) = args.args.first() {
-                return field_type(t);
+                return receiver_type(t);
             }
         }
     }
@@ -194,7 +196,7 @@ impl Index {
                 module: name.into(),
                 file: file.into(),
                 caller: "module".into(),
-                field_aliases: BTreeMap::new(),
+                receivers: BTreeMap::new(),
                 config: if name == "recovery_smoke" {
                     "test".into()
                 } else {
@@ -217,7 +219,7 @@ impl Index {
         // Direct self.field.method() calls have no path expression in syn.
         // Follow the declared field type even when the impl is in a submodule.
         if let Some(call) = r.path.strip_prefix("self.") {
-            let (field, method) = call.split_once('.')?;
+            let (field, method) = call.split_once("::")?;
             let ty = r.caller.split([':', '<']).next()?;
             let homes = self.owners.get(ty)?;
             let home = if homes.len() == 1 {
@@ -302,18 +304,19 @@ struct Walker<'a> {
     module: String,
     file: String,
     caller: String,
-    field_aliases: BTreeMap<String, String>,
+    receivers: BTreeMap<String, String>,
     config: String,
 }
 
 impl Walker<'_> {
-    fn receiver_field(&self, expr: &syn::Expr) -> Option<String> {
+    fn receiver_path(&self, expr: &syn::Expr) -> Option<String> {
         use syn::Expr;
         match expr {
-            Expr::Reference(r) => self.receiver_field(&r.expr),
-            Expr::Paren(p) => self.receiver_field(&p.expr),
+            Expr::Reference(r) => self.receiver_path(&r.expr),
+            Expr::Paren(p) => self.receiver_path(&p.expr),
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => self.receiver_path(&u.expr),
             Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => {
-                self.receiver_field(&call.receiver)
+                self.receiver_path(&call.receiver)
             }
             Expr::Call(call) if call.args.len() == 1 => {
                 let Expr::Path(func) = call.func.as_ref() else {
@@ -326,23 +329,44 @@ impl Walker<'_> {
                         "Arc" | "Rc" | "Clone"
                     )
                 {
-                    self.receiver_field(call.args.first()?)
+                    self.receiver_path(call.args.first()?)
                 } else {
                     None
                 }
             }
             Expr::Path(p) => self
-                .field_aliases
+                .receivers
                 .get(&p.path.get_ident()?.to_string())
                 .cloned(),
             Expr::Field(f) if matches!(f.base.as_ref(), Expr::Path(p) if p.path.is_ident("self")) => {
                 match &f.member {
-                    syn::Member::Named(name) => Some(name.to_string()),
+                    syn::Member::Named(name) => Some(format!("self.{name}")),
                     _ => None,
                 }
             }
             _ => None,
         }
+    }
+
+    fn scope(&mut self, visit: impl FnOnce(&mut Self)) {
+        let outer = self.receivers.clone();
+        visit(self);
+        self.receivers = outer;
+    }
+
+    fn method(&mut self, attrs: &[Attribute], sig: &syn::Signature, block: Option<&syn::Block>) {
+        let old = self.config.clone();
+        let caller = self.caller.clone();
+        self.configure(attrs);
+        self.caller = join(&caller, &sig.ident.to_string());
+        self.scope(|s| {
+            s.visit_signature(sig);
+            if let Some(body) = block {
+                s.visit_block(body);
+            }
+        });
+        self.config = old;
+        self.caller = caller;
     }
 
     fn read(&mut self) {
@@ -491,7 +515,10 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             }
             self.caller = name;
         }
+        // A nested function cannot capture a parameter from its enclosing function.
+        let outer = std::mem::take(&mut self.receivers);
         visit::visit_item(self, i);
+        self.receivers = outer;
         self.config = old;
         self.caller = caller;
     }
@@ -506,7 +533,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             file: self.file.clone(),
             config: self.config.clone(),
             caller: "module".into(),
-            field_aliases: BTreeMap::new(),
+            receivers: BTreeMap::new(),
         };
         if let Some((_, body)) = &m.content {
             for item in body {
@@ -545,13 +572,10 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let old = self.config.clone();
-        let caller = self.caller.clone();
-        self.configure(&f.attrs);
-        self.caller = join(&caller, &f.sig.ident.to_string());
-        visit::visit_impl_item_fn(self, f);
-        self.config = old;
-        self.caller = caller;
+        self.method(&f.attrs, &f.sig, Some(&f.block));
+    }
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        self.method(&f.attrs, &f.sig, f.default.as_ref());
     }
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
         self.import("", &i.tree)
@@ -561,7 +585,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_field(&mut self, field: &'ast syn::Field) {
         let old = self.config.clone();
         self.configure(&field.attrs);
-        if let (Some(name), Some(ty)) = (&field.ident, field_type(&field.ty)) {
+        if let (Some(name), Some(ty)) = (&field.ident, receiver_type(&field.ty)) {
             self.index.fields.insert(
                 join(&join(&self.module, &self.caller), &name.to_string()),
                 ty,
@@ -571,37 +595,49 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         self.config = old;
     }
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if let Some(name) = self.receiver_field(&call.receiver) {
-            self.collect(format!("self.{name}.{}", call.method), call.method.span());
+        if let Some(name) = self.receiver_path(&call.receiver) {
+            self.collect(join(&name, &call.method.to_string()), call.method.span());
         }
         visit::visit_expr_method_call(self, call);
     }
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        let outer = self.field_aliases.clone();
-        visit::visit_block(self, block);
-        self.field_aliases = outer;
+        self.scope(|s| visit::visit_block(s, block));
+    }
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.receivers.remove(&pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
+    }
+    fn visit_pat_type(&mut self, pat: &'ast syn::PatType) {
+        let old = self.config.clone();
+        self.configure(&pat.attrs);
+        visit::visit_pat_type(self, pat);
+        if let (syn::Pat::Ident(name), Some(ty)) = (pat.pat.as_ref(), receiver_type(&pat.ty)) {
+            self.receivers.insert(name.ident.to_string(), ty);
+        }
+        self.config = old;
     }
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let old = self.config.clone();
         self.configure(&local.attrs);
-        visit::visit_local(self, local);
-        // A let binding can either borrow a field or shadow an earlier borrow.
+        // The initializer can use the binding it is about to shadow.
+        let alias = local.init.as_ref().and_then(|init| {
+            self.visit_local_init(init);
+            self.receiver_path(&init.expr)
+        });
+        self.visit_pat(&local.pat);
         let pat = match &local.pat {
             syn::Pat::Type(typed) => typed.pat.as_ref(),
             pat => pat,
         };
-        if let syn::Pat::Ident(binding) = pat {
-            let name = binding.ident.to_string();
-            if let Some(field) = local
-                .init
-                .as_ref()
-                .and_then(|i| self.receiver_field(&i.expr))
-            {
-                self.field_aliases.insert(name, field);
-            } else {
-                self.field_aliases.remove(&name);
-            }
+        if let (syn::Pat::Ident(name), Some(path)) = (pat, alias) {
+            self.receivers.entry(name.ident.to_string()).or_insert(path);
         }
+        self.config = old;
+    }
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        let old = self.config.clone();
+        self.configure(&arm.attrs);
+        self.scope(|s| visit::visit_arm(s, arm));
         self.config = old;
     }
     fn visit_expr(&mut self, expr: &'ast syn::Expr) {
@@ -611,9 +647,36 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             syn::Expr::If(x) => self.configure(&x.attrs),
             syn::Expr::Call(x) => self.configure(&x.attrs),
             syn::Expr::MethodCall(x) => self.configure(&x.attrs),
+            syn::Expr::Return(x) => self.configure(&x.attrs),
+            syn::Expr::Match(x) => self.configure(&x.attrs),
             _ => (),
         }
-        visit::visit_expr(self, expr);
+        match expr {
+            syn::Expr::Closure(_) | syn::Expr::While(_) => {
+                self.scope(|s| visit::visit_expr(s, expr))
+            }
+            syn::Expr::ForLoop(x) => {
+                self.visit_expr(&x.expr);
+                self.scope(|s| {
+                    s.visit_pat(&x.pat);
+                    s.visit_block(&x.body);
+                });
+            }
+            syn::Expr::Let(x) => {
+                self.visit_expr(&x.expr);
+                self.visit_pat(&x.pat);
+            }
+            syn::Expr::If(x) => {
+                self.scope(|s| {
+                    s.visit_expr(&x.cond);
+                    s.visit_block(&x.then_branch);
+                });
+                if let Some((_, branch)) = &x.else_branch {
+                    self.visit_expr(branch);
+                }
+            }
+            _ => visit::visit_expr(self, expr),
+        }
         self.config = old;
     }
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {

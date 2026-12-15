@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   release:
@@ -56,9 +57,14 @@ jobs:
         shell: pwsh
         run: .\scripts\ensure_ripgrep.ps1
 
-      - name: Check architecture ownership
+      - name: Select verified architecture baseline
         env:
-          WINDERUST_ARCHITECTURE_BASE: HEAD^
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .\scripts\architecture\baseline.ps1
+          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline)" >> $env:GITHUB_ENV
+
+      - name: Check architecture ownership
         run: .\scripts\check_architecture_ownership.ps1
 
       - name: Check legacy names

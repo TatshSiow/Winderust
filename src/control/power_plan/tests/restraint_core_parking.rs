@@ -33,6 +33,10 @@ fn overlay_changes_only_the_selected_slot_and_restores_the_previous_source() {
     controller.reconcile_adaptive(request, now).unwrap();
     assert_eq!(controller.platform.processor_values, Some(ac_overlay));
     assert_eq!(controller.platform.events.borrow().len(), before);
+    println!(
+        "S1 healthy parking refresh, minimum={}%, additional platform events=0",
+        ac_overlay.ac.core_parking_min
+    );
 
     request.restraint_core_parking = floor(PowerSourceProfile::OnBattery, 95);
     controller.reconcile_adaptive(request, now).unwrap();

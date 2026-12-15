@@ -59,7 +59,7 @@ fn trace_shared_visibility_after_owner_path_lookup_recovers() {
     };
     let trace = |stage, visible, siblings| {
         VISIBILITY_READS.with_borrow(|reads| {
-            eprintln!(
+            println!(
                 "V1 {stage}: owners={:?} siblings={siblings:?} enumerations={} owner lookups={:?}",
                 direct_owners(visible),
                 reads.enumerations,

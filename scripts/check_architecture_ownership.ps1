@@ -890,10 +890,16 @@ if ($product.workspace_members.Count -ne 1 -or (Compare-Object $roots $actual)) 
     throw 'Unmapped product target or member. Update the architectural owner map and scan roots.'
 }
 
-if (-not $BaseCommit) { $BaseCommit = 'HEAD' }
-if ($BaseCommit -match '^0{40}$') { $BaseCommit = 'HEAD^' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $BaseCommit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'CI must select a verified architecture baseline before starting the check.'
+}
+if (-not $BaseCommit) { $BaseCommit = (Get-Content -Raw scripts/architecture/reviewed-base.txt).Trim() }
 $base = & git rev-parse --verify --end-of-options "${BaseCommit}^{commit}"
 if ($LASTEXITCODE -ne 0) { throw "Missing architecture base $BaseCommit." }
+
+New-Item -ItemType Directory -Path target/architecture -Force | Out-Null
+$base | Set-Content -Encoding ascii target/architecture/base.commit
+& "$PSScriptRoot/architecture/tests/baseline.ps1"
 
 $manifest = 'scripts/architecture/Cargo.toml'
 $toolArgs = @('--locked', '--manifest-path', $manifest, '--target-dir', 'target/architecture-tool')
@@ -901,7 +907,7 @@ $toolArgs = @('--locked', '--manifest-path', $manifest, '--target-dir', 'target/
 if ($LASTEXITCODE -ne 0) { throw 'Architecture checker formatting failed.' }
 & cargo clippy @toolArgs --all-targets -- -D warnings
 if ($LASTEXITCODE -ne 0) { throw 'Architecture checker lint failed.' }
-& cargo test @toolArgs
+& cargo test @toolArgs | Tee-Object -FilePath target/architecture/checker-tests.txt
 if ($LASTEXITCODE -ne 0) { throw 'Architecture negative fixtures failed.' }
 & cargo run @toolArgs -- $base
 if ($LASTEXITCODE -ne 0) { throw 'Logical dependency or ownership check failed.' }

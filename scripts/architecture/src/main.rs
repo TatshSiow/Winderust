@@ -9,7 +9,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::Path,
-    process::Command,
 };
 
 type Edge = (String, String);
@@ -310,17 +309,21 @@ fn analyze(files: Files, dir: &str) -> Graph {
 }
 
 fn main() {
-    let base = env::args().nth(1).unwrap_or_else(|| {
-        let output = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    });
+    let approved = include_str!("../reviewed-base.txt").trim();
+    let base = env::args().nth(1).unwrap_or_else(|| approved.to_owned());
     println!("Architecture base {base}");
     let reviewed = analyze(source::reviewed_tree(&base), "base");
     let current = analyze(source::working_tree(Path::new(".")), "current");
-    let failures = current.regressions(&reviewed);
+    let mut failures = current.regressions(&reviewed);
+    // Even a caller-supplied comparison or a successful revision cannot expand
+    // the approved set. A repair only needs the current tree to pass both checks.
+    if base != approved {
+        println!("Also checking the approved ceiling {approved}");
+        let ceiling = analyze(source::reviewed_tree(approved), "approved");
+        failures.extend(current.regressions(&ceiling));
+        failures.sort();
+        failures.dedup();
+    }
     for f in &failures {
         eprintln!("{f}")
     }
