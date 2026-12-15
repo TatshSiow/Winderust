@@ -10,8 +10,7 @@ use crate::{
 };
 
 pub(crate) use native::{
-    member_state, paths_equal, validate_path, CountObservation, Member, MemberState,
-    MembershipObservation,
+    member_state, paths_equal, CountObservation, Member, MemberState, MembershipObservation,
 };
 
 #[derive(Clone)]

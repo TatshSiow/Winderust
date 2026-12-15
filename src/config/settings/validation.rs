@@ -5,17 +5,20 @@ use super::{
     ADAPTIVE_RESTRAINT_TRIGGER_MAX_MS, ADAPTIVE_RESTRAINT_TRIGGER_MIN_MS,
     NESTED_BATTERY_PROFILE_ERROR,
 };
-use crate::config::{is_valid_executable_name, ExecutableSelector, ShortcutAssignmentError};
+use crate::config::{
+    is_valid_executable_name, ExecutableIdentity, ExecutableSelector, ExecutableValidation,
+    ShortcutAssignmentError,
+};
 use std::collections::HashSet;
 
 impl Settings {
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         self.validate_power_source_profiles()?;
-        self.process_priority_at_launch.validate()?;
+        self.process_priority_at_launch.validate(identity)?;
         self.validate_resource_thresholds()?;
-        self.validate_keep_running()?;
-        self.validate_instance_limits()?;
-        self.validate_instance_balancing()?;
+        self.validate_keep_running(identity)?;
+        self.validate_instance_limits(identity)?;
+        self.validate_instance_balancing(identity)?;
         self.validate_dynamic_resource_zones()?;
         self.validate_by_cpu_load_rules()?;
         self.app_suspension.validate()?;
@@ -147,17 +150,26 @@ impl Settings {
         self.resource_thresholds.validate()
     }
 
-    pub fn validate_keep_running(&self) -> Result<(), String> {
-        self.keep_running.validate()
+    pub(crate) fn validate_keep_running(
+        &self,
+        identity: &impl ExecutableIdentity,
+    ) -> Result<(), String> {
+        self.keep_running.validate(identity)
     }
 
-    pub fn validate_instance_limits(&self) -> Result<(), String> {
-        self.instance_limits.validate()
+    pub(crate) fn validate_instance_limits(
+        &self,
+        identity: &impl ExecutableValidation,
+    ) -> Result<(), String> {
+        self.instance_limits.validate(identity)
     }
 
-    pub fn validate_instance_balancing(&self) -> Result<(), String> {
+    pub(crate) fn validate_instance_balancing(
+        &self,
+        identity: &impl ExecutableValidation,
+    ) -> Result<(), String> {
         for profile in self.profiles() {
-            profile.instance_balancing.validate()?;
+            profile.instance_balancing.validate(identity)?;
         }
         Ok(())
     }

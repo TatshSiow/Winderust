@@ -1,3 +1,4 @@
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::{
     fs,
     io::{self, Write},
@@ -144,13 +145,13 @@ fn read_toml_settings(path: &Path) -> Result<Settings, String> {
 fn parse_toml_settings(path: &Path, raw: &str) -> Result<Settings, String> {
     let settings: Settings =
         toml::from_str(raw).map_err(|err| format!("Failed to parse {}: {err}", path.display()))?;
-    settings.validate()?;
+    settings.validate(&WindowsIdentity)?;
     Ok(settings)
 }
 
 fn write_toml_settings(path: &Path, settings: &Settings) -> io::Result<()> {
     settings
-        .validate()
+        .validate(&WindowsIdentity)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let raw = toml::to_string_pretty(settings)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::windows::executable_identity::WindowsIdentity;
 
 #[test]
 fn by_activity_requires_a_positive_saved_idle_timeout_in_both_profiles() {
@@ -273,6 +274,49 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
         settings.instance_limits.rules.push(rule);
         assert_rejected_without_rewriting_settings(&path, &settings);
     }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn disabled_balancing_and_at_launch_duplicates_fail_persistence_preflight() {
+    use crate::config::{InstanceBalancingRule, ProcessPriorityAtLaunchRule};
+
+    let path = std::env::temp_dir().join(format!(
+        "winderust-settings-duplicate-targets-{}.toml",
+        std::process::id()
+    ));
+    let mut settings = Settings::default();
+    for executable in [
+        "C:\\Apps\\\u{00c9}diteur.exe",
+        "c:/other/\u{00e9}diteur.EXE",
+    ] {
+        settings
+            .instance_balancing
+            .rules
+            .push(InstanceBalancingRule {
+                enabled: false,
+                selector: executable.into(),
+            });
+        settings
+            .process_priority_at_launch
+            .rules
+            .push(ProcessPriorityAtLaunchRule {
+                executable_path: executable.into(),
+                enabled: false,
+                priority: Some(ProcessPrioritySetting::Normal),
+                io_priority: None,
+                memory_priority: None,
+            });
+    }
+    write_toml_settings(&path, &settings).unwrap();
+    assert_eq!(load_from_path(&path).unwrap(), settings);
+
+    let duplicate = "c:/apps/\u{00e9}diteur.EXE";
+    let mut balancing = settings.clone();
+    balancing.instance_balancing.rules[1].selector = duplicate.into();
+    assert_rejected_without_rewriting_settings(&path, &balancing);
+    settings.process_priority_at_launch.rules[1].executable_path = duplicate.into();
+    assert_rejected_without_rewriting_settings(&path, &settings);
     fs::remove_file(path).unwrap();
 }
 
@@ -1199,7 +1243,10 @@ fn invalid_cpu_behaviour_values_are_rejected_for_live_profiles_and_presets() {
             adaptive_engine_process: process,
         });
         for settings in [root, battery, preset] {
-            assert!(settings.validate().unwrap_err().contains(field));
+            assert!(settings
+                .validate(&WindowsIdentity)
+                .unwrap_err()
+                .contains(field));
             let raw = toml::to_string(&settings).unwrap();
             assert!(toml::from_str::<Settings>(&raw)
                 .unwrap_err()
@@ -1495,14 +1542,14 @@ fn cpu_limiter_affinity_limits_round_trip_and_validate_in_both_profiles() {
         on_battery: Some(Box::new(battery)),
         ..Settings::default()
     };
-    assert!(settings.validate().is_ok());
+    assert!(settings.validate(&WindowsIdentity).is_ok());
 
     let raw = toml::to_string_pretty(&settings).unwrap();
     let mut parsed: Settings = toml::from_str(&raw).unwrap();
     assert_eq!(parsed.on_battery, settings.on_battery);
     let rule = &mut parsed.on_battery.as_mut().unwrap().cpu_limiter.rules[0];
     rule.affinity_limit.as_mut().unwrap().sustain_seconds = 601;
-    assert!(parsed.validate().is_err());
+    assert!(parsed.validate(&WindowsIdentity).is_err());
 }
 
 #[test]
@@ -2262,43 +2309,46 @@ fn process_custom_priority_overrides_round_trip_with_their_semantics() {
     assert_eq!(
         parsed
             .process_priority
-            .override_for(r"c:/apps/WORKER.exe", true, false),
+            .override_for(r"c:/apps/WORKER.exe", true, false, &WindowsIdentity),
         Some(Some(ProcessPrioritySetting::AboveNormal))
     );
     assert_eq!(
         parsed
             .thread_priority
-            .override_for(r"c:/apps/WORKER.exe", false, true),
+            .override_for(r"c:/apps/WORKER.exe", false, true, &WindowsIdentity),
         Some(Some(ProcessThreadPrioritySetting::AboveNormal))
     );
     assert_eq!(
         parsed
             .thread_priority
-            .override_for(r"c:/apps/WORKER.exe", false, false),
+            .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
         Some(Some(ProcessThreadPrioritySetting::Lowest))
     );
     assert_eq!(
-        parsed
-            .dynamic_priority_boost
-            .override_for(r"c:/apps/WORKER.exe", true, false),
+        parsed.dynamic_priority_boost.override_for(
+            r"c:/apps/WORKER.exe",
+            true,
+            false,
+            &WindowsIdentity
+        ),
         Some(Some(ProcessDynamicPriorityBoostSetting::Enabled))
     );
     assert_eq!(
         parsed
             .io_priority
-            .override_for(r"c:/apps/WORKER.exe", false, false),
+            .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
         Some(Some(ProcessIoPrioritySetting::VeryLow))
     );
     assert_eq!(
         parsed
             .gpu_priority
-            .override_for(r"c:/apps/WORKER.exe", true, false),
+            .override_for(r"c:/apps/WORKER.exe", true, false, &WindowsIdentity),
         Some(Some(ProcessGpuPrioritySetting::AboveNormal))
     );
     assert_eq!(
         parsed
             .memory_priority
-            .override_for(r"c:/apps/WORKER.exe", false, false),
+            .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
         Some(Some(ProcessMemoryPrioritySetting::VeryLow))
     );
 }

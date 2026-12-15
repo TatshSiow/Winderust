@@ -3,9 +3,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ProcessIoPrioritySetting, ProcessMemoryPrioritySetting, ProcessPrioritySetting, Settings,
+    executable_validation::validate_path, normalize_path_slashes, ExecutableIdentity,
+    ExecutableValidation, ProcessIoPrioritySetting, ProcessMemoryPrioritySetting,
+    ProcessPrioritySetting, Settings,
 };
-use crate::foreground::process_list::{normalize_path_slashes, same_executable_name};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessPriorityAtLaunchSettings {
@@ -22,8 +23,8 @@ pub struct ProcessPriorityAtLaunchRule {
 }
 
 impl ProcessPriorityAtLaunchRule {
-    pub(crate) fn matches_path(&self, path: &str) -> bool {
-        same_executable_name(
+    pub(crate) fn matches_path(&self, path: &str, identity: &impl ExecutableIdentity) -> bool {
+        identity.same_name(
             &normalize_path_slashes(&self.executable_path),
             &normalize_path_slashes(path),
         )
@@ -33,7 +34,7 @@ impl ProcessPriorityAtLaunchRule {
         Path::new(value)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            && crate::control::instance_limits::validate_path(value).is_ok()
+            && validate_path(value).is_ok()
     }
 
     pub(crate) fn supports_priority(priority: ProcessPrioritySetting) -> bool {
@@ -104,19 +105,21 @@ impl ProcessPriorityAtLaunchRule {
 }
 
 impl ProcessPriorityAtLaunchSettings {
-    pub(crate) fn contains_path(&self, path: &str) -> bool {
-        self.rules.iter().any(|rule| rule.matches_path(path))
+    pub(crate) fn contains_path(&self, path: &str, identity: &impl ExecutableIdentity) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.matches_path(path, identity))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
         }
-        let own_executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let own_executable = identity.own_executable()?;
         for (index, rule) in self.rules.iter().enumerate() {
             if !ProcessPriorityAtLaunchRule::valid_path(&rule.executable_path)
                 || !rule.valid_priorities()
@@ -127,15 +130,12 @@ impl ProcessPriorityAtLaunchSettings {
                 )
                 .into_owned());
             }
-            if crate::foreground::same_executable_path(
-                Path::new(&rule.executable_path),
-                &own_executable,
-            ) {
+            if identity.same_path(Path::new(&rule.executable_path), &own_executable) {
                 return Err(rust_i18n::t!("process_priority.at_launch_self").into_owned());
             }
             if self.rules[..index]
                 .iter()
-                .any(|other| other.matches_path(&rule.executable_path))
+                .any(|other| other.matches_path(&rule.executable_path, identity))
             {
                 return Err(rust_i18n::t!(
                     "process_priority.at_launch_duplicate",
@@ -151,6 +151,7 @@ impl ProcessPriorityAtLaunchSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestIdentity;
 
     #[test]
     fn at_launch_requires_unique_exact_paths_and_verified_classes() {
@@ -164,7 +165,7 @@ mod tests {
         let mut config = ProcessPriorityAtLaunchSettings {
             rules: vec![rule.clone()],
         };
-        assert!(config.validate().is_ok());
+        assert!(config.validate(&TestIdentity).is_ok());
         for invalid in [
             "*.exe",
             "example.exe",
@@ -179,30 +180,30 @@ mod tests {
             ProcessPrioritySetting::Realtime,
         ] {
             config.rules[0].priority = Some(unsupported);
-            assert!(config.validate().is_err());
+            assert!(config.validate(&TestIdentity).is_err());
         }
         config.rules[0].priority = None;
-        assert!(config.validate().is_err());
+        assert!(config.validate(&TestIdentity).is_err());
         for unsupported in [
             ProcessIoPrioritySetting::Default,
             ProcessIoPrioritySetting::High,
             ProcessIoPrioritySetting::Critical,
         ] {
             config.rules[0].io_priority = Some(unsupported);
-            assert!(config.validate().is_err());
+            assert!(config.validate(&TestIdentity).is_err());
         }
         config.rules[0].io_priority = Some(ProcessIoPrioritySetting::Low);
-        assert!(config.validate().is_ok());
+        assert!(config.validate(&TestIdentity).is_ok());
         config.rules[0].memory_priority = Some(ProcessMemoryPrioritySetting::Default);
-        assert!(config.validate().is_err());
+        assert!(config.validate(&TestIdentity).is_err());
         config.rules[0] = rule.clone();
         config.rules.push(ProcessPriorityAtLaunchRule {
             executable_path: "c:/app/測試.EXE".into(),
             ..rule
         });
-        assert!(config.validate().is_err());
+        assert!(config.validate(&TestIdentity).is_err());
         config.rules[1].executable_path = r"C:\Other\測試.exe".into();
-        assert!(config.validate().is_ok());
+        assert!(config.validate(&TestIdentity).is_ok());
     }
 
     #[test]

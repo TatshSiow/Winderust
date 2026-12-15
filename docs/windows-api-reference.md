@@ -18,6 +18,11 @@ compatibility-sensitive boundaries; routine window rendering and infrastructure 
 
 ## Maintenance contract
 
+The [executable identity reader](../src/platform/windows/executable_identity.rs) uses
+[CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
+for Unicode casing. Preserve the [distinction between name and path checks](windows-priority.md#priority-control)
+and [Instance Limits self protection](windows-watchdog.md#instance-limits).
+
 The `windows-sys` bindings expose two Windows flags as bytes. Treat zero as false and any nonzero value as true
 for [TCP collection](windows-suspension.md#app-suspension) in `src/features/watchdog/app_suspension/wake_activity.rs`
 and daylight saving disablement in `src/platform/windows/local_clock.rs`. Enable `Win32_System_Com` explicitly

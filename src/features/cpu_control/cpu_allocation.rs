@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
@@ -266,7 +267,7 @@ impl CpuAllocationManager {
                     &process.name,
                 ) && !enabled_patterns
                     .iter()
-                    .any(|pattern| pattern.matches(&process.name)))
+                    .any(|pattern| pattern.matches(&process.name, &ExecutableObservations)))
             {
                 continue;
             }
@@ -280,10 +281,10 @@ impl CpuAllocationManager {
             let Some(executable_path) = process_executable_path(process) else {
                 continue;
             };
-            if soft_reservations
-                .iter()
-                .any(|rule| rule.selector.matches_path(&executable_path))
-            {
+            if soft_reservations.iter().any(|rule| {
+                rule.selector
+                    .matches_path(&executable_path, &ExecutableObservations)
+            }) {
                 continue;
             }
             if allow_guard_exception && !process_guard.allows_listed_path(&executable_path) {
@@ -1166,8 +1167,10 @@ pub(crate) fn hard_target_reserved_by_soft(
     target: &ExecutableSelector,
 ) -> bool {
     rules.iter().any(|rule| match target.exact_path() {
-        Some(path) => rule.selector.matches_path(Path::new(path.trim_start())),
-        None => rule.selector.same_target(target),
+        Some(path) => rule
+            .selector
+            .matches_path(Path::new(path.trim_start()), &ExecutableObservations),
+        None => rule.selector.same_target(target, &ExecutableObservations),
     })
 }
 
@@ -1353,7 +1356,10 @@ fn matching_rule<'a>(
 ) -> Option<&'a CpuAllocationRule> {
     // A disabled exact rule also preserves the per-path process guard exclusion.
     if let Some(rule) = rules.iter().find(|rule| {
-        rule.selector.exact_path().is_some() && rule.selector.matches_path(executable_path)
+        rule.selector.exact_path().is_some()
+            && rule
+                .selector
+                .matches_path(executable_path, &ExecutableObservations)
     }) {
         return cpu_allocation_rule_is_active(rule).then_some(rule);
     }
@@ -1362,7 +1368,9 @@ fn matching_rule<'a>(
         .filter(|rule| {
             rule.selector.exact_path().is_none()
                 && cpu_allocation_rule_is_active(rule)
-                && rule.selector.matches_path(executable_path)
+                && rule
+                    .selector
+                    .matches_path(executable_path, &ExecutableObservations)
         })
         .min_by_key(|rule| rule.selector.specificity())
 }
@@ -1403,7 +1411,7 @@ fn cpu_allocation_rule_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foreground::is_builtin_process_excluded;
+    use crate::config::is_builtin_process_excluded;
     use crate::foreground::ProcessInfo;
 
     #[test]

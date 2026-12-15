@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
     config::{
@@ -212,11 +213,11 @@ pub(super) fn record_settings_changes(
         ),
     ] {
         for rule in rules.iter().filter(|rule| {
-            settings
-                .advanced
-                .process_guard
-                .changed_for_selector(&previous.advanced.process_guard, &rule.selector)
-                || !other.contains(rule)
+            settings.advanced.process_guard.changed_for_selector(
+                &previous.advanced.process_guard,
+                &rule.selector,
+                &ExecutableObservations,
+            ) || !other.contains(rule)
         }) {
             if !pending.targets.contains(&rule.selector) {
                 pending.targets.push(rule.selector.clone());

@@ -106,6 +106,22 @@ The model exposes [power-plan values](../src/power/plan.rs) through `power`. Kee
 [`power::powercfg`](../src/power/powercfg.rs) under Control. [Action Log](../src/action_log.rs) entries
 and levels are values. Runtime owns the bounded history and its [stateful tests](../src/runtime/action_log_tests.rs).
 
+### Executable identity
+
+The model checks [selector syntax](../src/config/executable_selector.rs), [path structure](../src/config/executable_validation.rs)
+and rule order. Comparisons require an explicit [identity input](../src/config/executable_identity.rs).
+The [Windows reader](../src/platform/windows/executable_identity.rs) supplies ordinal comparisons, filesystem
+evidence and the current executable. Only request evidence after the corresponding rule's preconditions pass.
+
+- Policy requests name and path comparisons through [ExecutableObservations](../src/runtime/observations.rs).
+  The Windows reader implements this contract in the current product crate. It retains no path result across calls.
+- The [editor](../src/application/settings.rs) and [storage](../src/config/storage.rs) supply the full verifier
+  to `Settings::validate`. Desktop rule editors obtain it through [application rules](../src/application/process_rules.rs).
+- Preserve the separate [At launch](windows-priority.md#priority-control) and
+  [Instance Limits](windows-watchdog.md#instance-limits) self checks. A failed lookup must stop validation.
+
+### Permitted dependencies
+
 | Component | May depend directly on | Responsibility |
 | --- | --- | --- |
 | Model | None | Settings schema, units, identities and value contracts |

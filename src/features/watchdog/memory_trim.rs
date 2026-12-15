@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -339,7 +340,7 @@ impl MemoryTrimManager {
             };
             if executable_path
                 .to_str()
-                .is_some_and(|path| settings.exclusion_enabled_for(path))
+                .is_some_and(|path| settings.exclusion_enabled_for(path, &ExecutableObservations))
             {
                 continue;
             }

@@ -25,6 +25,9 @@ use crate::{
 
 pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
 
+/// Read-only executable comparisons for a policy decision. No launch or self lookup.
+pub(crate) struct ExecutableObservations;
+
 mod priority_windows;
 use priority_windows::PriorityWindows;
 

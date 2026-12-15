@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 use std::collections::btree_map::Entry;
 
 const RESOURCE_THRESHOLDS_RESTART_COOLDOWN: Duration = Duration::from_secs(60);
@@ -371,9 +372,11 @@ impl RuntimeCore {
             ));
         };
         let path = &first.executable_path;
-        let excluded = path
-            .to_str()
-            .is_some_and(|path| settings.memory_trim.exclusion_enabled_for(path));
+        let excluded = path.to_str().is_some_and(|path| {
+            settings
+                .memory_trim
+                .exclusion_enabled_for(path, &ExecutableObservations)
+        });
         if excluded {
             return Ok((
                 ActionLogResult::Skipped,

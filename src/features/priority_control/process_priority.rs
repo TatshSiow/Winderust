@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -5,7 +6,10 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{ProcessGuardSettings, ProcessPrioritySettings},
+    config::{
+        is_process_guard_override_path, normalize_path_slashes, ProcessGuardSettings,
+        ProcessPrioritySettings,
+    },
     control::{
         priority_efficiency::{
             PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
@@ -15,10 +19,7 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     features::record_process_mutation_failure,
-    foreground::{
-        is_process_guard_override_path,
-        process_list::{normalize_path_slashes, verified_process_executable_path},
-    },
+    foreground::process_list::verified_process_executable_path,
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -661,7 +662,12 @@ fn priority_policy(
 ) -> Option<(PriorityClassValue, PriorityClassPreservation)> {
     let foreground = tier == PriorityProcessTier::Foreground;
     let visible_window = tier == PriorityProcessTier::VisibleWindow;
-    let priority = match settings.override_for(executable_path, foreground, visible_window) {
+    let priority = match settings.override_for(
+        executable_path,
+        foreground,
+        visible_window,
+        &ExecutableObservations,
+    ) {
         Some(Some(priority)) if guarded => {
             return Some((
                 PriorityClassValue::from_setting(priority)?,

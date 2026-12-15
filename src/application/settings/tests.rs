@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::{path::PathBuf, sync::Mutex};
 
 impl SettingsEditor {
@@ -1013,10 +1014,10 @@ fn adaptive_auto_exclusion_remains_path_scoped() {
         );
         assert!(!settings
             .adaptive_engine_process
-            .excludes_executable_name("worker.exe"));
+            .excludes_executable_name("worker.exe", &WindowsIdentity));
         assert!(!settings
             .adaptive_engine_process
-            .excludes_executable_path(r"D:\Other\worker.exe"));
+            .excludes_executable_path(r"D:\Other\worker.exe", &WindowsIdentity));
     }
 }
 

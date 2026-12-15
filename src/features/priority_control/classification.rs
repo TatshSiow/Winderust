@@ -4,8 +4,8 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use crate::{
-    config::PriorityChildProtectionSettings,
-    foreground::{builtin_process_name, ProcessInfo, ProtectedProcesses},
+    config::{builtin_process_name, PriorityChildProtectionSettings},
+    foreground::{ProcessInfo, ProtectedProcesses},
     runtime::observations::{CycleObservations, PriorityChildProcesses},
 };
 

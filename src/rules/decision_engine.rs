@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use crate::{
     activity::ActivityState,
     config::{ByFocusRule, ByFocusSettings, ProcessGuardSettings, Settings},
@@ -128,7 +129,7 @@ pub(crate) fn matching_by_focus_rules<'a>(
         .filter_map(move |(index, rule)| {
             let plan = rule.configured_plan()?;
             rule.selector
-                .matches_path(executable_path)
+                .matches_path(executable_path, &ExecutableObservations)
                 .then_some((index, rule, plan))
         })
 }

@@ -1254,7 +1254,9 @@ mod tests {
         let mut settings = Settings::default();
         settings.adaptive_engine_process.minimum_restraint_time_ms = 3_601_000;
         settings.adaptive_engine_process.maximum_restraint_time_ms = 0;
-        settings.validate().unwrap();
+        settings
+            .validate(&crate::application::process_rules::executable_identity())
+            .unwrap();
         let editor = Editor {
             adaptive_expanded: [[true, false, false, false], [false; 4]],
             topology: Some(Ok(crate::cpu_topology::test_topology())),

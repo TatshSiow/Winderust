@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::path::Path;
 
 use crate::control::keep_running as control;
@@ -19,10 +20,11 @@ fn spec(
     rule: &KeepRunningRule,
     guard: &ProcessGuardSettings,
 ) -> Result<control::LaunchSpec, Failure> {
-    rule.validate().map_err(|message| Failure {
-        message,
-        kind: FailureKind::UnsupportedContext,
-    })?;
+    rule.validate(&ExecutableObservations)
+        .map_err(|message| Failure {
+            message,
+            kind: FailureKind::UnsupportedContext,
+        })?;
     let spec = control::LaunchSpec::new(Path::new(rule.launch_executable()), &rule.arguments)
         .map_err(failure)?;
     if spec
@@ -36,7 +38,11 @@ fn spec(
             kind: FailureKind::UnsupportedContext,
         });
     }
-    if rule.selector.exact_path().is_none() && !rule.selector.matches_path(spec.executable()) {
+    if rule.selector.exact_path().is_none()
+        && !rule
+            .selector
+            .matches_path(spec.executable(), &ExecutableObservations)
+    {
         return Err(Failure {
             message:
                 "The resolved Keep Running launch path does not match the executable name rule."

@@ -80,6 +80,12 @@ compatibility evidence; unsupported contexts fail closed.
 
 ## Instance Limits
 
+The [model](../src/config/instance_limits.rs) checks the limit, [path syntax](../src/config/executable_validation.rs)
+and reserved Winderust name first. Each remaining exact path needs a fresh self lookup from the
+[Windows identity reader](../src/platform/windows/executable_identity.rs). Failed lookups, unsupported Unicode
+in the current path and failed ordinal comparisons stop validation. Instance Balancing shares the fallible
+ordinal comparison for duplicates and requires no self lookup.
+
 `src/platform/windows/instance_limits.rs` owns the read-only catalog, path, token
 and liveness queries. `src/control/instance_limits.rs` applies shared protected-process checks on the same retained
 handle. The native result retains exact PID, creation time, observed image path and observation handle after a

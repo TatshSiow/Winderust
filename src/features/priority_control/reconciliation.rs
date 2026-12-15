@@ -10,12 +10,9 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature},
-    config::{PriorityChildProtectionSettings, ProcessGuardSettings},
+    config::{normalize_path_slashes, PriorityChildProtectionSettings, ProcessGuardSettings},
     control::process::{ProcessControlTarget, ProcessTargetKey},
-    foreground::{
-        process_list::{normalize_path_slashes, verified_process_executable_path},
-        ProcessInfo, ProtectedProcesses,
-    },
+    foreground::{process_list::verified_process_executable_path, ProcessInfo, ProtectedProcesses},
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };

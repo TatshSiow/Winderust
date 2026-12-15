@@ -1,3 +1,4 @@
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,9 +16,11 @@ use winreg::{
 };
 
 use crate::{
-    config::{ProcessPriorityAtLaunchRule, ProcessPrioritySetting, Settings},
+    config::{
+        normalize_path_slashes, ProcessPriorityAtLaunchRule, ProcessPrioritySetting, Settings,
+    },
     control::{io_priority::io_priority_raw, memory_priority::memory_priority_raw},
-    foreground::process_list::{normalize_path_slashes, same_executable_name},
+    foreground::process_list::same_executable_name,
 };
 
 #[cfg(test)]
@@ -77,7 +80,9 @@ fn desired_filters(
     settings: &Settings,
     previous_paths: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Vec<Filter>>, String> {
-    settings.process_priority_at_launch.validate()?;
+    settings
+        .process_priority_at_launch
+        .validate(&WindowsIdentity)?;
     let mut images = BTreeMap::<String, Vec<Filter>>::new();
     for path in previous_paths {
         if !ProcessPriorityAtLaunchRule::valid_path(path) {

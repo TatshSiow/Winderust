@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use std::path::Path;
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
@@ -281,11 +282,9 @@ impl Editor {
             let saved_enabled = status.enabled
                 && saved.general.enabled
                 && saved.app_suspension.enabled
-                && saved
-                    .app_suspension
-                    .suspendable_apps
-                    .iter()
-                    .any(|rule| rule.enabled && rule.selector.same_target(selector));
+                && saved.app_suspension.suspendable_apps.iter().any(|rule| {
+                    rule.enabled && rule.selector.same_target(selector, &executable_identity())
+                });
             let can_suspend = enabled
                 && !status.unsupported
                 && !guarded
@@ -704,7 +703,7 @@ fn traffic_field(
 fn selector_matches_paths(selector: &ExecutableSelector, paths: &[String]) -> bool {
     paths
         .iter()
-        .any(|path| selector.matches_path(Path::new(path)))
+        .any(|path| selector.matches_path(Path::new(path), &executable_identity()))
 }
 
 fn rule_state(

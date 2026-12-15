@@ -1,18 +1,18 @@
 //! Match verified process observations against saved App Suspension rules.
 
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
 use crate::{
-    config::{AppSuspensionRule, AppSuspensionSettings, ProcessGuardSettings},
+    config::{
+        normalize_path_slashes, AppSuspensionRule, AppSuspensionSettings, ProcessGuardSettings,
+    },
     features::priority_control::PriorityProcessTier,
     foreground::{
-        process_list::{
-            catalog_process_executable_path, normalize_path_slashes,
-            verified_process_executable_path,
-        },
+        process_list::{catalog_process_executable_path, verified_process_executable_path},
         process_session_id, same_executable_path, ProtectedProcesses,
     },
     runtime::observations::CycleObservations,
@@ -50,9 +50,10 @@ impl AppSuspensionManager {
         } = context;
         let rules = enabled_rules(settings, guard);
         let matches_enabled_name = |name: &str| {
-            rules
-                .clone()
-                .any(|rule| rule.selector.basename_may_match(name))
+            rules.clone().any(|rule| {
+                rule.selector
+                    .basename_may_match(name, &ExecutableObservations)
+            })
         };
         let setup_policy = settings.window_policy();
         let window_owners = rules
@@ -146,7 +147,9 @@ impl AppSuspensionManager {
             let Some(executable_path) = executable_path.to_str() else {
                 continue;
             };
-            let Some(rule) = settings.matching_suspendable_app(executable_path) else {
+            let Some(rule) =
+                settings.matching_suspendable_app(executable_path, &ExecutableObservations)
+            else {
                 continue;
             };
             let policy = rule.window_policy.unwrap_or(setup_policy);
@@ -192,8 +195,11 @@ impl AppSuspensionManager {
         let observed_targets = rules
             .filter(|rule| {
                 !unresolved.iter().any(|(candidate, observed_path)| {
-                    rule.selector.basename_may_match(candidate)
-                        && observed_path.is_none_or(|path| rule.selector.matches_path(path))
+                    rule.selector
+                        .basename_may_match(candidate, &ExecutableObservations)
+                        && observed_path.is_none_or(|path| {
+                            rule.selector.matches_path(path, &ExecutableObservations)
+                        })
                 })
             })
             .map(|rule| rule.selector.value());
@@ -229,7 +235,8 @@ impl AppSuspensionManager {
                 ) {
                     return Some(id);
                 }
-                let policy = settings.window_policy_for(process.executable_path.to_str()?);
+                let policy = settings
+                    .window_policy_for(process.executable_path.to_str()?, &ExecutableObservations);
                 (!policy.suspend_visible_window_apps && !policy.suspend_background_apps)
                     .then_some(id)
             })

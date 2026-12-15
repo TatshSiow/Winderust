@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::TestIdentity;
 
 #[test]
 fn failure_suppression_threshold_defaults_to_three_and_clamps_on_read() {
@@ -82,8 +83,8 @@ fn sleep_prevention_is_opt_in_and_round_trips_shared_policy() {
         settings.sleep_prevention
     );
     let selector = &settings.sleep_prevention.rules[0].selector;
-    assert!(selector.matches_path(Path::new(r"c:/apps/WORKER.exe")));
-    assert!(!selector.matches_path(Path::new(r"C:\Other\worker.exe")));
+    assert!(selector.matches_path(Path::new(r"c:/apps/WORKER.exe"), &TestIdentity));
+    assert!(!selector.matches_path(Path::new(r"C:\Other\worker.exe"), &TestIdentity));
     let raw = toml::to_string(&settings).unwrap();
     assert_eq!(toml::from_str::<Settings>(&raw).unwrap(), settings);
     let rule: SleepPreventionRule =
@@ -108,7 +109,7 @@ fn sleep_prevention_validates_paths_in_the_shared_policy() {
                 selector: path.into(),
                 keep_display_on: false,
             });
-            let result = settings.validate();
+            let result = settings.validate(&TestIdentity);
             if battery {
                 assert!(result.is_ok());
             } else {
@@ -130,13 +131,13 @@ fn keep_running_and_resource_thresholds_validate_shared_settings() {
         .rules
         .push(KeepRunningRule::new("relative.exe".into()));
 
-    assert!(settings.validate().is_ok());
+    assert!(settings.validate(&TestIdentity).is_ok());
 
     let battery = settings.on_battery.take().unwrap();
     settings.resource_thresholds = battery.resource_thresholds;
     settings.keep_running = battery.keep_running;
     assert!(settings.validate_resource_thresholds().is_err());
-    assert!(settings.validate_keep_running().is_err());
+    assert!(settings.validate_keep_running(&TestIdentity).is_err());
 }
 
 #[test]
@@ -395,27 +396,39 @@ fn visible_window_priority_override_is_not_an_exclusion() {
     settings.memory_priority.exclusions.push(rule);
 
     assert_eq!(
-        settings.io_priority.override_for(path, false, true),
+        settings
+            .io_priority
+            .override_for(path, false, true, &TestIdentity),
         Some(Some(ProcessIoPrioritySetting::Low))
     );
     assert_eq!(
-        settings.io_priority.override_for(path, true, false),
+        settings
+            .io_priority
+            .override_for(path, true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        settings.gpu_priority.override_for(path, false, true),
+        settings
+            .gpu_priority
+            .override_for(path, false, true, &TestIdentity),
         Some(Some(ProcessGpuPrioritySetting::BelowNormal))
     );
     assert_eq!(
-        settings.gpu_priority.override_for(path, true, false),
+        settings
+            .gpu_priority
+            .override_for(path, true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        settings.memory_priority.override_for(path, false, true),
+        settings
+            .memory_priority
+            .override_for(path, false, true, &TestIdentity),
         Some(Some(ProcessMemoryPrioritySetting::Low))
     );
     assert_eq!(
-        settings.memory_priority.override_for(path, true, false),
+        settings
+            .memory_priority
+            .override_for(path, true, false, &TestIdentity),
         Some(None)
     );
 }
@@ -569,15 +582,15 @@ fn adaptive_custom_rules_match_the_configured_selector_kind() {
         ..Default::default()
     };
 
-    assert!(settings.excludes_executable_path("c:/games/GAME.exe"));
-    assert!(!settings.excludes_executable_path(r"C:\Other\game.exe"));
-    assert!(!settings.excludes_executable_path(r"C:\Games\game*.exe"));
-    assert!(!settings.excludes_executable_path(r"C:\Apps\disabled.exe"));
-    assert!(!settings.excludes_executable_name("game.exe"));
-    assert!(settings.excludes_executable_name("éditeur.EXE"));
-    assert!(!settings.excludes_executable_name("my-éditeur.exe"));
-    assert!(!settings.excludes_executable_name("disabled.exe"));
-    assert!(!settings.excludes_executable_path(r"C:\Apps\éditeur.exe"));
+    assert!(settings.excludes_executable_path("c:/games/GAME.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_path(r"C:\Other\game.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_path(r"C:\Games\game*.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_path(r"C:\Apps\disabled.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_name("game.exe", &TestIdentity));
+    assert!(settings.excludes_executable_name("éditeur.EXE", &TestIdentity));
+    assert!(!settings.excludes_executable_name("my-éditeur.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_name("disabled.exe", &TestIdentity));
+    assert!(!settings.excludes_executable_path(r"C:\Apps\éditeur.exe", &TestIdentity));
 }
 
 #[test]
@@ -667,21 +680,24 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
     assert_eq!(
         settings.desired_resolution_for_foreground(
             "c:/games/GAME.exe",
-            &ProcessGuardSettings::default()
+            &ProcessGuardSettings::default(),
+            &TestIdentity
         ),
         Some(("C:\\Games\\game.exe", 20_000))
     );
     assert_eq!(
         settings.desired_resolution_for_foreground(
             "C:\\Other\\game.exe",
-            &ProcessGuardSettings::default()
+            &ProcessGuardSettings::default(),
+            &TestIdentity
         ),
         Some(("game*.exe", 30_000))
     );
     assert_eq!(
         settings.desired_resolution_for_foreground(
             "C:\\Apps\\disabled.exe",
-            &ProcessGuardSettings::default()
+            &ProcessGuardSettings::default(),
+            &TestIdentity
         ),
         None
     );
@@ -700,19 +716,19 @@ fn timer_resolution_requires_guard_off_and_a_verified_foreground_path() {
     let path = r"C:\Apps\SearchHost.exe";
     let mut guard = ProcessGuardSettings::default();
     assert!(settings
-        .desired_resolution_for_foreground(path, &guard)
+        .desired_resolution_for_foreground(path, &guard, &TestIdentity)
         .is_none());
     guard.set_enabled("searchhost.exe", false);
     assert_eq!(
-        settings.desired_resolution_for_foreground(path, &guard),
+        settings.desired_resolution_for_foreground(path, &guard, &TestIdentity),
         Some(("search*.exe", 20_000))
     );
     assert!(settings
-        .desired_resolution_for_foreground("SearchHost.exe", &guard)
+        .desired_resolution_for_foreground("SearchHost.exe", &guard, &TestIdentity)
         .is_none());
     guard.set_enabled("searchhost.exe", true);
     assert!(settings
-        .desired_resolution_for_foreground(path, &guard)
+        .desired_resolution_for_foreground(path, &guard, &TestIdentity)
         .is_none());
 }
 
@@ -752,15 +768,19 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
         ..settings.suspendable_apps[0].clone()
     };
     settings.suspendable_apps.insert(0, pattern);
-    assert!(!settings.suspendable_app_enabled_for(excluded));
+    assert!(!settings.suspendable_app_enabled_for(excluded, &TestIdentity));
     assert_eq!(
-        settings.window_policy_for(excluded),
+        settings.window_policy_for(excluded, &TestIdentity),
         settings.window_policy()
     );
-    assert!(settings.matching_suspendable_app(excluded).is_none());
-    assert!(settings.suspendable_app_enabled_for(matched));
-    assert_eq!(settings.window_policy_for(matched), custom);
-    let matched_rule = settings.matching_suspendable_app(matched).unwrap();
+    assert!(settings
+        .matching_suspendable_app(excluded, &TestIdentity)
+        .is_none());
+    assert!(settings.suspendable_app_enabled_for(matched, &TestIdentity));
+    assert_eq!(settings.window_policy_for(matched, &TestIdentity), custom);
+    let matched_rule = settings
+        .matching_suspendable_app(matched, &TestIdentity)
+        .unwrap();
     assert!(matched_rule.network_wake_enabled);
     assert!(matched_rule.audio_wake_enabled);
     assert_eq!(
@@ -772,9 +792,9 @@ fn disabled_exact_suspension_rule_excludes_one_installation_from_a_wildcard() {
     );
 
     settings.suspendable_apps[1].enabled = true;
-    assert!(settings.suspendable_app_enabled_for(excluded));
+    assert!(settings.suspendable_app_enabled_for(excluded, &TestIdentity));
     assert_eq!(
-        settings.window_policy_for(excluded),
+        settings.window_policy_for(excluded, &TestIdentity),
         settings.window_policy()
     );
 }
@@ -865,99 +885,105 @@ fn process_custom_rules_use_first_enabled_exact_path_override_for_every_priority
     };
 
     assert_eq!(
-        process.override_for(r"c:/apps/WORKER.exe", true, false),
+        process.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessPrioritySetting::AboveNormal))
     );
     assert_eq!(
-        process.override_for(r"c:/apps/WORKER.exe", false, true),
+        process.override_for(r"c:/apps/WORKER.exe", false, true, &TestIdentity),
         Some(Some(ProcessPrioritySetting::Normal))
     );
     assert_eq!(
-        process.override_for(r"c:/apps/WORKER.exe", false, false),
+        process.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessPrioritySetting::BelowNormal))
     );
     assert_eq!(
-        thread.override_for(r"c:/apps/WORKER.exe", true, false),
+        thread.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessThreadPrioritySetting::Highest))
     );
     assert_eq!(
-        thread.override_for(r"c:/apps/WORKER.exe", false, false),
+        thread.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessThreadPrioritySetting::Lowest))
     );
     assert_eq!(
-        boost.override_for(r"c:/apps/WORKER.exe", true, false),
+        boost.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessDynamicPriorityBoostSetting::Enabled))
     );
     assert_eq!(
-        boost.override_for(r"c:/apps/WORKER.exe", false, false),
+        boost.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessDynamicPriorityBoostSetting::Disabled))
     );
     assert_eq!(
-        io.override_for(r"c:/apps/WORKER.exe", true, false),
+        io.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessIoPrioritySetting::Normal))
     );
     assert_eq!(
-        io.override_for(r"c:/apps/WORKER.exe", false, false),
+        io.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessIoPrioritySetting::VeryLow))
     );
     assert_eq!(
-        gpu.override_for(r"c:/apps/WORKER.exe", true, false),
+        gpu.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessGpuPrioritySetting::AboveNormal))
     );
     assert_eq!(
-        gpu.override_for(r"c:/apps/WORKER.exe", false, false),
+        gpu.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessGpuPrioritySetting::Idle))
     );
     assert_eq!(
-        memory.override_for(r"c:/apps/WORKER.exe", true, false),
+        memory.override_for(r"c:/apps/WORKER.exe", true, false, &TestIdentity),
         Some(Some(ProcessMemoryPrioritySetting::Normal))
     );
     assert_eq!(
-        memory.override_for(r"c:/apps/WORKER.exe", false, false),
+        memory.override_for(r"c:/apps/WORKER.exe", false, false, &TestIdentity),
         Some(Some(ProcessMemoryPrioritySetting::VeryLow))
     );
 
     assert_eq!(
-        process.override_for(r"C:\Apps\excluded.exe", true, false),
+        process.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        thread.override_for(r"C:\Apps\excluded.exe", true, false),
+        thread.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        boost.override_for(r"C:\Apps\excluded.exe", true, false),
+        boost.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        io.override_for(r"C:\Apps\excluded.exe", true, false),
+        io.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        gpu.override_for(r"C:\Apps\excluded.exe", true, false),
+        gpu.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
     assert_eq!(
-        memory.override_for(r"C:\Apps\excluded.exe", true, false),
+        memory.override_for(r"C:\Apps\excluded.exe", true, false, &TestIdentity),
         Some(None)
     );
 
     assert_eq!(
-        process.override_for(r"C:\Other\worker.exe", true, false),
+        process.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
         None
     );
     assert_eq!(
-        thread.override_for(r"C:\Other\worker.exe", true, false),
+        thread.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
         None
     );
     assert_eq!(
-        boost.override_for(r"C:\Other\worker.exe", true, false),
+        boost.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
         None
     );
-    assert_eq!(io.override_for(r"C:\Other\worker.exe", true, false), None);
-    assert_eq!(gpu.override_for(r"C:\Other\worker.exe", true, false), None);
     assert_eq!(
-        memory.override_for(r"C:\Other\worker.exe", true, false),
+        io.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
+        None
+    );
+    assert_eq!(
+        gpu.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
+        None
+    );
+    assert_eq!(
+        memory.override_for(r"C:\Other\worker.exe", true, false, &TestIdentity),
         None
     );
 }

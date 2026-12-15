@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ use crate::{
 };
 
 #[cfg(test)]
-use crate::foreground::is_builtin_process_excluded;
+use crate::config::is_builtin_process_excluded;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ByRunningAppSnapshot {
@@ -468,7 +469,9 @@ where
         let name_matches = if target.path.is_some() {
             executable_basename_may_match(&process.name, target.name)
         } else {
-            target.selector.matches_name(&process.name)
+            target
+                .selector
+                .matches_name(&process.name, &ExecutableObservations)
         };
         if !name_matches || self.process_guard.excludes(&process.name) {
             return None;

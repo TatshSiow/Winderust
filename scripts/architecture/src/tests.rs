@@ -13,6 +13,93 @@ fn graph(src: &str) -> Graph {
 }
 
 #[test]
+fn model_cannot_inherit_or_hide_os_access_behind_imports() {
+    let dirty = graph(
+        r#"
+        mod config {
+            use std::{fs as disk, process::Command as Run, time::SystemTime as Clock};
+            fn validate() {
+                std::env::current_exe();
+                disk::read("settings.toml");
+                Run::new("powercfg");
+                std::thread::available_parallelism();
+                std::net::TcpListener::bind("127.0.0.1:0");
+                std::io::Error::last_os_error();
+                Clock::now();
+            }
+            #[cfg(test)]
+            fn test_only() {
+                use std::env::var as lookup;
+                lookup("PATH");
+            }
+            #[cfg(feature="recovery-smoke")]
+            fn smoke() { windows_sys::Win32::System::Threading::GetCurrentProcessId(); }
+        }
+        "#,
+    );
+    let failures = dirty.regressions(&dirty);
+    for id in [
+        "default\tmodel\tnative\tconfig#validate\tstd::env::current_exe",
+        "default\tmodel\tnative\tconfig#validate\tstd::fs::read",
+        "default\tmodel\tnative\tconfig#validate\tstd::process::Command::new",
+        "default\tmodel\tnative\tconfig#validate\tstd::thread::available_parallelism",
+        "default\tmodel\tnative\tconfig#validate\tstd::net::TcpListener::bind",
+        "default\tmodel\tnative\tconfig#validate\tstd::io::Error::last_os_error",
+        "default\tmodel\tnative\tconfig#validate\tstd::time::SystemTime::now",
+        "test\tmodel\tnative\tconfig#test_only\tstd::env::var",
+        "feature=recovery-smoke\tmodel\tnative\tconfig#smoke\twindows_sys::Win32::System::Threading::GetCurrentProcessId",
+    ] {
+        assert!(dirty.violations.contains_key(id), "{id}");
+        assert!(failures.iter().any(|failure| failure.ends_with(id)), "{id}");
+    }
+    assert!(graph("mod config {}").regressions(&dirty).is_empty());
+}
+
+#[test]
+fn model_filesystem_checks_require_a_resolved_path_receiver() {
+    let dirty = graph(
+        r#"
+        mod config {
+            use std::path::{Path as P, PathBuf};
+            fn check(path: &P) {
+                path.is_file();
+                P::new("a").exists();
+                let owned = PathBuf::from("b");
+                owned.canonicalize();
+            }
+        }
+        "#,
+    );
+    for symbol in ["Path::is_file", "Path::exists", "PathBuf::canonicalize"] {
+        assert!(dirty.violations.contains_key(&format!(
+            "default\tmodel\tnative\tconfig#check\tstd::path::{symbol}"
+        )));
+    }
+    let clean = graph(
+        r#"
+        mod config {
+            use std::{path::Path, time::{Duration, Instant}};
+            struct Catalog;
+            fn inspect(path: &Path, end: Instant, data: &Catalog) {
+                path.file_name();
+                Path::new("x").join("y");
+                data.exists();
+                end.checked_sub(Duration::from_secs(1));
+                let _ = std::net::Ipv4Addr::LOCALHOST;
+                let _ = std::env::consts::OS;
+            }
+            mod storage { fn load() { std::fs::read("settings.toml"); } }
+        }
+        mod action_log {
+            struct ActionLog;
+            impl ActionLog { fn record() { std::time::Instant::now(); } }
+        }
+        "#,
+    );
+    assert!(clean.regressions(&Graph::default()).is_empty());
+}
+
+#[test]
 fn w1_desktop_query_passes_but_direct_controller_and_native_writes_fail() {
     let clean = graph(
         "mod application { pub fn read() {} } mod ui { fn show(){ crate::application::read(); } }",

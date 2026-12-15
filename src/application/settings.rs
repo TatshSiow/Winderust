@@ -1,3 +1,4 @@
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
@@ -6,8 +7,8 @@ use std::sync::Arc;
 use super::process_priority_at_launch;
 use crate::backend::startup::{self, StartupRegistrationError};
 pub(crate) use crate::config::SettingsRevision;
-use crate::config::{self, PowerSourceProfile, Settings};
-use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
+use crate::config::{self, normalize_path_slashes, PowerSourceProfile, Settings};
+use crate::foreground::same_executable_path;
 
 pub(crate) type SettingsResult<T> = Result<T, SettingsCoordinatorError>;
 
@@ -283,7 +284,7 @@ impl SettingsCoordinator {
         ensure_draft_revision(self.persisted_revision, draft.base_revision)?;
         let mut candidate = draft.value.clone();
         candidate
-            .validate()
+            .validate(&WindowsIdentity)
             .map_err(SettingsCoordinatorError::Save)?;
         candidate.sync_shared_settings_to_battery();
         self.storage
@@ -310,7 +311,7 @@ impl SettingsCoordinator {
             .import(path)
             .map_err(SettingsCoordinatorError::Import)?;
         imported
-            .validate()
+            .validate(&WindowsIdentity)
             .map_err(SettingsCoordinatorError::Import)?;
         imported.sync_shared_settings_to_battery();
         let prepared = prepare(&imported).map_err(SettingsCoordinatorError::Import)?;
@@ -338,7 +339,7 @@ impl SettingsCoordinator {
     fn export_toml_to(&self, path: &Path, draft: &SettingsDraft) -> SettingsResult<()> {
         draft
             .value
-            .validate()
+            .validate(&WindowsIdentity)
             .map_err(SettingsCoordinatorError::Export)?;
         self.storage
             .export(path, &draft.value)

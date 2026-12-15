@@ -1,6 +1,7 @@
 //! Gather the application observations used by the current Adaptive Engine pass.
 
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 
 pub(super) fn foreground_zone_processes<'a>(
     processes: &'a [ProcessInfo],
@@ -50,7 +51,10 @@ impl<'a> ProcessExclusions<'a> {
     }
 
     pub(super) fn excludes_name(&self, process: &ProcessInfo) -> bool {
-        self.name_exclusions_enabled && self.settings.excludes_executable_name(&process.name)
+        self.name_exclusions_enabled
+            && self
+                .settings
+                .excludes_executable_name(&process.name, &ExecutableObservations)
     }
 
     pub(super) fn processes(

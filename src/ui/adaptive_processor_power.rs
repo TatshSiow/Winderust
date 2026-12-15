@@ -754,7 +754,7 @@ mod tests {
                 toml::to_string(fixture.settings.global()).expect("serialize the editor draft");
             let reloaded: Settings = toml::from_str(&raw).expect("reload the saved values");
             reloaded
-                .validate()
+                .validate(&crate::application::process_rules::executable_identity())
                 .expect("keep the accepted portable settings");
             fixture = Fixture::new(reloaded, source);
             fixture.editor.tab = Tab::DemandProfiles;

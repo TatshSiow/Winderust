@@ -9,7 +9,13 @@ use std::{
     time::Instant,
 };
 
+use crate::config::ExecutableIdentity;
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use crate::{
+    config::{
+        executable_identity, is_builtin_process_excluded, is_process_guard_override_path,
+        normalize_path_slashes, BUILT_IN_PROCESS_EXCLUSIONS,
+    },
     cpu::ProcessCpuSample,
     platform::windows::{
         basic_snapshot,
@@ -62,74 +68,6 @@ unsafe extern "system" {
 
 const OBJECT_BASIC_INFORMATION_CLASS: i32 = 0;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
-
-pub const BUILT_IN_PROCESS_EXCLUSIONS: &[&str] = &[
-    "appactions.exe",
-    "applicationframehost.exe",
-    "audiodg.exe",
-    "backgroundtaskhost.exe",
-    "conhost.exe",
-    "crossdeviceresume.exe",
-    "csrss.exe",
-    "ctfmon.exe",
-    "dllhost.exe",
-    "dwm.exe",
-    "explorer.exe",
-    "fontdrvhost.exe",
-    "lockapp.exe",
-    "lsaiso.exe",
-    "lsass.exe",
-    "registry",
-    "rtkauduservice64.exe",
-    "runtimebroker.exe",
-    "searchapp.exe",
-    "searchhost.exe",
-    "securityhealthservice.exe",
-    "securityhealthsystray.exe",
-    "services.exe",
-    "shellexperiencehost.exe",
-    "shellhost.exe",
-    "sihost.exe",
-    "smss.exe",
-    "startmenuexperiencehost.exe",
-    "svchost.exe",
-    "system",
-    "systemsettings.exe",
-    "systemsettingsbroker.exe",
-    "taskhostw.exe",
-    "taskmgr.exe",
-    "textinputhost.exe",
-    "unsecapp.exe",
-    "useroobebroker.exe",
-    "wininit.exe",
-    "winlogon.exe",
-    "wmiprvse.exe",
-    "wudfhost.exe",
-];
-
-pub fn is_builtin_process_excluded(process: &str) -> bool {
-    builtin_process_name(process).is_some()
-}
-
-pub(crate) fn builtin_process_name(process: &str) -> Option<&'static str> {
-    let name = Path::new(process)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(process)
-        .trim();
-    BUILT_IN_PROCESS_EXCLUSIONS
-        .iter()
-        .copied()
-        .find(|builtin| builtin.eq_ignore_ascii_case(name))
-}
-
-pub(crate) fn is_process_guard_override_path(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .to_str()
-            .and_then(builtin_process_name)
-            .is_some_and(|name| name.ends_with(".exe"))
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -1160,23 +1098,10 @@ pub fn same_process_name(left: &str, right: &str) -> bool {
     left.trim().eq_ignore_ascii_case(right.trim())
 }
 
-pub fn executable_path_key(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    normalize_path_slashes(path.trim()).into_owned()
-}
-
 pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
     match path.to_str().map(normalize_path_slashes) {
         Some(Cow::Owned(path)) => Cow::Owned(path.into()),
         _ => Cow::Borrowed(path.as_os_str()),
-    }
-}
-
-pub(crate) fn normalize_path_slashes(path: &str) -> Cow<'_, str> {
-    if path.contains('/') {
-        Cow::Owned(path.replace('/', std::path::MAIN_SEPARATOR_STR))
-    } else {
-        Cow::Borrowed(path)
     }
 }
 
@@ -1196,87 +1121,23 @@ pub fn same_executable_path(left: &Path, right: &Path) -> bool {
 }
 
 fn executable_path_match(left: &Path, right: &Path) -> (bool, bool) {
-    if left.as_os_str() == right.as_os_str() {
-        return (true, true);
-    }
-    // A lossy display string cannot establish identity between different native paths.
-    let Some((left_text, right_text)) = left.to_str().zip(right.to_str()) else {
-        return (false, true);
-    };
-    let left_key = normalize_path_slashes(left_text);
-    let right_key = normalize_path_slashes(right_text);
-    if left_key == right_key {
-        return (true, true);
-    }
-    let ascii_case_match = left_key.eq_ignore_ascii_case(&right_key);
-    if !ascii_case_match {
-        match try_unicode_case_match(&left_key, &right_key) {
-            Some(true) => {}
-            Some(false) => return (false, true),
-            None => return (false, false),
-        }
-    }
-
-    // Either result can change when Windows resolves a case alias differently.
-    let same = match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => {
-            left.as_os_str() == right.as_os_str()
-                || left
-                    .to_str()
-                    .zip(right.to_str())
-                    .is_some_and(|(left, right)| {
-                        normalize_path_slashes(left) == normalize_path_slashes(right)
-                    })
-        }
-        (Err(_), Err(_)) => ascii_case_match,
-        _ => false,
-    };
-    (same, false)
+    crate::platform::windows::executable_identity::executable_path_match(left, right)
 }
 
-// Ordinal equality makes Unicode spellings candidates for full path verification.
 pub(crate) fn unicode_case_match(left: &str, right: &str) -> bool {
-    try_unicode_case_match(left, right) == Some(true)
-}
-
-fn try_unicode_case_match(left: &str, right: &str) -> Option<bool> {
-    if left.is_ascii() && right.is_ascii() {
-        return Some(false);
-    }
-    let mut left_buffer = [0; 128];
-    let mut right_buffer = [0; 128];
-    let left = utf16_for_ordinal(left, &mut left_buffer);
-    let right = utf16_for_ordinal(right, &mut right_buffer);
-    crate::platform::windows::ordinal_equal(&left, &right).ok()
-}
-
-fn utf16_for_ordinal<'a>(text: &str, buffer: &'a mut [u16]) -> Cow<'a, [u16]> {
-    // The UTF-8 byte length bounds the UTF-16 unit count.
-    if text.len() > buffer.len() {
-        return Cow::Owned(text.encode_utf16().collect());
-    }
-    let mut len = 0;
-    for unit in text.encode_utf16() {
-        buffer[len] = unit;
-        len += 1;
-    }
-    Cow::Borrowed(&buffer[..len])
+    crate::platform::windows::executable_identity::unicode_case_match(left, right)
 }
 
 pub(crate) fn same_executable_name(left: &str, right: &str) -> bool {
-    left.eq_ignore_ascii_case(right) || unicode_case_match(left, right)
+    WindowsIdentity.same_name(left, right)
 }
 
 pub(crate) fn path_has_executable_name(path: &Path, executable_name: &str) -> bool {
-    path.is_absolute()
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| same_executable_name(name, executable_name))
+    executable_identity::path_has_executable_name(path, executable_name, &WindowsIdentity)
 }
 
 pub(crate) fn executable_basename_may_match(process_name: &str, basename: &str) -> bool {
-    same_executable_name(process_name.trim(), basename.trim())
+    executable_identity::executable_basename_may_match(process_name, basename, &WindowsIdentity)
 }
 
 pub fn process_matches_executable_path(process: &ProcessInfo, executable_path: &str) -> bool {

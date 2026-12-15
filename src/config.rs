@@ -10,6 +10,16 @@ mod rule_time;
 pub use rule_time::RuleTime;
 mod revision;
 pub(crate) use revision::SettingsRevision;
+pub(crate) mod executable_identity;
+#[cfg(test)]
+pub(crate) use executable_identity::TestIdentity;
+pub(crate) use executable_identity::{
+    builtin_process_name, executable_path_key, is_builtin_process_excluded,
+    is_process_guard_override_path, normalize_path_slashes, ExecutableIdentity,
+    BUILT_IN_PROCESS_EXCLUSIONS,
+};
+pub(crate) mod executable_validation;
+pub(crate) use executable_validation::ExecutableValidation;
 mod executable_selector;
 pub(crate) use executable_selector::{executable_pattern_character, is_valid_executable_name};
 pub use executable_selector::{ExecutableNamePattern, ExecutableSelector};

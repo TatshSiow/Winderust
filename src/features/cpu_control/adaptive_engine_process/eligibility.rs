@@ -1,6 +1,7 @@
 //! Shared catalog guards and role-specific checks for one observed generation.
 
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 
 pub(super) struct ProcessEligibility<'a> {
     pub(super) process_guard: &'a ProcessGuardSettings,
@@ -50,7 +51,10 @@ impl ProcessEligibility<'_> {
                         self.current_process_id,
                         false,
                     )
-                    && !self.exclusions.settings.excludes_executable_path(&path)
+                    && !self
+                        .exclusions
+                        .settings
+                        .excludes_executable_path(&path, &ExecutableObservations)
                     && !cpu_allocation::contains_process(self.explicit_cpu_allocation_rules, &path)
             },
             self.allow_cross_session_process_control,
@@ -148,7 +152,7 @@ impl ProcessEligibility<'_> {
                 && self
                     .exclusions
                     .settings
-                    .excludes_executable_path(executable_path))
+                    .excludes_executable_path(executable_path, &ExecutableObservations))
                 || cpu_allocation::contains_process(
                     self.explicit_cpu_allocation_rules,
                     executable_path,

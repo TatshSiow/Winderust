@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use std::path::Path;
 
 use cpui::Ui;
@@ -14,12 +15,11 @@ use crate::{
     },
     backend::power_source,
     config::{
-        AdaptiveEngineExclusionRule, CpuAllocationRule, CpuAllocationSettings, EfficiencyModeRule,
-        ProcessRuleMode, Settings,
+        normalize_path_slashes, AdaptiveEngineExclusionRule, CpuAllocationRule,
+        CpuAllocationSettings, EfficiencyModeRule, ProcessRuleMode, Settings,
     },
     cpu_allocation,
     cpu_topology::CpuTopology,
-    foreground::process_list::normalize_path_slashes,
     power::{powercfg::list_plans, PowerPlan},
 };
 
@@ -274,7 +274,7 @@ fn efficiency_rule(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str, g
     let exists = settings.efficiency_mode.custom_rules.iter().any(matching);
     let mut enabled = !settings
         .efficiency_mode
-        .custom_rule_for(path)
+        .custom_rule_for(path, &executable_identity())
         .is_some_and(excludes);
     let changed = settings_card(ui).children(|ui| {
         rule_switch(
@@ -289,7 +289,12 @@ fn efficiency_rule(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str, g
         rules.retain(|rule| !matching(rule));
         let covered_by_exclusion = rules
             .iter()
-            .filter(|rule| rule.enabled && rule.selector.matches_path(Path::new(path)))
+            .filter(|rule| {
+                rule.enabled
+                    && rule
+                        .selector
+                        .matches_path(Path::new(path), &executable_identity())
+            })
             .min_by_key(|rule| rule.selector.specificity())
             .is_some_and(excludes);
         if !enabled || covered_by_exclusion {
@@ -316,7 +321,7 @@ fn adaptive_rule(ui: &mut Ui<'_>, settings: &mut SettingsEditor, path: &str) {
         .is_some_and(|name| {
             settings
                 .adaptive_engine_process
-                .excludes_executable_name(name)
+                .excludes_executable_name(name, &executable_identity())
         });
     let matching = |rule: &AdaptiveEngineExclusionRule| selector_path_matches(&rule.selector, path);
     let mut enabled = !excluded_by_name
@@ -378,7 +383,7 @@ fn allocation_rule(
 ) {
     let matching = |rule: &CpuAllocationRule| selector_path_matches(&rule.selector, path);
     let index = allocation(settings, hard).rules.iter().position(matching);
-    let blocked = allocation(settings, !hard).contains_rule_for(path)
+    let blocked = allocation(settings, !hard).contains_rule_for(path, &executable_identity())
         || settings.global().advanced.process_guard.excludes(path);
     let label = t!(if hard {
         "nav.processor_affinity_hard"

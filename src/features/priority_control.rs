@@ -140,7 +140,7 @@ impl PriorityProcessTier {
 mod tests {
     use super::*;
     use crate::{
-        foreground::{builtin_process_name, ProtectedProcesses},
+        config::builtin_process_name, foreground::ProtectedProcesses,
         runtime::observations::CycleObservations,
     };
     use std::{collections::BTreeSet, path::Path};

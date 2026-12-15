@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -11,14 +12,13 @@ use rust_i18n::t;
 
 use crate::{
     application::process_rules::{exact_path_input, picked_path_input},
-    config::{ExecutableSelector, ProcessGuardSettings},
-    control::instance_limits::validate_path,
+    config::executable_validation::validate_path,
+    config::{
+        builtin_process_name, normalize_path_slashes, ExecutableSelector, ProcessGuardSettings,
+    },
     foreground::{
         executable_grouping_key, list_process_candidates,
-        process_list::{
-            builtin_process_name, normalize_path_slashes, verified_process_executable_path,
-        },
-        same_executable_path, ProcessCandidateInfo,
+        process_list::verified_process_executable_path, same_executable_path, ProcessCandidateInfo,
     },
     runtime::observations::CycleObservations,
     ui::{
@@ -342,9 +342,9 @@ impl PathField {
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .is_some_and(|candidates| {
-                    candidates
-                        .iter()
-                        .any(|candidate| target.matches_path(&candidate.info.image_path))
+                    candidates.iter().any(|candidate| {
+                        target.matches_path(&candidate.info.image_path, &executable_identity())
+                    })
                 })
     }
 
@@ -465,13 +465,14 @@ impl PathField {
         if let Some(selector) = matching {
             for candidate in candidates {
                 let info = &candidate.info;
-                if info.running.is_empty() || !selector.matches_path(&info.image_path) {
+                if info.running.is_empty()
+                    || !selector.matches_path(&info.image_path, &executable_identity())
+                {
                     continue;
                 }
-                let members = info
-                    .running
-                    .iter()
-                    .filter(|member| selector.basename_may_match(&member.name));
+                let members = info.running.iter().filter(|member| {
+                    selector.basename_may_match(&member.name, &executable_identity())
+                });
                 let count = members.clone().count();
                 if count > 0 {
                     rows.push(PickerRow::Matches(candidate, count));
@@ -758,8 +759,9 @@ fn load_matches(
     mut icons: HashMap<PathBuf, Option<Bitmap>>,
 ) -> PreviewResult {
     let mut observations = CycleObservations::default();
-    let processes = observations
-        .processes_for_path_matching(|process| selector.basename_may_match(&process.name))?;
+    let processes = observations.processes_for_path_matching(|process| {
+        selector.basename_may_match(&process.name, &executable_identity())
+    })?;
     let current_pid = std::process::id();
     let mut matches: Vec<_> = processes
         .iter()
@@ -768,7 +770,7 @@ fn load_matches(
                 return None;
             }
             let path = verified_process_executable_path(process)?;
-            if !selector.matches_observed_path(&path, &process.name) {
+            if !selector.matches_observed_path(&path, &process.name, &executable_identity()) {
                 return None;
             }
             let icon = icons

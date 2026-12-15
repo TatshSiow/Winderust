@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ExecutableSelector;
+use super::{executable_validation::validate_path, ExecutableSelector, ExecutableValidation};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceLimitsSettings {
@@ -55,15 +55,18 @@ impl InstanceLimitsRule {
             && self.max_instances == other.max_instances
     }
 
-    pub(crate) fn same_target(&self, other: &ExecutableSelector) -> Result<bool, String> {
+    pub(crate) fn same_target(
+        &self,
+        other: &ExecutableSelector,
+        identity: &impl ExecutableValidation,
+    ) -> Result<bool, String> {
         match (self.selector.exact_path(), other.exact_path()) {
-            (Some(path), Some(other)) => crate::control::instance_limits::paths_equal(path, other),
-            _ => Ok(self.selector.same_target(other)),
+            (Some(path), Some(other)) => identity.paths_equal(path, other),
+            _ => Ok(self.selector.same_target(other, identity)),
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        use crate::control::instance_limits;
+    pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         if self.max_instances == 0 {
             return Err("Instance Limits requires a maximum of at least one instance.".into());
         }
@@ -74,17 +77,18 @@ impl InstanceLimitsRule {
             }
             return Ok(());
         };
-        instance_limits::validate_path(path)?;
+        validate_path(path)?;
         let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
         if name.eq_ignore_ascii_case("winderust.exe") {
             return Err("Instance Limits cannot monitor Winderust itself.".into());
         }
-        let own_path = std::env::current_exe()
+        let own_path = identity
+            .own_executable()
             .map_err(|error| format!("Cannot verify Winderust's executable path: {error}"))?;
         let own_path = own_path
             .to_str()
             .ok_or("Winderust's executable path contains unsupported Unicode.")?;
-        if instance_limits::paths_equal(path, own_path)? {
+        if identity.paths_equal(path, own_path)? {
             return Err("Instance Limits cannot monitor Winderust itself.".into());
         }
         Ok(())
@@ -92,11 +96,11 @@ impl InstanceLimitsRule {
 }
 
 impl InstanceLimitsSettings {
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         for (index, rule) in self.rules.iter().enumerate() {
-            rule.validate()?;
+            rule.validate(identity)?;
             for previous in &self.rules[..index] {
-                if rule.same_target(&previous.selector)? {
+                if rule.same_target(&previous.selector, identity)? {
                     return Err(
                         "Instance Limits permits only one rule per executable target.".into(),
                     );
@@ -114,6 +118,7 @@ impl InstanceLimitsSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestIdentity;
 
     #[test]
     fn rules_round_trip_and_reject_invalid_limits_paths_duplicates_and_self() {
@@ -127,29 +132,31 @@ mod tests {
             toml::from_str::<InstanceLimitsSettings>(&toml::to_string(&settings).unwrap()).unwrap(),
             settings
         );
-        assert!(settings.validate().is_ok());
+        assert!(settings.validate(&TestIdentity).is_ok());
         let mut invalid = rule.clone();
         invalid.max_instances = 0;
-        assert!(invalid.validate().is_err());
+        assert!(invalid.validate(&TestIdentity).is_err());
         for path in [
             "relative.exe",
             r"C:\Apps\..\app.exe",
             r"C:\Apps\winderust.exe",
         ] {
             assert!(
-                InstanceLimitsRule::new(path.into()).validate().is_err(),
+                InstanceLimitsRule::new(path.into())
+                    .validate(&TestIdentity)
+                    .is_err(),
                 "{path}"
             );
         }
         assert!(InstanceLimitsRule::new(r"C:\Windows\csrss.exe".into())
-            .validate()
+            .validate(&TestIdentity)
             .is_ok());
         let duplicate = InstanceLimitsRule::new("c:/apps/APP.exe".into());
         assert!(InstanceLimitsSettings {
             rules: vec![rule, duplicate],
             ..Default::default()
         }
-        .validate()
+        .validate(&TestIdentity)
         .is_err());
         let overflow =
             "enabled = true\nexecutable_path = 'C:\\Apps\\app.exe'\nmax_instances = 4294967296";
@@ -198,8 +205,8 @@ mod tests {
             settings.battery_profile().instance_limits
         );
         settings.battery_profile_mut().instance_limits.rules[0].max_instances = 0;
-        assert!(settings.validate_instance_limits().is_ok());
+        assert!(settings.validate_instance_limits(&TestIdentity).is_ok());
         settings.instance_limits.rules[0].max_instances = 0;
-        assert!(settings.validate_instance_limits().is_err());
+        assert!(settings.validate_instance_limits(&TestIdentity).is_err());
     }
 }

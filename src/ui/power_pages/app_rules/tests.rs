@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::process_rules::executable_identity;
 use crate::config::{PowerSourceProfile, Settings};
 use crate::control::power_plan::PowerPlanStatus;
 
@@ -433,8 +434,8 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             let rule = &app.1.by_running_app.rules[2];
             (&rule.selector, &rule.name, &rule.power_plan_guid)
         };
-        assert!(selector.matches_name("WORKERA.EXE"));
-        assert!(!selector.matches_name("WORKERAB.EXE"));
+        assert!(selector.matches_name("WORKERA.EXE", &executable_identity()));
+        assert!(!selector.matches_name("WORKERAB.EXE", &executable_identity()));
         assert_eq!(label, "worker?.exe");
         assert_eq!(plan.as_deref(), Some("allowed"));
         if page == Page::ByFocus {

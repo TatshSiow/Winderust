@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -580,7 +581,7 @@ fn efficiency_mode_enabled_for(
             settings.background_efficiency_mode
         };
     settings
-        .custom_rule_for(executable_path)
+        .custom_rule_for(executable_path, &ExecutableObservations)
         .map(|rule| rule.efficiency_mode_for(focus, visible_window, default_enabled))
         .unwrap_or(default_enabled)
 }
@@ -590,9 +591,11 @@ mod tests {
     use super::*;
     use crate::{
         action_log::MUTATION_RECOVERY_BLOCKED,
-        config::{ProcessRuleMode, MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD},
+        config::{
+            is_builtin_process_excluded, ProcessRuleMode,
+            MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+        },
         control::priority_efficiency::PriorityEfficiencyReleaseFailure,
-        foreground::is_builtin_process_excluded,
     };
 
     #[test]

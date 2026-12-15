@@ -1,12 +1,17 @@
+use crate::config::executable_validation::validate_path;
 use crate::config::{
-    AppSuspensionRule, NetworkThresholdUnit, ProcessExclusionRule, ProcessGuardSettings, Settings,
-    TimerResolutionRule, TimerResolutionSettings,
+    normalize_path_slashes, AppSuspensionRule, NetworkThresholdUnit, ProcessExclusionRule,
+    ProcessGuardSettings, Settings, TimerResolutionRule, TimerResolutionSettings,
 };
 use crate::config::{ByFocusRule, ByRunningAppRule, ExecutableSelector};
 use crate::config::{CpuLimiterRule, CpuLimiterSettings, ProcessRuleMode};
-use crate::control::instance_limits::validate_path;
-use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
+use crate::foreground::same_executable_path;
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::path::Path;
+
+pub(crate) fn executable_identity() -> impl crate::config::ExecutableValidation {
+    WindowsIdentity
+}
 
 pub(crate) fn can_add_exact_process_candidate(
     process: &str,
@@ -26,7 +31,11 @@ pub(crate) fn can_add_process_target<'a>(
     existing: impl IntoIterator<Item = &'a ExecutableSelector>,
     guard: impl FnOnce(&str) -> bool,
 ) -> bool {
-    if !target.is_configured() || existing.into_iter().any(|other| target.same_target(other)) {
+    if !target.is_configured()
+        || existing
+            .into_iter()
+            .any(|other| target.same_target(other, &WindowsIdentity))
+    {
         return false;
     }
     match target {
@@ -113,7 +122,7 @@ pub(crate) fn can_add_by_focus_target(settings: &Settings, selector: &Executable
             .by_focus
             .rules
             .iter()
-            .any(|rule| rule.selector.same_target(selector)),
+            .any(|rule| rule.selector.same_target(selector, &WindowsIdentity)),
     }
 }
 
@@ -167,7 +176,7 @@ pub(crate) fn can_add_by_running_app_target(
                     .by_running_app
                     .rules
                     .iter()
-                    .any(|rule| rule.selector.same_target(selector))
+                    .any(|rule| rule.selector.same_target(selector, &WindowsIdentity))
         }
     }
 }

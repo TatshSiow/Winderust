@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use cpui::{Align, TableColumn, Theme, Tone, Ui};
 use rust_i18n::t;
 
@@ -195,10 +196,10 @@ fn allocation_rule_table(
         })
         .unwrap_or_default();
     let unavailable = |rule: &CpuAllocationRule| {
-        status
-            .auto_excluded_processes
-            .iter()
-            .any(|path| rule.selector.matches_path(std::path::Path::new(path)))
+        status.auto_excluded_processes.iter().any(|path| {
+            rule.selector
+                .matches_path(std::path::Path::new(path), &executable_identity())
+        })
     };
     let selection_label = |selection: &CpuSelection| {
         if topology.is_some_and(|topology| valid_selection(selection, topology, hard)) {
@@ -366,10 +367,14 @@ fn allocation_rule_dialog(
             allocation_settings_mut(settings, hard)
                 .rules
                 .push(draft.clone());
-        } else if let Some(index) = allocation_settings(settings, hard)
-            .rules
-            .iter()
-            .position(|rule| rule.selector.same_target(&draft.selector))
+        } else if let Some(index) =
+            allocation_settings(settings, hard)
+                .rules
+                .iter()
+                .position(|rule| {
+                    rule.selector
+                        .same_target(&draft.selector, &executable_identity())
+                })
         {
             let rule = &allocation_settings(settings, hard).rules[index];
             if rule.focus_selection != draft.focus_selection

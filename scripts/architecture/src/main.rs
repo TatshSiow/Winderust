@@ -104,6 +104,7 @@ impl Graph {
             let to = match target {
                 "cpui" | "cpui_test" | "rfd" => "UI-library",
                 "windows_sys" | "windows" | "winreg" => "native",
+                "std" if from == "model" && policy::model_os_access(&path) => "native",
                 "std" | "core" => continue,
                 _ if index.modules.contains(target) => policy::owner(&path),
                 _ if r.path.starts_with("crate::") || r.path.starts_with("super::") => "host",
@@ -143,6 +144,12 @@ impl Graph {
             let caller = format!("{}#{}", r.module, r.caller);
             let location = format!("{}:{}", r.file, r.line);
             let id = format!("{}\t{from}\t{to}\t{caller}\t{path}", r.config);
+            // Compare historical trees normally, but never grandfather direct model I/O.
+            if from == "model" && to == "native" {
+                graph
+                    .errors
+                    .insert(format!("model OS access {location} {id}"));
+            }
             if forbidden {
                 graph
                     .violations

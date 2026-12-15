@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{ExecutableNamePattern, ExecutableSelector};
+use super::{
+    executable_validation::validate_path, ExecutableNamePattern, ExecutableSelector,
+    ExecutableValidation,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,18 +54,20 @@ impl TryFrom<InstanceBalancingRuleFields> for InstanceBalancingRule {
 }
 
 impl InstanceBalancingRule {
-    pub(crate) fn same_target(&self, target: &ExecutableSelector) -> Result<bool, String> {
+    pub(crate) fn same_target(
+        &self,
+        target: &ExecutableSelector,
+        identity: &impl ExecutableValidation,
+    ) -> Result<bool, String> {
         match (self.selector.exact_path(), target.exact_path()) {
-            (Some(left), Some(right)) => crate::control::instance_limits::paths_equal(left, right),
-            _ => Ok(self.selector.same_target(target)),
+            (Some(left), Some(right)) => identity.paths_equal(left, right),
+            _ => Ok(self.selector.same_target(target, identity)),
         }
     }
 }
 
 impl InstanceBalancingSettings {
-    pub fn validate(&self) -> Result<(), String> {
-        use crate::control::instance_limits::validate_path;
-
+    pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         for (index, rule) in self.rules.iter().enumerate() {
             if let Some(path) = rule.selector.exact_path() {
                 validate_path(path)
@@ -73,7 +78,7 @@ impl InstanceBalancingSettings {
                 );
             }
             for previous in &self.rules[..index] {
-                if previous.same_target(&rule.selector)? {
+                if previous.same_target(&rule.selector, identity)? {
                     return Err(
                         "Instance Balancing permits only one rule per executable target.".into(),
                     );
@@ -87,6 +92,7 @@ impl InstanceBalancingSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestIdentity;
 
     #[test]
     fn rules_round_trip_and_reject_unsupported_paths_and_unknown_fields() {
@@ -97,7 +103,7 @@ mod tests {
                 selector: r"C:\Apps\app.exe".into(),
             }],
         };
-        assert!(settings.validate().is_ok());
+        assert!(settings.validate(&TestIdentity).is_ok());
         assert_eq!(
             toml::from_str::<InstanceBalancingSettings>(&toml::to_string(&settings).unwrap())
                 .unwrap(),
@@ -114,7 +120,7 @@ mod tests {
             let mut invalid = settings.clone();
             invalid.rules[0].enabled = false;
             invalid.rules[0].selector = path.into();
-            assert!(invalid.validate().is_err(), "{path:?}");
+            assert!(invalid.validate(&TestIdentity).is_err(), "{path:?}");
         }
         let raw = toml::to_string(&settings).unwrap();
         assert!(
@@ -123,26 +129,6 @@ mod tests {
         assert!(
             toml::from_str::<InstanceBalancingSettings>(&format!("{raw}\nextra = true")).is_err()
         );
-    }
-
-    #[test]
-    fn equivalent_unicode_paths_conflict_even_when_a_rule_or_feature_is_disabled() {
-        let mut settings = InstanceBalancingSettings {
-            enabled: false,
-            rules: vec![
-                InstanceBalancingRule {
-                    enabled: true,
-                    selector: "C:/Apps/\u{00e9}\u{6d4b}\u{8bd5}.exe".into(),
-                },
-                InstanceBalancingRule {
-                    enabled: false,
-                    selector: "c:\\apps\\\u{00c9}\u{6d4b}\u{8bd5}.EXE".into(),
-                },
-            ],
-        };
-        assert!(settings.validate().is_err());
-        settings.rules[1].selector = r"C:\Other\app.exe".into();
-        assert!(settings.validate().is_ok());
     }
 
     #[test]
@@ -168,8 +154,8 @@ mod tests {
                 .unwrap(),
             settings
         );
-        assert!(settings.validate().is_ok());
+        assert!(settings.validate(&TestIdentity).is_ok());
         settings.battery_profile_mut().instance_balancing.rules[0].selector = "relative.exe".into();
-        assert!(settings.validate().is_err());
+        assert!(settings.validate(&TestIdentity).is_err());
     }
 }

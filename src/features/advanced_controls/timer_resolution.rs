@@ -1,3 +1,4 @@
+use crate::runtime::observations::ExecutableObservations;
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::TimerResolutionSettings,
@@ -85,8 +86,12 @@ impl TimerResolutionManager {
             );
         };
 
-        let Some((rule_process_name, requested_100ns)) =
-            settings.desired_resolution_for_foreground(foreground_executable_path, guard)
+        let Some((rule_process_name, requested_100ns)) = settings
+            .desired_resolution_for_foreground(
+                foreground_executable_path,
+                guard,
+                &ExecutableObservations,
+            )
         else {
             return self.release_inactive(
                 controller,

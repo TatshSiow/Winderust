@@ -1,3 +1,4 @@
+use crate::application::process_rules::executable_identity;
 use cpui::{Align, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
@@ -125,11 +126,11 @@ impl Editor {
             query.matches(rule.selector.value())
         });
         let saved_rule = |rule: &CpuLimiterRule| {
-            saved_profile
-                .cpu_limiter
-                .rules
-                .iter()
-                .find(|saved| saved.selector.same_target(&rule.selector))
+            saved_profile.cpu_limiter.rules.iter().find(|saved| {
+                saved
+                    .selector
+                    .same_target(&rule.selector, &executable_identity())
+            })
         };
         let mut remove = None;
         let mut edit_rule = None;
@@ -343,10 +344,10 @@ impl Editor {
             if save == Some(true) {
                 if *scope == LimiterEditScope::Add {
                     settings.cpu_limiter.rules.push(draft.clone());
-                } else if let Some(index) = rules
-                    .iter()
-                    .position(|rule| rule.selector.same_target(&draft.selector))
-                {
+                } else if let Some(index) = rules.iter().position(|rule| {
+                    rule.selector
+                        .same_target(&draft.selector, &executable_identity())
+                }) {
                     match *scope {
                         LimiterEditScope::Rule if rules[index] != *draft => {
                             settings.cpu_limiter.rules[index].clone_from(draft);

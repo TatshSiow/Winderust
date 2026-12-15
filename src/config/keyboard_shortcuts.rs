@@ -512,6 +512,7 @@ impl std::fmt::Display for ShowWinderustShortcut {
 mod tests {
     use super::*;
     use crate::config::Settings;
+    use crate::config::TestIdentity;
 
     fn shortcut(key: &str) -> KeyboardShortcut {
         KeyboardShortcut {
@@ -560,9 +561,9 @@ mod tests {
         );
 
         settings.general.search_shortcut.primary = shortcut("f9");
-        assert!(settings.validate().is_err());
+        assert!(settings.validate(&TestIdentity).is_err());
         settings.general.search_shortcut.primary.enabled = false;
-        assert!(settings.validate().is_ok());
+        assert!(settings.validate(&TestIdentity).is_ok());
     }
 
     #[test]
@@ -669,7 +670,7 @@ mod tests {
             .unwrap();
 
         let saved: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(saved.validate().is_ok());
+        assert!(saved.validate(&TestIdentity).is_ok());
         assert_eq!(saved.general.shortcut(KeepRunning), Some(prior_binding));
         let registrations: Vec<_> = saved.general.system_wide_shortcuts().collect();
         assert_eq!(
@@ -719,7 +720,7 @@ mod tests {
         let serialized = toml::to_string(&settings).unwrap();
         assert!(serialized.contains("[general.feature_shortcuts.keep_running]"));
         let saved: Settings = toml::from_str(&serialized).unwrap();
-        assert!(saved.validate().is_ok());
+        assert!(saved.validate(&TestIdentity).is_ok());
         for (action, binding) in assigned {
             assert_eq!(saved.general.shortcut(action).as_ref(), Some(&binding));
             assert_eq!(
@@ -761,7 +762,7 @@ mod tests {
         previous.push_str("\n[general.search_hotkeys.secondary]\nkey = \"/\"\n");
 
         let saved: Settings = toml::from_str(&previous).unwrap();
-        assert!(saved.validate().is_ok());
+        assert!(saved.validate(&TestIdentity).is_ok());
         assert_eq!(
             saved.general.shortcut(ShortcutAction::Search),
             Some(primary)
@@ -786,13 +787,13 @@ mod tests {
         let mut settings = Settings::default();
         let shortcuts = &mut settings.general.feature_shortcuts;
         shortcuts.insert(Search, shortcut("a"));
-        assert!(settings.validate().is_err());
+        assert!(settings.validate(&TestIdentity).is_err());
 
         let shortcuts = &mut settings.general.feature_shortcuts;
         shortcuts.remove(&Search);
         shortcuts.insert(MemoryTrim, shortcut("f6"));
         shortcuts.insert(SleepPrevention, shortcut("F6"));
-        assert!(settings.validate().is_err());
+        assert!(settings.validate(&TestIdentity).is_err());
 
         settings.general.feature_shortcuts.remove(&SleepPrevention);
         settings

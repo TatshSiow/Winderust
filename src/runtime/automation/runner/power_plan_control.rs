@@ -1,6 +1,7 @@
 //! Power Plan Control gathers observations once and routes the decision through
 //! the shared controller. Rule precedence lives in the decision engine.
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 use crate::{
     control::power_plan::PowerPlanOwner,
     features::power_plan_control::current_by_time_decision,
@@ -496,6 +497,7 @@ pub(super) fn indexed_power_plan_rule_matches(
                 && !current.advanced.process_guard.changed_for_selector(
                     &previous.advanced.process_guard,
                     &current.by_focus.rules[index].selector,
+                    &ExecutableObservations,
                 )
         }
         Some(DecisionState::ByRunningApp) => {
@@ -503,6 +505,7 @@ pub(super) fn indexed_power_plan_rule_matches(
                 && !current.advanced.process_guard.changed_for_selector(
                     &previous.advanced.process_guard,
                     &current.by_running_app.rules[index].selector,
+                    &ExecutableObservations,
                 )
         }
         Some(DecisionState::ByCpuLoad) => same_rule!(by_cpu_load),

@@ -396,6 +396,13 @@ The check compares each forbidden caller and symbol, including its number of use
 does not create debt. Removing an exception from the reviewed tree retires it. Keep policy, native writer
 and duplicate-owner tests active even when Cargo reports a single product package.
 
+Direct OS access from the model fails even if the same call exists in a baseline. The
+[targeted checks](../scripts/architecture/src/policy.rs) include environment, filesystem, process and
+clock access. They recognize filesystem methods on resolved `Path` and `PathBuf` receivers.
+Lexical operations such as extracting a filename are valid. Keep model tests deterministic with
+supplied identity evidence and exercise [native comparisons](../src/platform/windows/executable_identity.rs)
+separately. Check `references.tsv` for outgoing model references and review indirect calls manually.
+
 The graph follows imports, aliases, qualified paths, ordinary macro arguments and calls through typed
 fields and parameters. It tracks simple borrows, clones, `Some` bindings, matching tuple patterns and
 `Weak::upgrade` on known handles. Conditional bindings, expressions and match guards retain their

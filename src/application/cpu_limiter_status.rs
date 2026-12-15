@@ -1,3 +1,4 @@
+use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::path::Path;
 
 use rust_i18n::t;
@@ -58,7 +59,7 @@ pub(crate) fn rule_status(
 
 fn rule_owns_path(settings: &CpuLimiterSettings, rule: &CpuLimiterRule, path: &str) -> bool {
     let path = Path::new(path);
-    rule.selector.matches_path(path)
+    rule.selector.matches_path(path, &WindowsIdentity)
         && (rule.selector.exact_path().is_some()
             || matching_rule(settings, path).is_some_and(|winner| std::ptr::eq(winner, rule)))
 }

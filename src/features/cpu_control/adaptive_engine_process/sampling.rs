@@ -1,6 +1,7 @@
 //! Sampling and qualification for independent placement and CPU Pressure Restraint.
 
 use super::*;
+use crate::runtime::observations::ExecutableObservations;
 
 pub(super) struct CandidateRules<'a> {
     pub(super) settings: &'a AdaptiveEngineProcessSettings,
@@ -56,7 +57,9 @@ impl AdaptiveEngineProcessManager {
             else {
                 return false;
             };
-            if exact_paths_required && settings.excludes_executable_path(executable_path) {
+            if exact_paths_required
+                && settings.excludes_executable_path(executable_path, &ExecutableObservations)
+            {
                 return false;
             }
             // CPU counters belong to the same generation as the catalog path. The

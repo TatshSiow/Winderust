@@ -1,3 +1,4 @@
+use crate::config::ExecutableIdentity;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -63,10 +64,17 @@ impl MemoryTrimSettings {
 }
 
 impl MemoryTrimSettings {
-    pub fn exclusion_enabled_for(&self, process_name: &str) -> bool {
-        self.exclusions
-            .iter()
-            .any(|rule| rule.enabled && rule.selector.matches_path(Path::new(process_name)))
+    pub fn exclusion_enabled_for(
+        &self,
+        process_name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> bool {
+        self.exclusions.iter().any(|rule| {
+            rule.enabled
+                && rule
+                    .selector
+                    .matches_path(Path::new(process_name), identity)
+        })
     }
 }
 
