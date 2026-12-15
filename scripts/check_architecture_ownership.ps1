@@ -1,3 +1,5 @@
+param([string]$BaseCommit = $env:WINDERUST_ARCHITECTURE_BASE)
+
 $ErrorActionPreference = 'Stop'
 
 function Assert-NoUnexpectedWriter {
@@ -70,6 +72,11 @@ $processList = @(
     'src/application/process_list_values.rs', 'src/application/process_list_values'
 )
 $adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
+
+Assert-NoUnexpectedWriter `
+    -Mechanism 'Interrupt Timing trace ownership' `
+    -ApiPattern '\b(?:StartTraceW|ControlTraceW)\b' `
+    -AllowedLocationPattern '^src\\platform\\windows\\interrupt_timing\\worker\.rs:'
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'process priority class' `
@@ -870,6 +877,34 @@ Assert-NoSourceMatch `
     -Boundary 'Instance Balancing orchestrates only through shared allocation and observation controls' `
     -Pattern 'windows_sys|windows::|unsafe\s*\{|crate::platform|AdjustTokenPrivileges|CreateProcessW|TerminateProcess|SetProcessDefaultCpuSets|SetProcessAffinityMask' `
     -Paths @('src/runtime/automation/instance_balancing.rs')
+
+# Check the product's actual roots so a new target cannot evade the source scan.
+$metadata = & cargo metadata --locked --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
+$product = $metadata | ConvertFrom-Json
+$roots = @('src/main.rs', 'tests/recovery_smoke.rs', 'build.rs') | ForEach-Object {
+    (Resolve-Path -LiteralPath $_).Path
+}
+$actual = @($product.packages | ForEach-Object { $_.targets.src_path })
+if ($product.workspace_members.Count -ne 1 -or (Compare-Object $roots $actual)) {
+    throw 'Unmapped product target or member. Update the architectural owner map and scan roots.'
+}
+
+if (-not $BaseCommit) { $BaseCommit = 'HEAD' }
+if ($BaseCommit -match '^0{40}$') { $BaseCommit = 'HEAD^' }
+$base = & git rev-parse --verify --end-of-options "${BaseCommit}^{commit}"
+if ($LASTEXITCODE -ne 0) { throw "Missing architecture base $BaseCommit." }
+
+$manifest = 'scripts/architecture/Cargo.toml'
+$toolArgs = @('--locked', '--manifest-path', $manifest, '--target-dir', 'target/architecture-tool')
+& cargo fmt --manifest-path $manifest -- --check
+if ($LASTEXITCODE -ne 0) { throw 'Architecture checker formatting failed.' }
+& cargo clippy @toolArgs --all-targets -- -D warnings
+if ($LASTEXITCODE -ne 0) { throw 'Architecture checker lint failed.' }
+& cargo test @toolArgs
+if ($LASTEXITCODE -ne 0) { throw 'Architecture negative fixtures failed.' }
+& cargo run @toolArgs -- $base
+if ($LASTEXITCODE -ne 0) { throw 'Logical dependency or ownership check failed.' }
 
 Write-Host 'All architecture ownership gates passed.'
 

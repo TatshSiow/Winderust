@@ -31,6 +31,115 @@ fn plan(
     )
 }
 
+#[test]
+fn by_running_app_session_recovery_traces_adaptive_candidates() {
+    use crate::{
+        config::{AdaptivePressureSource, ByRunningAppRule, ExecutableSelector},
+        foreground::ProcessInfo,
+    };
+
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let pass = || {
+        let row = |id: u32| ProcessInfo {
+            id,
+            creation_time: Some(u64::from(id)),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            name: format!("{id}.exe"),
+            image_path: Some(format!(r"C:\Apps\{id}.exe").into()),
+        };
+        CycleObservations::with_processes(vec![row(41), row(43), row(45)])
+            .with_foreground_source(|| Some(41))
+            .with_visible_windows(BTreeSet::new())
+            .with_session_source(|| (READS.fetch_add(1, Ordering::Relaxed) != 1).then_some(1))
+    };
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.process_priority.enabled = true;
+    settings.adaptive_engine.enabled = true;
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    settings.adaptive_engine_process.pressure_source = AdaptivePressureSource::System;
+    settings.by_running_app.enabled = true;
+    settings.by_running_app.rules.push(ByRunningAppRule {
+        enabled: true,
+        name: "Game".into(),
+        selector: ExecutableSelector::from_name("43.exe").unwrap(),
+        power_plan_guid: Some("game-plan".into()),
+    });
+    let mut runner = RuntimeCore::default();
+    runner
+        .by_running_app_manager
+        .use_catalog_for_candidate_reads = true;
+
+    let mut healthy = pass();
+    let selection = runner
+        .run_by_running_app_update(&settings, &mut healthy)
+        .unwrap();
+    assert_eq!(selection.target_guid.as_deref(), Some("game-plan"));
+    assert_eq!(runner.by_running_app_manager.active_process_id(), Some(43));
+    assert_eq!(
+        runner.trace_adaptive_candidates(&settings, &mut healthy).1,
+        [45]
+    );
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+
+    // Ordinary deadline, with no settings change or intervening invalidation.
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let schedule = plan(&settings, &runner, true, Default::default(), false).schedule;
+    let mut failed = pass();
+    assert!(schedule.is_due(&scheduler, ProcessPriority, now));
+    let priority = runner.run_process_priority_update(&settings, false, &mut failed);
+    assert!(priority.observation_paused);
+    schedule.schedule_next(&mut scheduler, ProcessPriority, now);
+    assert!(schedule.is_due(&scheduler, AdaptiveEngineProcess, now));
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut failed);
+    assert!(status.observation_paused && reads.is_empty());
+    schedule.schedule_next(&mut scheduler, AdaptiveEngineProcess, now);
+    assert!(schedule.is_due(&scheduler, ByRunningApp, now));
+    let lost = runner
+        .run_by_running_app_update(&settings, &mut failed)
+        .unwrap();
+    assert!(!lost.observation_known);
+    eprintln!(
+        "Session unavailable, Process Priority and Adaptive paused, selected={:?}, sampled={reads:?}",
+        runner.by_running_app_manager.active_process_id(),
+    );
+    schedule.schedule_next(&mut scheduler, ByRunningApp, now);
+    assert_eq!(READS.load(Ordering::Relaxed), 2);
+
+    let next = now + scheduler.remaining(AdaptiveEngineProcess, now);
+    let remaining = scheduler.remaining(ByRunningApp, next);
+    let mut recovered = pass();
+    assert!(schedule.is_due(&scheduler, AdaptiveEngineProcess, next));
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut recovered);
+    assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
+    assert!(reads.contains(&45));
+    eprintln!(
+        "Adaptive at +{:?}, By Running App due in {remaining:?}, known={}, selected={:?}, sampled={reads:?}",
+        next - now,
+        runner.by_running_app_manager.observation_known(),
+        runner.by_running_app_manager.active_process_id(),
+    );
+    assert_eq!(READS.load(Ordering::Relaxed), 3);
+
+    let mut refreshed = pass();
+    assert!(schedule.is_due(&scheduler, ByRunningApp, next + remaining));
+    runner.run_by_running_app_update(&settings, &mut refreshed);
+    assert_eq!(runner.by_running_app_manager.active_process_id(), Some(43));
+    assert_eq!(READS.load(Ordering::Relaxed), 4);
+    let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    assert_eq!(reads, [45]);
+    assert_eq!(READS.load(Ordering::Relaxed), 5);
+    eprintln!("After selection refresh, selected=43, sampled={reads:?}");
+}
+
 fn fixed_cpu_rules() -> Settings {
     use crate::config::{CpuAllocationRule, CpuLimiterRule};
 

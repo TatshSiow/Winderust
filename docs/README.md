@@ -19,6 +19,7 @@ use the [source map](architecture.md#source-map) to identify other callers.
 | --- | --- |
 | Development, validation, dependency updates, and review | [Development guide](development.md) |
 | Module ownership, source paths, and navigation | [Architecture](architecture.md) |
+| Permitted dependencies and feature changes | [Component rules](architecture.md#component-dependencies) and [architecture checks](development.md#architecture-checks) |
 | UI, controls, layout, themes, and interaction | [Design](design.md) |
 | Page-specific controls, rule editors, and dialogs | [Settings and feature editors](design-settings.md) |
 | Product boundaries and feature proposals | [Project scope](project-scope.md) |

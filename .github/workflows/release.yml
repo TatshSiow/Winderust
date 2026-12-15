@@ -57,6 +57,8 @@ jobs:
         run: .\scripts\ensure_ripgrep.ps1
 
       - name: Check architecture ownership
+        env:
+          WINDERUST_ARCHITECTURE_BASE: HEAD^
         run: .\scripts\check_architecture_ownership.ps1
 
       - name: Check legacy names

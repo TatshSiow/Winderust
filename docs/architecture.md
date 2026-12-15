@@ -91,13 +91,49 @@ owners and tray callback alive. Restore readers on return. The
 - Process Priority and Power Throttling share one compound controller so Efficiency Mode cannot leave a
   half-applied state.
 
+## Component dependencies
+
+Winderust is a modular monolith. These rules apply to features, fixes, tests and optional builds, including
+components that share one Rust crate. The table specifies the permitted direction of internal imports.
+Several existing modules still mix responsibilities. The [source map](#source-map) describes their current locations.
+
+| Component | May depend directly on | Responsibility |
+| --- | --- | --- |
+| Model | None | Settings schema, units, identities and value contracts |
+| Observe | Model | Requested facts, validity, snapshots, history and pass-local caches |
+| Policy | Model, Observe | Rules, eligibility and proposed changes |
+| Winread | Model, Observe | Read-only Windows queries and verification |
+| Control | Model, Winread | Authorization, writes, ownership, restoration and recovery |
+| Runtime | Model, Observe, Policy, Winread, Control | Scheduling, observation providers, dispatch, replies and cleanup |
+| App | Model, Observe, Policy, Winread, Runtime | Editing, persistence, commands and read models |
+| Desktop | Model, App | CPUI, localized presentation and shell integration |
+| Host | Model, Desktop, App, Runtime, Control, Winread | Startup modes, lifetime and composition |
+
+### Adding a feature
+
+1. Request facts through the existing observation scope. Specify how the policy handles missing evidence and
+   what work stops when disabled.
+2. Keep decisions independent of scheduling and Windows writes. Return a typed proposal. Let Runtime route it
+   to the controller that owns the mechanism. That owner also handles conflicts, withdrawal and recovery.
+3. Keep feature families independent. Extend shared contracts only when necessary and test existing consumers.
+   A display-only Process List column, for example, should reuse the sampler and require no controller changes.
+4. Check both allowed and forbidden uses. Prefer private modules and narrow Rust visibility. Extract a crate
+   when a concrete forbidden call or independently testable dependency boundary justifies it. Record the evidence
+   and costs in the change review. The architecture imposes no fixed crate count.
+
+Feature work can continue while older violations are removed. Never add a caller to an inherited shortcut,
+swap one violation for another or duplicate an owner. Review behavioral corrections independently of moves.
+
 ## Structural enforcement
 
-`scripts/check_architecture_ownership.ps1` is the executable ownership boundary. It rejects raw
-managed mutations outside approved Windows adapters and recovery mirrors, feature- or UI-owned restoration state,
-duplicate runtime owners, and persistent or irreversible operations routed through temporary recovery.
+The [ownership check](../scripts/check_architecture_ownership.ps1) restricts native writers and recovery mirrors,
+checks product entry points and runs the [component rules](../scripts/architecture/src/policy.rs). The checker
+compares source references with the reviewed Git tree. It rejects new forbidden uses, new mutually reachable
+components and misplaced or duplicate declarations of named owners. Existing violations are temporary and
+must reach zero. The current graph can therefore contain cycles that the target architecture forbids.
 
-Run the [development checks](development.md#project-basics) after architecture changes.
+See [architecture checks](development.md#architecture-checks) for the generated inventory, test fixtures
+and limits of source analysis.
 
 ## Source map
 

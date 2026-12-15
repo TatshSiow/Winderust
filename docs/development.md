@@ -316,6 +316,40 @@ Record concrete gaps. Reuse applicable findings for routine edits.
 
 Keep native tray ownership until a replacement handles Resource Thresholds balloons, click-to-restore and registration failure before hiding. The evaluated [`tray-icon` API](https://docs.rs/tray-icon/0.26.1/tray_icon/struct.TrayIcon.html) lacked the first two.
 
+## Architecture checks
+
+Run `.\scripts\check_architecture_ownership.ps1` from the repository root. It compares the working tree
+with `HEAD` by default. For a committed change pass `-BaseCommit` with the reviewed revision, for example
+`-BaseCommit HEAD^` for a single commit. CI uses the PR base or the previous branch tip. Manual and release
+checks compare with the first parent. The base must be available in the local Git history.
+
+The checker is an independent Cargo tool under `scripts/architecture/`. It parses both trees without
+executing the base. Its [owner map](../scripts/architecture/src/policy.rs) assigns mixed files by module
+and selected symbol. Follow the [component rules](architecture.md#component-dependencies) when adding
+a source root or changing responsibility. Review map changes explicitly because the same map applies
+to both trees. Retain the negative fixtures when a boundary changes.
+
+Inspect `target/architecture/base/` and `target/architecture/current/`. CI also publishes these as the
+`architecture` artifact. Each directory contains tab-separated reports.
+
+| Report | Contents |
+| --- | --- |
+| `sources.tsv`, `modules.tsv` | Scanned files, primary owners and dependencies between top-level Rust modules |
+| `components.tsv`, `builds.tsv` | Resolved component references and the graph for each build and test configuration |
+| `cycles.tsv` | Pairs of components that can each reach the other, including indirect paths |
+| `violations.tsv` | Configuration, responsible owner, target, caller, symbol, locations and removal milestone |
+| `references.tsv` | Individual cross-component uses and checked native or UI dependencies |
+
+The check compares each forbidden caller and symbol, including its number of uses. Moving a line alone
+does not create debt. Removing an exception from the reviewed tree retires it. Keep policy, native writer
+and duplicate-owner tests active even when Cargo reports a single product package.
+
+The graph describes Rust source dependencies. It follows imports, aliases, qualified paths, ordinary macro
+arguments and calls through typed fields, including simple local borrows and clones.
+It cannot resolve all macro expansions, inferred receivers,
+dynamic dispatch or runtime ownership. Review these paths, compile all relevant configurations and exercise
+behavioral tests. Keep compiler visibility checks separate from source checks.
+
 ## Routine chores
 
 - Dependabot version updates target `dev`. GitHub reads Dependabot configuration from the default branch, so

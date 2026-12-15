@@ -1,0 +1,183 @@
+use super::*;
+
+fn fixture(src: &str) -> Index {
+    Index::parse(&Files::from([
+        ("src/main.rs".into(), src.into()),
+        ("build.rs".into(), String::new()),
+        ("tests/recovery_smoke.rs".into(), String::new()),
+    ]))
+}
+
+fn graph(src: &str) -> Graph {
+    Graph::scan(&fixture(src))
+}
+
+#[test]
+fn w1_desktop_query_passes_but_direct_controller_and_native_writes_fail() {
+    let clean = graph(
+        "mod application { pub fn read() {} } mod ui { fn show(){ crate::application::read(); } }",
+    );
+    assert!(clean.violations.is_empty());
+    assert!(clean.edges.contains_key(&("desktop".into(), "app".into())));
+    for (source,denied) in [
+        ("mod control { pub fn write() {} } mod ui { fn show(){ crate::control::write(); } }","control::write"),
+        ("mod ui { use windows_sys::Win32::System::Threading::SetPriorityClass as set; fn show(){ unsafe { set(0,0); } } }","SetPriorityClass"),
+    ] {
+        let errors=graph(source).regressions(&clean);
+        assert!(errors.iter().any(|s| s.contains("desktop")&&s.contains("show")&&s.contains(denied)),"{errors:?}");
+    }
+}
+
+#[test]
+fn w1_follows_grouped_imports_reexports_and_relative_aliases() {
+    let scan = graph(
+        r#"
+        mod control { pub mod process { pub struct Owner; } }
+        mod application { pub use crate::control::{process::{Owner as Readout}}; }
+        mod ui {
+            use super::application as view;
+            #[cfg(feature="runtime-benchmark")]
+            fn example(){ let _ = view::Readout; }
+            #[cfg(test)] mod tests { use super::*; fn check() { let _ = view::Readout; } }
+        }
+    "#,
+    );
+    for (config, name) in [
+        ("feature=runtime-benchmark", "ui#example"),
+        ("test", "ui::tests#check"),
+    ] {
+        let key = format!("{config}\tdesktop\tcontrol\t{name}\tcontrol::process::Owner");
+        assert!(scan.violations.contains_key(&key), "{:?}", scan.violations);
+    }
+}
+
+#[test]
+fn w1_follows_wildcard_reexports_to_the_writer() {
+    let fixture = graph(
+        "mod control {pub fn write() {}} mod application {pub use crate::control::*;}
+        mod ui {fn bypass() {crate::application::write();}}",
+    );
+    assert!(fixture
+        .violations
+        .keys()
+        .any(|key| key.ends_with("ui#bypass\tcontrol::write")));
+}
+
+#[test]
+fn w4_another_caller_or_an_equal_count_swap_fails_and_removal_is_permanent() {
+    let scan = |body: &str| {
+        graph(&format!(
+            "mod control {{pub fn write(){{}}}} mod ui {{use crate::control::write; {body}}}"
+        ))
+    };
+    let known = scan("fn old(){write() }");
+    let more = scan("fn old(){write()} fn new(){write()}");
+    let swap = scan("fn new(){write()}");
+    let less = scan("");
+    assert_eq!(known.violations.len(), swap.violations.len());
+    for candidate in [&more, &swap] {
+        let errors = candidate.regressions(&known);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("ui#new"));
+    }
+    assert!(less.regressions(&known).is_empty());
+    assert!(known.regressions(&less)[0].contains("ui#old"));
+}
+
+#[test]
+fn w4_an_allowed_edge_cannot_close_an_indirect_cycle() {
+    let change = |extra: &str| {
+        graph(&format!("mod application {{ {extra} }} mod runtime {{ use crate::config::S; pub struct R; }} mod config {{ use crate::application; pub struct S; }}"))
+    };
+    let base = change("");
+    let candidate = change("use crate::runtime::R;");
+    assert_eq!(candidate.violations, base.violations);
+    let failures = candidate.regressions(&base);
+    assert!(
+        failures
+            .iter()
+            .any(|s| s.contains("new mutual dependency") && s.contains("app\tmodel")),
+        "{failures:?}"
+    );
+}
+
+#[test]
+fn w4_resource_owner_must_be_unique_and_in_the_expected_module() {
+    let check = |extra: &str| {
+        let index = fixture(&format!(
+            "mod runtime {{ mod automation {{pub struct RuntimeCore;}} }} {extra}"
+        ));
+        let mut scan = Graph::scan(&index);
+        scan.check_owners(&index, &[("RuntimeCore", "runtime::automation")]);
+        scan
+    };
+    let clean = check("");
+    assert!(clean.errors.is_empty());
+    let errors = check("mod ui {struct RuntimeCore;}").regressions(&clean);
+    assert!(errors.iter().any(|e| e.contains("single RuntimeCore")));
+}
+
+#[test]
+fn w4_inherited_field_access_does_not_authorize_extra_calls() {
+    let scan = |body: &str| {
+        graph(&format!(
+            "mod runtime {{pub struct RuntimeHandle;}} mod ui {{
+        use crate::runtime::RuntimeHandle;
+        struct Workspace {{runtime: Arc<RuntimeHandle>}}
+        impl Workspace {{fn old(&self) {{ self.runtime.clear(); }} {body} }}
+    }}"
+        ))
+    };
+    let old = scan("");
+    let candidate = scan("fn another(&self){ self.runtime.clear(); }");
+    assert!(candidate
+        .regressions(&old)
+        .iter()
+        .any(|e| e.contains("another") && e.contains("RuntimeHandle::clear")));
+    let borrowed = scan("fn another(&self){ let runtime = &self.runtime; runtime.clear(); }");
+    assert_eq!(borrowed.violations, candidate.violations);
+    let cloned =
+        scan("fn another(&self){ let runtime = Arc::clone(&self.runtime); runtime.clear(); }");
+    assert_eq!(cloned.violations, candidate.violations);
+    let shadowed = scan("fn unrelated(&self){ let runtime = &self.runtime; { let runtime = Vec::new(); runtime.clear(); } }");
+    assert!(shadowed.regressions(&old).is_empty());
+    let once = graph("mod control {} mod ui { fn f(){ crate::control::set(); } }");
+    let twice =
+        graph("mod control {} mod ui { fn f(){ crate::control::set(); crate::control::set(); } }");
+    assert_eq!(twice.regressions(&once).len(), 1);
+}
+
+#[test]
+fn mixed_files_and_exclusive_configurations_keep_their_own_edges() {
+    let scan=graph("mod action_log { struct ActionLog; impl ActionLog {fn f(){crate::control::set();}} }
+        mod control {#[cfg(test)] use crate::runtime;} mod runtime {#[cfg(not(test))] use crate::control;}");
+    assert!(scan
+        .edges
+        .contains_key(&("runtime".into(), "control".into())));
+    assert!(!scan.edges.contains_key(&("model".into(), "control".into())));
+    // Only the normal configuration has a runtime-to-control use here.
+    let split=graph("mod control {#[cfg(test)] use crate::runtime;} mod runtime {#[cfg(not(test))] use crate::control;}");
+    assert!(split.cycles().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "ambiguous import")]
+fn conflicting_aliases_cannot_overwrite_a_conditional_reference() {
+    graph(
+        "mod application{} mod control{} mod ui {
+        #[cfg(test)] use crate::application as gateway;
+        #[cfg(not(test))] use crate::control as gateway;
+    }",
+    );
+}
+
+#[test]
+#[should_panic(expected = "unmapped Rust sources")]
+fn unlisted_sources_cannot_disappear_from_the_graph() {
+    Index::parse(&Files::from([
+        ("src/main.rs".into(), String::new()),
+        ("src/hidden.rs".into(), String::new()),
+        ("build.rs".into(), String::new()),
+        ("tests/recovery_smoke.rs".into(), String::new()),
+    ]));
+}

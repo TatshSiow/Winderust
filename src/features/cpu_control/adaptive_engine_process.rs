@@ -160,6 +160,8 @@ pub struct AdaptiveEngineProcessManager {
     allocation_foreground: Option<AdaptiveWorkload>,
     per_processor_usage: PerProcessorUsageMonitor,
     failure_suppression: ExecutionFailureTracker,
+    #[cfg(test)]
+    pub(crate) candidate_reads: Option<Vec<u32>>,
 }
 
 impl Default for AdaptiveEngineProcessManager {
@@ -177,6 +179,8 @@ impl Default for AdaptiveEngineProcessManager {
             allocation_foreground: None,
             per_processor_usage: PerProcessorUsageMonitor::default(),
             failure_suppression: ExecutionFailureTracker::default(),
+            #[cfg(test)]
+            candidate_reads: None,
         }
     }
 }
@@ -369,6 +373,23 @@ impl AdaptiveEngineProcessManager {
         priority_efficiency_controller: &mut PriorityEfficiencyController,
         action_log: &mut ActionLog,
     ) -> AdaptiveEngineProcessSnapshot {
+        #[cfg(test)]
+        if let Some(mut reads) = self.candidate_reads.take() {
+            // Log eligibility without supplying CPU evidence that could qualify a synthetic target.
+            let status = self.update_with_activity(
+                input,
+                cpu_allocation_coordinator,
+                priority_efficiency_controller,
+                action_log,
+                |id| {
+                    reads.push(id);
+                    None
+                },
+                || Ok(BTreeSet::new()),
+            );
+            self.candidate_reads = Some(reads);
+            return status;
+        }
         self.update_with_activity(
             input,
             cpu_allocation_coordinator,
