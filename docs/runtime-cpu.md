@@ -162,6 +162,8 @@
   policies wait for that result before acquiring new claims. A healthy refresh preserves active restraints
   and core parking. The exclusion follows the winner's PID, creation time and verified image. Identifiable
   earlier candidates still awaiting verification remain ineligible without displacing the power-rule winner.
+  If Adaptive reads the first full process list and finds the winner gone or replaced, it defers candidate
+  sampling and inherited placement until By Running App has checked the new list.
 - If the required selection is unknown, Adaptive pauses its process claims once and starts fresh pressure
   qualification after recovery. By Running App retries after 1, 2, 4 and 8 seconds, then every 15 seconds
   while the dependency remains active. Earlier regular checks and relevant events take precedence.

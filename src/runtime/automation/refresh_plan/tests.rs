@@ -39,8 +39,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     };
 
     static READS: AtomicU64 = AtomicU64::new(0);
-    let pass = || {
-        let row = |id: u32| ProcessInfo {
+    fn row(id: u32) -> ProcessInfo {
+        ProcessInfo {
             id,
             creation_time: Some(u64::from(id)),
             parent_id: None,
@@ -51,7 +51,9 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
             can_set_information: true,
             name: format!("{id}.exe"),
             image_path: Some(format!(r"C:\Apps\{id}.exe").into()),
-        };
+        }
+    }
+    let pass = || {
         CycleObservations::with_processes(vec![row(41), row(43), row(45)])
             .with_foreground_source(|| Some(41))
             .with_visible_windows(BTreeSet::new())
@@ -124,7 +126,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     // A separate pass pauses existing claims once. No new session read until the retry.
     assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, unknown));
     let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
-    assert!(status.observation_paused && reads.is_empty());
+    assert!(status.unwrap().observation_paused && reads.is_empty());
     assert_eq!(READS.load(Ordering::Relaxed), 2);
     assert_eq!(
         scheduler.remaining(AdaptiveEngineProcess, now),
@@ -149,6 +151,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     assert!(!schedule.is_due(&scheduler, ByRunningApp, next));
     assert!(refresh.adaptive_due(&plan, &mut scheduler, next, false, recovered));
     let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    let status = status.unwrap();
     assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
     assert_eq!(reads, [45]);
     assert_eq!(READS.load(Ordering::Relaxed), 4);
@@ -158,6 +161,35 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
         "S1 Adaptive at +{:?}, after selection refresh, selected=43, sampled={reads:?}",
         next - now
     );
+
+    // Call Adaptive directly with the newly observed rows. This skips the
+    // scheduler's precheck, as when Adaptive itself requests the first catalog.
+    for replacement_pid in [43, 44] {
+        let replacement = ProcessInfo {
+            id: replacement_pid,
+            creation_time: Some(100 + u64::from(replacement_pid)),
+            ..row(43)
+        };
+        let mut changed = CycleObservations::with_processes(vec![row(41), replacement, row(45)])
+            .with_foreground_source(|| Some(41))
+            .with_visible_windows(BTreeSet::new())
+            .with_session_source(|| Some(1));
+        let previous = runner.by_running_app_manager.selection().winner().unwrap();
+        let (deferred, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        assert!(deferred.is_none());
+        assert_eq!(changed.process_generation_lost(previous), Some(true));
+        assert!(reads.is_empty(), "sampled before reselection: {reads:?}");
+        runner.run_by_running_app_update(&settings, &mut changed);
+        assert_eq!(
+            runner.by_running_app_manager.active_process_id(),
+            Some(replacement_pid)
+        );
+        let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        assert_eq!(reads, [45]);
+        println!(
+            "S4 first catalog deferred, refreshed winner={replacement_pid}, sampled={reads:?}"
+        );
+    }
 }
 
 #[test]

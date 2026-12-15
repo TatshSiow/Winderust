@@ -1572,6 +1572,7 @@ fn reset_pressure_observations_requires_fresh_cpu_intervals() {
         &mut Default::default(),
         &mut Default::default(),
     );
+    let paused = paused.unwrap();
     assert!(paused.observation_paused);
 
     let monitor = &mut observations.manager.per_processor_usage;
@@ -1911,6 +1912,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
         &mut priority,
         &mut log,
     );
+    let confirmed = confirmed.unwrap();
     assert!(!confirmed.waiting_for_power_source);
     assert!(manager.source_release.is_none());
     assert!(!PressureRestraintEpisode::default().qualifies(
@@ -2085,6 +2087,7 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
             &mut priority,
             &mut ActionLog::default(),
         );
+        let snapshot = snapshot.unwrap();
         assert_eq!(snapshot.observation_paused, running_app.is_unknown());
         assert_eq!(
             snapshot.restraint_idle_pause,
@@ -2188,6 +2191,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
                 },
                 || Ok(playing_audio.then_some(target.id).into_iter().collect()),
             );
+            let status = status.unwrap();
             assert!(!status.observation_paused, "{status:?}");
             assert_eq!(status.failed_processes, 0, "{status:?}");
             assert_eq!(
@@ -2306,6 +2310,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
             },
             || Ok(BTreeSet::new()),
         );
+        let status = status.unwrap();
         assert!(!status.observation_paused, "{status:?}");
         assert_eq!(status.failed_processes, 0, "{status:?}");
         assert_eq!(
