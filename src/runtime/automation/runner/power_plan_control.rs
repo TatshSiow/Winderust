@@ -94,6 +94,13 @@ impl RuntimeCore {
         )
     }
 
+    pub(in crate::runtime::automation) fn power_plan_needs_foreground(
+        &self,
+        settings: &Settings,
+    ) -> bool {
+        foreground_lookup_required(settings) || self.power_plan_controller.has_focus_plan()
+    }
+
     fn observe_power_plan_rules(
         &mut self,
         settings: &Settings,
@@ -117,8 +124,7 @@ impl RuntimeCore {
             None
         };
         let observe_foreground = ordinary_power_plan_stop(settings, plugged_in).is_none()
-            && (foreground_lookup_required(settings)
-                || self.power_plan_controller.has_focus_plan());
+            && self.power_plan_needs_foreground(settings);
         let foreground_process_id = observe_foreground
             .then(|| observations.foreground_process_id())
             .flatten();

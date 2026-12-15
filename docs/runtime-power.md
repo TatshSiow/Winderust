@@ -39,6 +39,9 @@ protection or running-app session and protection. Read-only
 [draft previews](design-settings.md#switching-rules-and-previews) use the same eligibility and ordering, including
 By Focus while disabled.
 
+When another feature reports a focus change, Power Plan Control keeps its existing deadline unless
+By Focus has a usable rule or the controller still owns a focus plan.
+
 On active-plan read failure, clear By Focus if the observed path contradicts it. Unknown paths preserve
 profile-supported selections. Clear By Running App on confirmed absence or a verified earlier match. Unknown
 observations or later matches may leave the prior rule unresolved.

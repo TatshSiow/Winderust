@@ -614,10 +614,15 @@ fn windows_event_watcher_required_for_profile(settings: &Settings) -> bool {
 
 pub(super) fn automation_windows_event_watcher_required(settings: &Settings) -> bool {
     settings.general.enabled
-        && (power_plan_checks_required(settings) || foreground_process_work_required(settings))
+        && (power_plan_checks_required(settings)
+            || event_driven_process_work_required(settings)
+            || foreground_process_work_required(settings))
 }
 
-fn foreground_process_work_required(settings: &Settings) -> bool {
+pub(super) fn priority_foreground_domains(
+    settings: &Settings,
+) -> impl Iterator<Item = RefreshDomain> {
+    use RefreshDomain::*;
     // Custom rules and child protection can depend on focus even when tier defaults match.
     macro_rules! detects_windows {
         ($feature:ident) => {{
@@ -627,14 +632,31 @@ fn foreground_process_work_required(settings: &Settings) -> bool {
         }};
     }
 
-    event_driven_process_work_required(settings)
-        || detects_windows!(efficiency_mode)
-        || detects_windows!(process_priority)
-        || detects_windows!(thread_priority)
-        || detects_windows!(dynamic_priority_boost)
-        || detects_windows!(io_priority)
-        || detects_windows!(gpu_priority)
-        || detects_windows!(memory_priority)
+    // Efficiency Mode can take over or hand back the same priority claim.
+    let paired = detects_windows!(efficiency_mode) || detects_windows!(process_priority);
+    [
+        (EfficiencyMode, paired && settings.efficiency_mode.enabled),
+        (ProcessPriority, paired && settings.process_priority.enabled),
+        (ThreadPriority, detects_windows!(thread_priority)),
+        (
+            DynamicPriorityBoost,
+            detects_windows!(dynamic_priority_boost),
+        ),
+        (IoPriority, detects_windows!(io_priority)),
+        (GpuPriority, detects_windows!(gpu_priority)),
+        (MemoryPriority, detects_windows!(memory_priority)),
+    ]
+    .into_iter()
+    .filter_map(|(domain, needed)| needed.then_some(domain))
+}
+
+pub(super) fn memory_trim_needs_foreground(settings: &Settings) -> bool {
+    let trim = &settings.memory_trim;
+    trim.enabled && (trim.exclude_foreground || trim.exclude_visible_windows)
+}
+
+fn foreground_process_work_required(settings: &Settings) -> bool {
+    priority_foreground_domains(settings).next().is_some()
         || timer_resolution_required(settings)
         || cpu_sets_soft_needs_foreground(settings)
         || processor_affinity_hard_needs_foreground(settings)
@@ -709,10 +731,12 @@ fn windows_event_wake_required_for_profile(
         WindowsAutomationEvent::ForegroundChanged => {
             by_focus_required(settings)
                 || foreground_process_work_required(settings)
-                // Preserve foreground work already scheduled when another plan rule keeps the watcher available.
-                || (power_plan_checks_required(settings)
-                    && (process_appearance_scan_required(settings)
-                        || adaptive_power_plan_required(settings)))
+                || ((memory_trim_needs_foreground(settings)
+                    || cpu_limiter_required(settings)
+                    || adaptive_engine_process_required(settings)
+                    || adaptive_power_plan_required(settings))
+                    && (power_plan_checks_required(settings)
+                        || event_driven_process_work_required(settings)))
         }
         WindowsAutomationEvent::WindowCreated => event_driven_process_work_required(settings),
         WindowsAutomationEvent::PowerChanged | WindowsAutomationEvent::SuspendResume => {

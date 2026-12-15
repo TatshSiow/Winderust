@@ -56,6 +56,7 @@ impl WakeSchedule {
         if events.windows_event_watcher_change.is_some() {
             scheduler.schedule_now(RefreshDomain::PowerPlanCheck, now);
             scheduler.schedule_now(RefreshDomain::SleepPrevention, now);
+            scheduler.schedule_now(RefreshDomain::TimerResolution, now);
         }
         if events.foreground_changed {
             scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);

@@ -88,8 +88,12 @@
 
 - Each enabled Priority Control feature with Foreground Detection or Visible Window Detection requests
   foreground events independently. Switching apps triggers a fresh check even when Adaptive Engine slows polling.
-- On a settings or focus change, active Priority Control features share one foreground observation. They collect
-  visible-window owners once if any active feature needs them. Matching the focused executable can include several
+- Features with both detection switches off keep their scheduled checks on a focus change. When Process
+  Priority and Efficiency Mode are both active, they run together if either needs the event so they can
+  hand back control of the priority class. Process discovery, session changes and recovery still run
+  independently of focus.
+- On a settings or focus change, Priority Control features due for a check share one foreground observation.
+  They collect visible-window owners once if needed. Matching the focused executable can include several
   processes. Within a single process snapshot the features also share built-in Process Guard name lookups and
   service eligibility. Each feature still checks its own access, session, detection switches, child protection,
   exclusions and custom rules.

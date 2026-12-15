@@ -154,7 +154,8 @@ Run the [development checks](development.md#project-basics) after architecture c
 - `src/runtime/scheduler.rs` keeps a deadline for each feature in `RefreshScheduler`.
   The pass-local `RefreshSchedule` shares interval caps between dispatch and sleep.
   The earliest active deadline, shortest interval cap and Power Plan Control
-  delay all bound the wait. The worker checks exit eligibility only when no
+  delay all bound the wait. A feature waiting for an event contributes neither
+  a deadline nor an interval cap until an event schedules it again. The worker checks exit eligibility only when no
   scheduled work keeps it alive.
 - `src/runtime/automation/runner.rs` owns `RuntimeCore` and power-plan policy
   state. `runner/power_plan_control.rs` gathers rule

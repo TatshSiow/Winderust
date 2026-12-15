@@ -297,12 +297,24 @@ impl RefreshPlan {
         }
     }
 
-    pub(super) fn apply_cpu_foreground(
+    pub(super) fn apply_foreground(
         &self,
         scheduler: &mut RefreshScheduler,
         now: Instant,
         settings: &Settings,
+        runner: &RuntimeCore,
     ) {
+        if self.power_plan_checks_required && runner.power_plan_needs_foreground(settings) {
+            scheduler.schedule_now(RefreshDomain::PowerPlanCheck, now);
+        }
+        for domain in priority_foreground_domains(settings) {
+            if self.schedule.required(domain) {
+                scheduler.schedule_now(domain, now);
+            }
+        }
+        if memory_trim_needs_foreground(settings) {
+            scheduler.schedule_now(RefreshDomain::MemoryTrim, now);
+        }
         // Leave periodic deadlines intact when all three tiers have the same effect.
         if self.source.cpu_sets_soft_active && cpu_sets_soft_needs_foreground(settings) {
             scheduler.schedule_now(RefreshDomain::CpuSetsSoft, now);
@@ -317,6 +329,23 @@ impl RefreshPlan {
                 && crate::cpu_limiter::requires_foreground_observation(&settings.cpu_limiter))
         {
             scheduler.schedule_now(RefreshDomain::CpuLimiter, now);
+        }
+    }
+
+    pub(super) fn schedule_timer_resolution(
+        &self,
+        scheduler: &mut RefreshScheduler,
+        now: Instant,
+        status: &TimerResolutionSnapshot,
+    ) {
+        if self.source.windows_event_watcher_active
+            && !status.observation_paused
+            && status.last_error.is_none()
+        {
+            scheduler.wait_for_event(RefreshDomain::TimerResolution);
+        } else {
+            self.schedule
+                .schedule_next(scheduler, RefreshDomain::TimerResolution, now);
         }
     }
 

@@ -1685,7 +1685,7 @@ fn run_background_automation(
             &mut fast_tuning_discovery,
         );
         if wake_events.foreground_changed && !settings_changed {
-            plan.apply_cpu_foreground(&mut scheduler, now, settings);
+            plan.apply_foreground(&mut scheduler, now, settings, &runner);
         }
         let schedule = &plan.schedule;
         let source = &plan.source;
@@ -1733,11 +1733,12 @@ fn run_background_automation(
             );
         }
 
-        // Focus and settings changes make all active priority policies due together.
         // Leave the foreground suspension release ahead of window enumeration.
         if wake_events.foreground_changed || settings_changed {
             let previous = priority_visibility.take();
-            if plan.priority.any_active() {
+            if plan.priority.any_active()
+                && (settings_changed || priority_foreground_domains(settings).next().is_some())
+            {
                 observations
                     .capture_priority_windows(plan.priority.needs_visible_windows(settings));
                 if focus_only && observations.priority_observations_known() {
@@ -2038,8 +2039,8 @@ fn run_background_automation(
                 source.timer_resolution_waits_for_source,
                 &mut observations,
             );
+            plan.schedule_timer_resolution(&mut scheduler, now, &timer_resolution_status);
             update_timer_resolution_status(&shared, timer_resolution_status);
-            schedule.schedule_next(&mut scheduler, RefreshDomain::TimerResolution, now);
         }
 
         if temporary_sleep_ended

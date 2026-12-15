@@ -217,6 +217,7 @@
   process generation. Visible-window exclusion is opt-in and uses the same top-level window detection as Process
   Priority. Both exclusions skip window owners and other instances of their executables. An unavailable required
   observation pauses trimming and breaks idle qualification without rearming already-trimmed processes.
+  With both exclusions off, switching apps leaves the scheduled trim check unchanged.
 - Automatic trimming requires current pressure, working-set size, and sustained observed CPU idleness.
   Missing/invalid samples, low pressure, and a working set below the size threshold break idle qualification
   without rearming a process already trimmed during that idle episode. Observed activity or a new exact process

@@ -87,6 +87,7 @@ fn watcher_transitions_and_resume_refresh_only_affected_domains() {
         };
         let wake = WakeSchedule::new(&events, &VecDeque::new());
         let mut scheduler = RefreshScheduler::new(later);
+        scheduler.wait_for_event(TimerResolution);
         assert!(wake.instance_context_changed);
         wake.apply_events(&mut scheduler, now, &events, false, false);
         assert_due(
@@ -95,6 +96,7 @@ fn watcher_transitions_and_resume_refresh_only_affected_domains() {
             &[
                 PowerPlanCheck,
                 SleepPrevention,
+                TimerResolution,
                 KeepRunning,
                 InstanceLimits,
                 InstanceBalancing,
@@ -114,6 +116,7 @@ fn watcher_transitions_and_resume_refresh_only_affected_domains() {
         now,
         &[
             PowerPlanCheck,
+            TimerResolution,
             KeepRunning,
             InstanceLimits,
             InstanceBalancing,

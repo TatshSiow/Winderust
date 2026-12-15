@@ -108,7 +108,9 @@
   foreground-rule policy and reporting only; every successful begin is paired with the exact end period on
   replacement, disable, or shutdown. This process-lifetime state has no crash journal.
 - A usable Timer Resolution rule in either power profile requests foreground events. Switching apps
-  rechecks the active rule immediately, including when Adaptive Engine is enabled.
+  rechecks the active rule immediately, including when Adaptive Engine is enabled. With full event
+  coverage, a confirmed match or nonmatch waits for a focus, settings, power, session or watcher
+  change. Missing coverage, unavailable foreground and failed operations keep periodic checks.
 - If the profiles differ in whether a rule is usable, the idle worker uses power-source notifications
   or rechecks the source once a second when event coverage is unavailable. While Windows
   cannot verify the source and the saved foreground policies differ, Timer Resolution releases its request, pauses

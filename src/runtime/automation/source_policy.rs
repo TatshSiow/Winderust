@@ -16,7 +16,7 @@ use super::{
 
 pub(super) struct SourcePolicy {
     source_known: bool,
-    windows_event_watcher_active: bool,
+    pub(super) windows_event_watcher_active: bool,
     cpu_limiter_policy_varies: bool,
     pub(super) cpu_limiter_active: bool,
     pub(super) cpu_limiter_waits_for_source: bool,

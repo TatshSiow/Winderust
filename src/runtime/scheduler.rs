@@ -62,20 +62,11 @@ pub(crate) const ALL_REFRESH_DOMAINS: [RefreshDomain; 27] = [
     RefreshDomain::ControllerActivity,
 ];
 
-// RefreshPlan adds CPU domains whose active rules depend on the foreground.
-const FOREGROUND_DOMAINS: [RefreshDomain; 13] = [
-    RefreshDomain::PowerPlanCheck,
-    RefreshDomain::EfficiencyMode,
+// RefreshPlan adds the power plan and process policies that depend on focus.
+const FOREGROUND_DOMAINS: [RefreshDomain; 4] = [
     RefreshDomain::AppSuspensionForegroundRelease,
     RefreshDomain::AdaptiveEngineProcess,
     RefreshDomain::AdaptivePowerPlan,
-    RefreshDomain::ProcessPriority,
-    RefreshDomain::ThreadPriority,
-    RefreshDomain::DynamicPriorityBoost,
-    RefreshDomain::IoPriority,
-    RefreshDomain::GpuPriority,
-    RefreshDomain::MemoryPriority,
-    RefreshDomain::MemoryTrim,
     RefreshDomain::TimerResolution,
 ];
 
@@ -90,14 +81,11 @@ const APP_SWITCH_DOMAINS: [RefreshDomain; 2] = [
     RefreshDomain::TimerResolution,
 ];
 
-const PROCESS_APPEARANCE_DOMAINS: [RefreshDomain; 14] = [
+const PROCESS_POLICY_DOMAINS: [RefreshDomain; 11] = [
     RefreshDomain::EfficiencyMode,
     RefreshDomain::CpuSetsSoft,
     RefreshDomain::ProcessorAffinityHard,
     RefreshDomain::CpuLimiter,
-    RefreshDomain::ByRunningApp,
-    RefreshDomain::SleepPrevention,
-    RefreshDomain::AdaptiveEngineProcess,
     RefreshDomain::ProcessPriority,
     RefreshDomain::ThreadPriority,
     RefreshDomain::DynamicPriorityBoost,
@@ -128,6 +116,7 @@ pub(crate) enum SchedulerEvent {
 /// with their existing managers.
 pub(crate) struct RefreshScheduler {
     deadlines: [Instant; ALL_REFRESH_DOMAINS.len()],
+    waiting_for_event: u32,
 }
 
 /// One pass's polling requirements. Only the scheduler retains deadlines
@@ -187,7 +176,7 @@ impl RefreshSchedule {
         current: Option<Duration>,
         now: Instant,
     ) -> Option<Duration> {
-        let mut pending = self.enabled;
+        let mut pending = self.enabled & !scheduler.waiting_for_event;
         if pending == 0 {
             return current;
         }
@@ -212,14 +201,21 @@ impl RefreshScheduler {
     pub(crate) fn new(now: Instant) -> Self {
         Self {
             deadlines: [now; ALL_REFRESH_DOMAINS.len()],
+            waiting_for_event: 0,
         }
     }
 
     pub(crate) fn is_due(&self, domain: RefreshDomain, now: Instant) -> bool {
-        now >= self.deadline(domain)
+        self.deadline(domain)
+            .is_some_and(|deadline| now >= deadline)
+    }
+
+    pub(crate) fn wait_for_event(&mut self, domain: RefreshDomain) {
+        self.waiting_for_event |= 1 << (domain as usize);
     }
 
     pub(crate) fn schedule_now(&mut self, domain: RefreshDomain, now: Instant) {
+        self.waiting_for_event &= !(1 << (domain as usize));
         self.deadlines[domain as usize] = now;
     }
 
@@ -229,7 +225,7 @@ impl RefreshScheduler {
         now: Instant,
         interval: Duration,
     ) {
-        self.deadlines[domain as usize] = now + interval;
+        self.schedule_now(domain, now + interval);
     }
 
     pub(crate) fn invalidate(&mut self, event: SchedulerEvent, now: Instant) {
@@ -243,17 +239,18 @@ impl RefreshScheduler {
             SchedulerEvent::WindowCreated => {
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
             }
-            SchedulerEvent::PowerChanged
-            | SchedulerEvent::InputActivity
-            | SchedulerEvent::ClockChanged => {
+            SchedulerEvent::PowerChanged => {
+                self.schedule_now(RefreshDomain::PowerPlanCheck, now);
+                self.schedule_now(RefreshDomain::TimerResolution, now);
+            }
+            SchedulerEvent::InputActivity | SchedulerEvent::ClockChanged => {
                 self.schedule_now(RefreshDomain::PowerPlanCheck, now);
             }
             SchedulerEvent::SessionChanged => {
+                self.schedule_now(RefreshDomain::PowerPlanCheck, now);
                 self.schedule_domains_now(&FOREGROUND_DOMAINS, now);
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
-                self.schedule_now(RefreshDomain::CpuSetsSoft, now);
-                self.schedule_now(RefreshDomain::ProcessorAffinityHard, now);
-                self.schedule_now(RefreshDomain::CpuLimiter, now);
+                self.schedule_domains_now(&PROCESS_POLICY_DOMAINS, now);
                 self.schedule_now(RefreshDomain::InstanceLimits, now);
                 self.schedule_now(RefreshDomain::InstanceBalancing, now);
             }
@@ -261,7 +258,10 @@ impl RefreshScheduler {
                 self.schedule_domains_now(&APP_SWITCH_DOMAINS, now);
             }
             SchedulerEvent::ProcessAppeared => {
-                self.schedule_domains_now(&PROCESS_APPEARANCE_DOMAINS, now);
+                self.schedule_domains_now(&PROCESS_POLICY_DOMAINS, now);
+                self.schedule_now(RefreshDomain::ByRunningApp, now);
+                self.schedule_now(RefreshDomain::SleepPrevention, now);
+                self.schedule_now(RefreshDomain::AdaptiveEngineProcess, now);
             }
             SchedulerEvent::AppSuspensionRequested => {
                 self.schedule_now(RefreshDomain::AppSuspension, now);
@@ -276,11 +276,14 @@ impl RefreshScheduler {
     }
 
     pub(crate) fn remaining(&self, domain: RefreshDomain, now: Instant) -> Duration {
-        self.deadline(domain).saturating_duration_since(now)
+        self.deadline(domain).map_or(Duration::MAX, |deadline| {
+            deadline.saturating_duration_since(now)
+        })
     }
 
-    fn deadline(&self, domain: RefreshDomain) -> Instant {
-        self.deadlines[domain as usize]
+    fn deadline(&self, domain: RefreshDomain) -> Option<Instant> {
+        (self.waiting_for_event & (1 << (domain as usize)) == 0)
+            .then_some(self.deadlines[domain as usize])
     }
 
     fn schedule_domains_now(&mut self, domains: &[RefreshDomain], now: Instant) {
@@ -353,9 +356,8 @@ mod tests {
             .filter(|domain| {
                 FOREGROUND_DOMAINS.contains(domain)
                     || WINDOW_CREATED_DOMAINS.contains(domain)
-                    || *domain == RefreshDomain::CpuSetsSoft
-                    || *domain == RefreshDomain::ProcessorAffinityHard
-                    || *domain == RefreshDomain::CpuLimiter
+                    || PROCESS_POLICY_DOMAINS.contains(domain)
+                    || *domain == RefreshDomain::PowerPlanCheck
                     || *domain == RefreshDomain::InstanceLimits
                     || *domain == RefreshDomain::InstanceBalancing
             })
@@ -367,10 +369,9 @@ mod tests {
     }
 
     #[test]
-    fn power_input_and_controller_activity_only_force_a_power_plan_check() {
+    fn input_clock_and_controller_activity_only_force_a_power_plan_check() {
         let now = Instant::now();
         for event in [
-            SchedulerEvent::PowerChanged,
             SchedulerEvent::ClockChanged,
             SchedulerEvent::InputActivity,
             SchedulerEvent::ControllerActivity,
@@ -401,7 +402,13 @@ mod tests {
 
         scheduler.invalidate(SchedulerEvent::ProcessAppeared, now);
 
-        assert_only_due(&scheduler, now, &PROCESS_APPEARANCE_DOMAINS);
+        let mut expected = PROCESS_POLICY_DOMAINS.to_vec();
+        expected.extend([
+            RefreshDomain::ByRunningApp,
+            RefreshDomain::SleepPrevention,
+            RefreshDomain::AdaptiveEngineProcess,
+        ]);
+        assert_only_due(&scheduler, now, &expected);
     }
 
     #[test]

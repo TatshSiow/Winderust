@@ -108,7 +108,7 @@ fn foreground_keeps_fixed_cpu_deadlines_and_wakes_only_affected_rules() {
         plan.cpu_limiter_release_pending = pending;
         let mut scheduler = RefreshScheduler::new(now + delay);
         scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
-        plan.apply_cpu_foreground(&mut scheduler, now, settings);
+        plan.apply_foreground(&mut scheduler, now, settings, &runner);
         [CpuSetsSoft, ProcessorAffinityHard, CpuLimiter].map(|domain| {
             assert!(plan.schedule.required(domain));
             scheduler.remaining(domain, now)
@@ -126,6 +126,94 @@ fn foreground_keeps_fixed_cpu_deadlines_and_wakes_only_affected_rules() {
         [Duration::ZERO, delay, Duration::ZERO]
     );
     assert_eq!(remaining(&settings, false), [delay, Duration::ZERO, delay]);
+}
+
+#[test]
+fn focus_preserves_fixed_policy_deadlines_and_pairs_priority_with_efficiency() {
+    let mut settings = Settings::default();
+    settings.efficiency_mode.enabled = true;
+    settings.efficiency_mode.foreground_detection_enabled = false;
+    settings.process_priority.enabled = true;
+    settings.process_priority.foreground_detection_enabled = false;
+    settings.thread_priority.enabled = true;
+    settings.thread_priority.foreground_detection_enabled = false;
+    settings.memory_trim.enabled = true;
+    settings.memory_trim.exclude_foreground = false;
+    settings.memory_trim.exclude_visible_windows = false;
+    let runner = RuntimeCore::default();
+    let now = Instant::now();
+    let delay = Duration::from_millis(250);
+    let remaining = |settings: &Settings| {
+        let plan = plan(settings, &runner, true, Default::default(), false);
+        let mut scheduler = RefreshScheduler::new(now + delay);
+        scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+        plan.apply_foreground(&mut scheduler, now, settings, &runner);
+        [EfficiencyMode, ProcessPriority, ThreadPriority, MemoryTrim].map(|domain| {
+            assert!(plan.schedule.required(domain));
+            scheduler.remaining(domain, now)
+        })
+    };
+    assert!(!windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::ForegroundChanged
+    ));
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::WindowCreated
+    ));
+    assert_eq!(remaining(&settings), [delay; 4]);
+
+    settings.efficiency_mode.foreground_detection_enabled = true;
+    let due = Duration::ZERO;
+    assert_eq!(remaining(&settings), [due, due, delay, delay]);
+    settings.efficiency_mode.foreground_detection_enabled = false;
+    settings.process_priority.visible_window_detection_enabled = true;
+    settings.memory_trim.exclude_foreground = true;
+    assert_eq!(remaining(&settings), [due, due, delay, due]);
+    settings.process_priority.visible_window_detection_enabled = false;
+    settings.thread_priority.foreground_detection_enabled = true;
+    assert_eq!(remaining(&settings), [delay, delay, due, due]);
+}
+
+#[test]
+fn shared_focus_events_preserve_exclusions_and_unrelated_plan_deadlines() {
+    let mut settings = Settings::default();
+    settings.thread_priority.enabled = true;
+    settings.thread_priority.foreground_detection_enabled = false;
+    settings.adaptive_engine.adaptive_processor_power_enabled = true;
+    let runner = RuntimeCore::default();
+    let now = Instant::now();
+    let on_focus = |settings: &Settings| {
+        assert!(windows_event_wake_required(
+            settings,
+            WindowsAutomationEvent::ForegroundChanged
+        ));
+        let plan = plan(settings, &runner, true, Default::default(), false);
+        let mut scheduler = RefreshScheduler::new(now + Duration::from_secs(30));
+        scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+        plan.apply_foreground(&mut scheduler, now, settings, &runner);
+        scheduler
+    };
+    assert!(on_focus(&settings).is_due(AdaptivePowerPlan, now));
+
+    settings.adaptive_engine.adaptive_processor_power_enabled = false;
+    settings.adaptive_engine.enabled = true;
+    settings.by_time.enabled = true;
+    settings.by_time.rules[0].power_plan_guid = Some("scheduled-plan".into());
+    settings.memory_trim.enabled = true;
+    settings.memory_trim.exclude_foreground = true;
+    let scheduler = on_focus(&settings);
+    assert!(scheduler.is_due(MemoryTrim, now));
+    assert!(!scheduler.is_due(PowerPlanCheck, now));
+
+    settings.by_focus.enabled = true;
+    settings.by_focus.rules.push(crate::config::ByFocusRule {
+        enabled: true,
+        name: String::new(),
+        selector: r"C:\Apps\editor.exe".into(),
+        power_plan_guid: Some("focus-plan".into()),
+    });
+    assert!(on_focus(&settings).is_due(PowerPlanCheck, now));
 }
 
 #[test]
@@ -172,6 +260,58 @@ fn losing_watcher_runs_cleanup_once_without_leaving_an_idle_poll() {
         assert_eq!(plan.schedule.required(InstanceLimits), watcher);
         assert!(!plan.schedule.required(InstanceBalancing));
     }
+}
+
+#[test]
+fn timer_resolution_sleeps_only_after_a_confirmed_result_with_event_coverage() {
+    let mut settings = Settings::default();
+    settings.timer_resolution.enabled = true;
+    settings
+        .timer_resolution
+        .rules
+        .push(crate::config::TimerResolutionRule {
+            enabled: true,
+            selector: r"C:\Apps\editor.exe".into(),
+            desired_100ns: 10_000,
+        });
+    let runner = RuntimeCore::default();
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut status = TimerResolutionSnapshot {
+        enabled: true,
+        ..Default::default()
+    };
+    let watched = plan(&settings, &runner, true, Default::default(), false);
+    let later = now + Duration::from_secs(120);
+    for event in [
+        SchedulerEvent::ForegroundChanged,
+        SchedulerEvent::SessionChanged,
+        SchedulerEvent::PowerChanged,
+        SchedulerEvent::SettingsChanged,
+    ] {
+        watched.schedule_timer_resolution(&mut scheduler, now, &status);
+        assert_eq!(watched.schedule.minimum_wait(&scheduler, None, now), None);
+        assert!(!watched.schedule.is_due(&scheduler, TimerResolution, later));
+        scheduler.invalidate(event, now);
+        assert!(watched.schedule.is_due(&scheduler, TimerResolution, now));
+        status.requested_100ns = Some(10_000);
+    }
+    let mut assert_retry = |plan: &RefreshPlan, status: &TimerResolutionSnapshot| {
+        plan.schedule_timer_resolution(&mut scheduler, now, status);
+        assert_eq!(
+            plan.schedule.minimum_wait(&scheduler, None, now),
+            Some(TIMER_RESOLUTION_REFRESH_INTERVAL)
+        );
+    };
+    assert_retry(
+        &plan(&settings, &runner, false, Default::default(), false),
+        &status,
+    );
+    status.observation_paused = true;
+    assert_retry(&watched, &status);
+    status.observation_paused = false;
+    status.last_error = Some("release failed".into());
+    assert_retry(&watched, &status);
 }
 
 #[test]

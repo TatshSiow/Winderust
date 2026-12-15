@@ -1,6 +1,6 @@
 use super::{
     shared_automation_state, CycleObservations, PassInputs, PriorityDispatch, RefreshPlan,
-    RefreshScheduler, RuntimeCore, SchedulerEvent, Settings, WakeSchedule,
+    RefreshScheduler, RuntimeCore, Settings, WakeSchedule,
 };
 use crate::{
     control::{
@@ -109,7 +109,7 @@ fn shared_priority_checks_avoid_extra_wakes_without_skips_and_require_a_complete
         );
         for ms in [100, 999] {
             let now = base + Duration::from_millis(ms);
-            scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+            plan.apply_foreground(&mut scheduler, now, &settings, &runner);
             pass(&mut runner, &mut scheduler, ms, true, Some(pid));
             assert_eq!(
                 runner.priority_checks.map(|c| c.reuse_until),
@@ -124,7 +124,7 @@ fn shared_priority_checks_avoid_extra_wakes_without_skips_and_require_a_complete
                 }
             }
         }
-        scheduler.invalidate(SchedulerEvent::ForegroundChanged, deadline);
+        plan.apply_foreground(&mut scheduler, deadline, &settings, &runner);
         pass(&mut runner, &mut scheduler, 1000, true, Some(pid));
         assert_eq!(
             runner.priority_checks.map(|c| c.reuse_until),
@@ -143,7 +143,7 @@ fn shared_priority_checks_avoid_extra_wakes_without_skips_and_require_a_complete
                 plan.schedule.interval(GpuPriority)
             );
         }
-        scheduler.invalidate(SchedulerEvent::ForegroundChanged, deadline);
+        plan.apply_foreground(&mut scheduler, deadline, &settings, &runner);
         pass(&mut runner, &mut scheduler, 1200, true, None);
         assert_eq!(runner.priority_checks, None);
     }
@@ -244,7 +244,7 @@ fn window_changes_preserve_background_ownership_and_match_full_checks() -> Resul
                 assert_eq!(read()?[2], Enabled);
             }
             if !incremental || ms != 1100 {
-                scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+                plan.apply_foreground(&mut scheduler, now, &settings, &runner);
             }
             let mut pass = CycleObservations::with_adaptive_cpu_sample(
                 rows.clone(),
@@ -581,6 +581,9 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
             false,
             false,
         );
+        if events.foreground_changed {
+            plan.apply_foreground(&mut scheduler, now, &settings, &runner);
+        }
         let mut observations =
             CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None)
                 .with_visible_windows([target.id].into())
