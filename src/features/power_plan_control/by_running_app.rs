@@ -12,6 +12,7 @@ use crate::{
         },
         process_session_id, same_executable_path, same_process_name, ProcessInfo,
     },
+    rules::RunningAppSelection,
     runtime::observations::CycleObservations,
 };
 
@@ -49,7 +50,7 @@ pub(crate) struct ByRunningAppPreview {
 #[derive(Default)]
 pub struct ByRunningAppManager {
     active: Option<ActiveByRunningApp<String>>,
-    observation_known: Option<bool>,
+    selection: Option<RunningAppSelection>,
     #[cfg(test)]
     pub(crate) use_catalog_for_candidate_reads: bool,
 }
@@ -90,16 +91,16 @@ impl ByRunningAppManager {
                 .iter()
                 .any(|rule| rule.configured_plan().is_some())
         {
-            return self.release(true);
+            return self.release(RunningAppSelection::NoMatch);
         }
 
         let current_process_id = std::process::id();
         let Some(current_session_id) = observations.current_session_id() else {
-            return self.release(false);
+            return self.release(RunningAppSelection::Unknown);
         };
 
         let Ok(processes) = observations.processes() else {
-            return self.release(false);
+            return self.release(RunningAppSelection::Unknown);
         };
         let session_source = process_session_id;
         let path_source = observed_process_executable_path;
@@ -119,7 +120,7 @@ impl ByRunningAppManager {
                 row.image_path.clone()
             }
         };
-        let (matched, known) = matching_rule_process(
+        let (matched, selection) = matching_rule_process(
             settings,
             process_guard,
             &processes,
@@ -129,9 +130,11 @@ impl ByRunningAppManager {
             path_source,
         );
         let Some(matched) = matched else {
-            return self.release(known);
+            return self.release(selection);
         };
 
+        // A generation change or an earlier unresolved candidate can leave all status labels intact.
+        self.selection = Some(selection);
         if self.active_matches(&matched) {
             return None;
         }
@@ -152,13 +155,18 @@ impl ByRunningAppManager {
             active_process: Some(active.process_name.clone()),
             target_guid: Some(active.target_guid.clone()),
         };
-        self.observation_known = Some(true);
         self.active = Some(active);
         Some(status)
     }
 
     pub(crate) fn observation_known(&self) -> bool {
-        self.observation_known.unwrap_or(false)
+        self.active.is_some() || !self.selection().is_unknown()
+    }
+
+    pub(crate) fn selection(&self) -> &RunningAppSelection {
+        self.selection
+            .as_ref()
+            .unwrap_or(&RunningAppSelection::Unknown)
     }
 
     pub(crate) fn rules_out_selection(&self, rule_index: usize) -> bool {
@@ -170,7 +178,8 @@ impl ByRunningAppManager {
                 .is_none_or(|active| active.rule_index < rule_index)
     }
 
-    pub fn active_process_id(&self) -> Option<u32> {
+    #[cfg(test)]
+    pub(crate) fn active_process_id(&self) -> Option<u32> {
         self.active.as_ref().map(|active| active.process_id)
     }
 
@@ -201,10 +210,12 @@ impl ByRunningAppManager {
         })
     }
 
-    fn release(&mut self, observation_known: bool) -> Option<ByRunningAppSnapshot> {
+    fn release(&mut self, selection: RunningAppSelection) -> Option<ByRunningAppSnapshot> {
         let had_active = self.active.take().is_some();
         // A fresh worker can share status that still reflects its predecessor.
-        let changed = self.observation_known.replace(observation_known) != Some(observation_known);
+        let changed = self.selection.as_ref() != Some(&selection);
+        let observation_known = !selection.is_unknown();
+        self.selection = Some(selection);
         (had_active || changed).then_some(ByRunningAppSnapshot {
             observation_known,
             ..ByRunningAppSnapshot::default()
@@ -290,7 +301,7 @@ fn matching_rule_process<'a>(
     current_session_id: u32,
     session_id: impl FnMut(u32) -> Option<u32>,
     executable_path: impl FnMut(&ProcessInfo) -> Option<PathBuf>,
-) -> (Option<ActiveByRunningApp<&'a str>>, bool) {
+) -> (Option<ActiveByRunningApp<&'a str>>, RunningAppSelection) {
     let mut matcher = ProcessMatcher::new(
         process_guard,
         current_process_id,
@@ -298,7 +309,8 @@ fn matching_rule_process<'a>(
         session_id,
         executable_path,
     );
-    let mut known = true;
+    let mut unresolved = Vec::new();
+    let mut unidentified = false;
     for (rule_index, rule) in settings.rules.iter().enumerate() {
         let Some(target_guid) = rule.configured_plan() else {
             continue;
@@ -308,9 +320,21 @@ fn matching_rule_process<'a>(
         };
 
         for process in processes {
-            let kind = matcher.classify(process, target).map(|(kind, _)| kind);
-            match kind {
-                Some(ByRunningAppPreviewMatch::Match) => {
+            match matcher.classify(process, target) {
+                Some((ByRunningAppPreviewMatch::Match, path)) => {
+                    let selection = match (process.creation_time, path) {
+                        (Some(creation_time), Some(path))
+                            if path.is_absolute() && !unidentified =>
+                        {
+                            RunningAppSelection::Selected {
+                                id: process.id,
+                                creation_time,
+                                path: path.to_owned(),
+                                unresolved,
+                            }
+                        }
+                        _ => RunningAppSelection::Unknown,
+                    };
                     return (
                         Some(ActiveByRunningApp {
                             rule_index,
@@ -319,16 +343,27 @@ fn matching_rule_process<'a>(
                             process_name: &process.name,
                             target_guid,
                         }),
-                        true,
+                        selection,
                     );
                 }
-                Some(ByRunningAppPreviewMatch::Unavailable) => known = false,
-                Some(ByRunningAppPreviewMatch::SameNameDifferentPath) | None => {}
+                Some((ByRunningAppPreviewMatch::Unavailable, _)) => {
+                    if let Some(time) = process.creation_time {
+                        unresolved.push((process.id, time));
+                    } else {
+                        unidentified = true;
+                    }
+                }
+                Some((ByRunningAppPreviewMatch::SameNameDifferentPath, _)) | None => {}
             }
         }
     }
 
-    (None, known)
+    let selection = if unidentified || !unresolved.is_empty() {
+        RunningAppSelection::Unknown
+    } else {
+        RunningAppSelection::NoMatch
+    };
+    (None, selection)
 }
 
 #[derive(Clone, Copy)]
@@ -514,7 +549,7 @@ mod tests {
     fn match_processes<'a>(
         settings: &'a ByRunningAppSettings,
         processes: &'a [ProcessInfo],
-    ) -> (Option<ActiveByRunningApp<&'a str>>, bool) {
+    ) -> (Option<ActiveByRunningApp<&'a str>>, RunningAppSelection) {
         matching_rule_process(
             settings,
             &ProcessGuardSettings::default(),
@@ -647,7 +682,6 @@ mod tests {
         };
         let manager = ByRunningAppManager {
             active: Some(active.into_owned()),
-            observation_known: Some(true),
             ..Default::default()
         };
         assert_eq!(manager.active_process_name(), Some("game.exe"));
@@ -728,7 +762,7 @@ mod tests {
                 name: name.into(),
                 image_path: path.map(PathBuf::from),
             };
-            let (selected, observation_known) = matching_rule_process(
+            let (selected, selection) = matching_rule_process(
                 &settings,
                 &ProcessGuardSettings::default(),
                 std::slice::from_ref(&process),
@@ -738,14 +772,15 @@ mod tests {
                 |process| process.image_path.clone(),
             );
             assert_eq!(
-                observation_known, known,
+                !selection.is_unknown(),
+                known,
                 "{name}, {critical:?}, {session:?}, {path:?}"
             );
             assert_eq!(selected.is_some(), matched);
         }
-        let (selected, known) = match_processes(&settings, &[]);
+        let (selected, selection) = match_processes(&settings, &[]);
         assert!(selected.is_none());
-        assert!(known);
+        assert_eq!(selection, RunningAppSelection::NoMatch);
     }
 
     #[test]
@@ -824,7 +859,7 @@ mod tests {
         assert_eq!(preview.rules[4][0].kind, Match);
 
         let mut queried_paths = Vec::new();
-        let (selected, observation_known) = matching_rule_process(
+        let (selected, selection) = matching_rule_process(
             &settings,
             &ProcessGuardSettings::default(),
             &processes,
@@ -839,7 +874,7 @@ mod tests {
         let selected = selected.unwrap();
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.process_id, 8);
-        assert!(observation_known);
+        assert!(selection.needs_retry());
         assert_eq!(queried_paths, [4, 5, 6, 8]);
     }
 
@@ -912,7 +947,7 @@ mod tests {
             &mut session_id,
             &mut executable_path,
         );
-        let (selected, known) = matching_rule_process(
+        let (selected, selection) = matching_rule_process(
             &settings,
             &ProcessGuardSettings::default(),
             &processes,
@@ -951,7 +986,7 @@ mod tests {
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.target_guid, "name-plan");
         assert_eq!(selected.process_id, 9);
-        assert!(known);
+        assert!(selection.needs_retry());
     }
 
     #[test]
@@ -989,9 +1024,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(2, Unavailable), (3, Match), (4, Match)]
         );
-        let (selected, known) = match_processes(&settings, &processes);
+        let (selected, selection) = match_processes(&settings, &processes);
         let selected = selected.unwrap();
-        assert!(known);
+        assert!(selection.needs_retry());
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.process_id, 3);
         assert_eq!(selected.target_guid, "pattern-plan");
@@ -1066,13 +1101,114 @@ mod tests {
             .iter()
             .map(|row| (row.pid, row.kind))
             .collect();
-        let (selected, known) = match_processes(&settings, &processes);
+        let (selected, selection) = match_processes(&settings, &processes);
         let selected = selected.expect("verified Unicode case match should select the rule");
 
         assert_eq!(rows, [(3, Unavailable), (4, Match)]);
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.process_id, 4);
-        assert!(known);
+        assert!(selection.needs_retry());
+    }
+
+    #[test]
+    fn earlier_uncertainty_defers_only_identifiable_candidates_and_preserves_the_power_winner() {
+        let rule = |name: &str| ByRunningAppRule {
+            enabled: true,
+            name: name.into(),
+            selector: ExecutableSelector::from_name(name).unwrap(),
+            power_plan_guid: Some(name.into()),
+        };
+        let mut settings = ByRunningAppSettings {
+            enabled: true,
+            rules: vec![rule("first.exe"), rule("later.exe")],
+        };
+        let mut first = observed_process(41, "first.exe", None, Some(false));
+        let mut later = observed_process(43, "later.exe", Some(r"C:\Apps\later.exe"), Some(false));
+        first.session_id = Some(1);
+        later.session_id = Some(1);
+        let mut manager = ByRunningAppManager {
+            use_catalog_for_candidate_reads: true,
+            ..Default::default()
+        };
+        assert!(manager.selection().is_unknown());
+        let update = |manager: &mut ByRunningAppManager, settings: &ByRunningAppSettings, rows| {
+            let mut pass = CycleObservations::with_processes(rows).with_session_source(|| Some(1));
+            manager.update(settings, &ProcessGuardSettings::default(), true, &mut pass)
+        };
+        let rows = vec![later.clone(), first.clone()];
+        let status = update(&mut manager, &settings, rows).unwrap();
+        assert_eq!(status.target_guid.as_deref(), Some("later.exe"));
+        assert!(manager.observation_known());
+        let selection = manager.selection();
+        assert_eq!(selection.winner(), Some((43, 1)));
+        assert!(selection.needs_retry());
+        assert!(selection.excludes(41, Some(1), None));
+        assert!(!selection.excludes(41, Some(2), None));
+        assert!(selection.excludes(43, Some(1), Some(Path::new(r"c:\APPS\Later.exe"))));
+        assert!(selection.excludes(43, None, None));
+        assert!(!selection.excludes(43, Some(1), Some(Path::new(r"C:\Other\later.exe"))));
+        assert!(!selection.excludes(45, Some(1), None));
+
+        first.creation_time = None;
+        assert!(update(&mut manager, &settings, vec![later.clone(), first.clone()]).is_none());
+        assert!(manager.observation_known());
+        assert!(manager.selection().is_unknown());
+        first.creation_time = Some(2);
+        first.image_path = Some(r"C:\Apps\first.exe".into());
+        let rows = vec![later, first];
+        assert_eq!(
+            update(&mut manager, &settings, rows.clone())
+                .unwrap()
+                .target_guid
+                .as_deref(),
+            Some("first.exe")
+        );
+        assert_eq!(manager.selection().winner(), Some((41, 2)));
+        assert!(!manager.selection().needs_retry());
+        assert!(!manager.selection().excludes(43, Some(1), None));
+
+        settings.rules.reverse();
+        update(&mut manager, &settings, rows);
+        assert_eq!(manager.selection().winner(), Some((43, 1)));
+        update(&mut manager, &settings, vec![]);
+        assert_eq!(manager.selection(), &RunningAppSelection::NoMatch);
+    }
+
+    #[test]
+    fn matching_labels_do_not_preserve_a_replaced_process_or_an_old_session() {
+        let mut settings = ByRunningAppSettings {
+            enabled: true,
+            rules: vec![ByRunningAppRule {
+                enabled: true,
+                name: "Game".into(),
+                selector: ExecutableSelector::from_name("game.exe").unwrap(),
+                power_plan_guid: Some("game-plan".into()),
+            }],
+        };
+        let mut manager = ByRunningAppManager {
+            use_catalog_for_candidate_reads: true,
+            ..Default::default()
+        };
+        let mut observe = |settings: &ByRunningAppSettings, id, time, path: &str, session| {
+            let mut row = observed_process(id, "game.exe", Some(path), Some(false));
+            row.creation_time = Some(time);
+            row.session_id = Some(session);
+            let mut pass =
+                CycleObservations::with_processes(vec![row]).with_session_source(|| Some(1));
+            let status =
+                manager.update(settings, &ProcessGuardSettings::default(), true, &mut pass);
+            (status, manager.selection().winner())
+        };
+        let old = r"C:\Before\game.exe";
+        let new = r"C:\After\game.exe";
+        assert!(observe(&settings, 43, 1, old, 1).0.is_some());
+        assert_eq!(observe(&settings, 43, 2, new, 1), (None, Some((43, 2))));
+        assert_eq!(observe(&settings, 47, 3, new, 1), (None, Some((47, 3))));
+        assert_eq!(observe(&settings, 47, 3, new, 2).1, None);
+        assert_eq!(observe(&settings, 47, 3, new, 1).1, Some((47, 3)));
+        settings.enabled = false;
+        assert_eq!(observe(&settings, 47, 3, new, 1).1, None);
+        assert_eq!(manager.selection(), &RunningAppSelection::NoMatch);
     }
 
     #[test]
@@ -1111,7 +1247,7 @@ mod tests {
         let mut manager = ByRunningAppManager::default();
         assert!(!manager.rules_out_selection(1));
 
-        manager.observation_known = Some(true);
+        manager.selection = Some(RunningAppSelection::NoMatch);
         assert!(manager.rules_out_selection(1));
         manager.active = Some(ActiveByRunningApp {
             rule_index: 1,

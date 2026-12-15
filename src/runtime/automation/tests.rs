@@ -3556,6 +3556,66 @@ fn cpu_allocation_handoffs_bypass_release_retry_deadlines() {
 }
 
 #[test]
+fn stop_tree_intent_and_failed_preflight_do_not_prove_running_app_loss() {
+    use crate::foreground::ProcessInfo;
+    let shared = shared_automation_state(Settings::default());
+    let mut runner = RuntimeCore::default();
+    let row = ProcessInfo {
+        id: u32::MAX,
+        creation_time: Some(42),
+        name: "game.exe".into(),
+        image_path: Some(r"C:\Apps\game.exe".into()),
+        session_id: Some(1),
+        parent_id: None,
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+    };
+    let winner = (row.id, 42);
+    let mut pass = CycleObservations::with_processes(vec![row.clone()]);
+    let target = ProcessActionTarget {
+        id: row.id,
+        name: row.name.clone(),
+        executable_path: row.image_path.clone().unwrap(),
+        creation_time: 42,
+        session_id: row.session_id,
+        is_service_account: row.is_service_account,
+    };
+    let (result, reply) = sync_channel(1);
+    runner.run_process_control_commands(
+        &shared,
+        VecDeque::from([
+            ProcessControlCommand::StopTreeIntent {
+                roots: vec![target.clone()],
+            },
+            ProcessControlCommand::StopProcesses {
+                targets: vec![target],
+                result,
+            },
+        ]),
+        &mut pass,
+    );
+    assert!(reply.try_recv().unwrap().unwrap().preflight_failed);
+    assert_eq!(pass.process_generation_lost(winner), Some(false));
+    assert_eq!(
+        CycleObservations::default().process_generation_lost(winner),
+        None
+    );
+    for (generation, lost) in [(None, None), (Some(43), Some(true))] {
+        let fresh = CycleObservations::with_processes(vec![ProcessInfo {
+            creation_time: generation,
+            ..row.clone()
+        }]);
+        assert_eq!(fresh.process_generation_lost(winner), lost);
+    }
+    assert_eq!(
+        CycleObservations::with_processes(vec![]).process_generation_lost(winner),
+        Some(true)
+    );
+}
+
+#[test]
 fn shared_control_inputs_are_characterized() {
     let source = include_str!("runner.rs");
     let workload = source_scope(
@@ -3564,7 +3624,7 @@ fn shared_control_inputs_are_characterized() {
         "pub(super) fn run_adaptive_power_plan_update",
     );
     assert!(workload.contains("priority_efficiency_controller"));
-    assert!(workload.contains("by_running_app_manager.active_process_id()"));
+    assert!(workload.contains("by_running_app_manager.selection()"));
     assert!(workload
         .contains("explicit_cpu_allocation_rules(settings, alternate_cpu_allocation_profile)"));
 

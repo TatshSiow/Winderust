@@ -34,10 +34,8 @@ pub(super) fn should_skip_process(
     process_name: &str,
     current_process_id: u32,
     focus_protected: bool,
-    excluded_process_id: Option<u32>,
 ) -> bool {
     skip_priority_target(process_id, current_process_id)
-        || excluded_process_id == Some(process_id)
         || process_guard.excludes(process_name)
         || focus_protected
 }

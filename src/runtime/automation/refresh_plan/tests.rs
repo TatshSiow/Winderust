@@ -39,8 +39,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     };
 
     static READS: AtomicU64 = AtomicU64::new(0);
-    let pass = || {
-        let row = |id: u32| ProcessInfo {
+    fn row(id: u32) -> ProcessInfo {
+        ProcessInfo {
             id,
             creation_time: Some(u64::from(id)),
             parent_id: None,
@@ -51,7 +51,9 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
             can_set_information: true,
             name: format!("{id}.exe"),
             image_path: Some(format!(r"C:\Apps\{id}.exe").into()),
-        };
+        }
+    }
+    let pass = || {
         CycleObservations::with_processes(vec![row(41), row(43), row(45)])
             .with_foreground_source(|| Some(41))
             .with_visible_windows(BTreeSet::new())
@@ -91,52 +93,202 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     // Ordinary deadline, with no settings change or intervening invalidation.
     let now = Instant::now();
     let mut scheduler = RefreshScheduler::new(now);
-    let schedule = plan(&settings, &runner, true, Default::default(), false).schedule;
+    let plan = plan(&settings, &runner, true, Default::default(), false);
+    let schedule = &plan.schedule;
+    let mut refresh = RunningAppRefresh::default();
+    assert!(plan.adaptive_uses_running_app);
     let mut failed = pass();
     assert!(schedule.is_due(&scheduler, ProcessPriority, now));
-    let priority = runner.run_process_priority_update(&settings, false, &mut failed);
-    assert!(priority.observation_paused);
+    assert!(
+        runner
+            .run_process_priority_update(&settings, false, &mut failed)
+            .observation_paused
+    );
     schedule.schedule_next(&mut scheduler, ProcessPriority, now);
     assert!(schedule.is_due(&scheduler, AdaptiveEngineProcess, now));
-    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut failed);
-    assert!(status.observation_paused && reads.is_empty());
-    schedule.schedule_next(&mut scheduler, AdaptiveEngineProcess, now);
     assert!(schedule.is_due(&scheduler, ByRunningApp, now));
+    assert!(!refresh.adaptive_due(
+        &plan,
+        &mut scheduler,
+        now,
+        true,
+        runner.by_running_app_manager.selection()
+    ));
     let lost = runner
         .run_by_running_app_update(&settings, &mut failed)
         .unwrap();
     assert!(!lost.observation_known);
-    println!(
-        "S1 session unavailable, Process Priority and Adaptive paused, selected={:?}, sampled={reads:?}",
-        runner.by_running_app_manager.active_process_id(),
-    );
-    schedule.schedule_next(&mut scheduler, ByRunningApp, now);
+    let unknown = runner.by_running_app_manager.selection();
+    assert!(unknown.is_unknown());
+    refresh.refreshed(&plan, &mut scheduler, now, unknown);
     assert_eq!(READS.load(Ordering::Relaxed), 2);
 
-    let next = now + scheduler.remaining(AdaptiveEngineProcess, now);
-    let remaining = scheduler.remaining(ByRunningApp, next);
-    let mut recovered = pass();
-    assert!(schedule.is_due(&scheduler, AdaptiveEngineProcess, next));
-    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut recovered);
-    assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
-    assert!(reads.contains(&45));
-    println!(
-        "S1 Adaptive at +{:?}, By Running App due in {remaining:?}, known={}, selected={:?}, sampled={reads:?}",
-        next - now,
-        runner.by_running_app_manager.observation_known(),
-        runner.by_running_app_manager.active_process_id(),
+    // A separate pass pauses existing claims once. No new session read until the retry.
+    assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, unknown));
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    assert!(status.unwrap().observation_paused && reads.is_empty());
+    assert_eq!(READS.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        scheduler.remaining(AdaptiveEngineProcess, now),
+        Duration::MAX
     );
-    assert_eq!(READS.load(Ordering::Relaxed), 3);
+    println!("S1 session unavailable, Process Priority and Adaptive paused, sampled={reads:?}");
 
-    let mut refreshed = pass();
-    assert!(schedule.is_due(&scheduler, ByRunningApp, next + remaining));
-    runner.run_by_running_app_update(&settings, &mut refreshed);
-    assert_eq!(runner.by_running_app_manager.active_process_id(), Some(43));
-    assert_eq!(READS.load(Ordering::Relaxed), 4);
-    let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    let next = now + Duration::from_secs(1);
+    assert!(schedule.is_due(&scheduler, ByRunningApp, next));
+    assert!(!refresh.adaptive_due(
+        &plan,
+        &mut scheduler,
+        next,
+        true,
+        runner.by_running_app_manager.selection()
+    ));
+    runner.run_by_running_app_update(&settings, &mut pass());
+    let recovered = runner.by_running_app_manager.selection();
+    assert_eq!(recovered.winner(), Some((43, 43)));
+    refresh.refreshed(&plan, &mut scheduler, next, recovered);
+    assert_eq!(READS.load(Ordering::Relaxed), 3);
+    assert!(!schedule.is_due(&scheduler, ByRunningApp, next));
+    assert!(!plan.running_app_due(&scheduler, next, None));
+    assert!(!plan.running_app_due(&scheduler, next, Some(false)));
+    assert!(plan.running_app_due(&scheduler, next, Some(true)));
+    assert!(refresh.adaptive_due(&plan, &mut scheduler, next, false, recovered));
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    let status = status.unwrap();
+    assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
     assert_eq!(reads, [45]);
-    assert_eq!(READS.load(Ordering::Relaxed), 5);
-    println!("S1 after selection refresh, selected=43, sampled={reads:?}");
+    assert_eq!(READS.load(Ordering::Relaxed), 4);
+    schedule.schedule_next(&mut scheduler, AdaptiveEngineProcess, next);
+    assert!(!schedule.is_due(&scheduler, AdaptiveEngineProcess, next));
+    println!(
+        "S1 Adaptive at +{:?}, after selection refresh, selected=43, sampled={reads:?}",
+        next - now
+    );
+
+    // Call Adaptive directly with the newly observed rows. This skips the
+    // scheduler's precheck, as when Adaptive itself requests the first catalog.
+    for replacement_pid in [43, 44] {
+        let replacement = ProcessInfo {
+            id: replacement_pid,
+            creation_time: Some(100 + u64::from(replacement_pid)),
+            ..row(43)
+        };
+        let mut changed = CycleObservations::with_processes(vec![row(41), replacement, row(45)])
+            .with_foreground_source(|| Some(41))
+            .with_visible_windows(BTreeSet::new())
+            .with_session_source(|| Some(1));
+        let previous = runner.by_running_app_manager.selection().winner().unwrap();
+        let (deferred, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        assert!(deferred.is_none());
+        assert_eq!(changed.process_generation_lost(previous), Some(true));
+        assert!(reads.is_empty(), "sampled before reselection: {reads:?}");
+        runner.run_by_running_app_update(&settings, &mut changed);
+        assert_eq!(
+            runner.by_running_app_manager.active_process_id(),
+            Some(replacement_pid)
+        );
+        let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        assert_eq!(reads, [45]);
+        println!(
+            "S4 first catalog deferred, refreshed winner={replacement_pid}, sampled={reads:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_running_app_selection_has_one_bounded_retry_and_keeps_cleanup_deadlines() {
+    use crate::rules::RunningAppSelection::{NoMatch, Unknown};
+    let mut settings = Settings::default();
+    settings.adaptive_engine.enabled = true;
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    settings.by_running_app.enabled = true;
+    settings
+        .by_running_app
+        .rules
+        .push(crate::config::ByRunningAppRule {
+            enabled: true,
+            name: "Game".into(),
+            selector: crate::config::ExecutableSelector::from_name("game.exe").unwrap(),
+            power_plan_guid: Some("game-plan".into()),
+        });
+    let runner = RuntimeCore::default();
+    let active = plan(&settings, &runner, true, Default::default(), false);
+    assert!(active.adaptive_uses_running_app);
+    let mut now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut refresh = RunningAppRefresh::default();
+    let cleanup = now + Duration::from_secs(180);
+    scheduler.schedule_now(CpuAllocationReconciliation, cleanup);
+    for (attempt, seconds) in [1, 2, 4, 8, 15, 15, 15, 15, 15, 15, 15, 15]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(active.schedule.is_due(&scheduler, ByRunningApp, now));
+        refresh.refreshed(&active, &mut scheduler, now, &Unknown);
+        assert_eq!(
+            scheduler.remaining(ByRunningApp, now),
+            Duration::from_secs(seconds)
+        );
+        assert_eq!(
+            refresh.adaptive_due(&active, &mut scheduler, now, false, &Unknown),
+            attempt == 0
+        );
+        scheduler.schedule_now(AdaptiveEngineProcess, now);
+        assert!(!refresh.adaptive_due(&active, &mut scheduler, now, false, &Unknown));
+        assert_eq!(
+            scheduler.remaining(AdaptiveEngineProcess, now),
+            Duration::MAX
+        );
+        assert_eq!(
+            scheduler.remaining(CpuAllocationReconciliation, now),
+            cleanup - now
+        );
+        now += Duration::from_secs(seconds);
+    }
+    refresh.context_changed();
+    refresh.refreshed(&active, &mut scheduler, now, &Unknown);
+    assert_eq!(
+        scheduler.remaining(ByRunningApp, now),
+        Duration::from_secs(1)
+    );
+    refresh.refreshed(&active, &mut scheduler, now, &NoMatch);
+    let deadline = now + scheduler.remaining(ByRunningApp, now);
+    let forced = deadline - Duration::from_millis(100);
+    refresh.session_failed(true);
+    refresh.refreshed(&active, &mut scheduler, forced, &Unknown);
+    assert_eq!(
+        scheduler.remaining(ByRunningApp, forced),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        scheduler.remaining(AdaptiveEngineProcess, forced),
+        Duration::MAX
+    );
+    assert!(!refresh.adaptive_due(&active, &mut scheduler, forced, false, &Unknown));
+    settings.adaptive_engine.enabled = false;
+    let disabled = plan(
+        &settings,
+        &runner,
+        true,
+        AutomationWakeEvents {
+            settings_changed: true,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(!disabled.adaptive_uses_running_app);
+    scheduler.invalidate(SchedulerEvent::SettingsChanged, now);
+    assert!(refresh.adaptive_due(&disabled, &mut scheduler, now, true, &Unknown));
+    refresh.refreshed(&disabled, &mut scheduler, now, &Unknown);
+    assert_eq!(
+        scheduler.remaining(ByRunningApp, now),
+        disabled.schedule.interval(ByRunningApp)
+    );
+    assert_eq!(refresh.retry_seconds, 0);
+    refresh.refreshed(&active, &mut scheduler, now, &NoMatch);
+    assert!(!refresh.paused);
 }
 
 fn fixed_cpu_rules() -> Settings {

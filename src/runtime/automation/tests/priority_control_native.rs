@@ -51,6 +51,137 @@ fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
 }
 
 #[test]
+#[ignore = "Stops two owned suspended Windows processes, one per selection deadline"]
+fn native_stop_tree_rechecks_the_selected_generation_after_confirmed_exit() -> Result<(), String> {
+    use super::{
+        ByRunningAppRule, ExecutableSelector, ProcessControlCommand, RefreshDomain::*,
+        RunningAppRefresh,
+    };
+    use crate::rules::RunningAppSelection;
+    use std::sync::mpsc::sync_channel;
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    let image = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
+        .join("System32")
+        .join("PING.EXE");
+    for due in [true, false] {
+        let mut child = OwnedChild(
+            Command::new(&image)
+                .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+                .spawn()
+                .map_err(|e| e.to_string())?,
+        );
+        let target = capture_process_action_target(child.0.id(), &image, false)
+            .map_err(|e| e.to_string())?;
+        let winner = (target.id, target.creation_time);
+        // Limit the rule to our own child even if another ping is running.
+        let catalog = || -> Result<_, String> {
+            let mut rows = crate::foreground::list_processes_with_paths()?;
+            rows.retain(|row| row.id == winner.0);
+            Ok(CycleObservations::with_processes(rows))
+        };
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.general.allow_cross_session_process_control = false;
+        settings.adaptive_engine.enabled = true;
+        settings
+            .adaptive_engine_process
+            .cpu_pressure_restraint_enabled = true;
+        settings.by_running_app.enabled = true;
+        settings.by_running_app.rules.push(ByRunningAppRule {
+            enabled: true,
+            name: "Owned child".into(),
+            selector: ExecutableSelector::from_name(&target.name).unwrap(),
+            power_plan_guid: Some("test-plan".into()),
+        });
+        let shared = shared_automation_state(settings.clone());
+        let mut runner = RuntimeCore::default();
+        runner
+            .by_running_app_manager
+            .use_catalog_for_candidate_reads = true;
+        let mut stale = catalog()?;
+        runner.run_by_running_app_update(&settings, &mut stale);
+        assert_eq!(
+            runner.by_running_app_manager.selection().winner(),
+            Some(winner)
+        );
+        let plan = priority_plan(&settings, &runner);
+        assert!(plan.adaptive_uses_running_app);
+        let now = Instant::now();
+        let mut scheduler = RefreshScheduler::new(now);
+        let mut refresh = RunningAppRefresh::default();
+        if !due {
+            scheduler.schedule_after(ByRunningApp, now, Duration::from_secs(60));
+        }
+        let scheduled =
+            plan.running_app_due(&scheduler, now, stale.process_generation_lost(winner));
+        assert_eq!(scheduled, due);
+        let (result, reply) = sync_channel(1);
+        runner.run_process_control_commands(
+            &shared,
+            [
+                ProcessControlCommand::StopTreeIntent {
+                    roots: vec![target.clone()],
+                },
+                ProcessControlCommand::StopProcesses {
+                    targets: vec![target],
+                    result,
+                },
+            ]
+            .into(),
+            &mut stale,
+        );
+        assert_eq!(
+            reply.try_recv().unwrap().unwrap().into_termination_result(),
+            Ok(1)
+        );
+        // A successful request alone does not establish that the process has exited.
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while child.0.try_wait().map_err(|e| e.to_string())?.is_none() {
+            assert!(Instant::now() < timeout, "child did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(stale.process_generation_lost(winner), Some(false));
+        if scheduled {
+            runner.run_by_running_app_update(&settings, &mut stale);
+            refresh.refreshed(
+                &plan,
+                &mut scheduler,
+                now,
+                runner.by_running_app_manager.selection(),
+            );
+        }
+        assert_eq!(
+            runner.by_running_app_manager.selection().winner(),
+            Some(winner)
+        );
+        assert!(!plan.schedule.is_due(&scheduler, ByRunningApp, now));
+
+        let mut fresh = catalog()?;
+        let lost = fresh.process_generation_lost(winner);
+        assert_eq!(lost, Some(true));
+        let reselect = plan.running_app_due(&scheduler, now, lost);
+        assert!(reselect);
+        assert!(!refresh.adaptive_due(
+            &plan,
+            &mut scheduler,
+            now,
+            reselect,
+            runner.by_running_app_manager.selection()
+        ));
+        runner.run_by_running_app_update(&settings, &mut fresh);
+        let selection = runner.by_running_app_manager.selection();
+        assert_eq!(*selection, RunningAppSelection::NoMatch);
+        refresh.refreshed(&plan, &mut scheduler, now, selection);
+        assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, selection));
+        println!(
+            "S4 stop due={due}, exit confirmed, stale winner retained, fresh selection cleared"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_priority_checks_avoid_extra_wakes_without_skips_and_require_a_complete_pass() {
     use super::RefreshDomain::*;
     for all_enabled in [false, true] {

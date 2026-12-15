@@ -82,7 +82,12 @@ fn restraint_catalog_keeps_role_protections_and_service_guards_independent() {
         process_guard: &ProcessGuardSettings::default(),
         current_process_id: 49,
         current_session_id: 1,
-        excluded_process_id: Some(51),
+        running_app: &RunningAppSelection::Selected {
+            id: 51,
+            creation_time: 51,
+            path: PathBuf::from(r"C:\Apps\51.exe"),
+            unresolved: Vec::new(),
+        },
         allow_cross_session_process_control: true,
         explicit_cpu_allocation_rules: &[],
         exclusions: &ProcessExclusions::new(&settings),
@@ -109,6 +114,11 @@ fn restraint_catalog_keeps_role_protections_and_service_guards_independent() {
         tiers(&eligibility, false),
         [(45, VisibleWindow), (47, Background)]
     );
+    let mut replacement = observed_process(51);
+    replacement.creation_time = Some(52);
+    assert!(eligibility
+        .restraint_catalog(&[replacement], 41, &BTreeSet::new(), &BTreeSet::new(), true)
+        .contains_key(&51));
     eligibility.service_process_ids = None;
     assert_eq!(
         tiers(&eligibility, false),
@@ -395,9 +405,8 @@ fn focus_and_launch_profile_window_includes_new_processes_only() {
 fn process_guard_controls_background_restraint_independently_of_focus_protection() {
     let name = "audiodg.exe";
     let mut guard = ProcessGuardSettings::default();
-    let skip = |guard: &ProcessGuardSettings, focused| {
-        should_skip_process(guard, 42, name, 100, focused, None)
-    };
+    let skip =
+        |guard: &ProcessGuardSettings, focused| should_skip_process(guard, 42, name, 100, focused);
     assert!(skip(&guard, false));
     guard.set_enabled(name, false);
     assert!(!skip(&guard, false));
@@ -1545,9 +1554,26 @@ fn reset_pressure_observations_requires_fresh_cpu_intervals() {
     assert!(monitor.sample_busy_processor_for_test(0).is_none());
     assert!(monitor.sample_busy_processor_for_test(100).is_some());
 
-    observations
-        .manager
-        .reset_pressure_observations("test observation reset");
+    let paused = observations.manager.update(
+        AdaptiveEngineProcessUpdate {
+            settings: &observations.settings,
+            process_guard: &Default::default(),
+            automation_enabled: true,
+            allow_cross_session_process_control: true,
+            foreground_process_id: Some(21),
+            total_cpu_usage_percent: Some(100.0),
+            user_idle_for: None,
+            running_app: &RunningAppSelection::Unknown,
+            explicit_cpu_allocation_rules: &[],
+            observations: &mut CycleObservations::default()
+                .with_session_source(|| panic!("selection is still unknown")),
+        },
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut Default::default(),
+    );
+    let paused = paused.unwrap();
+    assert!(paused.observation_paused);
 
     let monitor = &mut observations.manager.per_processor_usage;
     assert!(monitor.sample_busy_processor_for_test(200).is_none());
@@ -1878,7 +1904,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
             foreground_process_id: None,
             total_cpu_usage_percent: None,
             user_idle_for: None,
-            excluded_process_id: None,
+            running_app: &RunningAppSelection::NoMatch,
             explicit_cpu_allocation_rules: &[],
             observations: &mut CycleObservations::default(),
         },
@@ -1886,6 +1912,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
         &mut priority,
         &mut log,
     );
+    let confirmed = confirmed.unwrap();
     assert!(!confirmed.waiting_for_power_source);
     assert!(manager.source_release.is_none());
     assert!(!PressureRestraintEpisode::default().qualifies(
@@ -1971,6 +1998,7 @@ fn restraint_target_observations(
 fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
     use crate::config::{AdaptiveEngineExclusionRule, ProcessPrioritySetting};
     use crate::control::priority_efficiency::current_process_priority;
+    use RunningAppSelection::{NoMatch, Unknown};
 
     let (_child, target) = disposable_restraint_target()?;
     let read_priority =
@@ -1985,21 +2013,25 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
     };
     let mut priority = PriorityEfficiencyController::default();
     let control_target = ProcessControlTarget::from_action_target(&target);
-    for (priority_class, exclusion) in [
-        (PriorityClassValue::BelowNormal, None),
-        (PriorityClassValue::Idle, None),
+    let below_normal = PriorityClassValue::BelowNormal;
+    for (priority_class, exclusion, running_app) in [
+        (below_normal, None, NoMatch),
+        (PriorityClassValue::Idle, None, NoMatch),
+        (below_normal, None, Unknown),
         (
-            PriorityClassValue::BelowNormal,
+            below_normal,
             Some(AdaptiveEngineExclusionRule::exact_name(
                 target.name.to_ascii_uppercase(),
             )),
+            NoMatch,
         ),
         (
-            PriorityClassValue::BelowNormal,
+            below_normal,
             Some(
                 toml::from_str("executable_name_pattern = 'P?NG*.EXE'")
                     .map_err(|error| format!("Invalid fixture exclusion: {error}"))?,
             ),
+            NoMatch,
         ),
     ] {
         let outcome = priority
@@ -2025,17 +2057,17 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
             Ok(true)
         );
 
-        settings.custom_rules.clear();
         let exclude_by_name = exclusion.is_some();
-        let (foreground_id, mut observations) = if let Some(exclusion) = exclusion {
-            settings.limit_background_processors_enabled = true;
-            settings.custom_rules.push(exclusion);
+        let idle = !exclude_by_name && !running_app.is_unknown();
+        settings.custom_rules = exclusion.into_iter().collect();
+        settings.limit_background_processors_enabled = exclude_by_name;
+        let (foreground_id, mut observations) = if idle {
+            (None, CycleObservations::default())
+        } else {
             (
                 Some(std::process::id()),
                 restraint_target_observations(&target),
             )
-        } else {
-            (None, CycleObservations::default())
         };
         let mut manager = AdaptiveEngineProcessManager::default();
         let snapshot = manager.update(
@@ -2046,8 +2078,8 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
                 allow_cross_session_process_control: false,
                 foreground_process_id: foreground_id,
                 total_cpu_usage_percent: Some(100.0),
-                user_idle_for: Some(Duration::from_secs(if exclude_by_name { 0 } else { 30 })),
-                excluded_process_id: None,
+                user_idle_for: Some(Duration::from_secs(if idle { 30 } else { 0 })),
+                running_app: &running_app,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -2055,9 +2087,11 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
             &mut priority,
             &mut ActionLog::default(),
         );
+        let snapshot = snapshot.unwrap();
+        assert_eq!(snapshot.observation_paused, running_app.is_unknown());
         assert_eq!(
             snapshot.restraint_idle_pause,
-            (!exclude_by_name).then_some(RestraintIdlePause::Idle)
+            idle.then_some(RestraintIdlePause::Idle)
         );
         assert_eq!(
             snapshot.cpu_pressure_restraint_active, exclude_by_name,
@@ -2139,7 +2173,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
                     foreground_process_id: Some(foreground_id),
                     total_cpu_usage_percent: Some(100.0),
                     user_idle_for: Some(Duration::ZERO),
-                    excluded_process_id: None,
+                    running_app: &RunningAppSelection::NoMatch,
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -2157,6 +2191,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
                 },
                 || Ok(playing_audio.then_some(target.id).into_iter().collect()),
             );
+            let status = status.unwrap();
             assert!(!status.observation_paused, "{status:?}");
             assert_eq!(status.failed_processes, 0, "{status:?}");
             assert_eq!(
@@ -2257,7 +2292,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
                 foreground_process_id: Some(std::process::id()),
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(if idle { 30 } else { 0 })),
-                excluded_process_id: None,
+                running_app: &RunningAppSelection::NoMatch,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut restraint_target_observations(&target),
             },
@@ -2275,6 +2310,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
             },
             || Ok(BTreeSet::new()),
         );
+        let status = status.unwrap();
         assert!(!status.observation_paused, "{status:?}");
         assert_eq!(status.failed_processes, 0, "{status:?}");
         assert_eq!(
