@@ -1,6 +1,8 @@
+mod by_running_app;
 pub mod decision_engine;
 pub mod execution_failure;
 
+pub(crate) use by_running_app::RunningAppSelection;
 pub use decision_engine::{
     decide, ByRunningAppDecision, DecisionInput, DecisionOutcome, DecisionState, QualifiedPowerPlan,
 };

@@ -20,6 +20,7 @@ pub(super) struct PassInputs<'a> {
 
 pub(super) struct RefreshPlan {
     pub(super) schedule: RefreshSchedule,
+    pub(super) adaptive_uses_running_app: bool,
     pub(super) source: SourcePolicy,
     pub(super) priority: PriorityPlan,
     pub(super) power_plan_checks_required: bool,
@@ -28,6 +29,87 @@ pub(super) struct RefreshPlan {
     pub(super) cpu_limiter_release_pending: bool,
     timer_resolution_active: bool,
     sampling: WatcherSampling,
+}
+
+/// By Running App owns acquisition retries. Controller repairs keep their own deadlines.
+#[derive(Default)]
+pub(super) struct RunningAppRefresh {
+    retry_seconds: u64,
+    regular_check: Option<Instant>,
+    paused: bool,
+}
+
+impl RunningAppRefresh {
+    pub(super) fn context_changed(&mut self) {
+        self.retry_seconds = 0;
+    }
+
+    pub(super) fn session_failed(&mut self, already_paused: bool) {
+        self.paused |= already_paused;
+    }
+
+    pub(super) fn adaptive_due(
+        &mut self,
+        plan: &RefreshPlan,
+        scheduler: &mut RefreshScheduler,
+        now: Instant,
+        refresh_due: bool,
+        selection: &crate::rules::RunningAppSelection,
+    ) -> bool {
+        use RefreshDomain::AdaptiveEngineProcess;
+        let due = plan.schedule.is_due(scheduler, AdaptiveEngineProcess, now);
+        if !plan.adaptive_uses_running_app {
+            *self = Self::default();
+            return due;
+        }
+        if refresh_due {
+            return false;
+        }
+        if selection.is_unknown() {
+            // Enter the existing pause path once, even if focus events keep arriving.
+            scheduler.wait_for_event(AdaptiveEngineProcess);
+            return !std::mem::replace(&mut self.paused, true);
+        }
+        due
+    }
+
+    pub(super) fn refreshed(
+        &mut self,
+        plan: &RefreshPlan,
+        scheduler: &mut RefreshScheduler,
+        now: Instant,
+        selection: &crate::rules::RunningAppSelection,
+    ) {
+        use RefreshDomain::{AdaptiveEngineProcess, ByRunningApp};
+        let mut delay = plan.schedule.interval(ByRunningApp);
+        if plan.adaptive_uses_running_app {
+            // A healthy deferred pass already has a due deadline. Wake a parked
+            // consumer once on recovery, or once to release on the first failure.
+            if selection.is_unknown() != self.paused {
+                scheduler.schedule_now(AdaptiveEngineProcess, now);
+            } else if self.paused {
+                scheduler.wait_for_event(AdaptiveEngineProcess);
+            }
+            if !selection.is_unknown() {
+                self.paused = false;
+            }
+            self.retry_seconds = if selection.needs_retry() {
+                (2 * self.retry_seconds).clamp(1, 15)
+            } else {
+                0
+            };
+            if self.retry_seconds != 0 {
+                if let Some(earlier) = self.regular_check.filter(|t| *t > now) {
+                    delay = delay.min(earlier - now);
+                }
+            }
+            self.regular_check = Some(now + delay);
+            if self.retry_seconds != 0 {
+                delay = delay.min(Duration::from_secs(self.retry_seconds));
+            }
+        }
+        scheduler.schedule_after(ByRunningApp, now, delay);
+    }
 }
 
 struct WatcherSampling {
@@ -146,6 +228,18 @@ impl PassInputs<'_> {
 }
 
 impl RefreshPlan {
+    pub(super) fn running_app_due(
+        &self,
+        scheduler: &RefreshScheduler,
+        now: Instant,
+        generation_lost: Option<bool>,
+    ) -> bool {
+        generation_lost == Some(true)
+            || self
+                .schedule
+                .is_due(scheduler, RefreshDomain::ByRunningApp, now)
+    }
+
     pub(super) fn new(
         input: PassInputs<'_>,
         runner: &RuntimeCore,
@@ -218,11 +312,10 @@ impl RefreshPlan {
         let power_plan_checks_required = source.power_plan_waits_for_source
             || power_plan_checks_required(settings)
             || runner.has_temporary_power_plan();
+        let running_app = feature_refresh_required(settings, by_running_app_required(settings));
         schedule.set(
             ByRunningApp,
-            changed
-                || feature_refresh_required(settings, by_running_app_required(settings))
-                || runner.has_temporary_power_plan(),
+            changed || running_app || runner.has_temporary_power_plan(),
             input.interval(PERFORMANCE_MODE_REFRESH_INTERVAL),
         );
         let adaptive_waits_for_source = runner.adaptive_power_plan_waiting_for_source();
@@ -286,6 +379,7 @@ impl RefreshPlan {
 
         Self {
             schedule,
+            adaptive_uses_running_app: running_app && source.adaptive_engine_process_active,
             source,
             priority,
             power_plan_checks_required,

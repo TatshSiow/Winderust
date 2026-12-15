@@ -41,7 +41,9 @@ use crate::{
         },
         process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
     },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    rules::{
+        execution_failure_suppression_threshold, ExecutionFailureTracker, RunningAppSelection,
+    },
     runtime::observations::{
         foreground_process_group_ids, AdaptiveWorkload, CycleObservations, ForegroundCpuHistory,
     },
@@ -307,7 +309,7 @@ pub struct AdaptiveEngineProcessUpdate<'a> {
     pub foreground_process_id: Option<u32>,
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
-    pub excluded_process_id: Option<u32>,
+    pub running_app: &'a RunningAppSelection,
     pub explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub observations: &'a mut CycleObservations,
 }
@@ -366,13 +368,14 @@ impl AdaptiveEngineProcessManager {
         status
     }
 
+    /// None defers this pass until By Running App reselects a lost process.
     pub fn update(
         &mut self,
         input: AdaptiveEngineProcessUpdate<'_>,
         cpu_allocation_coordinator: &mut CpuAllocationCoordinator,
         priority_efficiency_controller: &mut PriorityEfficiencyController,
         action_log: &mut ActionLog,
-    ) -> AdaptiveEngineProcessSnapshot {
+    ) -> Option<AdaptiveEngineProcessSnapshot> {
         #[cfg(test)]
         if let Some(mut reads) = self.candidate_reads.take() {
             // Log eligibility without supplying CPU evidence that could qualify a synthetic target.
@@ -408,7 +411,7 @@ impl AdaptiveEngineProcessManager {
         action_log: &mut ActionLog,
         sample_process_cpu: impl FnMut(u32) -> Option<(ProcessCpuSample, u64)>,
         read_active_audio: impl FnOnce() -> Result<BTreeSet<u32>, String>,
-    ) -> AdaptiveEngineProcessSnapshot {
+    ) -> Option<AdaptiveEngineProcessSnapshot> {
         self.source_release = None;
         let AdaptiveEngineProcessUpdate {
             settings,
@@ -418,7 +421,7 @@ impl AdaptiveEngineProcessManager {
             foreground_process_id,
             total_cpu_usage_percent,
             user_idle_for,
-            excluded_process_id,
+            running_app,
             explicit_cpu_allocation_rules,
             observations,
         } = input;
@@ -441,7 +444,7 @@ impl AdaptiveEngineProcessManager {
                 reason,
             );
             self.failure_suppression.clear();
-            return AdaptiveEngineProcessSnapshot {
+            return Some(AdaptiveEngineProcessSnapshot {
                 zones: DynamicResourceZoneSnapshot {
                     status: if failed.count > 0 {
                         ZoneStatus::Degraded
@@ -455,7 +458,7 @@ impl AdaptiveEngineProcessManager {
                 failed_processes: failed.count,
                 last_error: failed.last_error,
                 ..Default::default()
-            };
+            });
         }
 
         let limit_during_restraint = settings.background_processor_limit_scoped();
@@ -471,23 +474,33 @@ impl AdaptiveEngineProcessManager {
                 action_log,
                 pause.release_reason(),
             );
-            return AdaptiveEngineProcessSnapshot {
+            return Some(AdaptiveEngineProcessSnapshot {
                 enabled: true,
                 restraint_idle_pause,
                 failed_processes: failed.count,
                 last_error: failed.last_error,
                 ..Default::default()
-            };
+            });
         }
 
-        let Some(foreground_id) = foreground_process_id else {
-            return self.pause_for_unknown_focus(
+        if running_app.is_unknown() {
+            return Some(self.pause_for_observation_failure(
                 settings.dynamic_resource_zones_enabled,
                 restraint_idle_pause,
                 cpu_allocation_coordinator,
                 priority_efficiency_controller,
                 action_log,
-            );
+                ("By Running App selection is unknown", None),
+            ));
+        }
+        let Some(foreground_id) = foreground_process_id else {
+            return Some(self.pause_for_unknown_focus(
+                settings.dynamic_resource_zones_enabled,
+                restraint_idle_pause,
+                cpu_allocation_coordinator,
+                priority_efficiency_controller,
+                action_log,
+            ));
         };
 
         let current_process_id = std::process::id();
@@ -498,7 +511,7 @@ impl AdaptiveEngineProcessManager {
                 action_log,
                 "current Windows session is unknown",
             );
-            return AdaptiveEngineProcessSnapshot {
+            return Some(AdaptiveEngineProcessSnapshot {
                 zones: DynamicResourceZoneSnapshot {
                     status: if settings.dynamic_resource_zones_enabled {
                         ZoneStatus::Unavailable
@@ -514,7 +527,7 @@ impl AdaptiveEngineProcessManager {
                 restraint_idle_pause,
                 last_error: failed.last_error,
                 ..Default::default()
-            };
+            });
         };
 
         let exclusions = ProcessExclusions::new(settings);
@@ -535,14 +548,14 @@ impl AdaptiveEngineProcessManager {
         ) {
             Ok(pressure) => pressure,
             Err(failure) => {
-                return self.pause_for_observation_failure(
+                return Some(self.pause_for_observation_failure(
                     settings.dynamic_resource_zones_enabled,
                     restraint_idle_pause,
                     cpu_allocation_coordinator,
                     priority_efficiency_controller,
                     action_log,
                     failure,
-                );
+                ));
             }
         };
         let foreground_cpu_usage_tenths = foreground_cpu_usage_percent.map(percent_tenths);
@@ -556,8 +569,11 @@ impl AdaptiveEngineProcessManager {
                 .iter()
                 .find(|process| process.id == foreground_id)
                 .is_some_and(|process| {
-                    excluded_process_id != Some(foreground_id)
-                        && !exclusions.excludes_name(process)
+                    !running_app.excludes(
+                        process.id,
+                        process.creation_time,
+                        process.image_path.as_deref(),
+                    ) && !exclusions.excludes_name(process)
                         && focus_process_priority_eligible(
                             process_guard,
                             foreground_id,
@@ -601,14 +617,14 @@ impl AdaptiveEngineProcessManager {
             match observations.service_process_ids() {
                 Ok(ids) => Some(ids),
                 Err(error) => {
-                    return self.pause_for_observation_failure(
+                    return Some(self.pause_for_observation_failure(
                         settings.dynamic_resource_zones_enabled,
                         restraint_idle_pause,
                         cpu_allocation_coordinator,
                         priority_efficiency_controller,
                         action_log,
                         ("Windows service hosts unavailable", Some(error)),
-                    );
+                    ));
                 }
             }
         } else {
@@ -618,21 +634,33 @@ impl AdaptiveEngineProcessManager {
             process_guard,
             current_process_id,
             current_session_id,
-            excluded_process_id,
+            running_app,
             allow_cross_session_process_control,
             explicit_cpu_allocation_rules,
             exclusions: &exclusions,
             service_process_ids: service_process_ids.as_deref(),
         };
-        if restore_child_affinity {
-            if let Ok(catalog) = exclusions.processes(observations) {
-                eligibility.restore_child_affinity(
-                    &catalog,
-                    cpu_allocation_coordinator,
-                    action_log,
-                    &mut failures,
-                );
-            }
+        let child_catalog = if restore_child_affinity {
+            exclusions.processes(observations).ok()
+        } else {
+            None
+        };
+        // Adaptive can be the first reader of the full catalog. Defer before any
+        // child restoration or candidate sampling, without releasing healthy claims.
+        if running_app
+            .winner()
+            .and_then(|id| observations.process_generation_lost(id))
+            == Some(true)
+        {
+            return None;
+        }
+        if let Some(catalog) = child_catalog {
+            eligibility.restore_child_affinity(
+                &catalog,
+                cpu_allocation_coordinator,
+                action_log,
+                &mut failures,
+            );
         }
         let mut restrainable_processes = eligibility.restraint_catalog(
             processes,
@@ -816,7 +844,7 @@ impl AdaptiveEngineProcessManager {
         if failures.last_error.is_none() {
             failures.last_error = cpu_allocation_snapshot.last_error;
         }
-        AdaptiveEngineProcessSnapshot {
+        Some(AdaptiveEngineProcessSnapshot {
             source: None,
             waiting_for_power_source: false,
             zones,
@@ -832,7 +860,7 @@ impl AdaptiveEngineProcessManager {
             failed_processes: failures.count,
             auto_excluded_processes: auto_excluded_processes.into_iter().collect(),
             last_error: failures.last_error,
-        }
+        })
     }
 
     fn pause_for_unknown_focus(

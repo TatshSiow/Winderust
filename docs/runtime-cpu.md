@@ -157,10 +157,17 @@
   independently eligible limiter or no allocation, retaining controller cleanup/backoff.
 - When enabled Adaptive Engine tuning or its ordered By Running App exclusion selectors differ between A/C and
   battery, unknown power source pauses Adaptive Engine's process policies and releases only their CPU placement and
-  priority claims. Restoration keeps the controllers' existing retry cadence. On reconfiguration or source
-  recovery, Adaptive yields one pass if a pending By Running App observation can change its exclusion. By Running
-  App still observes after manual stops. Confirmed source recovery starts fresh pressure qualification. System
-  Bottleneck and Adaptive Processor Power keep their separate observation and ownership rules.
+  priority claims. Restoration keeps the controllers' existing retry cadence.
+- By Running App refreshes its selection after manual commands and CPU reconciliation. Adaptive process
+  policies wait for that result before acquiring new claims. A healthy refresh preserves active restraints
+  and core parking. The exclusion follows the winner's PID, creation time and verified image. Identifiable
+  earlier candidates still awaiting verification remain ineligible without displacing the power-rule winner.
+  If Adaptive reads the first full process list and finds the winner gone or replaced, it defers candidate
+  sampling and inherited placement until By Running App has checked the new list.
+- If the required selection is unknown, Adaptive pauses its process claims once and starts fresh pressure
+  qualification after recovery. By Running App retries after 1, 2, 4 and 8 seconds, then every 15 seconds
+  while the dependency remains active. Earlier regular checks and relevant events take precedence.
+  System Bottleneck and Adaptive Processor Power keep their own observation and ownership rules.
 - The existing CPU allocation coordinator remains the only owner of baselines and recovery. CPU Sets (Soft),
   Processor Affinity (Hard), Instance Balancing, and CPU Limiter all take precedence over zoning.
   Unsupported/multiple processor groups or invalid/empty partitions make zoning unavailable, never a silent All

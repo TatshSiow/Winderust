@@ -319,7 +319,7 @@ impl RuntimeCore {
         if let Err(error) = self.io_priority_controller.shutdown() {
             errors.push(format!("I/O Priority restoration failed: {error}"));
         }
-        self.run_adaptive_engine_process_update(&settings, false, None, &mut observations);
+        let _ = self.run_adaptive_engine_process_update(&settings, false, None, &mut observations);
         if let Err(error) = self.cpu_allocation_coordinator.shutdown() {
             errors.push(format!("CPU allocation restoration failed: {error}"));
         }
@@ -868,7 +868,7 @@ impl RuntimeCore {
         &mut self,
         settings: &Settings,
         observations: &mut CycleObservations,
-    ) -> (AdaptiveEngineProcessSnapshot, Vec<u32>) {
+    ) -> (Option<AdaptiveEngineProcessSnapshot>, Vec<u32>) {
         self.cpu_usage.percent = Some(100.0);
         self.cpu_usage_sampled_at = Some(Instant::now());
         self.adaptive_engine_process_manager.candidate_reads = Some(Vec::new());
@@ -887,15 +887,16 @@ impl RuntimeCore {
         waiting_for_power_source: bool,
         alternate_cpu_allocation_profile: Option<&Settings>,
         observations: &mut CycleObservations,
-    ) -> AdaptiveEngineProcessSnapshot {
+    ) -> Option<AdaptiveEngineProcessSnapshot> {
         if waiting_for_power_source {
-            return self
-                .adaptive_engine_process_manager
-                .pause_for_unknown_power_source(
-                    &mut self.cpu_allocation_coordinator,
-                    &mut self.priority_efficiency_controller,
-                    &mut self.action_log,
-                );
+            return Some(
+                self.adaptive_engine_process_manager
+                    .pause_for_unknown_power_source(
+                        &mut self.cpu_allocation_coordinator,
+                        &mut self.priority_efficiency_controller,
+                        &mut self.action_log,
+                    ),
+            );
         }
         if bottleneck_classifier_required(settings) {
             self.refresh_cpu_usage();
@@ -921,7 +922,11 @@ impl RuntimeCore {
                 foreground_process_id,
                 total_cpu_usage_percent: self.cpu_usage.percent,
                 user_idle_for,
-                excluded_process_id: self.by_running_app_manager.active_process_id(),
+                running_app: if by_running_app_required(settings) {
+                    self.by_running_app_manager.selection()
+                } else {
+                    &crate::rules::RunningAppSelection::NoMatch
+                },
                 explicit_cpu_allocation_rules: &explicit_cpu_allocation_rules,
                 observations,
             },
@@ -1063,6 +1068,9 @@ impl RuntimeCore {
         }
         let allow_cross_session =
             settings.is_some_and(|settings| settings.general.allow_cross_session_process_control);
+        let running_app = settings
+            .filter(|s| by_running_app_required(s))
+            .map(|_| self.by_running_app_manager.selection());
         let verified = self
             .adaptive_restraint_processes
             .as_deref()
@@ -1070,6 +1078,13 @@ impl RuntimeCore {
             .iter()
             .filter(|row| {
                 row.state == AdaptiveRestraintState::Verified
+                    && !running_app.is_some_and(|selection| {
+                        selection.excludes(
+                            row.process.id,
+                            Some(row.process.creation_time),
+                            Some(&row.process.executable_path),
+                        )
+                    })
                     && settings
                         .is_none_or(|s| !s.advanced.process_guard.excludes(&row.process.name))
             });
