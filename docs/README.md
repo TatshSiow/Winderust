@@ -4,8 +4,9 @@ Winderust is a Windows-only Rust application using CPUI with software rendering,
 TOML settings, and English and Traditional Chinese locales.
 [AGENTS.md](../AGENTS.md) contains the product contract and required safety checks.
 
-Work directly on `dev`. Create or switch branches only when the user explicitly
-requests it; promote tested changes to `main` for an explicitly requested release.
+Follow the [branch workflow](development.md#branch-workflow). Use `restruct` for the
+architectural migration and separate branches for fixes and features. Integrate
+through PRs to `dev`. Reserve `main` for validated releases.
 
 ## Find a feature
 

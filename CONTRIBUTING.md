@@ -53,13 +53,10 @@ The desktop UI uses CPUI with software rendering. Page editors live in
 runtime commands. `lifecycle.rs` owns the native window and tray integration.
 Keep Windows mutations in the existing typed services and controllers.
 
-Fork the repository, create a branch from `dev`, and make your change there.
-Releasable changes are integrated into `dev` before promotion to `main`.
-
-Maintainers and repository automation work directly on `dev` unless another branch
-is explicitly requested. External contributors use their fork and submit a pull
-request targeting `dev`. See the [documentation index](docs/README.md) and
-[development guide](docs/development.md) for implementation and validation details.
+Fork the repository and branch from the latest `dev` for each fix or feature.
+Submit separate pull requests to `dev`. Maintainers coordinate architectural
+migration work on `restruct` under the [branch workflow](docs/development.md#branch-workflow).
+See the [documentation index](docs/README.md) for implementation and validation details.
 Documentation-only changes require link/path, whitespace, and naming checks.
 
 ## Change Guidelines

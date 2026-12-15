@@ -77,4 +77,30 @@ if ((Find-ArchitectureBaseline $batch dev $lookup) -ne 'older,intermediate,remov
 if ((Find-ArchitectureBaseline @('removed', $approved) dev $lookup) -ne "$approved,removed") {
     throw 'Falling back to the release discarded a retirement.'
 }
+
+$branchLookup = {
+    param($revision, $branch)
+    if ($revision -eq 'missing') { return @{ total_count = 0; workflow_runs = @() } }
+    $run = $success.Clone()
+    $run.head_sha = $revision
+    $run.head_branch = if ($revision -eq 'migration') { 'restruct' } else { 'dev' }
+    if ($revision -eq 'failed') { $run.conclusion = 'failure' }
+    @{ total_count = 1; workflow_runs = @($run) }
+}
+$integration = @('failed', 'missing', 'verified', $approved)
+$migration = @('missing', 'migration', $approved)
+$contains = { param($sha) $sha -ceq 'verified' }
+# The dev checkpoint need not be in the migration's first-parent history.
+$limits = Find-MigrationBaseline $integration $migration $branchLookup $null $contains
+if ($limits -cne 'verified,missing,migration') {
+    throw "Lost the dev checkpoint or a retirement limit: $limits"
+}
+$initial = Find-MigrationBaseline $integration @($approved) $branchLookup $null $contains
+if ($initial -cne "verified,missing,$approved") {
+    throw 'The first migration push must also enforce dev.'
+}
+Assert-HistoryRejected { Find-MigrationBaseline @() $migration $branchLookup $null $contains }
+Assert-HistoryRejected { Find-MigrationBaseline @('failed', $approved) $migration $branchLookup $null { $true } }
+Assert-HistoryRejected { Find-MigrationBaseline $migration $migration $branchLookup $null { $true } }
+Assert-HistoryRejected { Find-MigrationBaseline $integration $migration $branchLookup $null { $false } }
 Write-Host 'Architecture baseline selection tests passed.'

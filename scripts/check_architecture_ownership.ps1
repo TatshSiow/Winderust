@@ -901,6 +901,7 @@ $revisions[0] = $base
 
 New-Item -ItemType Directory -Path target/architecture -Force | Out-Null
 $base | Set-Content -Encoding ascii target/architecture/base.commit
+$revisions | Set-Content -Encoding ascii target/architecture/comparisons.txt
 & "$PSScriptRoot/architecture/tests/baseline.ps1"
 
 $manifest = 'scripts/architecture/Cargo.toml'
