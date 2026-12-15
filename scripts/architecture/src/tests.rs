@@ -61,16 +61,27 @@ fn model_filesystem_checks_require_a_resolved_path_receiver() {
         r#"
         mod config {
             use std::path::{Path as P, PathBuf};
-            fn check(path: &P) {
+            fn check(path: &P, name: &str) {
                 path.is_file();
                 P::new("a").exists();
                 let owned = PathBuf::from("b");
                 owned.canonicalize();
+                path.join(name).exists();
+                owned.join("subdir").join(name).is_dir();
+                let joined = P::new("c").join(name);
+                joined.metadata();
             }
         }
         "#,
     );
-    for symbol in ["Path::is_file", "Path::exists", "PathBuf::canonicalize"] {
+    for symbol in [
+        "Path::is_file",
+        "Path::exists",
+        "PathBuf::canonicalize",
+        "PathBuf::exists",
+        "PathBuf::is_dir",
+        "PathBuf::metadata",
+    ] {
         assert!(dirty.violations.contains_key(&format!(
             "default\tmodel\tnative\tconfig#check\tstd::path::{symbol}"
         )));
@@ -82,8 +93,9 @@ fn model_filesystem_checks_require_a_resolved_path_receiver() {
             struct Catalog;
             fn inspect(path: &Path, end: Instant, data: &Catalog) {
                 path.file_name();
-                Path::new("x").join("y");
+                Path::new("x").join("y").file_name();
                 data.exists();
+                data.join("key").exists();
                 end.checked_sub(Duration::from_secs(1));
                 let _ = std::net::Ipv4Addr::LOCALHOST;
                 let _ = std::env::consts::OS;

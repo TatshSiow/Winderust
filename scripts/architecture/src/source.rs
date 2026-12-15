@@ -360,6 +360,20 @@ impl Walker<'_> {
             Expr::MethodCall(call) if call.method == "upgrade" && call.args.is_empty() => {
                 self.receiver_path(&call.receiver).upgrade()
             }
+            Expr::MethodCall(call) if call.method == "join" && call.args.len() == 1 => {
+                self.receiver_path(&call.receiver).project(|receiver| {
+                    let Receiver::Named(name) = receiver else {
+                        return Receiver::Unknown;
+                    };
+                    let reference = self.reference(join(name, "join"), call.method.span());
+                    match self.index.resolve(&reference).as_deref() {
+                        Some("std::path::Path::join" | "std::path::PathBuf::join") => {
+                            Receiver::Named("std::path::PathBuf".into())
+                        }
+                        _ => Receiver::Unknown,
+                    }
+                })
+            }
             Expr::Call(call) if call.args.len() <= 1 => {
                 let Expr::Path(func) = call.func.as_ref() else {
                     return Receiver::Unknown;
