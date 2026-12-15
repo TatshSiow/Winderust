@@ -1,0 +1,14 @@
+[package]
+name = "check-architecture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+
+# CI tooling only. Do not enable parser features in the Windows application.
+[workspace]
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }

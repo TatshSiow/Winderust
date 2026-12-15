@@ -50,6 +50,8 @@ pub(crate) struct ByRunningAppPreview {
 pub struct ByRunningAppManager {
     active: Option<ActiveByRunningApp<String>>,
     observation_known: Option<bool>,
+    #[cfg(test)]
+    pub(crate) use_catalog_for_candidate_reads: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -99,14 +101,32 @@ impl ByRunningAppManager {
         let Ok(processes) = observations.processes() else {
             return self.release(false);
         };
+        let session_source = process_session_id;
+        let path_source = observed_process_executable_path;
+        #[cfg(test)]
+        let session_source = |id| {
+            if self.use_catalog_for_candidate_reads {
+                processes.iter().find(|row| row.id == id)?.session_id
+            } else {
+                session_source(id)
+            }
+        };
+        #[cfg(test)]
+        let path_source = |row: &_| {
+            if !self.use_catalog_for_candidate_reads {
+                path_source(row)
+            } else {
+                row.image_path.clone()
+            }
+        };
         let (matched, known) = matching_rule_process(
             settings,
             process_guard,
             &processes,
             current_process_id,
             current_session_id,
-            process_session_id,
-            observed_process_executable_path,
+            session_source,
+            path_source,
         );
         let Some(matched) = matched else {
             return self.release(known);
@@ -628,6 +648,7 @@ mod tests {
         let manager = ByRunningAppManager {
             active: Some(active.into_owned()),
             observation_known: Some(true),
+            ..Default::default()
         };
         assert_eq!(manager.active_process_name(), Some("game.exe"));
         let reordered = ActiveByRunningApp {

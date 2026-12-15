@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   release:
@@ -55,6 +56,13 @@ jobs:
       - name: Ensure ripgrep is available
         shell: pwsh
         run: .\scripts\ensure_ripgrep.ps1
+
+      - name: Select verified architecture baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .\scripts\architecture\baseline.ps1
+          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline)" >> $env:GITHUB_ENV
 
       - name: Check architecture ownership
         run: .\scripts\check_architecture_ownership.ps1

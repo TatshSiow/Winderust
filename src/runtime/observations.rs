@@ -418,6 +418,12 @@ impl CycleObservations {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_session_source(mut self, source: fn() -> Option<u32>) -> Self {
+        self.sources.current_session_id = source;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_audio_source(
         mut self,
         source: fn() -> Result<BTreeSet<u32>, String>,

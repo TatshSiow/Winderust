@@ -36,6 +36,9 @@ the rules. Keep the map in sync with `Page` and run
 
 ## Change Checklist
 
+- Follow the [component dependency rules](docs/architecture.md#component-dependencies)
+  for every feature, test and fix. Route new work through existing owners. Add no
+  new callers to inherited violations. Review correctness fixes separately from moves.
 - Trace all callers before renaming or removing a setting.
 - Keep `Page`, navigation sections, render dispatch, locale keys, settings fields, backend status, scripts, and docs aligned with the same UI term.
 - Follow the [design spec](docs/design.md) for UI changes and the
@@ -48,7 +51,8 @@ the rules. Keep the map in sync with `Page` and run
   boundary changes, update `docs/windows-api-reference.md` with the
   implementation path, direct official reference when available, and any
   undocumented contract.
-- Before handoff, run `git diff --check`, `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn`, `cargo test --locked`, the legacy scan from the development guide, and `graphify update .` after code changes.
+- Before handoff, run the [development checks](docs/development.md#project-basics),
+  including the architecture, documentation and legacy checks. Update Graphify after code changes.
 
 ## graphify
 

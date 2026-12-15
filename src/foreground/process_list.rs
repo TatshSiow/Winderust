@@ -1314,13 +1314,23 @@ pub(crate) fn catalog_process_executable_path(
     verified_process_executable_path(process)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VERIFIED_PROCESS_PATH_LOOKUP: std::cell::Cell<fn(&ProcessInfo) -> Option<PathBuf>> =
+        const { std::cell::Cell::new(observed_process_executable_path) };
+}
+
 pub(crate) fn verified_process_executable_path(process: &ProcessInfo) -> Option<Cow<'_, Path>> {
     process.creation_time?;
     process
         .image_path
         .as_deref()
         .map(Cow::Borrowed)
-        .or_else(|| observed_process_executable_path(process).map(Cow::Owned))
+        .or_else(|| {
+            #[cfg(test)]
+            let observed_process_executable_path = VERIFIED_PROCESS_PATH_LOOKUP.get();
+            observed_process_executable_path(process).map(Cow::Owned)
+        })
         .filter(|path| path.is_absolute())
 }
 
