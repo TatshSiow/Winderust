@@ -1811,9 +1811,6 @@ fn run_background_automation(
             schedule.schedule_next(&mut scheduler, RefreshDomain::BottleneckClassifier, now);
         }
         priority.after_adaptive(&mut runner, &mut scheduler, &mut observations);
-        if let Some(visible) = observations.take_priority_visibility() {
-            priority_visibility = Some(visible);
-        }
         let command_statuses = if process_control_commands.is_empty() {
             ProcessControlCommandStatuses::default()
         } else {
@@ -1965,6 +1962,12 @@ fn run_background_automation(
             };
             update_memory_trim_status(&shared, status);
             scheduler.schedule_after(RefreshDomain::MemoryTrim, scheduled_at, interval);
+        }
+        // CPU rules and Memory Trim can reuse the same window matches until this point.
+        if plan.priority.needs_visible_windows(settings) {
+            if let Some(visible) = observations.take_priority_visibility() {
+                priority_visibility = Some(visible);
+            }
         }
         if schedule.is_due(&scheduler, RefreshDomain::ResourceThresholds, now) {
             let restores_affinity = |profile: &Settings| {

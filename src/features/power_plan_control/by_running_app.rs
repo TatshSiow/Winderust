@@ -92,7 +92,7 @@ impl ByRunningAppManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.release(false);
         };
 

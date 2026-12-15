@@ -27,7 +27,7 @@ use crate::{
         has_affinity_rules, has_duty_cycle_limits, AffinityLimiter, AffinityLimiterCycle,
         DutyLimiterCycle,
     },
-    foreground::{list_process_ids, process_count_label, process_session_id, ProcessInfo},
+    foreground::{list_process_ids, process_count_label, ProcessInfo},
 };
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -1292,7 +1292,12 @@ impl RuntimeCore {
                 .iter()
                 .find(|process| process.id == id)
                 .is_some_and(|process| {
-                    adaptive_power_launch_eligible(process, creation, process_guard)
+                    adaptive_power_launch_eligible(
+                        process,
+                        creation,
+                        process_guard,
+                        observations.current_session_id(),
+                    )
                 })
         });
         (changed || launch, foreground_cpu_percent)
@@ -2052,9 +2057,10 @@ fn adaptive_power_launch_eligible(
     process: &ProcessInfo,
     creation: u64,
     process_guard: &ProcessGuardSettings,
+    session: Option<u32>,
 ) -> bool {
     let self_id = std::process::id();
-    let Some(session) = process_session_id(self_id) else {
+    let Some(session) = session else {
         return false;
     };
     focus_process_priority_eligible(process_guard, process.id, &process.name, self_id, session)

@@ -24,8 +24,7 @@ use crate::audio_activity::active_audio_process_ids;
 
 use crate::config::{AppSuspensionRule, AppSuspensionSettings};
 use crate::foreground::{
-    process_list::normalize_path_slashes, process_session_id, same_executable_path,
-    ProcessActionTarget,
+    process_list::normalize_path_slashes, same_executable_path, ProcessActionTarget,
 };
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
@@ -555,7 +554,7 @@ impl AppSuspensionManager {
         };
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.pause_for_unknown_observations(
                 controller,
                 settings,

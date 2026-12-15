@@ -13,11 +13,8 @@ use crate::{
     config::{PriorityChildProtectionSettings, ProcessGuardSettings},
     control::process::{ProcessControlTarget, ProcessTargetKey},
     foreground::{
-        process_list::{
-            catalog_process_executable_path, normalize_path_slashes,
-            verified_process_executable_path,
-        },
-        process_session_id, ProcessInfo, ProtectedProcesses,
+        process_list::{normalize_path_slashes, verified_process_executable_path},
+        ProcessInfo, ProtectedProcesses,
     },
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
@@ -74,7 +71,8 @@ impl<'a> PriorityScan<'a> {
         }
 
         let current_id = std::process::id();
-        let session = process_session_id(current_id)
+        let session = observations
+            .current_session_id()
             .ok_or_else(|| PriorityPause::new("current Windows session is unknown"))?;
         let processes = observations
             .processes_with_paths()
@@ -87,7 +85,7 @@ impl<'a> PriorityScan<'a> {
             .map_err(|_| PriorityPause::new("visible windows are unavailable"))?;
         let foreground_path = foreground_process_id
             .filter(|_| detection.foreground)
-            .and_then(|id| catalog_process_executable_path(&processes, id))
+            .and_then(|id| observations.foreground_path_in(&processes, id))
             .map(Cow::into_owned);
         if requires_focus && foreground_path.is_none() {
             return Err(PriorityPause::new("foreground app is unknown"));

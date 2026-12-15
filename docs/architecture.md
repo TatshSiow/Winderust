@@ -197,9 +197,13 @@ Run the [development checks](development.md#project-basics) after architecture c
   `src/features/priority_control/classification.rs` assigns foreground, visible
   window, and background tiers and applies child protection. An unavailable
   service list blocks defaults while leaving explicit path rules available.
-  `src/runtime/observations.rs` shares visible-window membership for the same
-  catalog row and image path within a single pass. Paths queried on demand
-  bypass the membership cache.
+  `src/runtime/observations.rs` shares foreground and visible-window matches
+  across Priority Control, CPU Sets (Soft), Processor Affinity (Hard), CPU Limiter
+  and Memory Trim within a pass. Reuse requires the same fully enriched catalog row and
+  exact image path. Partial catalogs and paths queried on demand bypass the
+  cache. The focused app's row number is a hint. Each lookup checks the PID
+  and resolves the path from the current row. The worker reads its own Windows session ID once when needed and
+  retries an unknown session on the next pass. Target checks remain independent.
   `src/features/priority_control/reconciliation.rs` selects targets for I/O
   Priority, GPU Priority, and Dynamic Priority Boost. A focus-dependent rule can
   pause the whole pass before any claim changes. Suppressed instances stay in

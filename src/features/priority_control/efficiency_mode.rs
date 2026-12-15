@@ -14,10 +14,7 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     features::record_process_mutation_failure,
-    foreground::{
-        process_list::{catalog_process_executable_path, verified_process_executable_path},
-        process_session_id,
-    },
+    foreground::process_list::verified_process_executable_path,
     rules::{ExecutionFailureTracker, ExecutionSuppression},
     runtime::observations::CycleObservations,
 };
@@ -138,7 +135,7 @@ impl EfficiencyModeManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.paused_snapshot(
                 controller,
                 action_log,
@@ -161,7 +158,7 @@ impl EfficiencyModeManager {
         let scanned_processes = processes.len();
         let foreground_process_id = foreground_process_id.filter(|_| needs_foreground);
         let foreground_executable_path =
-            foreground_process_id.and_then(|id| catalog_process_executable_path(&processes, id));
+            foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
         if needs_foreground && foreground_executable_path.is_none() {
             return self.paused_snapshot(
                 controller,

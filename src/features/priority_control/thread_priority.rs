@@ -12,10 +12,7 @@ use crate::{
         },
     },
     features::record_process_mutation_failure,
-    foreground::{
-        process_list::{catalog_process_executable_path, normalize_path_slashes},
-        process_session_id,
-    },
+    foreground::process_list::normalize_path_slashes,
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -120,7 +117,7 @@ impl ThreadPriorityManager {
         let current_session_id = if allow_cross_session_process_control {
             None
         } else {
-            let Some(session_id) = process_session_id(current_process_id) else {
+            let Some(session_id) = observations.current_session_id() else {
                 return self.paused_snapshot(
                     controller,
                     action_log,
@@ -144,7 +141,7 @@ impl ThreadPriorityManager {
         };
         let foreground_executable_path = foreground_process_id
             .filter(|_| settings.foreground_detection_enabled)
-            .and_then(|id| catalog_process_executable_path(&processes, id));
+            .and_then(|id| observations.foreground_path_in(&processes, id));
         let foreground_process_id =
             foreground_process_id.filter(|_| foreground_executable_path.is_some());
         let focus_unknown =

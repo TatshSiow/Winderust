@@ -17,11 +17,7 @@ use crate::{
     features::record_process_mutation_failure,
     foreground::{
         is_process_guard_override_path,
-        process_list::{
-            catalog_process_executable_path, normalize_path_slashes,
-            verified_process_executable_path,
-        },
-        process_session_id,
+        process_list::{normalize_path_slashes, verified_process_executable_path},
     },
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
@@ -219,7 +215,7 @@ impl ProcessPriorityManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return ProcessPriorityPlan::Paused("current Windows session is unknown", None);
         };
 
@@ -231,7 +227,7 @@ impl ProcessPriorityManager {
         };
         let foreground_executable_path = foreground_process_id
             .filter(|_| settings.foreground_detection_enabled)
-            .and_then(|id| catalog_process_executable_path(&processes, id));
+            .and_then(|id| observations.foreground_path_in(&processes, id));
         let foreground_process_id =
             foreground_process_id.filter(|_| foreground_executable_path.is_some());
         let focus_unknown =

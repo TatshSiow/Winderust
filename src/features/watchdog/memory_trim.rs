@@ -16,10 +16,7 @@ use crate::{
         process::{ProcessControlError, ProcessControlTarget},
     },
     cpu::{process_cpu_usage_percent, ProcessCpuSample},
-    foreground::{
-        executable_grouping_key, is_foreground_process, process_executable_path,
-        process_list::catalog_process_executable_path, same_executable_path, ProtectedProcesses,
-    },
+    foreground::{executable_grouping_key, process_executable_path, same_executable_path},
     memory_units::capacity_label,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
@@ -275,7 +272,7 @@ impl MemoryTrimManager {
 
         let scanned_processes = processes.len();
         let foreground_executable_path =
-            foreground_process_id.and_then(|id| catalog_process_executable_path(&processes, id));
+            foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
         if settings.exclude_foreground && foreground_executable_path.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
@@ -295,12 +292,7 @@ impl MemoryTrimManager {
                     ..Default::default()
                 };
             };
-            Some(ProtectedProcesses::capture(
-                &processes,
-                false,
-                None,
-                process_ids,
-            ))
+            Some(observations.visible_apps_for_owners(&processes, process_ids))
         } else {
             None
         };
@@ -322,7 +314,7 @@ impl MemoryTrimManager {
         let mut target_processes = BTreeMap::new();
         let mut active_target_paths = BTreeSet::new();
         let mut observed_tracked_processes = BTreeSet::new();
-        for process in processes.iter() {
+        for (index, process) in processes.iter().enumerate() {
             if self.tracked.get(&process.id).is_some_and(|tracked| {
                 process
                     .creation_time
@@ -353,15 +345,15 @@ impl MemoryTrimManager {
             }
             // Window state can change between passes. Preserve failures for running apps.
             active_target_paths.insert(executable_grouping_key(&executable_path).into_owned());
-            if is_foreground_process(
-                process.id,
+            let (focused, visible) = observations.process_window_flags(
+                index,
+                process,
                 &executable_path,
                 foreground_process_id,
                 foreground_executable_path.as_deref(),
-            ) || visible_processes
-                .as_ref()
-                .is_some_and(|visible| visible.contains(process.id, &executable_path))
-            {
+                visible_processes.as_deref(),
+            );
+            if focused || visible {
                 continue;
             }
 

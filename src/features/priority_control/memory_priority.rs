@@ -14,11 +14,7 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     features::record_process_mutation_failure,
-    foreground::{
-        process_count_label,
-        process_list::{catalog_process_executable_path, verified_process_executable_path},
-        process_session_id,
-    },
+    foreground::{process_count_label, process_list::verified_process_executable_path},
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -106,7 +102,7 @@ impl MemoryPriorityManager {
         }
 
         let current_process_id = std::process::id();
-        let Some(current_session_id) = process_session_id(current_process_id) else {
+        let Some(current_session_id) = observations.current_session_id() else {
             return self.paused_snapshot(
                 controller,
                 ControlOwner::MemoryPriority,
@@ -133,7 +129,7 @@ impl MemoryPriorityManager {
 
         let foreground_executable_path = foreground_process_id
             .filter(|_| settings.foreground_detection_enabled)
-            .and_then(|id| catalog_process_executable_path(&processes, id));
+            .and_then(|id| observations.foreground_path_in(&processes, id));
         let foreground_process_id =
             foreground_process_id.filter(|_| foreground_executable_path.is_some());
         let focus_unknown =

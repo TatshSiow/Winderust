@@ -2,6 +2,7 @@
 //! process eligibility, foreground and protected children are always observed anew.
 use super::{CycleObservations, Observation, ProcessInfo, ProtectedProcesses};
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -70,7 +71,6 @@ impl CycleObservations {
         self.priority_windows.current.take()
     }
 
-    /// Earlier, partially enriched catalogs must not populate the shared window set.
     pub(crate) fn priority_visible_processes(
         &mut self,
         processes: &Arc<[ProcessInfo]>,
@@ -80,7 +80,18 @@ impl CycleObservations {
             static DISABLED: LazyLock<Arc<ProtectedProcesses>> = LazyLock::new(Arc::default);
             return Ok(Arc::clone(&DISABLED));
         }
+        let owners = self.visible_window_process_ids()?;
+        Ok(self.visible_apps_for_owners(processes, owners))
+    }
+
+    /// Only the complete catalog and this pass's observed owners can share path matches.
+    pub(crate) fn visible_apps_for_owners(
+        &mut self,
+        processes: &Arc<[ProcessInfo]>,
+        owners: Arc<BTreeSet<u32>>,
+    ) -> Arc<ProtectedProcesses> {
         let shared_catalog = self.process_paths_enriched
+            && matches!(&self.visible_window_process_ids, Observation::Available(current) if Arc::ptr_eq(current, &owners))
             && matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes));
         if let Some(cache) = self
             .priority_windows
@@ -88,14 +99,30 @@ impl CycleObservations {
             .as_ref()
             .filter(|_| shared_catalog)
         {
-            return Ok(Arc::clone(&cache.visible));
+            return Arc::clone(&cache.visible);
         }
-        let owners = self.visible_window_process_ids()?;
         let visible = Arc::new(ProtectedProcesses::capture(processes, false, None, owners));
         if shared_catalog {
             self.priority_windows.capture(processes, &visible);
         }
-        Ok(visible)
+        visible
+    }
+
+    pub(crate) fn process_window_flags(
+        &mut self,
+        index: usize,
+        process: &ProcessInfo,
+        path: &Path,
+        foreground_id: Option<u32>,
+        foreground_path: Option<&Path>,
+        visible: Option<&ProtectedProcesses>,
+    ) -> (bool, bool) {
+        let focused =
+            self.priority_foreground_match(foreground_id, foreground_path, index, process, path);
+        let windowed = !focused
+            && visible
+                .is_some_and(|windows| self.priority_visible_match(windows, index, process, path));
+        (focused, windowed)
     }
 
     pub(crate) fn priority_visible_match(

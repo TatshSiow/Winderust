@@ -17,7 +17,7 @@ use crate::{
         foreground_process_id, is_foreground_process,
         process_list::{
             enrich_policy_process_path, list_catalog_process_entries, list_process_ancestry,
-            observe_policy_process_metadata, process_cpu_times,
+            observe_policy_process_metadata, process_cpu_times, verified_process_executable_path,
         },
         top_level_window_process_ids, visible_window_process_ids, ProcessInfo, ProtectedProcesses,
     },
@@ -126,6 +126,7 @@ struct ObservationSources {
     cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
     service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
     active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    current_session_id: fn() -> Option<u32>,
 }
 
 impl Default for ObservationSources {
@@ -142,6 +143,7 @@ impl Default for ObservationSources {
             service_process_ids:
                 crate::platform::windows::service_hosts::active_service_process_ids,
             active_audio_process_ids,
+            current_session_id: || crate::foreground::process_session_id(std::process::id()),
         }
     }
 }
@@ -165,12 +167,14 @@ pub(crate) struct CycleObservations {
     foreground_process: Observation<Option<ForegroundProcess>>,
     visible_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     priority_focus: Option<PriorityFocus>,
+    foreground_row: Option<usize>,
     priority_windows: PriorityWindows,
     pub(crate) priority_eligibility: PriorityEligibility,
     reuse_priority_checks: bool,
     priority_check_reused: bool,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
     active_audio_process_ids: OnceCell<Option<BTreeSet<u32>>>,
+    current_session_id: OnceCell<Option<u32>>,
     priority_focused_children: Option<Arc<BTreeSet<u32>>>,
     priority_visible_children: Option<Arc<BTreeSet<u32>>>,
     cpu_topology: Observation<Arc<crate::cpu_topology::CpuTopology>>,
@@ -218,6 +222,12 @@ impl CycleObservations {
             .as_ref()
     }
 
+    pub(crate) fn current_session_id(&self) -> Option<u32> {
+        *self
+            .current_session_id
+            .get_or_init(self.sources.current_session_id)
+    }
+
     fn with_sources(sources: ObservationSources) -> Self {
         Self {
             sources,
@@ -232,12 +242,14 @@ impl CycleObservations {
             foreground_process: Observation::NotRequested,
             visible_window_process_ids: Observation::NotRequested,
             priority_focus: None,
+            foreground_row: None,
             priority_windows: PriorityWindows::default(),
             priority_eligibility: PriorityEligibility::default(),
             reuse_priority_checks: false,
             priority_check_reused: false,
             top_level_window_process_ids: Observation::NotRequested,
             active_audio_process_ids: OnceCell::new(),
+            current_session_id: OnceCell::new(),
             priority_focused_children: None,
             priority_visible_children: None,
             cpu_topology: Observation::NotRequested,
@@ -276,8 +288,22 @@ impl CycleObservations {
             && !matches!(self.service_process_ids, Observation::Unavailable(_))
     }
 
+    /// Reuse only the row position. Always verify the image from the supplied snapshot.
+    pub(crate) fn foreground_path_in<'a>(
+        &mut self,
+        processes: &'a [ProcessInfo],
+        id: u32,
+    ) -> Option<Cow<'a, Path>> {
+        let row = self
+            .foreground_row
+            .filter(|&index| processes.get(index).is_some_and(|process| process.id == id))
+            .or_else(|| processes.iter().position(|process| process.id == id));
+        self.foreground_row = row;
+        verified_process_executable_path(&processes[row?])
+    }
+
     /// A single focus group can span many PIDs. Compare its path once per row,
-    /// even if several priority policies need the group in the same pass.
+    /// even if several policies need the group in the same pass.
     pub(crate) fn priority_foreground_match(
         &mut self,
         foreground_id: Option<u32>,
@@ -344,6 +370,13 @@ impl CycleObservations {
         let visible =
             (settings.visible_window_app_children && !window_owners.is_empty()).then(|| {
                 Arc::clone(self.priority_visible_children.get_or_insert_with(|| {
+                    if window_owners.len() == 1
+                        && window_owners.first().copied() == foreground_process_id
+                    {
+                        if let Some(children) = &focused {
+                            return Arc::clone(children);
+                        }
+                    }
                     Arc::new(visible_window_descendants(processes, window_owners))
                 }))
             });
@@ -1583,10 +1616,17 @@ mod tests {
             .priority_visible_processes(&early, true)
             .unwrap()
             .contains(43, old));
-        let second = observations
-            .priority_visible_processes(&enriched, true)
-            .unwrap();
+        let owners = observations.visible_window_process_ids().unwrap();
+        let second = observations.visible_apps_for_owners(&enriched, owners);
         assert!(Arc::ptr_eq(&first, &second));
+        let unrelated = observations.visible_apps_for_owners(&enriched, Arc::default());
+        assert!(!unrelated.contains(43, updated));
+        assert!(Arc::ptr_eq(
+            &first,
+            &observations
+                .priority_visible_processes(&enriched, true)
+                .unwrap()
+        ));
         assert_eq!(VISIBLE_WINDOW_CALLS.load(Ordering::Relaxed), 1);
 
         let mut next = CycleObservations::with_processes(processes().unwrap())
@@ -1642,6 +1682,16 @@ mod tests {
         let row = &catalog[1];
         let path = row.image_path.as_deref().unwrap();
         let other = Path::new(r"C:\Other\test.exe");
+        assert_eq!(pass.foreground_path_in(&catalog, 42).as_deref(), Some(path));
+        let mut changed = catalog.to_vec();
+        changed.swap(0, 1);
+        changed[1].image_path = Some(other.to_owned());
+        assert_eq!(
+            pass.foreground_path_in(&changed, 42).as_deref(),
+            Some(other)
+        );
+        changed[1].creation_time = None;
+        assert_eq!(pass.foreground_path_in(&changed, 42), None);
         assert!(pass.priority_foreground_match(Some(42), Some(path), 1, row, path));
         assert_eq!(
             &*pass.priority_focus.as_ref().unwrap().matches,
@@ -1741,6 +1791,20 @@ mod tests {
         ];
         let windows =
             ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([6, 9, 11]));
+        let single = ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([1]));
+        let shared = CycleObservations::default().priority_child_protection(
+            PriorityChildProtectionSettings {
+                focused_app_children: true,
+                visible_window_app_children: true,
+            },
+            &processes,
+            Some(1),
+            &single,
+        );
+        assert!(Arc::ptr_eq(
+            &shared.focused.unwrap(),
+            &shared.visible.unwrap()
+        ));
         let mut observations = CycleObservations::default();
         for (focused, visible, expected) in [
             (true, true, &[2, 3, 7, 8, 10][..]),
@@ -1964,6 +2028,21 @@ mod tests {
         }
         observations.foreground_process = Observation::Available(None);
         assert!(observations.noncritical_foreground_process().is_none());
+    }
+
+    #[test]
+    fn current_session_is_read_once_per_pass_even_if_unknown() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let sources = ObservationSources {
+            current_session_id: || (READS.fetch_add(1, Ordering::Relaxed) != 0).then_some(7),
+            ..ObservationSources::default()
+        };
+        for expected in [None, Some(7)] {
+            let pass = CycleObservations::with_sources(sources);
+            assert_eq!(pass.current_session_id(), expected);
+            assert_eq!(pass.current_session_id(), expected);
+        }
+        assert_eq!(READS.load(Ordering::Relaxed), 2);
     }
 
     #[test]

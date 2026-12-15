@@ -69,18 +69,14 @@ impl<'a> PriorityClassifier<'a> {
         process: &ProcessInfo,
         path: &Path,
     ) -> Option<(PriorityProcessTier, bool)> {
-        let foreground = self.observations.priority_foreground_match(
-            self.foreground_id,
-            self.foreground_path,
+        let (foreground, visible) = self.observations.process_window_flags(
             index,
             process,
             path,
+            self.foreground_id,
+            self.foreground_path,
+            self.visible,
         );
-        let visible = !foreground
-            && self.visible.is_some_and(|windows| {
-                self.observations
-                    .priority_visible_match(windows, index, process, path)
-            });
         let tier = PriorityProcessTier::from_flags(foreground, visible);
         if tier == PriorityProcessTier::Background && self.children.contains(process.id) {
             return None;
