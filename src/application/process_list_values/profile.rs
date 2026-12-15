@@ -20,7 +20,7 @@ thread_local! {
 
 pub(super) fn sample(sampler: &mut LiveSampler) -> (LiveSnapshot, StageTimings) {
     ACTIVE.set(Some((Instant::now(), StageTimings::default())));
-    let snapshot = sampler.sample(true, true);
+    let snapshot = sampler.sample(true, true, Default::default());
     let (_, timings) = ACTIVE.take().expect("profiled refresh timings");
     (snapshot, timings)
 }

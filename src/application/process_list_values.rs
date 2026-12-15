@@ -13,10 +13,12 @@ use crate::{
     memory_units::MEBIBYTE,
 };
 
+mod priorities;
 #[cfg(test)]
 mod profile;
 mod sampling;
 
+pub(crate) use priorities::{PriorityRequest, PriorityState};
 #[cfg(test)]
 pub(crate) use sampling::Population;
 pub(crate) use sampling::{LiveSampler, LiveSnapshot, Snapshot};
@@ -153,9 +155,7 @@ pub(crate) fn read_current(
     allow: bool,
     guard: &ProcessGuardSettings,
 ) -> CurrentControls {
-    use crate::control::dynamic_priority_boost::{
-        current_dynamic_priority_boost_state, DynamicPriorityBoostState,
-    };
+    use crate::control::dynamic_priority_boost::current_dynamic_priority_boost_state;
     use crate::control::priority_efficiency::{current_efficiency_mode, current_process_priority};
 
     use crate::control::{
@@ -204,16 +204,7 @@ pub(crate) fn read_current(
         shared_value(&observed, |target| {
             current_dynamic_priority_boost_state(target, allow)
                 .ok()
-                .map(|value| {
-                    Value::DynamicBoost(match value {
-                        DynamicPriorityBoostState::Enabled => {
-                            ProcessDynamicPriorityBoostSetting::Enabled
-                        }
-                        DynamicPriorityBoostState::Disabled => {
-                            ProcessDynamicPriorityBoostSetting::Disabled
-                        }
-                    })
-                })
+                .map(priorities::boost_value)
         }),
     ]
     .into_iter()

@@ -358,6 +358,7 @@ process_list:
   shared_gpu_memory: "Shared GPU Memory"
   user: "User"
   mixed_accounts_or_sessions: "Mixed accounts or sessions"
+  mixed: "Mixed"
   user_unavailable: "Unavailable"
   rule_details: "Process Rule Details"
   details_priority: "Priority"

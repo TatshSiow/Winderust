@@ -232,8 +232,8 @@ Open priority menus on hover or keyboard activation. Keep all three levels insid
   confirmation title and button to the command, identify children for tree actions and warn about unsaved work.
   Escape or Cancel dismisses.
 - Efficiency mode requires both EcoQoS and `IDLE_PRIORITY_CLASS`.
-- Process List Settings groups display, columns and statuses. Default to all columns with Access denied and
-  Unavailable processes hidden. Apply immediately and persist portably.
+- Process List Settings shows standard columns by default and hides Access denied and Unavailable processes.
+  Choose optional columns under Priority Control. Apply immediately and persist portably.
 
 ### Rule details and resource columns
 
@@ -247,6 +247,7 @@ outside scrolling. Stage rule edits for workspace Save.
 | CPU Time | Cumulative user and kernel time in hours, minutes and seconds. Sort at full precision. |
 | GPU Usage | Busiest engine percentage. Sort unrounded. |
 | Dedicated / Shared GPU Memory | Independent visibility. Collect both when either is visible. Show MiB and sort by bytes. |
+| Priority Control | Show current Windows values. Sort by level or disabled/enabled. Show Mixed for differing readings and a dash for missing readings. |
 
 Keep missing values distinct from zero. Total CPU and memory only for fully sampled groups. Sample GPU on visible
 enabled columns during refresh. Show dashes for unavailable and grouped GPU values because allocations can overlap.

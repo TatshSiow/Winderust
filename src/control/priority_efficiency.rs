@@ -23,7 +23,7 @@ use crate::{
 use super::process::{
     open_process_for_property_query, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
     ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
@@ -2985,16 +2985,20 @@ pub(crate) fn current_process_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessPrioritySetting, ProcessControlError> {
-    let mut platform = WindowsPriorityEfficiencyPlatform;
-    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
-    let raw = platform.query_priority(&process)?;
-    PriorityClassValue::from_raw(raw)
-        .map(PriorityClassValue::setting)
-        .ok_or_else(|| {
-            ProcessControlError::Unavailable(format!(
-                "Windows returned unsupported Process Priority value {raw}."
-            ))
-        })
+    ProcessProperties::open(target, allow_cross_session_process_control)?.priority()
+}
+
+impl ProcessProperties {
+    pub(crate) fn priority(&self) -> Result<ProcessPrioritySetting, ProcessControlError> {
+        let raw = WindowsPriorityEfficiencyPlatform.query_priority(&self.handle)?;
+        PriorityClassValue::from_raw(raw)
+            .map(PriorityClassValue::setting)
+            .ok_or_else(|| {
+                ProcessControlError::Unavailable(format!(
+                    "Windows returned unsupported Process Priority value {raw}."
+                ))
+            })
+    }
 }
 
 pub(crate) fn current_efficiency_mode(

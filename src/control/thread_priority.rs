@@ -20,9 +20,9 @@ use crate::{
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_property_query, open_process_for_thread_control,
-    open_process_for_thread_snapshot, ControlOwner, ProcessControlError, ProcessControlTarget,
-    ProcessIdentity, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    apply_journaled_change, open_process_for_thread_control, open_process_for_thread_snapshot,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[cfg(test)]
@@ -1134,27 +1134,34 @@ pub(crate) fn current_process_thread_priority(
     allow_cross_session_process_control: bool,
     inventory: &mut ThreadInventory,
 ) -> Result<Option<ProcessThreadPrioritySetting>, String> {
-    let mut platform = WindowsThreadPriorityPlatform;
-    // Hold the verified process object throughout the inventory read so its PID cannot be reused.
-    let _process = open_process_for_property_query(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?;
-    let thread_ids = inventory
-        .ids(&mut platform, target.id)
-        .map_err(|error| error.to_string())?;
-    if thread_ids.is_empty() {
-        return Err(ProcessControlError::ProcessExited.to_string());
-    }
-    let mut current = None;
-    for &thread_id in thread_ids {
-        let priority = windows_thread_priority::query_thread_for_process(thread_id, target.id)
-            .map_err(map_thread_priority_error)
+    ProcessProperties::open(target, allow_cross_session_process_control)
+        .map_err(|error| error.to_string())?
+        .thread_priority(inventory)
+}
+
+impl ProcessProperties {
+    pub(crate) fn thread_priority(
+        &self,
+        inventory: &mut ThreadInventory,
+    ) -> Result<Option<ProcessThreadPrioritySetting>, String> {
+        let thread_ids = inventory
+            .ids(&mut WindowsThreadPriorityPlatform, self.id)
             .map_err(|error| error.to_string())?;
-        if current.is_some_and(|existing| existing != priority) {
-            return Ok(None);
+        if thread_ids.is_empty() {
+            return Err(ProcessControlError::ProcessExited.to_string());
         }
-        current = Some(priority);
+        let mut current = None;
+        for &thread_id in thread_ids {
+            let priority = windows_thread_priority::query_thread_for_process(thread_id, self.id)
+                .map_err(map_thread_priority_error)
+                .map_err(|error| error.to_string())?;
+            if current.is_some_and(|existing| existing != priority) {
+                return Ok(None);
+            }
+            current = Some(priority);
+        }
+        current.map(thread_priority_setting_from_value).transpose()
     }
-    Ok(current.map(thread_priority_setting_from_value))
 }
 
 pub(crate) fn thread_priority_is_actionable(priority: ProcessThreadPrioritySetting) -> bool {
@@ -1180,18 +1187,13 @@ fn thread_priority_value(priority: ProcessThreadPrioritySetting) -> Option<i32> 
     }
 }
 
-fn thread_priority_setting_from_value(priority: i32) -> ProcessThreadPrioritySetting {
-    match priority {
-        windows_thread_priority::PRIORITY_TIME_CRITICAL => {
-            ProcessThreadPrioritySetting::TimeCritical
-        }
-        windows_thread_priority::PRIORITY_HIGHEST => ProcessThreadPrioritySetting::Highest,
-        windows_thread_priority::PRIORITY_ABOVE_NORMAL => ProcessThreadPrioritySetting::AboveNormal,
-        windows_thread_priority::PRIORITY_BELOW_NORMAL => ProcessThreadPrioritySetting::BelowNormal,
-        windows_thread_priority::PRIORITY_LOWEST => ProcessThreadPrioritySetting::Lowest,
-        windows_thread_priority::PRIORITY_IDLE => ProcessThreadPrioritySetting::Idle,
-        _ => ProcessThreadPrioritySetting::Normal,
-    }
+fn thread_priority_setting_from_value(
+    priority: i32,
+) -> Result<ProcessThreadPrioritySetting, String> {
+    ProcessThreadPrioritySetting::ADVANCED_ALL
+        .into_iter()
+        .find(|&level| thread_priority_value(level) == Some(priority))
+        .ok_or_else(|| format!("Windows returned unsupported Thread Priority value {priority}."))
 }
 
 fn thread_priority_label(priority: i32) -> &'static str {
@@ -1237,6 +1239,15 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn thread_readback_distinguishes_normal_from_unavailable_values() {
+        assert_eq!(
+            thread_priority_setting_from_value(windows_thread_priority::PRIORITY_NORMAL),
+            Ok(ProcessThreadPrioritySetting::Normal)
+        );
+        assert!(thread_priority_setting_from_value(3).is_err());
+    }
 
     #[derive(Clone)]
     struct FakeThread {

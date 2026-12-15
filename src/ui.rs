@@ -31,6 +31,7 @@ pub(super) use workspace::run_workspace;
 
 use table::rule_table;
 
+use crate::application::process_list_values::PriorityRequest;
 use crate::backend::dashboard_metrics::{DashboardMetrics, Sample};
 use crate::config::AppLanguage;
 use crate::platform::windows::gpu_memory::GpuMemorySample;
@@ -86,12 +87,18 @@ fn test_both_languages(run: impl FnOnce(AppLanguage)) {
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ReadRequest {
     Preview,
     Metrics,
-    Dashboard { gpu_usage: bool, gpu_memory: bool },
-    Status { generation: u64 },
+    Dashboard {
+        gpu_usage: bool,
+        gpu_memory: bool,
+        priorities: PriorityRequest,
+    },
+    Status {
+        generation: u64,
+    },
 }
 
 enum Reading {
@@ -144,7 +151,12 @@ impl Reader {
                         ReadRequest::Dashboard {
                             gpu_usage,
                             gpu_memory,
-                        } => match live_processes.sample_initial_rows(gpu_usage, gpu_memory) {
+                            priorities,
+                        } => match live_processes.sample_initial_rows(
+                            gpu_usage,
+                            gpu_memory,
+                            &priorities,
+                        ) {
                             Some(Ok(snapshot)) => {
                                 if readings.send(Reading::DashboardRows(snapshot)).is_err() {
                                     break;
@@ -158,9 +170,9 @@ impl Reader {
                                 )
                             }
                             Some(Err(error)) => Reading::Dashboard(Err(error)),
-                            None => {
-                                Reading::Dashboard(live_processes.sample(gpu_usage, gpu_memory))
-                            }
+                            None => Reading::Dashboard(
+                                live_processes.sample(gpu_usage, gpu_memory, priorities),
+                            ),
                         },
                         ReadRequest::Status { generation } => {
                             let fallback = started + (STATUS_REFRESH_FALLBACK - READ_INTERVAL);
@@ -236,7 +248,7 @@ impl Reader {
                 self.status_urgent.store(false, Ordering::Relaxed);
             }
             self.request
-                .send((request, waker))
+                .send((request.clone(), waker))
                 .map_err(|_| TryRecvError::Disconnected)?;
             self.in_flight = Some(request);
         }
@@ -329,6 +341,7 @@ fn profile_dashboard_start() {
             ReadRequest::Dashboard {
                 gpu_usage: true,
                 gpu_memory: true,
+                priorities: PriorityRequest::default(),
             },
             Waker::new(|| {}),
         )
@@ -390,6 +403,7 @@ mod tests {
         let dashboard = || ReadRequest::Dashboard {
             gpu_usage: false,
             gpu_memory: true,
+            priorities: PriorityRequest::default(),
         };
         assert!(reader
             .refresh(dashboard(), waker.clone())
@@ -409,7 +423,8 @@ mod tests {
             Ok((
                 ReadRequest::Dashboard {
                     gpu_usage: false,
-                    gpu_memory: true
+                    gpu_memory: true,
+                    ..
                 },
                 _
             ))
@@ -421,10 +436,11 @@ mod tests {
         let dashboard = ReadRequest::Dashboard {
             gpu_usage: true,
             gpu_memory: true,
+            priorities: PriorityRequest::default(),
         };
         for coalesced in [false, true] {
             let next_request = if coalesced {
-                dashboard
+                dashboard.clone()
             } else {
                 ReadRequest::Status { generation: 8 }
             };
@@ -433,7 +449,7 @@ mod tests {
             let mut reader = Reader {
                 request,
                 readings,
-                in_flight: Some(dashboard),
+                in_flight: Some(dashboard.clone()),
                 status_urgent: Arc::new(AtomicBool::new(false)),
             };
             let waker = Waker::new(|| {});
@@ -450,7 +466,7 @@ mod tests {
                 )])
             } else {
                 assert!(matches!(
-                    reader.refresh(next_request, waker.clone()).unwrap(),
+                    reader.refresh(next_request.clone(), waker.clone()).unwrap(),
                     Some(Reading::DashboardRows(_))
                 ));
                 assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));

@@ -37,8 +37,10 @@
   Winderust can capture its mask, apply the rule and later restore it. **Adaptive Engine** skips `audiodg.exe`
   while its guard is on. Add an Adaptive Engine exclusion to keep skipping it after turning the guard off. Saving a
   name or path exclusion needs no process modification access.
-- Process List shows a current priority, Dynamic Priority Boost, or Efficiency Mode value for a group only when
-  every selected process has a matching verified value. Readback follows Allow cross-session process control.
+- In **Dashboard → Process List Settings → Priority Control**, select Process Priority, Thread Priority, I/O Priority,
+  GPU Priority, Memory Priority, Dynamic Priority Boost or Efficiency Mode. Expand a mixed group to compare processes.
+  Different thread levels within one process also show **Mixed**. A missing reading in a group gives a dash.
+  Readback follows Allow cross-session process control.
   Immediate Action can display Process Priority, Efficiency Mode, group-0 hard affinity, Dynamic Priority Boost,
   Thread Priority, I/O Priority and Memory Priority when Windows grants query access to the identified target. GPU
   Priority readback also requires process control access and an eligible target. Eligible selections with unknown

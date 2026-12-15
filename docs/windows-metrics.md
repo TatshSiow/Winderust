@@ -14,6 +14,12 @@ available. An empty or unavailable snapshot triggers a fresh Toolhelp read.
 Runtime observations enrich the rows with creation time and policy metadata
 through the existing process-handle queries. Confirmed tree actions always
 enumerate with Toolhelp independently of these catalogs.
+
+The [Priority Control columns](../src/application/process_list_values/priorities.rs) use the same Dashboard refresh.
+They reuse the Efficiency Mode sample, one verified query handle per process for the five query-only priorities
+and one [thread inventory](windows-priority.md#shared-thread-priority-inventory) per refresh. GPU Priority keeps its
+separate guarded access check. Hidden priority columns request no extra reads.
+
 With GPU columns off, `list_processes_with_resources` samples CPU, memory,
 and Efficiency Mode on the same limited-query handle as the catalog entry.
 One `GetProcessTimes` call supplies creation time and CPU counters. When a

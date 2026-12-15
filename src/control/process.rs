@@ -617,6 +617,24 @@ fn open_process_with_access(
     Ok((identity, handle))
 }
 
+/// Holds the verified process object across property reads so its PID cannot be reused.
+pub(crate) struct ProcessProperties {
+    pub(super) id: u32,
+    pub(super) handle: WinHandle,
+}
+
+impl ProcessProperties {
+    pub(crate) fn open(
+        target: &ProcessActionTarget,
+        allow_cross_session_process_control: bool,
+    ) -> Result<Self, ProcessControlError> {
+        Ok(Self {
+            id: target.id,
+            handle: open_process_for_property_query(target, allow_cross_session_process_control)?,
+        })
+    }
+}
+
 pub(crate) fn open_process_for_property_query(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,

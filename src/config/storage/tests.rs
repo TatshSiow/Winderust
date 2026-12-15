@@ -1558,6 +1558,7 @@ fn toml_round_trip_preserves_settings() {
             grouped: false,
             memory_percentage: true,
             hidden_columns: vec![crate::config::ProcessListColumn::SharedGpuMemory],
+            priority_columns: crate::config::ProcessListColumn::PRIORITY.to_vec(),
             hidden_statuses: vec![crate::config::ProcessListStatus::Suspended],
         },
         general: GeneralSettings {

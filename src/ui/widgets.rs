@@ -145,6 +145,47 @@ pub(super) fn table_settings_bulk_heading(
         })
 }
 
+pub(super) fn table_settings_choices<T: Copy + PartialEq>(
+    ui: &mut Ui<'_>,
+    heading: &str,
+    selected: &mut Vec<T>,
+    options: &[T],
+    label: impl Fn(T) -> String,
+) -> bool {
+    ui.column().w_fill().gap(4).children(|ui| {
+        let checked_count = options
+            .iter()
+            .filter(|item| selected.contains(item))
+            .count();
+        let bulk_selection = table_settings_bulk_heading(ui, heading, checked_count, options.len());
+        match bulk_selection {
+            Some(BulkSelection::All) => *selected = options.to_vec(),
+            Some(BulkSelection::None) => selected.clear(),
+            None => {}
+        }
+        let mut changed = bulk_selection.is_some();
+        table_settings_grid(ui).children(|ui| {
+            for &option in options {
+                let mut checked = selected.contains(&option);
+                let label = label(option);
+                if ui
+                    .checkbox(&mut checked, &label)
+                    .aria_label(format!("{heading} · {label}"))
+                    .changed()
+                {
+                    if checked {
+                        selected.push(option);
+                    } else {
+                        selected.retain(|item| *item != option);
+                    }
+                    changed = true;
+                }
+            }
+        });
+        changed
+    })
+}
+
 pub(super) fn table_settings_select_width(ui: &Ui<'_>) -> f32 {
     144.0 * ui.theme().text_scale.min(1.5)
 }

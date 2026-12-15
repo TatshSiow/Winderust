@@ -14,6 +14,7 @@ use crate::{
     },
 };
 
+use super::priorities::{PriorityReadings, PriorityRequest};
 #[cfg(test)]
 use super::profile;
 
@@ -38,6 +39,8 @@ pub(crate) type LiveSnapshot = Result<Snapshot, String>;
 pub(crate) struct Snapshot {
     pub(crate) population: Population,
     pub(crate) cpu: HashMap<u32, f32, RandomState>,
+    pub(crate) priority_request: PriorityRequest,
+    pub(crate) priorities: PriorityReadings,
 }
 
 impl LiveSampler {
@@ -45,8 +48,10 @@ impl LiveSampler {
         &mut self,
         gpu_usage: bool,
         gpu_memory: bool,
+        priorities: &PriorityRequest,
     ) -> Option<LiveSnapshot> {
-        (self.previous.is_none() && (gpu_usage || gpu_memory)).then(|| self.sample(false, false))
+        (self.previous.is_none() && (gpu_usage || gpu_memory))
+            .then(|| self.sample(false, false, priorities.clone()))
     }
 
     pub(crate) fn sample_initial_gpu_memory(
@@ -76,7 +81,12 @@ impl LiveSampler {
         memory
     }
 
-    pub(crate) fn sample(&mut self, gpu_usage: bool, gpu_memory: bool) -> LiveSnapshot {
+    pub(crate) fn sample(
+        &mut self,
+        gpu_usage: bool,
+        gpu_memory: bool,
+        priority_request: PriorityRequest,
+    ) -> LiveSnapshot {
         if !gpu_usage {
             self.gpu_usage_query = None;
         }
@@ -92,7 +102,13 @@ impl LiveSampler {
         let cpu = self.sample_cpu(&population.samples, process_cpu_usage_batch());
         #[cfg(test)]
         profile::mark(|timings, elapsed| timings.cpu_delta = elapsed);
-        Ok(Snapshot { population, cpu })
+        let priorities = priority_request.sample(&population);
+        Ok(Snapshot {
+            population,
+            cpu,
+            priority_request,
+            priorities,
+        })
     }
 
     fn sample_cpu(

@@ -16,10 +16,11 @@ use crate::{
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
-    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
+    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
+    TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -881,14 +882,19 @@ pub(crate) fn current_process_io_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessIoPriority, String> {
-    let mut platform = WindowsIoPriorityPlatform;
-    let process = open_process_for_property_query(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?;
-    let raw = platform
-        .query(&process)
-        .map_err(|error| error.to_string())?;
-    io_priority_from_raw(raw)
-        .ok_or_else(|| format!("Windows returned unsupported I/O priority value {raw}."))
+    ProcessProperties::open(target, allow_cross_session_process_control)
+        .map_err(|error| error.to_string())?
+        .io_priority()
+}
+
+impl ProcessProperties {
+    pub(crate) fn io_priority(&self) -> Result<ProcessIoPriority, String> {
+        let raw = WindowsIoPriorityPlatform
+            .query(&self.handle)
+            .map_err(|error| error.to_string())?;
+        io_priority_from_raw(raw)
+            .ok_or_else(|| format!("Windows returned unsupported I/O priority value {raw}."))
+    }
 }
 
 fn io_priority_error(error: IoPriorityError) -> ProcessControlError {

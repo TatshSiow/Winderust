@@ -18,8 +18,8 @@ use crate::runtime::automation::RuntimeStatusSnapshot;
 use super::{
     table::{table_empty_state, table_fill_width, TableRows, TableSortKey},
     widgets::{
-        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_bulk_heading,
-        table_settings_dialog, table_settings_grid, table_settings_select_width, BulkSelection,
+        dialog_footer, setting_row, settings_section, stateful_dialog, table_settings_choices,
+        table_settings_dialog, table_settings_select_width,
     },
 };
 
@@ -147,14 +147,14 @@ impl Editor {
             });
             ui.separator();
             let filter_changed = settings_section(ui, &t!("action_log.filters"), |ui| {
-                let levels_changed = filters(
+                let levels_changed = table_settings_choices(
                     ui,
                     &t!("action_log.level_filter"),
                     &mut self.levels,
                     &ActionLogLevel::ALL,
                     action_log_level_label,
                 );
-                let features_changed = filters(
+                let features_changed = table_settings_choices(
                     ui,
                     &t!("action_log.feature_filter"),
                     &mut self.features,
@@ -340,39 +340,6 @@ fn process_label(ui: &mut Ui<'_>, label: &str) {
     });
 }
 
-fn filters<T: Copy + PartialEq>(
-    ui: &mut Ui<'_>,
-    heading: &str,
-    selected: &mut Vec<T>,
-    options: &[T],
-    label: impl Fn(T) -> String,
-) -> bool {
-    ui.column().w_fill().gap(4).children(|ui| {
-        let bulk_selection =
-            table_settings_bulk_heading(ui, heading, selected.len(), options.len());
-        match bulk_selection {
-            Some(BulkSelection::All) => *selected = options.to_vec(),
-            Some(BulkSelection::None) => selected.clear(),
-            None => {}
-        }
-        let mut changed = bulk_selection.is_some();
-        table_settings_grid(ui).children(|ui| {
-            for &option in options {
-                let mut checked = selected.contains(&option);
-                if ui.checkbox(&mut checked, label(option)).changed() {
-                    if checked {
-                        selected.push(option);
-                    } else {
-                        selected.retain(|item| *item != option);
-                    }
-                    changed = true;
-                }
-            }
-        });
-        changed
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use cpui::{
@@ -548,7 +515,11 @@ mod tests {
             &mut context,
             &mut log,
             Role::CheckBox,
-            &t!("action_log.error"),
+            &format!(
+                "{} · {}",
+                t!("action_log.level_filter"),
+                t!("action_log.error")
+            ),
         );
         assert!(!log.editor.levels.contains(&ActionLogLevel::Error));
         assert!(!log.settings.has_unsaved_changes());

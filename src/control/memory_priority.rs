@@ -15,10 +15,11 @@ use crate::{
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
-    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
+    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
+    TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -998,14 +999,18 @@ pub(crate) fn current_process_memory_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<ProcessMemoryPriority, ProcessControlError> {
-    let mut platform = WindowsMemoryPriorityPlatform;
-    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
-    let raw = platform.query(&process)?;
-    memory_priority_from_raw(raw).ok_or_else(|| {
-        ProcessControlError::Unavailable(format!(
-            "Windows reported unsupported Memory Priority value {raw}."
-        ))
-    })
+    ProcessProperties::open(target, allow_cross_session_process_control)?.memory_priority()
+}
+
+impl ProcessProperties {
+    pub(crate) fn memory_priority(&self) -> Result<ProcessMemoryPriority, ProcessControlError> {
+        let raw = WindowsMemoryPriorityPlatform.query(&self.handle)?;
+        memory_priority_from_raw(raw).ok_or_else(|| {
+            ProcessControlError::Unavailable(format!(
+                "Windows reported unsupported Memory Priority value {raw}."
+            ))
+        })
+    }
 }
 
 #[cfg(test)]

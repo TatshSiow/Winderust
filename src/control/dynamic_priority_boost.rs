@@ -15,10 +15,11 @@ use crate::{
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
+    apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
-    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
+    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
+    TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -671,10 +672,17 @@ pub(crate) fn current_dynamic_priority_boost_state(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<DynamicPriorityBoostState, String> {
-    let mut platform = WindowsDynamicPriorityBoostPlatform;
-    let process = open_process_for_property_query(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?;
-    platform.query(&process).map_err(|error| error.to_string())
+    ProcessProperties::open(target, allow_cross_session_process_control)
+        .map_err(|error| error.to_string())?
+        .dynamic_priority_boost()
+}
+
+impl ProcessProperties {
+    pub(crate) fn dynamic_priority_boost(&self) -> Result<DynamicPriorityBoostState, String> {
+        WindowsDynamicPriorityBoostPlatform
+            .query(&self.handle)
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(test)]

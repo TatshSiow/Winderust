@@ -17,7 +17,8 @@ use crate::{
     application::{
         process_list_values::{
             compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
-            live_action_available, percentage_sort_key, protected, LiveSnapshot, Snapshot,
+            live_action_available, percentage_sort_key, protected, LiveSnapshot, PriorityState,
+            Snapshot,
         },
         SettingsEditor,
     },
@@ -34,8 +35,8 @@ use crate::{
         table::{table_empty_state, table_fill_width, ExecutableIcons},
         widgets::{
             reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
-            table_settings_dialog, table_settings_grid, table_settings_select_width,
-            uses_contrast_palette, BulkSelection,
+            table_settings_choices, table_settings_dialog, table_settings_grid,
+            table_settings_select_width, uses_contrast_palette, BulkSelection,
         },
     },
 };
@@ -78,7 +79,8 @@ impl Status {
 }
 
 impl Column {
-    const ALL: [Self; 11] = [
+    const COUNT: usize = Self::STANDARD.len() + Self::PRIORITY.len();
+    const STANDARD: [Self; 11] = [
         Self::Name,
         Self::Pid,
         Self::Status,
@@ -105,6 +107,13 @@ impl Column {
             Self::DedicatedGpuMemory => "process_list.dedicated_gpu_memory",
             Self::SharedGpuMemory => "process_list.shared_gpu_memory",
             Self::User => "process_list.user",
+            Self::ProcessPriority => "nav.process_priority",
+            Self::ThreadPriority => "nav.thread_priority",
+            Self::IoPriority => "nav.io_priority",
+            Self::GpuPriority => "nav.gpu_priority",
+            Self::MemoryPriority => "nav.memory_priority",
+            Self::DynamicPriorityBoost => "nav.dynamic_priority_boost",
+            Self::EfficiencyMode => "nav.efficiency_mode",
         })
         .into_owned()
     }
@@ -114,6 +123,7 @@ impl Column {
         match self {
             Self::Name => column.w(name_width),
             Self::Status | Self::User => column.w(self.default_width()),
+            _ if Self::PRIORITY.contains(&self) => column.w(self.default_width()),
             _ => column.w(self.default_width()).align(Align::End),
         }
     }
@@ -122,9 +132,10 @@ impl Column {
         match self {
             Self::Name => 220.0,
             Self::Pid | Self::Cpu | Self::Gpu => 78.0,
-            Self::Status | Self::User => 145.0,
             Self::CpuTime | Self::WorkingSet | Self::PrivateCommit => 110.0,
             Self::DedicatedGpuMemory | Self::SharedGpuMemory => 142.0,
+            Self::DynamicPriorityBoost => 190.0,
+            _ => 145.0,
         }
     }
 }
@@ -204,7 +215,7 @@ pub(in crate::ui) struct List {
     search: String,
     preferences: ProcessListSettings,
     guard: ProcessGuardSettings,
-    column_widths: [f32; 11],
+    column_widths: [f32; Column::COUNT],
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
     selected: Option<RowKey>,
@@ -223,7 +234,7 @@ impl Default for List {
             search: String::new(),
             preferences: ProcessListSettings::default(),
             guard: ProcessGuardSettings::default(),
-            column_widths: [-1.0; 11],
+            column_widths: [-1.0; Column::COUNT],
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
             selected: None,
@@ -304,6 +315,11 @@ impl List {
             self.guard.clone_from(guard);
             self.projection.sort = None;
         }
+        if let Some(Ok(snapshot)) = &mut self.snapshot {
+            if snapshot.discard_stale_priorities(settings.persisted()) {
+                self.projection.sort = None;
+            }
+        }
         self.refresh_rows(status);
         if let Some(snapshot) = &self.snapshot {
             self.sample_error.update(
@@ -335,8 +351,13 @@ impl List {
             let row = &rows[index];
             actions::Selection::new(row.processes(snapshot).cloned().collect(), row.nested)
         };
-        let columns: Vec<_> = Column::ALL
-            .into_iter()
+        // Keep the selected priority readings next to Name, PID and Status.
+        let (identity, metrics) = Column::STANDARD.split_at(3);
+        let columns: Vec<_> = identity
+            .iter()
+            .chain(&Column::PRIORITY)
+            .chain(metrics)
+            .copied()
             .filter(|&column| self.preferences.shows_column(column))
             .collect();
         let labels: Vec<_> = columns.iter().map(|column| column.label()).collect();
@@ -675,7 +696,7 @@ impl List {
                     ui,
                     &t!("process_list.columns"),
                     &mut self.preferences.hidden_columns,
-                    &Column::ALL[1..],
+                    &Column::STANDARD[1..],
                 );
                 let groups = [
                     (
@@ -715,6 +736,14 @@ impl List {
                     }
                 });
             });
+            ui.separator();
+            table_settings_choices(
+                ui,
+                &t!("nav.priority_control"),
+                &mut self.preferences.priority_columns,
+                &Column::PRIORITY,
+                Column::label,
+            );
             ui.separator();
             ui.column().w_fill().gap(8).children(|ui| {
                 visibility_heading(
@@ -859,10 +888,11 @@ impl List {
         if self.expanded.is_empty() {
             return rows;
         }
-        let sort_children = matches!(
-            column,
-            Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
-        );
+        let sort_children = Column::PRIORITY.contains(&column)
+            || matches!(
+                column,
+                Column::Gpu | Column::DedicatedGpuMemory | Column::SharedGpuMemory
+            );
         let mut expanded = Vec::with_capacity(rows.len());
         for row in rows {
             let open = matches!(&row.key, RowKey::Group(key) if self.expanded.contains(key));
@@ -925,6 +955,12 @@ impl List {
             | Column::SharedGpuMemory => {
                 sort_rows_by_key(rows, descending, |row| row.quantity(column, snapshot), pid);
             }
+            _ => sort_rows_by_key(
+                rows,
+                descending,
+                |row| row.priority(column, snapshot).map(PriorityState::sort_key),
+                pid,
+            ),
         }
     }
 }
@@ -1098,6 +1134,19 @@ impl Row {
         })
     }
 
+    fn priority(&self, column: Column, snapshot: &Snapshot) -> Option<PriorityState> {
+        let mut values = self
+            .processes(snapshot)
+            .map(|p| snapshot.priority(p.id, column));
+        let mut state = values.next()??;
+        for value in values {
+            if value? != state {
+                state = PriorityState::Mixed;
+            }
+        }
+        Some(state)
+    }
+
     fn user(&self, snapshot: &Snapshot) -> String {
         let first = &snapshot.population.processes[self.members()[0]];
         if self
@@ -1146,6 +1195,12 @@ impl Row {
                     _ => format_mebibytes(bytes),
                 })
             }
+            _ => self.priority(column, snapshot).map(|state| match state {
+                PriorityState::Value(value) => value.to_string(),
+                PriorityState::EfficiencyMode(true) => t!("common.enabled").into_owned(),
+                PriorityState::EfficiencyMode(false) => t!("common.disabled").into_owned(),
+                PriorityState::Mixed => t!("process_list.mixed").into_owned(),
+            }),
         };
         value.unwrap_or_else(|| "—".to_owned())
     }
@@ -1216,6 +1271,8 @@ pub(in crate::ui) fn grouped_fixture() -> LiveSnapshot {
             total_memory_bytes: None,
         },
         cpu: HashMap::default(),
+        priorities: Default::default(),
+        priority_request: Default::default(),
     })
 }
 
@@ -1467,6 +1524,51 @@ mod interaction_tests {
             Row::process(1, second).text(Column::SharedGpuMemory, &snapshot, false),
             "0.1 MiB"
         );
+    }
+
+    #[test]
+    fn priority_columns_show_verified_groups_and_sort_expanded_members() {
+        use crate::{
+            application::priority_control::Value, config::ProcessPrioritySetting as Priority,
+        };
+
+        let mut snapshot = grouped_fixture().unwrap();
+        let processes = &snapshot.population.processes;
+        let (first, second) = (processes[0].id, processes[1].id);
+        let key = executable_grouping_key(processes[0].image_path.as_deref().unwrap()).into_owned();
+        let column = Column::ProcessPriority;
+        let mut list = List::default();
+        list.preferences.priority_columns.push(column);
+        list.expanded.insert(key);
+        let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+        let group = &rows[0];
+        let state = |level| PriorityState::Value(Value::Process(level));
+        snapshot
+            .priorities
+            .insert((first, column), state(Priority::High));
+        assert_eq!(group.text(column, &snapshot, false), "—");
+        snapshot
+            .priorities
+            .insert((second, column), state(Priority::High));
+        assert_eq!(
+            group.text(column, &snapshot, false),
+            Value::Process(Priority::High).to_string()
+        );
+        snapshot
+            .priorities
+            .insert((second, column), state(Priority::Idle));
+        assert_eq!(
+            group.text(column, &snapshot, false),
+            t!("process_list.mixed")
+        );
+        for (direction, index) in [
+            (SortDirection::Ascending, 1),
+            (SortDirection::Descending, 0),
+        ] {
+            list.sort = Some((column, direction));
+            let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+            assert_eq!(rows[1].members(), [index]);
+        }
     }
 
     #[test]
@@ -1818,7 +1920,7 @@ mod interaction_tests {
             assert_eq!(pid.y0, working_set.y0);
             assert_eq!(pid.x0, column_bounds(Column::CpuTime).x0);
             assert_eq!(working_set.x0, column_bounds(Column::SharedGpuMemory).x0);
-            for column in Column::ALL.into_iter().skip(1) {
+            for column in Column::STANDARD.into_iter().skip(1) {
                 let toggle = column_bounds(column);
                 assert!(toggle.x1 <= dialog.x1 && toggle.y1 <= dialog.y1);
             }
@@ -1838,7 +1940,7 @@ mod interaction_tests {
             assert!(test.app.list.preferences.memory_percentage);
 
             let units = test.get(Role::ComboBox, &t!("process_list.working_set_units"));
-            test.scroll_at(units.center(), 0.0, 220.0);
+            test.scroll_at(units.center(), 0.0, 960.0);
             for status in Status::ALL {
                 let label = t!(status.label_key());
                 let bounds = bounds(&test, Role::CheckBox, &label).expect("status filter");
@@ -1869,6 +1971,46 @@ mod interaction_tests {
     }
 
     #[test]
+    fn priority_columns_can_be_selected_together_or_individually() {
+        crate::ui::test_both_languages(|language| {
+            for (width, height, theme) in [(560, 470, Theme::dark()), (1120, 760, Theme::light())] {
+                let mut test = process_list_with(Setup::new().size(width, height).theme(theme));
+                test.ctx.set_locale(crate::ui::locale(language));
+                test.click(Role::Button, &t!("process_list.settings"));
+                test.frame();
+                let hide = format!(
+                    "{} · {}",
+                    t!("process_list.columns"),
+                    t!("common.deselect_all")
+                );
+                test.click(Role::Button, &hide);
+                let group = test.get(Role::CheckBox, &t!("process_list.group_by_app"));
+                test.scroll_at(group.center(), 0.0, 960.0);
+                let heading = t!("nav.priority_control");
+                let all = format!("{heading} · {}", t!("common.select_all"));
+                let none = format!("{heading} · {}", t!("common.deselect_all"));
+                assert!(test.get(Role::Button, &none).node.is_disabled());
+                test.click(Role::Button, &all);
+                assert_eq!(
+                    test.app.settings.persisted().process_list.priority_columns,
+                    Column::PRIORITY
+                );
+                test.click(Role::Button, &none);
+                let column = Column::EfficiencyMode;
+                test.click(Role::CheckBox, &format!("{heading} · {}", column.label()));
+                test.click(Role::Button, &t!("common.close"));
+                test.frame();
+                assert_eq!(
+                    test.app.settings.persisted().process_list.priority_columns,
+                    [column]
+                );
+                assert!(test.find(Role::ColumnHeader, &column.label()).is_some());
+                test.app.stop();
+            }
+        });
+    }
+
+    #[test]
     fn process_settings_bulk_selection_keeps_name_and_restores_filtered_rows() {
         let mut test = process_list(560.0, 470.0);
         test.app.list.sort = Some((Column::Cpu, SortDirection::Descending));
@@ -1882,7 +2024,7 @@ mod interaction_tests {
         assert!(test.get(Role::Button, &select_columns).node.is_disabled());
         test.click(Role::Button, &format!("{columns} · {deselect}"));
         let preferences = &test.app.settings.persisted().process_list;
-        assert_eq!(preferences.hidden_columns, Column::ALL[1..]);
+        assert_eq!(preferences.hidden_columns, Column::STANDARD[1..]);
         assert!(preferences.shows_column(Column::Name));
         assert_eq!(
             test.app.list.effective_sort(),

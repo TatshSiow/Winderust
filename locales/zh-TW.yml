@@ -296,6 +296,7 @@ process_list:
   columns_memory_and_gpu: "記憶體與 GPU"
   user: "使用者"
   mixed_accounts_or_sessions: "帳戶或工作階段不一致"
+  mixed: "不一致"
   user_unavailable: "\u7121\u6cd5\u53d6\u5f97"
   search_placeholder: "搜尋處理程序..."
   search_count_placeholder: "搜尋 %{count} 個處理程序..."
