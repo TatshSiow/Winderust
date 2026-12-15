@@ -1194,25 +1194,13 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
-        let stale_affinity = self
-            .managed_affinity
-            .keys()
-            .filter(|managed| managed.id == identity.id && **managed != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale in stale_affinity {
+        for stale in identity.stale_identities(&self.managed_affinity) {
             self.child_affinity.invalidate(&stale);
             self.platform.relinquish_affinity(&stale)?;
             self.managed_affinity.remove(&stale);
         }
 
-        let stale_cpu_sets = self
-            .managed_cpu_sets
-            .keys()
-            .filter(|managed| managed.id == identity.id && **managed != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale in stale_cpu_sets {
+        for stale in identity.stale_identities(&self.managed_cpu_sets) {
             self.platform.relinquish_cpu_sets(&stale)?;
             self.managed_cpu_sets.remove(&stale);
         }
@@ -1725,11 +1713,8 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
             }
         }
 
-        !self
-            .managed_affinity
-            .keys()
-            .chain(self.managed_cpu_sets.keys())
-            .any(|identity| identity.key() == *key)
+        key.managed_identity(&self.managed_affinity).is_none()
+            && key.managed_identity(&self.managed_cpu_sets).is_none()
     }
 
     fn drop_exited_affinity(

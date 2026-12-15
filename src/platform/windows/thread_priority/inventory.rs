@@ -45,7 +45,7 @@ fn parse(mut bytes: &[u8]) -> Option<BTreeMap<u32, Vec<u32>>> {
             .get(size_of::<Process>()..)?
             .get(..count.checked_mul(size_of::<Thread>())?)?;
         let mut ids = Vec::with_capacity(count);
-        for thread in threads.chunks_exact(size_of::<Thread>()) {
+        for thread in threads.as_chunks::<{ size_of::<Thread>() }>().0 {
             let client = &thread[offset_of!(Thread, ClientId)..];
             if id(client, offset_of!(CLIENT_ID, UniqueProcess))? != pid {
                 return None;

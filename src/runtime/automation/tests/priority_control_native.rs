@@ -556,6 +556,9 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         .focused_app_children = false;
     settings.efficiency_mode.foreground_detection_enabled = true;
     settings.efficiency_mode.foreground_efficiency_mode = false;
+    settings.efficiency_mode.visible_window_detection_enabled = true;
+    settings.efficiency_mode.visible_window_efficiency_mode = true;
+    settings.adaptive_engine.enabled = true;
     settings
         .efficiency_mode
         .child_protection
@@ -564,12 +567,35 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
     let mut rows = crate::foreground::list_processes_with_paths()?;
     rows.retain(|row| row.id == current || row.id == target.id);
     assert_eq!(rows.len(), 2);
+    let shared = shared_automation_state(settings.clone());
+    let plan = priority_plan(&settings, &runner);
+    let mut scheduler = RefreshScheduler::new(Instant::now());
     for focus in [current, target.id, current, target.id] {
+        super::notify_windows_event(&shared, super::WindowsAutomationEvent::ForegroundChanged);
+        let events = super::automation_snapshot(&shared).unwrap().wake_events;
+        let now = Instant::now();
+        WakeSchedule::new(&events, &Default::default()).apply_events(
+            &mut scheduler,
+            now,
+            &events,
+            false,
+            false,
+        );
         let mut observations =
             CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None)
+                .with_visible_windows([target.id].into())
                 .with_audio_source(|| Ok(Default::default()));
-        let (mode, priority) =
-            runner.run_priority_and_efficiency_update(&settings, &mut observations);
+        PriorityDispatch {
+            settings: &settings,
+            shared: &shared,
+            plan: &plan,
+            now,
+            focus_only: events.foreground_changed,
+        }
+        .before_adaptive(&mut runner, &mut scheduler, &mut observations);
+        let status = shared.lock_state().status.feature_status.clone();
+        let mode = &status.efficiency_mode;
+        let priority = &status.process_priority;
         assert_eq!(mode.failed_processes, 0, "{mode:?}");
         assert_eq!(priority.failed_processes, 0, "{priority:?}");
         if focus == current {

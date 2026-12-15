@@ -1376,18 +1376,21 @@ pub(crate) fn cpu_allocation_rule_is_active(rule: &CpuAllocationRule) -> bool {
     rule.enabled && rule.has_cpu_selection() && rule.selector.is_configured()
 }
 
+pub(crate) fn rule_needs_foreground(rule: &CpuAllocationRule) -> bool {
+    cpu_allocation_rule_is_active(rule)
+        && (rule.focus_selection != rule.visible_window_selection
+            || rule.focus_selection != rule.background_selection)
+}
+
 fn cpu_allocation_observation_requirements(rules: &[CpuAllocationRule]) -> (bool, bool) {
     let mut needs_foreground = false;
-    let mut needs_visible_windows = false;
-    for rule in rules
-        .iter()
-        .filter(|rule| cpu_allocation_rule_is_active(rule))
-    {
-        needs_foreground |= rule.focus_selection != rule.visible_window_selection
-            || rule.focus_selection != rule.background_selection;
-        needs_visible_windows |= rule.visible_window_selection != rule.background_selection;
+    for rule in rules.iter().filter(|rule| rule_needs_foreground(rule)) {
+        needs_foreground = true;
+        if rule.visible_window_selection != rule.background_selection {
+            return (true, true);
+        }
     }
-    (needs_foreground, needs_visible_windows)
+    (needs_foreground, false)
 }
 
 fn cpu_allocation_rule_selection(

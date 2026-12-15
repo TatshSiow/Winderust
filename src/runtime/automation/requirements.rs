@@ -302,6 +302,26 @@ pub(super) fn cpu_limiter_required(settings: &Settings) -> bool {
         && crate::features::cpu_control::cpu_limiter::has_finite_limits(&settings.cpu_limiter)
 }
 
+pub(super) fn cpu_sets_soft_needs_foreground(settings: &Settings) -> bool {
+    settings.cpu_sets_soft.enabled
+        && settings
+            .cpu_sets_soft
+            .rules
+            .iter()
+            .any(cpu_allocation::rule_needs_foreground)
+}
+
+pub(super) fn processor_affinity_hard_needs_foreground(settings: &Settings) -> bool {
+    settings.processor_affinity_hard.enabled
+        && settings.processor_affinity_hard.rules.iter().any(|rule| {
+            cpu_allocation::rule_needs_foreground(rule)
+                && !cpu_allocation::hard_target_reserved_by_soft(
+                    &settings.cpu_sets_soft.rules,
+                    &rule.selector,
+                )
+        })
+}
+
 pub(super) fn cpu_limiter_policy_varies_by_source(settings: &Settings) -> bool {
     if !settings.general.enabled {
         return false;
@@ -533,8 +553,7 @@ pub(super) fn instance_balancing_required(settings: &Settings) -> bool {
 
 pub(super) fn windows_event_watcher_mode(settings: &Settings) -> Option<WindowsEventWatcherMode> {
     let power_source_events_required = adaptive_enablement_varies_by_source(settings)
-        || cpu_limiter_policy_varies_by_source(settings)
-        || timer_resolution_enablement_varies_by_source(settings);
+        || cpu_limiter_policy_varies_by_source(settings);
     if power_source_events_required || windows_event_watcher_required(settings) {
         // An active worker can use full coverage even when appearance created the watcher.
         let mode = if power_source_events_required || automation_worker_required(settings) {
@@ -595,7 +614,32 @@ fn windows_event_watcher_required_for_profile(settings: &Settings) -> bool {
 
 pub(super) fn automation_windows_event_watcher_required(settings: &Settings) -> bool {
     settings.general.enabled
-        && (power_plan_checks_required(settings) || event_driven_process_work_required(settings))
+        && (power_plan_checks_required(settings) || foreground_process_work_required(settings))
+}
+
+fn foreground_process_work_required(settings: &Settings) -> bool {
+    // Custom rules and child protection can depend on focus even when tier defaults match.
+    macro_rules! detects_windows {
+        ($feature:ident) => {{
+            let policy = &settings.$feature;
+            policy.enabled
+                && (policy.foreground_detection_enabled || policy.visible_window_detection_enabled)
+        }};
+    }
+
+    event_driven_process_work_required(settings)
+        || detects_windows!(efficiency_mode)
+        || detects_windows!(process_priority)
+        || detects_windows!(thread_priority)
+        || detects_windows!(dynamic_priority_boost)
+        || detects_windows!(io_priority)
+        || detects_windows!(gpu_priority)
+        || detects_windows!(memory_priority)
+        || timer_resolution_required(settings)
+        || cpu_sets_soft_needs_foreground(settings)
+        || processor_affinity_hard_needs_foreground(settings)
+        || (settings.cpu_limiter.enabled
+            && crate::cpu_limiter::requires_foreground_observation(&settings.cpu_limiter))
 }
 
 pub(super) fn event_driven_process_work_required(settings: &Settings) -> bool {
@@ -664,11 +708,10 @@ fn windows_event_wake_required_for_profile(
         _ if !settings.general.enabled => false,
         WindowsAutomationEvent::ForegroundChanged => {
             by_focus_required(settings)
-                || event_driven_process_work_required(settings)
+                || foreground_process_work_required(settings)
                 // Preserve foreground work already scheduled when another plan rule keeps the watcher available.
                 || (power_plan_checks_required(settings)
                     && (process_appearance_scan_required(settings)
-                        || timer_resolution_required(settings)
                         || adaptive_power_plan_required(settings)))
         }
         WindowsAutomationEvent::WindowCreated => event_driven_process_work_required(settings),

@@ -1,5 +1,50 @@
 use super::*;
 
+#[cfg(not(miri))]
+#[test]
+fn child_controls_do_not_trigger_process_discovery() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_CHILD;
+
+    let parent = create_event_window().unwrap();
+    let class = wide_null("STATIC");
+    // SAFETY: The system class name and the fixture's hidden parent are live.
+    let child = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            WS_CHILD,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    let (events, received) = mpsc::channel();
+    EVENT_CALLBACK.with_borrow_mut(|slot| {
+        *slot = Some(Arc::new(move |event| events.send(event).unwrap()));
+    });
+    for hwnd in [parent, child] {
+        win_event_proc(null_mut(), EVENT_OBJECT_CREATE, hwnd, OBJID_WINDOW, 0, 0, 0);
+    }
+    win_event_proc(null_mut(), EVENT_SYSTEM_FOREGROUND, child, 0, 0, 0, 0);
+    EVENT_CALLBACK.with(RefCell::take);
+    // SAFETY: This thread owns the parent and its child.
+    unsafe { DestroyWindow(parent) };
+    assert!(!child.is_null());
+    assert_eq!(
+        received.try_iter().collect::<Vec<_>>(),
+        [
+            WindowsAutomationEvent::WindowCreated,
+            WindowsAutomationEvent::ForegroundChanged
+        ]
+    );
+}
+
 #[test]
 fn optional_session_retry_invalidates_observations_once_then_waits_indefinitely() {
     let (events, received) = mpsc::channel();

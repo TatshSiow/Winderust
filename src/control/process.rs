@@ -107,6 +107,14 @@ impl ProcessTargetKey {
             executable_path: executable_path_key(executable_path).to_ascii_lowercase(),
         }
     }
+
+    pub(super) fn managed_identity<'a, T>(
+        &self,
+        managed: &'a BTreeMap<ProcessIdentity, T>,
+    ) -> Option<&'a ProcessIdentity> {
+        ProcessIdentity::for_pid(managed, self.id)
+            .find(|identity| identity.matches_target_key(self))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +201,22 @@ impl ProcessIdentity {
         self.id == key.id
             && self.creation_time == key.creation_time
             && self.executable_path_key == key.executable_path
+    }
+
+    fn for_pid<T>(managed: &BTreeMap<Self, T>, id: u32) -> impl Iterator<Item = &Self> {
+        // Ord groups all generations and normalized paths for a PID, including u32::MAX.
+        let first = Self::new(id, String::new(), PathBuf::new(), 0, None);
+        managed
+            .range(first..)
+            .map(|(identity, _)| identity)
+            .take_while(move |identity| identity.id == id)
+    }
+
+    pub(super) fn stale_identities<T>(&self, managed: &BTreeMap<Self, T>) -> Vec<Self> {
+        Self::for_pid(managed, self.id)
+            .filter(|&identity| identity != self)
+            .cloned()
+            .collect()
     }
 
     pub(super) fn target_entry<'a, T>(
@@ -906,6 +930,31 @@ mod tests {
             8,
         );
         assert_ne!(target.key(), replacement.key());
+    }
+
+    #[test]
+    fn managed_pid_range_separates_generations_and_normalized_paths() {
+        let process = |id, created, path: &str| {
+            ProcessIdentity::new(id, "app.exe".into(), path.into(), created, None)
+        };
+        for id in [0, 42, u32::MAX] {
+            let current = process(id, u64::MAX, r"C:\Apps\app.exe");
+            let old = process(id, 0, r"C:\Apps\app.exe");
+            let other = process(id, u64::MAX, r"C:\Other\app.exe");
+            let managed = BTreeMap::from([
+                (process(id ^ 1, 0, r"C:\Apps\app.exe"), ()),
+                (old.clone(), ()),
+                (current.clone(), ()),
+                (other.clone(), ()),
+            ]);
+            let alias = process(id, u64::MAX, "c:/apps/APP.exe");
+            assert_eq!(alias.stale_identities(&managed), [old, other]);
+            assert_eq!(alias.key().managed_identity(&managed), Some(&current));
+            assert!(process(id, 1, "app.exe")
+                .key()
+                .managed_identity(&managed)
+                .is_none());
+        }
     }
 
     #[test]

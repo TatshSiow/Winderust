@@ -58,6 +58,9 @@ The [feature map](features.md) links each page to its implementation and API evi
   `src/foreground/process_list.rs`, `src/control/process_termination.rs` and
   `src/platform/windows/process_termination.rs`.
 - [Crash recovery](windows-automation.md#crash-recovery-watchdog) through `src/backend/crash_recovery.rs`.
+- The [automation event watcher](windows-automation.md#automation-event-watcher) in `src/backend/windows_events.rs`
+  uses [GetAncestor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getancestor) to
+  exclude child controls from window creation events.
 - [Resource Thresholds session notifications](windows-automation.md#automation-event-watcher) through
   `src/backend/windows_events.rs` and `src/runtime/automation/requirements.rs` using
   [WTSRegisterSessionNotification](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification).

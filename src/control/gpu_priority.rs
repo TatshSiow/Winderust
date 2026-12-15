@@ -277,15 +277,7 @@ impl<P: GpuPriorityPlatform> GpuPriorityController<P> {
         let (identity, process) = self
             .platform
             .open(&claim.target, allow_cross_session_process_control)?;
-        let stale_identities = self
-            .managed
-            .keys()
-            .filter(|managed_identity| {
-                managed_identity.id == identity.id && **managed_identity != identity
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale_identity in stale_identities {
+        for stale_identity in identity.stale_identities(&self.managed) {
             self.forget_released_process(&stale_identity)?;
             self.managed.remove(&stale_identity);
             self.pending_releases.remove(&stale_identity);

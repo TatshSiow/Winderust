@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     collections::VecDeque,
+    os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, Command},
     rc::Rc,
@@ -2223,6 +2224,9 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     executable_path.push(r"System32\PING.EXE");
     let child = Command::new(&executable_path)
         .args(["-t", "127.0.0.1"])
+        .creation_flags(
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+        )
         .spawn()
         .map_err(|error| format!("Could not start disposable process: {error}"))?;
     let child = DisposableProcess(child);

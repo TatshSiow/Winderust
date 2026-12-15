@@ -629,7 +629,7 @@ fn resolved_allowed_cpu_time_percent(
     .filter(|percent| (1..=99).contains(percent))
 }
 
-fn requires_foreground_observation(settings: &CpuLimiterSettings) -> bool {
+pub(crate) fn requires_foreground_observation(settings: &CpuLimiterSettings) -> bool {
     settings
         .rules
         .iter()

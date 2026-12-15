@@ -297,6 +297,29 @@ impl RefreshPlan {
         }
     }
 
+    pub(super) fn apply_cpu_foreground(
+        &self,
+        scheduler: &mut RefreshScheduler,
+        now: Instant,
+        settings: &Settings,
+    ) {
+        // Leave periodic deadlines intact when all three tiers have the same effect.
+        if self.source.cpu_sets_soft_active && cpu_sets_soft_needs_foreground(settings) {
+            scheduler.schedule_now(RefreshDomain::CpuSetsSoft, now);
+        }
+        if self.source.processor_affinity_hard_active
+            && processor_affinity_hard_needs_foreground(settings)
+        {
+            scheduler.schedule_now(RefreshDomain::ProcessorAffinityHard, now);
+        }
+        if self.cpu_limiter_release_pending
+            || (self.source.cpu_limiter_active
+                && crate::cpu_limiter::requires_foreground_observation(&settings.cpu_limiter))
+        {
+            scheduler.schedule_now(RefreshDomain::CpuLimiter, now);
+        }
+    }
+
     pub(super) fn source_recheck_required(&self, configured: &Settings) -> bool {
         self.source.recheck_required(
             configured,

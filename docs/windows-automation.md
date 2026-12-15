@@ -58,6 +58,7 @@ loss. Pending interruptions coalesce until the worker takes its next snapshot.
 | API | Used for | Reference |
 | --- | --- | --- |
 | `SetWinEventHook` | Receives foreground changes, including transitions to a Winderust window. The top-level window creation hook excludes events from Winderust's own process. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook |
+| `GetAncestor` | For creation events, `GA_ROOT` filters out confirmed child windows. Owned popups and failed lookups still wake discovery. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getancestor |
 | `PostQuitMessage` | Shuts down the watcher message loop after a subscriber panic. The hidden window and out-of-context hooks dispatch on the watcher thread, so the quit request affects only that thread. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postquitmessage |
 | `RegisterPowerSettingNotification` | Delivers A/C source and power-scheme personality changes to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerpowersettingnotification |
 | `RegisterSuspendResumeNotification` | Delivers suspend and resume notifications to the hidden window. | https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification |

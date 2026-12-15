@@ -1504,13 +1504,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
-        let stale = self
-            .managed_priorities
-            .keys()
-            .filter(|candidate| candidate.id == identity.id && **candidate != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale_identity in stale {
+        for stale_identity in identity.stale_identities(&self.managed_priorities) {
             self.platform.relinquish_priority(&stale_identity)?;
             self.managed_priorities.remove(&stale_identity);
         }
@@ -1521,13 +1515,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         identity: &ProcessIdentity,
     ) -> Result<(), ProcessControlError> {
-        let stale = self
-            .managed_power
-            .keys()
-            .filter(|candidate| candidate.id == identity.id && **candidate != *identity)
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale_identity in stale {
+        for stale_identity in identity.stale_identities(&self.managed_power) {
             self.platform.relinquish_power(&stale_identity)?;
             self.managed_power.remove(&stale_identity);
         }
@@ -1750,7 +1738,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         summary: &mut PriorityEfficiencyReleaseSummary,
         handoff: Option<&mut ProcessPriorityHandoff<'_>>,
     ) {
-        let identity = identity_for_key(&self.managed_priorities, key);
+        let identity = key.managed_identity(&self.managed_priorities).cloned();
         let was_adaptive_restraint = identity.as_ref().is_some_and(|identity| {
             self.managed_priorities
                 .get(identity)
@@ -1927,7 +1915,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         key: &ProcessTargetKey,
         summary: &mut PriorityEfficiencyReleaseSummary,
     ) {
-        let identity = identity_for_key(&self.managed_power, key);
+        let identity = key.managed_identity(&self.managed_power).cloned();
         let was_owned = identity.as_ref().is_some_and(|identity| {
             self.managed_power
                 .get(identity)
@@ -2937,16 +2925,6 @@ fn remove_claim_keys<C>(
             claims.remove(&owner);
         }
     }
-}
-
-fn identity_for_key<T>(
-    managed: &BTreeMap<ProcessIdentity, ManagedValue<T>>,
-    key: &ProcessTargetKey,
-) -> Option<ProcessIdentity> {
-    managed
-        .keys()
-        .find(|identity| identity.matches_target_key(key))
-        .cloned()
 }
 
 fn restore_managed_snapshot<T>(

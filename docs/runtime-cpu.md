@@ -41,6 +41,9 @@
   tiers, in that precedence order. Later preset changes never propagate.
 - For Soft, Hard and CPU Limiter, resolve exact paths before enabled names then wildcards. Disabled exact paths
   block broader matches for that installation.
+- Soft, Hard and CPU Limiter request foreground events when their active rules differ across tiers, even
+  with Adaptive Engine enabled. Fixed policies keep their deadlines. Pending CPU Limiter releases still run on
+  focus changes.
 - Pause Soft/Hard on missing required observations. Unknown power with differing profiles restores explicit
   assignments. Compare even inactive Soft exclusions and path spelling. Reserve both profiles' targets against
   Adaptive and Instance Balancing. Equivalent policies continue.

@@ -319,15 +319,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
         let (identity, process) = self
             .platform
             .open(&claim.target, allow_cross_session_process_control)?;
-        let stale_identities = self
-            .managed
-            .keys()
-            .filter(|managed_identity| {
-                managed_identity.id == identity.id && **managed_identity != identity
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for stale_identity in stale_identities {
+        for stale_identity in identity.stale_identities(&self.managed) {
             self.forget_released_process(&stale_identity)?;
             self.managed.remove(&stale_identity);
             self.pending_releases.remove(&stale_identity);
@@ -552,11 +544,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
         key: &ProcessTargetKey,
         summary: &mut MemoryPriorityReleaseSummary,
     ) {
-        let managed_identity = self
-            .managed
-            .keys()
-            .find(|identity| identity.key() == *key)
-            .cloned();
+        let managed_identity = key.managed_identity(&self.managed).cloned();
         let was_managed_by_releasing_owner = managed_identity.as_ref().is_some_and(|identity| {
             self.managed
                 .get(identity)
@@ -586,7 +574,7 @@ impl<P: MemoryPriorityPlatform> MemoryPriorityController<P> {
                     self.drop_exited_identity(managed_identity.as_ref(), summary);
                 }
                 Err(error) => {
-                    let identity = self.managed.keys().find(|identity| identity.key() == *key);
+                    let identity = key.managed_identity(&self.managed);
                     if let Some(identity) = identity {
                         queue_pending_release(&mut self.pending_releases, identity, report_owner);
                     }

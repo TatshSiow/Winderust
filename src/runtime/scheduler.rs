@@ -62,13 +62,11 @@ pub(crate) const ALL_REFRESH_DOMAINS: [RefreshDomain; 27] = [
     RefreshDomain::ControllerActivity,
 ];
 
-const FOREGROUND_DOMAINS: [RefreshDomain; 16] = [
+// RefreshPlan adds CPU domains whose active rules depend on the foreground.
+const FOREGROUND_DOMAINS: [RefreshDomain; 13] = [
     RefreshDomain::PowerPlanCheck,
     RefreshDomain::EfficiencyMode,
     RefreshDomain::AppSuspensionForegroundRelease,
-    RefreshDomain::CpuSetsSoft,
-    RefreshDomain::ProcessorAffinityHard,
-    RefreshDomain::CpuLimiter,
     RefreshDomain::AdaptiveEngineProcess,
     RefreshDomain::AdaptivePowerPlan,
     RefreshDomain::ProcessPriority,
@@ -253,6 +251,9 @@ impl RefreshScheduler {
             SchedulerEvent::SessionChanged => {
                 self.schedule_domains_now(&FOREGROUND_DOMAINS, now);
                 self.schedule_domains_now(&WINDOW_CREATED_DOMAINS, now);
+                self.schedule_now(RefreshDomain::CpuSetsSoft, now);
+                self.schedule_now(RefreshDomain::ProcessorAffinityHard, now);
+                self.schedule_now(RefreshDomain::CpuLimiter, now);
                 self.schedule_now(RefreshDomain::InstanceLimits, now);
                 self.schedule_now(RefreshDomain::InstanceBalancing, now);
             }
@@ -352,6 +353,9 @@ mod tests {
             .filter(|domain| {
                 FOREGROUND_DOMAINS.contains(domain)
                     || WINDOW_CREATED_DOMAINS.contains(domain)
+                    || *domain == RefreshDomain::CpuSetsSoft
+                    || *domain == RefreshDomain::ProcessorAffinityHard
+                    || *domain == RefreshDomain::CpuLimiter
                     || *domain == RefreshDomain::InstanceLimits
                     || *domain == RefreshDomain::InstanceBalancing
             })

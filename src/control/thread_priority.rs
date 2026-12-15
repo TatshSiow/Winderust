@@ -871,8 +871,9 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
     ) -> ThreadPriorityReleaseSummary {
         identities.sort_by_key(|identity| std::cmp::Reverse(identity.0));
         let mut summary = ThreadPriorityReleaseSummary::default();
+        let mut opened = None;
         for (_, identity) in identities {
-            let result = self.release_identity(&identity);
+            let result = self.release_identity(&identity, &mut opened);
             match self.finish_release(&identity, result) {
                 Ok(restored) => summary.restored_threads += usize::from(restored),
                 Err(error) => summary.failures.push(release_failure(&identity, error)),
@@ -909,13 +910,24 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         result
     }
 
-    fn release_identity(&mut self, identity: &ThreadIdentity) -> Result<bool, ProcessControlError> {
+    fn release_identity(
+        &mut self,
+        identity: &ThreadIdentity,
+        opened: &mut Option<(Arc<ProcessIdentity>, P::Process)>,
+    ) -> Result<bool, ProcessControlError> {
+        // Siblings from one claim share the exact identity, including its guard decision.
+        if let Some((previous, process)) = opened {
+            if Arc::ptr_eq(previous, &identity.process) {
+                return self.release_opened(identity, process);
+            }
+        }
         let target = identity.process.target();
         let (process_identity, process) = self.platform.open_process(&target, true)?;
         if process_identity != *identity.process {
             return Err(ProcessControlError::ProcessExited);
         }
-        self.release_opened(identity, &process)
+        let (_, process) = opened.insert((Arc::clone(&identity.process), process));
+        self.release_opened(identity, process)
     }
 
     fn release_opened(
@@ -2517,7 +2529,9 @@ mod tests {
             .managed
             .keys()
             .all(|id| id.process.creation_time == 7));
+        let opens = controller.platform.process_opens;
         assert_eq!(controller.release_all_policy().restored_threads, 2);
+        assert_eq!(controller.platform.process_opens - opens, 1);
     }
 
     #[test]

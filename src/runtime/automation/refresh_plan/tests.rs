@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    config::{InstanceLimitsRule, KeepRunningRule},
+    config::{InstanceLimitsRule, KeepRunningRule, ProcessRuleMode},
+    cpu_topology::test_selection,
     runtime::scheduler::{RefreshDomain::*, ALL_REFRESH_DOMAINS},
 };
 
@@ -28,6 +29,103 @@ fn plan(
         runner,
         &mut false,
     )
+}
+
+fn fixed_cpu_rules() -> Settings {
+    use crate::config::{CpuAllocationRule, CpuLimiterRule};
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    let fixed = CpuAllocationRule {
+        enabled: true,
+        selector: r"C:\Apps\editor.exe".into(),
+        focus_selection: test_selection(1),
+        visible_window_selection: test_selection(1),
+        background_selection: test_selection(1),
+    };
+    settings.cpu_sets_soft.enabled = true;
+    settings.cpu_sets_soft.rules = vec![fixed.clone()];
+    settings.processor_affinity_hard.enabled = true;
+    settings.processor_affinity_hard.rules = vec![CpuAllocationRule {
+        selector: r"C:\Apps\player.exe".into(),
+        ..fixed
+    }];
+    settings.cpu_limiter.enabled = true;
+    settings.cpu_limiter.rules = vec![CpuLimiterRule {
+        enabled: true,
+        selector: r"C:\Apps\worker.exe".into(),
+        focus_mode: ProcessRuleMode::Enabled,
+        visible_window_mode: ProcessRuleMode::Enabled,
+        background_mode: ProcessRuleMode::Enabled,
+        focus_allowed_cpu_time_percent: 50,
+        visible_window_allowed_cpu_time_percent: 50,
+        background_allowed_cpu_time_percent: 50,
+        affinity_limit: None,
+    }];
+    settings
+}
+
+#[test]
+fn adaptive_engine_watches_focus_only_for_tier_dependent_cpu_rules() {
+    let mut settings = fixed_cpu_rules();
+    settings.adaptive_engine.enabled = true;
+    settings.adaptive_engine.adaptive_processor_power_enabled = false;
+    let check = |settings: &Settings, expected: bool| {
+        assert_eq!(
+            windows_event_watcher_mode(settings),
+            expected.then_some(WindowsEventWatcherMode::Full)
+        );
+        assert_eq!(
+            windows_event_wake_required(settings, WindowsAutomationEvent::ForegroundChanged),
+            expected
+        );
+        assert!(!windows_event_wake_required(
+            settings,
+            WindowsAutomationEvent::WindowCreated
+        ));
+    };
+    check(&settings, false);
+
+    settings.processor_affinity_hard.rules[0].visible_window_selection = test_selection(2);
+    check(&settings, true);
+    settings.processor_affinity_hard.rules[0].visible_window_selection = test_selection(1);
+    settings.cpu_limiter.rules[0].background_mode = ProcessRuleMode::Disabled;
+    check(&settings, true);
+    settings.cpu_limiter.rules[0].background_mode = ProcessRuleMode::Enabled;
+    settings.battery_profile_mut().cpu_sets_soft.rules[0].focus_selection = test_selection(2);
+    check(&settings, true);
+}
+
+#[test]
+fn foreground_keeps_fixed_cpu_deadlines_and_wakes_only_affected_rules() {
+    let mut settings = fixed_cpu_rules();
+    settings.processor_affinity_hard.rules[0].visible_window_selection = test_selection(2);
+    let runner = RuntimeCore::default();
+    let now = Instant::now();
+    let delay = Duration::from_millis(300);
+    let remaining = |settings: &Settings, pending| {
+        let mut plan = plan(settings, &runner, true, Default::default(), false);
+        plan.cpu_limiter_release_pending = pending;
+        let mut scheduler = RefreshScheduler::new(now + delay);
+        scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+        plan.apply_cpu_foreground(&mut scheduler, now, settings);
+        [CpuSetsSoft, ProcessorAffinityHard, CpuLimiter].map(|domain| {
+            assert!(plan.schedule.required(domain));
+            scheduler.remaining(domain, now)
+        })
+    };
+    assert_eq!(remaining(&settings, false), [delay, Duration::ZERO, delay]);
+    assert_eq!(remaining(&settings, true)[2], Duration::ZERO);
+
+    let battery = settings.battery_profile_mut();
+    battery.cpu_sets_soft.rules[0].focus_selection = test_selection(2);
+    battery.processor_affinity_hard.rules[0].visible_window_selection = test_selection(1);
+    battery.cpu_limiter.rules[0].background_mode = ProcessRuleMode::Disabled;
+    assert_eq!(
+        remaining(battery, false),
+        [Duration::ZERO, delay, Duration::ZERO]
+    );
+    assert_eq!(remaining(&settings, false), [delay, Duration::ZERO, delay]);
 }
 
 #[test]

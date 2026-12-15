@@ -27,13 +27,13 @@ use windows_sys::Win32::{
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW,
-            DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND,
-            OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESTANDBY,
-            PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, WINEVENT_OUTOFCONTEXT,
-            WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_POWERBROADCAST,
-            WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
-            WM_WTSSESSION_CHANGE, WNDCLASSW,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, PostQuitMessage,
+            RegisterClassW, DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_CREATE,
+            EVENT_SYSTEM_FOREGROUND, GA_ROOT, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC,
+            PBT_APMRESUMECRITICAL, PBT_APMRESUMESTANDBY, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+            PBT_POWERSETTINGCHANGE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+            WM_DWMCOLORIZATIONCOLORCHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+            WM_THEMECHANGED, WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
         },
     },
 };
@@ -530,7 +530,11 @@ extern "system" fn win_event_proc(
     match event {
         EVENT_SYSTEM_FOREGROUND => notify_event(WindowsAutomationEvent::ForegroundChanged),
         EVENT_OBJECT_CREATE if !hwnd.is_null() && object_id == OBJID_WINDOW && child_id == 0 => {
-            notify_event(WindowsAutomationEvent::WindowCreated);
+            // SAFETY: The event supplies a borrowed HWND. A window may vanish before delivery.
+            let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+            if root.is_null() || root == hwnd {
+                notify_event(WindowsAutomationEvent::WindowCreated);
+            }
         }
         _ => {}
     }

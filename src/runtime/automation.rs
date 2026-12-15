@@ -1684,6 +1684,9 @@ fn run_background_automation(
             &runner,
             &mut fast_tuning_discovery,
         );
+        if wake_events.foreground_changed && !settings_changed {
+            plan.apply_cpu_foreground(&mut scheduler, now, settings);
+        }
         let schedule = &plan.schedule;
         let source = &plan.source;
         let alternate_cpu_allocation_profile = source

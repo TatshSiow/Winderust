@@ -1887,7 +1887,17 @@ fn efficiency_mode_source_difference_needs_an_enabled_policy() {
 }
 
 #[test]
-fn timer_resolution_requests_power_events_only_for_different_profile_enablement() {
+fn timer_resolution_wakes_on_focus_for_usable_rules_in_either_profile() {
+    use WindowsAutomationEvent::{ForegroundChanged, WindowCreated};
+
+    let assert_focus = |settings: &Settings| {
+        assert_eq!(
+            windows_event_watcher_mode(settings),
+            Some(WindowsEventWatcherMode::Full)
+        );
+        assert!(windows_event_wake_required(settings, ForegroundChanged));
+        assert!(!windows_event_wake_required(settings, WindowCreated));
+    };
     let mut settings = Settings::default();
     settings.general.theme_mode = AppThemeMode::Dark;
     settings.timer_resolution.enabled = true;
@@ -1897,12 +1907,9 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
         desired_100ns: 10_000,
     });
     settings.general.accent.source = AccentColorSource::Windows;
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
     settings.general.accent.source = AccentColorSource::Custom;
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
     assert!(!timer_resolution_policy_varies_by_source(&settings));
 
     let battery = &mut settings.battery_profile_mut().timer_resolution;
@@ -1913,23 +1920,24 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
         desired_100ns: 100_000,
     });
     assert!(!timer_resolution_policy_varies_by_source(&settings));
+    assert_focus(&settings);
+    settings.adaptive_engine.enabled = true;
+    settings.battery_profile_mut().adaptive_engine.enabled = true;
+    assert_focus(&settings);
 
     settings.battery_profile_mut().timer_resolution.rules[0].desired_100ns = 100_000;
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
 
     let rule = &mut settings.battery_profile_mut().timer_resolution.rules[0];
     rule.desired_100ns = 10_000;
     rule.selector = "C:\\Apps\\editor.exe\u{3000}".into();
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert_focus(&settings);
 
     settings.battery_profile_mut().timer_resolution.enabled = false;
     assert!(timer_resolution_policy_varies_by_source(&settings));
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
     assert!(windows_event_wake_required(
         &settings,
         WindowsAutomationEvent::PowerChanged
@@ -1937,11 +1945,9 @@ fn timer_resolution_requests_power_events_only_for_different_profile_enablement(
 
     settings.timer_resolution.rules[0].enabled = false;
     assert_eq!(windows_event_watcher_mode(&settings), None);
+    assert!(!windows_event_wake_required(&settings, ForegroundChanged));
     settings.battery_profile_mut().timer_resolution.enabled = true;
-    assert_eq!(
-        windows_event_watcher_mode(&settings),
-        Some(WindowsEventWatcherMode::Full)
-    );
+    assert_focus(&settings);
 }
 
 #[test]
@@ -3186,6 +3192,49 @@ fn adaptive_engine_skips_appearance_only_windows_events() {
         &settings,
         WindowsAutomationEvent::ForegroundChanged
     ));
+}
+
+#[test]
+fn adaptive_engine_keeps_priority_focus_events_in_either_profile() {
+    use WindowsAutomationEvent::{ForegroundChanged, WindowCreated};
+
+    let mut base = Settings::default();
+    base.adaptive_engine.enabled = true;
+    base.adaptive_engine.adaptive_processor_power_enabled = false;
+    let check = |settings: Settings, expected: bool| {
+        assert_eq!(
+            windows_event_watcher_mode(&settings),
+            expected.then_some(WindowsEventWatcherMode::Full)
+        );
+        let shared = shared_automation_state(settings);
+        notify_windows_event(&shared, WindowCreated);
+        notify_windows_event(&shared, ForegroundChanged);
+        let events = automation_snapshot(&shared).unwrap().wake_events;
+        assert_eq!(events.foreground_changed, expected);
+        assert!(!events.window_created);
+    };
+    macro_rules! check_policy {
+        ($feature:ident) => {
+            for (focus, visible) in [(true, false), (false, true), (false, false)] {
+                let mut settings = base.clone();
+                let policy = &mut settings.$feature;
+                policy.enabled = true;
+                policy.foreground_detection_enabled = focus;
+                policy.visible_window_detection_enabled = visible;
+                check(settings.clone(), focus || visible);
+                settings.battery_profile_mut();
+                settings.$feature.enabled = false;
+                check(settings, focus || visible);
+            }
+        };
+    }
+    check_policy!(efficiency_mode);
+    check_policy!(process_priority);
+    check_policy!(thread_priority);
+    check_policy!(dynamic_priority_boost);
+    check_policy!(io_priority);
+    check_policy!(gpu_priority);
+    check_policy!(memory_priority);
 }
 
 #[test]

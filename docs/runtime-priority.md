@@ -58,7 +58,9 @@
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
   Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an
   Enabled/Disabled Efficiency Mode default. Automatic targeting always uses the shared process exclusions. Custom
-  rules use the shared app selectors. Dashboard and Status distinguish missing observations from a confirmed zero.
+  rules use the shared app selectors. A Disabled Focus App policy releases Winderust's automatic claim
+  and preserves any pre-existing app-owned state.
+  Dashboard and Status distinguish missing observations from a confirmed zero.
   Inventory and pending restoration failures surface as errors, with the restoration failure taking precedence
   until retry succeeds. When Windows cannot verify the power source, differing saved Efficiency Mode settings pause
   automatic claims if either profile can apply them. The comparison includes settings that may not affect the
@@ -84,6 +86,8 @@
 
 ### Detection and restoration
 
+- Each enabled Priority Control feature with Foreground Detection or Visible Window Detection requests
+  foreground events independently. Switching apps triggers a fresh check even when Adaptive Engine slows polling.
 - On a settings or focus change, active Priority Control features share one foreground observation. They collect
   visible-window owners once if any active feature needs them. Matching the focused executable can include several
   processes. Within a single process snapshot the features also share built-in Process Guard name lookups and
@@ -135,8 +139,9 @@
   `src/platform/windows/gpu_priority.rs`; temporary missing-context handling remains unchanged. I/O Priority's
   undocumented NT declarations, numeric information class, query/set pair, and NTSTATUS classification are isolated
   in `src/platform/windows/io_priority.rs`. Thread Priority's inventory, thread open/identity reads,
-  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs` and its inventory module. Thread
-  Priority identity includes the exact process instance, thread ID, and thread creation time. Do not restore
+  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs` and
+  its inventory module. During restoration, siblings from one claim can share a verified process handle.
+  Check the owner, thread ID and thread creation time for every thread. Do not restore
   feature-owned setters, Process List restore closures, or duplicate Adaptive Engine setters for these properties.
   When focus is unavailable, Process Priority, Thread Priority, GPU Priority, and static Memory Priority pause
   before applying a Visible Window or Background policy that differs from what the same eligible process would

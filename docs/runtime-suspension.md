@@ -107,8 +107,10 @@
   `src/platform/windows/timer_resolution.rs` is the sole raw WinMM adapter. The feature manager owns
   foreground-rule policy and reporting only; every successful begin is paired with the exact end period on
   replacement, disable, or shutdown. This process-lifetime state has no crash journal.
-- When the saved power profiles differ in whether Timer Resolution has a usable rule, an idle worker uses
-  power-source notifications. If event coverage is unavailable, it rechecks the source once a second. While Windows
+- A usable Timer Resolution rule in either power profile requests foreground events. Switching apps
+  rechecks the active rule immediately, including when Adaptive Engine is enabled.
+- If the profiles differ in whether a rule is usable, the idle worker uses power-source notifications
+  or rechecks the source once a second when event coverage is unavailable. While Windows
   cannot verify the source and the saved foreground policies differ, Timer Resolution releases its request, pauses
   new requests, and rechecks the source once a second.
 - Timer Resolution releases its owned request before refreshing capability bounds. A failed release keeps Timer
