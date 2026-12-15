@@ -136,6 +136,8 @@ fn w4_inherited_field_access_does_not_authorize_extra_calls() {
         .any(|e| e.contains("another") && e.contains("RuntimeHandle::clear")));
     let borrowed = scan("fn another(&self){ let runtime = &self.runtime; runtime.clear(); }");
     assert_eq!(borrowed.violations, candidate.violations);
+    let inferred = scan("fn another(&self){ let runtime: _ = &self.runtime; runtime.clear(); }");
+    assert_eq!(inferred.violations, candidate.violations);
     let cloned =
         scan("fn another(&self){ let runtime = Arc::clone(&self.runtime); runtime.clear(); }");
     assert_eq!(cloned.violations, candidate.violations);
@@ -189,11 +191,85 @@ fn w4_inherited_parameter_types_do_not_authorize_new_method_calls() {
 }
 
 #[test]
-fn w4_conditional_returns_and_match_arms_cannot_promote_test_access() {
+fn w4_destructuring_and_weak_handles_cannot_hide_new_calls() {
+    let scan = |body: &str| {
+        graph(&format!(
+            "mod runtime {{ pub struct RuntimeHandle; }}
+             mod ui {{
+                 use crate::runtime::RuntimeHandle;
+                 fn show(h: Option<&RuntimeHandle>, arc: Arc<RuntimeHandle>,
+                         weak: Weak<RuntimeHandle>, pair: (&RuntimeHandle, bool)) {{
+                     {body}
+                 }}
+             }}"
+        ))
+    };
+    let base = scan("");
+    let calls = scan(
+        "if let Some(h) = h { h.trim(); }
+         if let (Some(h), Some(path)) = (h, Some(1)) { h.suspend(path); }
+         let (item, _) = pair;
+         item.resume();
+         let session = Arc::downgrade(&arc);
+         let callback = move || {
+             if let Some(h) = session.upgrade() { h.end(); }
+         };
+         let Some(live) = Weak::upgrade(&weak) else { return };
+         live.stop();
+         match h { Some(x) if x.active() => x.clear(), _ => () }",
+    );
+    let errors = calls.regressions(&base);
+    let expected = [
+        "trim", "suspend", "resume", "end", "stop", "active", "clear",
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for method in expected {
+        let key = format!("default\tdesktop\truntime\tui#show\truntime::RuntimeHandle::{method}");
+        assert!(errors.iter().any(|e| e.contains(&key)), "{errors:?}");
+    }
+    let unrelated = scan(
+        "h.is_none(); weak.strong_count();
+         if let (Some(mut other), Some(_)) = (Some(String::new()), h) { other.clear(); }",
+    );
+    assert!(unrelated.regressions(&base).is_empty());
+}
+
+#[test]
+fn w4_conditional_shadowing_preserves_the_outer_receiver() {
+    let scan = |body: &str| {
+        graph(&format!(
+            "mod runtime {{ pub struct RuntimeHandle; }}
+             mod ui {{ fn show(h: &crate::runtime::RuntimeHandle) {{ {body} }} }}"
+        ))
+    };
+    for (bindings, config) in [
+        ("#[cfg(test)] let mut h = String::new();", "not(test)"),
+        (
+            r#"#[cfg(feature="runtime-benchmark")] let mut h = String::new();"#,
+            "not(feature=runtime-benchmark)",
+        ),
+        (
+            "let alias = h; let mut h = String::new(); #[cfg(test)] let h = alias;",
+            "test",
+        ),
+    ] {
+        let changed = scan(&format!("{bindings} h.clear();"));
+        let errors = changed.regressions(&scan(bindings));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let key = format!("{config}\tdesktop\truntime\tui#show\truntime::RuntimeHandle::clear");
+        assert!(errors[0].contains(&key), "{errors:?}");
+    }
+}
+
+#[test]
+fn w4_guarded_expressions_and_match_arms_cannot_promote_test_access() {
     for body in [
         "#[cfg(test)] return crate::control::write();",
         "match flag { #[cfg(test)] true => crate::control::write(), _ => () }",
         "#[cfg(test)] match flag { true => crate::control::write(), _ => () }",
+        "#[cfg(test)] while flag { crate::control::write(); }",
+        "#[cfg(test)] (crate::control::write());",
+        "#[cfg(test)] assert_eq!(crate::control::write(), ());",
     ] {
         let scan = |body: &str| {
             graph(&format!(

@@ -324,11 +324,20 @@ For local review, pass `-BaseCommit` with the last successful target revision to
 that checkpoint too. Changing the checkpoint requires architectural review.
 
 CI checks the proposed merge on PRs. [Baseline selection](../scripts/architecture/baseline.ps1) walks
-first parents starting before the candidate. It accepts a later checkpoint only for the exact commit
-and target branch of a successful, completed `ci.yml` push run. Release tags use `main`. Failed,
-cancelled, pending and skipped runs cannot authorize debt. The two release-era branches share the
-same initial tree. Missing reviewed history, API errors and incomplete responses fail the check.
-The selected commit is in `base.commit`. A repair can pass without accepting a failed revision.
+first parents starting before the candidate. A checkpoint requires a successful `ci.yml` push attempt
+for that exact revision and target branch. Release tags use `main`. The two release branches share
+the initial tree. The artifact records the verified checkpoint in `base.commit`.
+
+- A failed, cancelled or pending rerun cannot erase a previous success. CI checks earlier
+  [run attempts](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt).
+  A run with no successful attempt grants no exceptions.
+- An empty run list can mean that a record expired or the commit was part of a larger push.
+  CI checks that Git tree as an additional limit alongside the verified checkpoint and reviewed
+  source. The candidate must satisfy all three. A removal in an intermediate commit can therefore
+  block a later reversal even if the intermediate commit never ran separately.
+- Missing reviewed history, unreadable trees, API errors and incomplete records stop the check.
+  Inspect the reported commit and restore access or request architectural review before changing
+  the checkpoint. Never select an older revision just to clear a failure.
 
 The checker is an independent Cargo tool under `scripts/architecture/`. It parses both trees without
 executing the base. Its [owner map](../scripts/architecture/src/policy.rs) assigns mixed files by module
@@ -355,11 +364,17 @@ The check compares each forbidden caller and symbol, including its number of use
 does not create debt. Removing an exception from the reviewed tree retires it. Keep policy, native writer
 and duplicate-owner tests active even when Cargo reports a single product package.
 
-The graph describes Rust source dependencies. It follows imports, aliases, qualified paths, ordinary macro
-arguments and calls through typed fields and named function parameters, including simple local borrows
-and clones. Conditional returns and match arms retain their configuration. The checker cannot resolve
-all macro expansions, inferred receivers, generic dispatch or runtime ownership. Review these paths,
-compile relevant configurations and exercise behavioral tests. Keep compiler visibility checks separate.
+The graph follows imports, aliases, qualified paths, ordinary macro arguments and calls through typed
+fields and parameters. It tracks simple borrows, clones, `Some` bindings, matching tuple patterns and
+`Weak::upgrade` on known handles. Conditional bindings, expressions and match guards retain their
+build configuration. A conditional local shadows the previous receiver only where the binding exists.
+
+The checker does not expand macros or infer arbitrary return types, closure arguments in chained
+combinators, complex patterns, trait dispatch or runtime ownership. Review those paths explicitly.
+Use Rust visibility for boundaries within a module tree. For example, only Control can access
+the process property ownership state, restoration without a journal and the restart handle opener
+in [process control](../src/control/process.rs). Rust still allows some sibling modules to use the
+same crate-visible controllers. Keep the source checks and behavioral tests for those paths.
 
 ## Routine chores
 

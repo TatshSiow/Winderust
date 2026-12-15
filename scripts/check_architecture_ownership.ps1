@@ -890,12 +890,14 @@ if ($product.workspace_members.Count -ne 1 -or (Compare-Object $roots $actual)) 
     throw 'Unmapped product target or member. Update the architectural owner map and scan roots.'
 }
 
-if ($env:GITHUB_ACTIONS -eq 'true' -and $BaseCommit -cnotmatch '^[0-9a-f]{40}$') {
+if ($env:GITHUB_ACTIONS -eq 'true' -and $BaseCommit -cnotmatch '^[0-9a-f]{40}(,[0-9a-f]{40})*$') {
     throw 'CI must select a verified architecture baseline before starting the check.'
 }
 if (-not $BaseCommit) { $BaseCommit = (Get-Content -Raw scripts/architecture/reviewed-base.txt).Trim() }
-$base = & git rev-parse --verify --end-of-options "${BaseCommit}^{commit}"
+$revisions = $BaseCommit.Split(',')
+$base = & git rev-parse --verify --end-of-options "$($revisions[0])^{commit}"
 if ($LASTEXITCODE -ne 0) { throw "Missing architecture base $BaseCommit." }
+$revisions[0] = $base
 
 New-Item -ItemType Directory -Path target/architecture -Force | Out-Null
 $base | Set-Content -Encoding ascii target/architecture/base.commit
@@ -909,7 +911,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Architecture checker formatting failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Architecture checker lint failed.' }
 & cargo test @toolArgs | Tee-Object -FilePath target/architecture/checker-tests.txt
 if ($LASTEXITCODE -ne 0) { throw 'Architecture negative fixtures failed.' }
-& cargo run @toolArgs -- $base
+& cargo run @toolArgs -- @revisions
 if ($LASTEXITCODE -ne 0) { throw 'Logical dependency or ownership check failed.' }
 
 Write-Host 'All architecture ownership gates passed.'

@@ -400,7 +400,7 @@ pub(super) fn retained_process_error(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProcessPropertyOwnership {
+pub(super) enum ProcessPropertyOwnership {
     Verified,
     Unconfirmed,
     RelinquishPending,
@@ -409,14 +409,14 @@ pub(crate) enum ProcessPropertyOwnership {
 }
 
 impl ProcessPropertyOwnership {
-    pub(crate) fn note_failed_forget(&mut self) {
+    pub(super) fn note_failed_forget(&mut self) {
         *self = match *self {
             Self::Verified | Self::RelinquishPending => Self::RelinquishPending,
             Self::Unconfirmed | Self::AwaitingReadback => Self::Unconfirmed,
         };
     }
 
-    pub(crate) fn observe_release<V: Copy + Eq>(
+    pub(super) fn observe_release<V: Copy + Eq>(
         &mut self,
         current: V,
         expected: V,
@@ -435,7 +435,7 @@ impl ProcessPropertyOwnership {
 }
 
 // Call only after a failed journal Begin and confirmed exit of its exact helper.
-pub(crate) fn restore_process_property_without_journal<P, V: Copy + Eq + std::fmt::Debug>(
+pub(super) fn restore_process_property_without_journal<P, V: Copy + Eq + std::fmt::Debug>(
     platform: &mut P,
     ownership: &mut ProcessPropertyOwnership,
     expected: V,
@@ -554,7 +554,7 @@ pub(crate) fn open_process_for_termination(
     )
 }
 
-pub(crate) fn open_process_for_restart(
+pub(super) fn open_process_for_restart(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {

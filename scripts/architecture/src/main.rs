@@ -19,12 +19,13 @@ type Edges = BTreeSet<Edge>;
 fn active(guard: &str, test: bool, bench: bool, smoke: bool) -> bool {
     guard.split('+').all(|part| match part {
         "default" | "windows" => true,
-        "not(windows)" => false,
         "test" | "all(test,not(miri))" => test,
-        "not(test)" => !test,
         "feature=runtime-benchmark" => bench,
         "feature=recovery-smoke" | "all(windows,feature=recovery-smoke)" => smoke,
         "any(test,feature=runtime-benchmark)" => test || bench,
+        _ if part.starts_with("not(") && part.ends_with(')') => {
+            !active(&part[4..part.len() - 1], test, bench, smoke)
+        }
         _ => panic!("unmapped configuration {part}"),
     })
 }
@@ -321,9 +322,17 @@ fn main() {
         println!("Also checking the approved ceiling {approved}");
         let ceiling = analyze(source::reviewed_tree(approved), "approved");
         failures.extend(current.regressions(&ceiling));
-        failures.sort();
-        failures.dedup();
     }
+    // An unavailable run might once have retired a use. Its source can only
+    // tighten the successful checkpoint, never replace it.
+    for commit in env::args().skip(2) {
+        println!("Checking additional retirement limit {commit}");
+        let tree = source::reviewed_tree(&commit);
+        let limit = Graph::scan(&Index::parse(&tree));
+        failures.extend(current.regressions(&limit));
+    }
+    failures.sort();
+    failures.dedup();
     for f in &failures {
         eprintln!("{f}")
     }

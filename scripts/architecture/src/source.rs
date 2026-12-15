@@ -122,22 +122,58 @@ fn join(module: &str, name: &str) -> String {
     }
 }
 
-fn receiver_type(ty: &syn::Type) -> Option<String> {
+#[derive(Clone, Default, PartialEq)]
+enum Receiver {
+    #[default]
+    Unknown,
+    Named(String),
+    Optional(Box<Self>),
+    Weak(Box<Self>),
+    Tuple(Vec<Self>),
+    // A cfg-gated let shadows the previous binding only in builds that include it.
+    Conditional(String, Box<Self>, Box<Self>),
+}
+
+impl Receiver {
+    fn project(&self, select: impl Fn(&Self) -> Self + Copy) -> Self {
+        match self {
+            Self::Conditional(guard, yes, no) => Self::Conditional(
+                guard.clone(),
+                Box::new(yes.project(select)),
+                Box::new(no.project(select)),
+            ),
+            other => select(other),
+        }
+    }
+
+    fn upgrade(&self) -> Self {
+        self.project(|r| match r {
+            Self::Weak(inner) => Self::Optional(inner.clone()),
+            _ => Self::Unknown,
+        })
+    }
+}
+
+fn receiver_type(ty: &syn::Type) -> Receiver {
     let ty = match ty {
         syn::Type::Reference(r) => return receiver_type(&r.elem),
         syn::Type::Paren(p) => return receiver_type(&p.elem),
+        syn::Type::Tuple(t) => return Receiver::Tuple(t.elems.iter().map(receiver_type).collect()),
         syn::Type::Path(p) => p,
-        _ => return None,
+        _ => return Receiver::Unknown,
     };
-    let last = ty.path.segments.last()?;
-    if matches!(last.ident.to_string().as_str(), "Arc" | "Box" | "Rc") {
-        if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
-            if let Some(syn::GenericArgument::Type(t)) = args.args.first() {
-                return receiver_type(t);
-            }
+    let last = ty.path.segments.last().unwrap();
+    if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+        if let Some(syn::GenericArgument::Type(t)) = args.args.first() {
+            match last.ident.to_string().as_str() {
+                "Arc" | "Box" | "Rc" => return receiver_type(t),
+                "Option" => return Receiver::Optional(Box::new(receiver_type(t))),
+                "Weak" => return Receiver::Weak(Box::new(receiver_type(t))),
+                _ => {}
+            };
         }
     }
-    Some(path_name(&ty.path))
+    Receiver::Named(path_name(&ty.path))
 }
 
 fn path_name(path: &syn::Path) -> String {
@@ -304,47 +340,141 @@ struct Walker<'a> {
     module: String,
     file: String,
     caller: String,
-    receivers: BTreeMap<String, String>,
+    receivers: BTreeMap<String, Receiver>,
     config: String,
 }
 
 impl Walker<'_> {
-    fn receiver_path(&self, expr: &syn::Expr) -> Option<String> {
+    fn receiver_path(&self, expr: &syn::Expr) -> Receiver {
         use syn::Expr;
         match expr {
+            Expr::Tuple(t) => {
+                Receiver::Tuple(t.elems.iter().map(|e| self.receiver_path(e)).collect())
+            }
             Expr::Reference(r) => self.receiver_path(&r.expr),
             Expr::Paren(p) => self.receiver_path(&p.expr),
             Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => self.receiver_path(&u.expr),
             Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => {
                 self.receiver_path(&call.receiver)
             }
+            Expr::MethodCall(call) if call.method == "upgrade" && call.args.is_empty() => {
+                self.receiver_path(&call.receiver).upgrade()
+            }
             Expr::Call(call) if call.args.len() == 1 => {
                 let Expr::Path(func) = call.func.as_ref() else {
-                    return None;
+                    return Receiver::Unknown;
                 };
                 let mut path = func.path.segments.iter().rev();
-                if path.next()?.ident == "clone"
-                    && matches!(
-                        path.next()?.ident.to_string().as_str(),
-                        "Arc" | "Rc" | "Clone"
-                    )
-                {
-                    self.receiver_path(call.args.first()?)
-                } else {
-                    None
+                let method = path.next().unwrap().ident.to_string();
+                let owner = path.next().map(|s| s.ident.to_string());
+                let arg = || self.receiver_path(&call.args[0]);
+                match (owner.as_deref(), method.as_str()) {
+                    (Some("Arc" | "Rc" | "Clone"), "clone") => arg(),
+                    (Some("Arc" | "Rc"), "downgrade") => Receiver::Weak(Box::new(arg())),
+                    (Some("Weak"), "upgrade") => arg().upgrade(),
+                    (None | Some("Option"), "Some") => Receiver::Optional(Box::new(arg())),
+                    _ => Receiver::Unknown,
                 }
             }
-            Expr::Path(p) => self
-                .receivers
-                .get(&p.path.get_ident()?.to_string())
-                .cloned(),
+            Expr::Path(p) => p
+                .path
+                .get_ident()
+                .and_then(|name| self.receivers.get(&name.to_string()))
+                .cloned()
+                .unwrap_or_default(),
             Expr::Field(f) if matches!(f.base.as_ref(), Expr::Path(p) if p.path.is_ident("self")) => {
                 match &f.member {
-                    syn::Member::Named(name) => Some(format!("self.{name}")),
-                    _ => None,
+                    syn::Member::Named(name) => Receiver::Named(format!("self.{name}")),
+                    _ => Receiver::Unknown,
                 }
             }
-            _ => None,
+            _ => Receiver::Unknown,
+        }
+    }
+
+    fn bind(&mut self, pat: &syn::Pat, value: Receiver) {
+        use syn::Pat;
+        match pat {
+            Pat::Ident(name) if value != Receiver::Unknown => {
+                self.receivers.insert(name.ident.to_string(), value);
+            }
+            Pat::Type(t) if matches!(t.ty.as_ref(), syn::Type::Infer(_)) => {
+                self.bind(&t.pat, value)
+            }
+            Pat::Tuple(t) => {
+                for (i, p) in t.elems.iter().enumerate() {
+                    let item = value.project(|r| match r {
+                        Receiver::Tuple(items) if items.len() == t.elems.len() => items[i].clone(),
+                        _ => Receiver::Unknown,
+                    });
+                    self.bind(p, item);
+                }
+            }
+            Pat::TupleStruct(t)
+                if t.elems.len() == 1 && t.path.segments.last().unwrap().ident == "Some" =>
+            {
+                let item = value.project(|r| match r {
+                    Receiver::Optional(inner) => *inner.clone(),
+                    _ => Receiver::Unknown,
+                });
+                self.bind(&t.elems[0], item);
+            }
+            _ => {}
+        }
+    }
+
+    fn binding_scope(&mut self, attrs: &[Attribute], visit: impl FnOnce(&mut Self)) {
+        let outer = self.config.clone();
+        self.configure(attrs);
+        if self.config == outer {
+            return visit(self);
+        }
+        let previous = self.receivers.clone();
+        visit(self);
+        for name in previous
+            .keys()
+            .chain(self.receivers.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+        {
+            let before = previous.get(&name).cloned().unwrap_or_default();
+            let value = self.receivers.entry(name).or_default();
+            if *value != before {
+                for guard in self
+                    .config
+                    .split('+')
+                    .filter(|g| !outer.split('+').any(|o| o == *g))
+                {
+                    *value = Receiver::Conditional(
+                        guard.into(),
+                        Box::new(std::mem::take(value)),
+                        Box::new(before.clone()),
+                    );
+                }
+            }
+        }
+        self.config = outer;
+    }
+
+    fn record_call(&mut self, receiver: &Receiver, method: &syn::Ident) {
+        match receiver {
+            Receiver::Named(name) => self.collect(join(name, &method.to_string()), method.span()),
+            Receiver::Conditional(guard, yes, no) => {
+                let inverse = guard
+                    .strip_prefix("not(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .map_or_else(|| format!("not({guard})"), str::to_owned);
+                let outer = self.config.clone();
+                for (condition, excluded, value) in [(guard, &inverse, yes), (&inverse, guard, no)]
+                {
+                    if !outer.split('+').any(|g| g == excluded) {
+                        self.add_condition(condition);
+                        self.record_call(value, method);
+                        self.config.clone_from(&outer);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -469,15 +599,19 @@ impl Walker<'_> {
                 .tokens
                 .to_string()
                 .replace([' ', '"'], "");
-            if text == "not(miri)" || self.config.split('+').any(|c| c == text) {
-                continue;
-            }
-            self.config = if self.config == "default" {
-                text
-            } else {
-                format!("{}+{text}", self.config)
-            };
+            self.add_condition(&text);
         }
+    }
+
+    fn add_condition(&mut self, text: &str) {
+        if text == "not(miri)" || self.config.split('+').any(|c| c == text) {
+            return;
+        }
+        self.config = if self.config == "default" {
+            text.into()
+        } else {
+            format!("{}+{text}", self.config)
+        };
     }
 }
 
@@ -585,7 +719,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_field(&mut self, field: &'ast syn::Field) {
         let old = self.config.clone();
         self.configure(&field.attrs);
-        if let (Some(name), Some(ty)) = (&field.ident, receiver_type(&field.ty)) {
+        if let (Some(name), Receiver::Named(ty)) = (&field.ident, receiver_type(&field.ty)) {
             self.index.fields.insert(
                 join(&join(&self.module, &self.caller), &name.to_string()),
                 ty,
@@ -595,9 +729,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         self.config = old;
     }
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if let Some(name) = self.receiver_path(&call.receiver) {
-            self.collect(join(&name, &call.method.to_string()), call.method.span());
-        }
+        self.record_call(&self.receiver_path(&call.receiver), &call.method);
         visit::visit_expr_method_call(self, call);
     }
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -608,49 +740,45 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         visit::visit_pat_ident(self, pat);
     }
     fn visit_pat_type(&mut self, pat: &'ast syn::PatType) {
-        let old = self.config.clone();
-        self.configure(&pat.attrs);
-        visit::visit_pat_type(self, pat);
-        if let (syn::Pat::Ident(name), Some(ty)) = (pat.pat.as_ref(), receiver_type(&pat.ty)) {
-            self.receivers.insert(name.ident.to_string(), ty);
-        }
-        self.config = old;
+        self.binding_scope(&pat.attrs, |s| {
+            visit::visit_pat_type(s, pat);
+            s.bind(&pat.pat, receiver_type(&pat.ty));
+        });
     }
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        let old = self.config.clone();
-        self.configure(&local.attrs);
-        // The initializer can use the binding it is about to shadow.
-        let alias = local.init.as_ref().and_then(|init| {
-            self.visit_local_init(init);
-            self.receiver_path(&init.expr)
+        self.binding_scope(&local.attrs, |s| {
+            // The initializer can use the binding it is about to shadow.
+            let alias = local.init.as_ref().map(|init| {
+                s.visit_local_init(init);
+                s.receiver_path(&init.expr)
+            });
+            s.visit_pat(&local.pat);
+            if let Some(value) = alias {
+                s.bind(&local.pat, value);
+            }
         });
-        self.visit_pat(&local.pat);
-        let pat = match &local.pat {
-            syn::Pat::Type(typed) => typed.pat.as_ref(),
-            pat => pat,
-        };
-        if let (syn::Pat::Ident(name), Some(path)) = (pat, alias) {
-            self.receivers.entry(name.ident.to_string()).or_insert(path);
-        }
-        self.config = old;
     }
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+    fn visit_stmt_macro(&mut self, mac: &'ast syn::StmtMacro) {
         let old = self.config.clone();
-        self.configure(&arm.attrs);
-        self.scope(|s| visit::visit_arm(s, arm));
+        self.configure(&mac.attrs);
+        visit::visit_stmt_macro(self, mac);
         self.config = old;
     }
     fn visit_expr(&mut self, expr: &'ast syn::Expr) {
         let old = self.config.clone();
-        match expr {
-            syn::Expr::Block(x) => self.configure(&x.attrs),
-            syn::Expr::If(x) => self.configure(&x.attrs),
-            syn::Expr::Call(x) => self.configure(&x.attrs),
-            syn::Expr::MethodCall(x) => self.configure(&x.attrs),
-            syn::Expr::Return(x) => self.configure(&x.attrs),
-            syn::Expr::Match(x) => self.configure(&x.attrs),
-            _ => (),
+        // syn keeps attributes on individual expression variants.
+        macro_rules! configure_expr {
+            ($($kind:ident),*) => { match expr {
+                $(syn::Expr::$kind(x) => self.configure(&x.attrs),)*
+                _ => (),
+            }};
         }
+        configure_expr!(
+            Array, Assign, Async, Await, Binary, Block, Break, Call, Cast, Closure, Const,
+            Continue, Field, ForLoop, Group, If, Index, Infer, Let, Lit, Loop, Macro, Match,
+            MethodCall, Paren, Path, Range, RawAddr, Reference, Repeat, Return, Struct, Try,
+            TryBlock, Tuple, Unary, Unsafe, While, Yield
+        );
         match expr {
             syn::Expr::Closure(_) | syn::Expr::While(_) => {
                 self.scope(|s| visit::visit_expr(s, expr))
@@ -664,7 +792,26 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             }
             syn::Expr::Let(x) => {
                 self.visit_expr(&x.expr);
+                let value = self.receiver_path(&x.expr);
                 self.visit_pat(&x.pat);
+                self.bind(&x.pat, value);
+            }
+            syn::Expr::Match(x) => {
+                self.visit_expr(&x.expr);
+                let value = self.receiver_path(&x.expr);
+                for arm in &x.arms {
+                    let parent = self.config.clone();
+                    self.configure(&arm.attrs);
+                    self.scope(|s| {
+                        s.visit_pat(&arm.pat);
+                        s.bind(&arm.pat, value.clone());
+                        if let Some((_, guard)) = &arm.guard {
+                            s.visit_expr(guard);
+                        }
+                        s.visit_expr(&arm.body);
+                    });
+                    self.config = parent;
+                }
             }
             syn::Expr::If(x) => {
                 self.scope(|s| {
