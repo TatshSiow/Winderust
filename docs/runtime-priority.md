@@ -100,7 +100,11 @@
   can use the same verified descendants. Within a single process snapshot the features also share
   built-in Process Guard name lookups and service eligibility. Each feature still checks its own
   access, session, detection switches, child protection, exclusions and custom rules.
-- Visible Window Detection keeps one previous process snapshot and its path matches in memory. A focus-only
+- Visible window owners stay protected by PID even when their executable path is unavailable.
+  Within one catalog, each requesting controller retries only unresolved owner paths with a known
+  creation time. A recovered path protects sibling instances before the next classification.
+  Verified paths remain available until the catalog or visible owners change.
+- Visible Window Detection keeps only a complete previous snapshot and its path matches. A focus-only
   pass captures the current owners and checks direct ownership first. A stable non-owner match survives while
   no previously visible executable path has disappeared. A previous non-match only needs comparison against
   newly visible paths. Reuse requires the same catalog position, process ID, known creation time and exact path.

@@ -123,7 +123,8 @@ fn run_batch_pass(
 ) -> MemoryTrimSnapshot {
     run_observed_batch_pass(
         manager,
-        batch_observations(processes, r"C:\Foreground\foreground.exe"),
+        &mut batch_observations(processes, r"C:\Foreground\foreground.exe"),
+        false,
         mode,
         platform,
         memory_load_percent,
@@ -132,7 +133,8 @@ fn run_batch_pass(
 
 fn run_observed_batch_pass(
     manager: &mut MemoryTrimManager,
-    mut observations: CycleObservations,
+    observations: &mut CycleObservations,
+    exclude_visible_windows: bool,
     mode: MemoryTrimMode,
     platform: BatchTestPlatform,
     memory_load_percent: u8,
@@ -141,6 +143,7 @@ fn run_observed_batch_pass(
         &mut MemoryTrimController::with_platform(platform),
         &MemoryTrimSettings {
             enabled: true,
+            exclude_visible_windows,
             system_memory_load_threshold_percent: 80,
             process_working_set_threshold_mb: 1,
             process_idle_seconds: 0,
@@ -150,10 +153,28 @@ fn run_observed_batch_pass(
         true,
         true,
         mode,
-        &mut observations,
+        observations,
         &mut ActionLog::new(16),
         || Ok(memory_load_percent),
     )
+}
+
+impl MemoryTrimManager {
+    pub(crate) fn test_background_targets(observations: &mut CycleObservations) -> BTreeSet<u32> {
+        let mut manager = Self::default();
+        let snapshot = run_observed_batch_pass(
+            &mut manager,
+            observations,
+            true,
+            MemoryTrimMode::Automatic,
+            BatchTestPlatform::new(Instant::now(), 0),
+            90,
+        );
+        assert_eq!(snapshot.status, MemoryTrimStatus::Active);
+        assert_eq!(snapshot.failed_processes, 0);
+        // Only eligible targets receive an initial idle sample.
+        manager.tracked.into_keys().collect()
+    }
 }
 
 #[test]
@@ -296,7 +317,7 @@ fn unavailable_foreground_image_pauses_trim_and_breaks_idle_qualification() {
     processes[0].image_path = Some(background.into());
     let start = Instant::now();
     let mut run = |focus: Option<&str>, mode, seconds| {
-        let observations = focus.map_or_else(
+        let mut observations = focus.map_or_else(
             || {
                 CycleObservations::with_processes(processes.clone())
                     .with_foreground_source(|| Some(u32::MAX))
@@ -305,7 +326,8 @@ fn unavailable_foreground_image_pauses_trim_and_breaks_idle_qualification() {
         );
         run_observed_batch_pass(
             &mut manager,
-            observations,
+            &mut observations,
+            false,
             mode,
             BatchTestPlatform::new(start + Duration::from_secs(seconds), 0),
             90,
@@ -408,7 +430,8 @@ fn bulk_trim_protects_services_and_checks_children_individually() {
             observations.set_service_process_ids_source(|| Ok(BTreeSet::from([SERVICE_PID])));
             run_observed_batch_pass(
                 &mut manager,
-                observations,
+                &mut observations,
+                false,
                 mode,
                 BatchTestPlatform::new(start + Duration::from_secs(seconds), interactive_child_pid),
                 90,
@@ -436,7 +459,8 @@ fn unavailable_services_pause_bulk_trim_and_break_automatic_idle_sampling() {
         observations.set_service_process_ids_source(service_source);
         run_observed_batch_pass(
             &mut manager,
-            observations,
+            &mut observations,
+            false,
             mode,
             BatchTestPlatform::new(start + Duration::from_secs(seconds), 0),
             load,

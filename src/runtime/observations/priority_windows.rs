@@ -2,13 +2,14 @@
 //! process eligibility, foreground and protected children are always observed anew.
 use super::{CycleObservations, Observation, ProcessInfo, ProtectedProcesses};
 use std::{
-    collections::BTreeSet,
-    path::Path,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
 #[derive(Default)]
 pub(super) struct PriorityWindows {
+    before_enrichment: Option<BTreeMap<(usize, u32, u64), PathBuf>>,
     previous: Option<PriorityVisibility>,
     current: Option<PriorityVisibility>,
     added: Vec<usize>,
@@ -41,6 +42,12 @@ impl PriorityVisibility {
 }
 
 impl PriorityWindows {
+    pub(super) fn discard_early_path(&mut self, index: usize, pid: u32, generation: u64) {
+        if let Some(paths) = &mut self.before_enrichment {
+            paths.remove(&(index, pid, generation));
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn cached(&self, index: usize) -> Option<bool> {
         self.current.as_ref()?.matches[index].map(|result| result.visible)
@@ -68,7 +75,10 @@ impl CycleObservations {
 
     pub(in crate::runtime) fn take_priority_visibility(&mut self) -> Option<PriorityVisibility> {
         self.priority_windows.previous = None;
-        self.priority_windows.current.take()
+        self.priority_windows
+            .current
+            .take()
+            .filter(|cache| cache.visible.window_paths_complete)
     }
 
     pub(crate) fn priority_visible_processes(
@@ -90,19 +100,34 @@ impl CycleObservations {
         processes: &Arc<[ProcessInfo]>,
         owners: Arc<BTreeSet<u32>>,
     ) -> Arc<ProtectedProcesses> {
-        let shared_catalog = self.process_paths_enriched
-            && matches!(&self.visible_window_process_ids, Observation::Available(current) if Arc::ptr_eq(current, &owners))
-            && matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes));
-        if let Some(cache) = self
+        if !matches!(&self.visible_window_process_ids, Observation::Available(current) if Arc::ptr_eq(current, &owners))
+            || !matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes))
+        {
+            return ProtectedProcesses::capture(processes, None, owners, None, None);
+        }
+        // CPU placement can request paths before enrichment. Keep verified owner
+        // paths separate so enriching the catalog need not copy it or alter any row.
+        if !self.process_paths_enriched {
+            let paths = self
+                .priority_windows
+                .before_enrichment
+                .get_or_insert_with(BTreeMap::new);
+            return ProtectedProcesses::capture(processes, None, owners, None, Some(paths));
+        }
+        let previous = self
             .priority_windows
             .current
             .as_ref()
-            .filter(|_| shared_catalog)
-        {
-            return Arc::clone(&cache.visible);
-        }
-        let visible = Arc::new(ProtectedProcesses::capture(processes, false, None, owners));
-        if shared_catalog {
+            .filter(|cache| Arc::ptr_eq(&cache.catalog, processes))
+            .map(|cache| &cache.visible);
+        let visible = ProtectedProcesses::capture(
+            processes,
+            None,
+            owners,
+            previous,
+            self.priority_windows.before_enrichment.take().as_mut(),
+        );
+        if previous.is_none_or(|old| !Arc::ptr_eq(old, &visible)) {
             self.priority_windows.capture(processes, &visible);
         }
         visible

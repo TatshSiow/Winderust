@@ -1368,7 +1368,7 @@ fn visible_window_group_ids(
     windows: &Arc<BTreeSet<u32>>,
     executable_paths: &mut BTreeMap<u32, String>,
 ) -> BTreeSet<u32> {
-    let visible = ProtectedProcesses::capture(processes, false, None, Arc::clone(windows));
+    let visible = ProtectedProcesses::capture(processes, None, Arc::clone(windows), None, None);
     processes
         .iter()
         .filter(|process| !foreground_group.contains(&process.id))

@@ -181,10 +181,20 @@ pub(crate) struct CycleObservations {
     service_process_ids: Observation<Arc<BTreeSet<u32>>>,
 }
 
-fn enrich_observed_path(process: &mut ProcessInfo, enrich: fn(&mut ProcessInfo)) {
+fn enrich_observed_path(
+    process: &mut ProcessInfo,
+    enrich: fn(&mut ProcessInfo),
+    index: usize,
+    priority_windows: &mut PriorityWindows,
+) {
     let captured = process.creation_time;
     enrich(process);
     if process.creation_time != captured {
+        // A confirmed replacement invalidates early evidence before we restore
+        // the catalog identity. An unreadable creation time proves no such change.
+        if let (Some(old), Some(_)) = (captured, process.creation_time) {
+            priority_windows.discard_early_path(index, process.id, old);
+        }
         // Defer the new identity until the next cycle, including after a failed first read.
         process.creation_time = captured;
         process.image_path = None;
@@ -581,7 +591,12 @@ impl CycleObservations {
                     if let Some(cached) = self.sparse_process_paths.remove(&index) {
                         *process = cached;
                     } else {
-                        enrich_observed_path(process, self.sources.enrich_process_path);
+                        enrich_observed_path(
+                            process,
+                            self.sources.enrich_process_path,
+                            index,
+                            &mut self.priority_windows,
+                        );
                     }
                 }
             }
@@ -608,7 +623,12 @@ impl CycleObservations {
                 .entry(index)
                 .or_insert_with(|| {
                     let mut candidate = process.clone();
-                    enrich_observed_path(&mut candidate, self.sources.enrich_process_path);
+                    enrich_observed_path(
+                        &mut candidate,
+                        self.sources.enrich_process_path,
+                        index,
+                        &mut self.priority_windows,
+                    );
                     candidate
                 })
                 .clone()
@@ -1620,7 +1640,7 @@ mod tests {
     }
 
     #[test]
-    fn priority_visible_paths_are_shared_only_for_the_enriched_catalog_in_one_pass() {
+    fn priority_visible_paths_are_shared_only_within_the_same_catalog_in_one_pass() {
         let _guard = TEST_LOCK.lock().unwrap();
         VISIBLE_WINDOW_CALLS.store(0, Ordering::Relaxed);
         let mut observations = CycleObservations::with_processes(processes().unwrap())
@@ -1820,8 +1840,8 @@ mod tests {
             entry(12, Some(11), Some(130)),
         ];
         let windows =
-            ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([6, 9, 11]));
-        let single = ProtectedProcesses::capture(&processes, false, None, BTreeSet::from([1]));
+            ProtectedProcesses::capture(&processes, None, BTreeSet::from([6, 9, 11]), None, None);
+        let single = ProtectedProcesses::capture(&processes, None, BTreeSet::from([1]), None, None);
         let shared = CycleObservations::default().priority_child_protection(
             PriorityChildProtectionSettings {
                 focused_app_children: true,
@@ -2276,8 +2296,9 @@ mod tests {
                 .expect("visible windows");
             let _ = observations.adaptive_workload(&processes);
             let window_time = start.elapsed();
-            let protected =
-                crate::foreground::ProtectedProcesses::capture(&processes, false, None, visible);
+            let protected = crate::foreground::ProtectedProcesses::capture(
+                &processes, None, visible, None, None,
+            );
             let mut groups = Vec::new();
             for prefilter in [false, true] {
                 let start = Instant::now();
