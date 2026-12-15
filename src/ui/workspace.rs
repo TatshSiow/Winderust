@@ -3984,7 +3984,10 @@ mod tests {
                     .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
             };
             assert!(contains_label(&context, &t!("dashboard.charging")));
-            assert!(contains_label(&context, crate::power::ADAPTIVE_PLAN_NAME));
+            assert!(contains_label(
+                &context,
+                crate::power::powercfg::ADAPTIVE_PLAN_NAME
+            ));
             assert!(contains_text("Applied fixture rule"));
             assert!(!contains_text("Older fixture rule"));
             activate(
@@ -4085,7 +4088,10 @@ mod tests {
             content.0.power_plan_tab = PowerPlanTab::Setup;
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            assert!(contains_label(&context, crate::power::ADAPTIVE_PLAN_NAME));
+            assert!(contains_label(
+                &context,
+                crate::power::powercfg::ADAPTIVE_PLAN_NAME
+            ));
             activate(
                 &mut context,
                 &mut surface,

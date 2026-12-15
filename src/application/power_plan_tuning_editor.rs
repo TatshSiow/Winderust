@@ -8,10 +8,10 @@ use super::{
 };
 use crate::config::AdvancedPowerPlanTuningPreset;
 use crate::power::{
-    AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningSourceValues,
-    AdvancedPowerPlanTuningValues, EditableTuningValues, EnergyPerformancePreference, PowerPlan,
-    PowerPlanPersonality, PowerSettingReadback, ProcessorBoostMode, ProcessorPowerApplyError,
-    ProcessorPowerPreset, ProcessorPowerValues, ProcessorSchedulingPolicy,
+    powercfg::ProcessorPowerApplyError, AdvancedPowerPlanTuningReadback,
+    AdvancedPowerPlanTuningSourceValues, AdvancedPowerPlanTuningValues, EditableTuningValues,
+    EnergyPerformancePreference, PowerPlan, PowerPlanPersonality, PowerSettingReadback,
+    ProcessorBoostMode, ProcessorPowerPreset, ProcessorPowerValues, ProcessorSchedulingPolicy,
 };
 
 pub(crate) const ENERGY_PREFERENCE_LABEL: &str = "processor_power.energy_performance_preference";

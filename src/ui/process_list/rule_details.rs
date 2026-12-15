@@ -20,7 +20,7 @@ use crate::{
     cpu_allocation,
     cpu_topology::CpuTopology,
     foreground::process_list::normalize_path_slashes,
-    power::{list_plans, PowerPlan},
+    power::{powercfg::list_plans, PowerPlan},
 };
 
 use super::{

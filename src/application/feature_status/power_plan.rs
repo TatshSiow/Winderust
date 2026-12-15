@@ -1,6 +1,6 @@
 use crate::{
     control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
-    power::{PowerPlan, ADAPTIVE_PLAN_NAME},
+    power::{powercfg::ADAPTIVE_PLAN_NAME, PowerPlan},
     rules::DecisionState,
 };
 use rust_i18n::t;

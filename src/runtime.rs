@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod action_log_tests;
 pub(crate) mod automation;
 #[cfg(feature = "runtime-benchmark")]
 pub(crate) mod benchmark;

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use crate::power::{
-    apply_processor_power_values_staged, powercfg::validate_tuning_plan,
-    powercfg::ProcessorPowerApplyStage, read_plan_personality, read_processor_power_values,
+    powercfg::{
+        apply_processor_power_values_staged, read_plan_personality, read_processor_power_values,
+        validate_tuning_plan, ProcessorPowerApplyError, ProcessorPowerApplyStage,
+    },
     AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningSourceValues, PowerPlanPersonality,
-    ProcessorPowerApplyError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

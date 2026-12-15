@@ -15,8 +15,9 @@ use crate::{
     },
     config::PowerSourceProfile,
     power::{
-        self, AdvancedPowerPlanTuningValues, EffectivePowerMode, EffectivePowerModeMonitor,
-        PowerPlan, PowerPlanPersonality, ProcessorBoostMode, ProcessorSchedulingPolicy,
+        self, powercfg::EffectivePowerModeMonitor, AdvancedPowerPlanTuningValues,
+        EffectivePowerMode, PowerPlan, PowerPlanPersonality, ProcessorBoostMode,
+        ProcessorSchedulingPolicy,
     },
     runtime::automation::RuntimeStatusSnapshot,
 };
@@ -253,7 +254,7 @@ impl Editor {
             .can_refresh_values()
             .then(|| self.model.plan_reader());
         if let Err(error) = self.pending_refresh.start(ui, move || {
-            let plans = power::list_plans()?;
+            let plans = power::powercfg::list_plans()?;
             let values = read.map(|read| read(&plans));
             Ok((plans, values))
         }) {

@@ -487,7 +487,7 @@ fn late_apply_and_restore_failures_can_be_reviewed_and_retried_without_value_wri
 }
 
 fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
-    use crate::power::ProcessorPowerApplyStage;
+    use crate::power::powercfg::ProcessorPowerApplyStage;
 
     let readback = |values| {
         if initial_readback_available {
@@ -588,7 +588,9 @@ fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
 
 #[test]
 fn failed_newer_write_preserves_an_earlier_activation_retry() {
-    use crate::power::ProcessorPowerApplyStage::{BatteryPerformanceMaximum, ReactivatePlan};
+    use crate::power::powercfg::ProcessorPowerApplyStage::{
+        BatteryPerformanceMaximum, ReactivatePlan,
+    };
 
     let before = tuning_retry_baseline();
     let mut stored = before;
@@ -629,7 +631,7 @@ fn failed_newer_write_preserves_an_earlier_activation_retry() {
 
 #[test]
 fn activation_retry_stays_scoped_to_the_reviewed_plan_and_exact_raw_values() {
-    use crate::power::ProcessorPowerApplyStage;
+    use crate::power::powercfg::ProcessorPowerApplyStage;
 
     let before = tuning_retry_baseline();
     let mut after = before;
