@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, cpui-port]
+    branches: [main, dev, restruct, cpui-port]
   pull_request:
   workflow_dispatch:
 
@@ -48,6 +48,9 @@ jobs:
       - name: Check logical dependencies, owners and negative fixtures
         run: .\scripts\check_architecture_ownership.ps1
 
+      - name: Verify release package selection
+        run: .\scripts\check_release_package.ps1
+
       - name: Check legacy names
         run: .\scripts\check_legacy_names.ps1
 
@@ -55,22 +58,22 @@ jobs:
         run: .\scripts\check_documentation.ps1
 
       - name: Check formatting
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Capture session and visibility diagnostics
         run: .\scripts\architecture\observations.ps1
 
       - name: Run Clippy with optional features
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings -D unsafe-op-in-unsafe-fn
+        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings -D unsafe-op-in-unsafe-fn
 
       - name: Run tests with optional features
-        run: cargo test --locked --all-features
+        run: cargo test --workspace --locked --all-features
 
       - name: Retain architecture evidence
         if: always()

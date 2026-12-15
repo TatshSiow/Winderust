@@ -273,7 +273,7 @@ impl Editor {
                     .to_string()
             });
             let label = t!("settings.failure_suppression_threshold");
-            use crate::rules::execution_failure::{
+            use crate::config::{
                 MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
                 MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
             };
@@ -1055,7 +1055,7 @@ fn readout(ui: &mut Ui<'_>, label: &str, value: impl std::fmt::Display) {
 
 fn parse_failure_threshold(value: &str) -> Option<u8> {
     let threshold = value.trim().parse().ok()?;
-    (crate::rules::normalize_execution_failure_suppression_threshold(threshold) == threshold)
+    (crate::config::normalize_execution_failure_suppression_threshold(threshold) == threshold)
         .then_some(threshold)
 }
 

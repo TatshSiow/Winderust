@@ -589,10 +589,10 @@ fn efficiency_mode_enabled_for(
 mod tests {
     use super::*;
     use crate::{
-        action_log::MUTATION_RECOVERY_BLOCKED, config::ProcessRuleMode,
+        action_log::MUTATION_RECOVERY_BLOCKED,
+        config::{ProcessRuleMode, MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD},
         control::priority_efficiency::PriorityEfficiencyReleaseFailure,
         foreground::is_builtin_process_excluded,
-        rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     };
 
     #[test]

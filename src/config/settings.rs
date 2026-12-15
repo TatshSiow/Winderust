@@ -6,10 +6,6 @@ use super::{AdaptiveEngineExclusionRule, ExecutableSelector};
 
 use crate::cpu_topology::CpuSelection;
 use crate::power::plan::{AdaptivePowerBoostValues, ProcessorBoostMode, ProcessorPowerValues};
-use crate::rules::{
-    normalize_execution_failure_suppression_threshold,
-    DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
-};
 
 mod adaptive_processor_power;
 mod app_suspension;
@@ -267,6 +263,17 @@ impl ProcessGuardSettings {
             self.disabled_executables.insert(name.to_owned());
         }
     }
+}
+
+pub(crate) const DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 3;
+pub(crate) const MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 1;
+pub(crate) const MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 100;
+
+pub(crate) fn normalize_execution_failure_suppression_threshold(threshold: u8) -> u8 {
+    threshold.clamp(
+        MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+        MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+    )
 }
 
 impl AdvancedSettings {

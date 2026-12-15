@@ -757,7 +757,7 @@ fn blocked_suspension_is_reported_without_auto_excluding_the_app() {
     let mut manager = AppSuspensionManager::default();
     let mut log = ActionLog::new(8);
     let path = r"C:\Apps\app.exe";
-    for _ in 0..crate::rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD {
+    for _ in 0..crate::config::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD {
         assert_eq!(
             manager.record_freeze_failure(
                 42,

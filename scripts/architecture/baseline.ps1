@@ -1,7 +1,8 @@
 # Only completed push runs of this repository's CI workflow can retire debt.
 # A pull_request checkout is the merge candidate, with its target as first parent.
 function Find-ArchitectureBaseline {
-    param([string[]]$History, [string]$Branch, [scriptblock]$Lookup, [scriptblock]$LookupAttempt)
+    param([string[]]$History, [string]$Branch, [scriptblock]$Lookup, [scriptblock]$LookupAttempt,
+          [switch]$RequireSuccessfulPush)
 
     $reviewed = (Get-Content -Raw -LiteralPath "$PSScriptRoot/reviewed-base.txt").Trim()
     # The release merge on main has the identical reviewed tree on its second parent.
@@ -12,6 +13,7 @@ function Find-ArchitectureBaseline {
     $limits = @()
     foreach ($sha in $History) {
         if ($sha -eq $reviewed -or $sha -eq $release) {
+            if ($RequireSuccessfulPush) { throw "No verified $Branch push found before the release ceiling." }
             Write-Host "Using the reviewed Milestone 0 baseline $reviewed."
             return (@($reviewed) + $limits) -join ','
         }
@@ -51,6 +53,20 @@ function Find-ArchitectureBaseline {
     }
 }
 
+function Find-MigrationBaseline {
+    param([string[]]$DevHistory, [string[]]$MigrationHistory, [scriptblock]$Lookup,
+          [scriptblock]$LookupAttempt, [scriptblock]$ContainsCommit)
+
+    # A successful migration build can retire an exception, never grant one over dev.
+    $dev = Find-ArchitectureBaseline $DevHistory dev $Lookup $LookupAttempt -RequireSuccessfulPush
+    $checkpoint = $dev.Split(',')[0]
+    if (!(& $ContainsCommit $checkpoint)) {
+        throw "Synchronize restruct with dev. The candidate is missing verified checkpoint $checkpoint."
+    }
+    $migration = Find-ArchitectureBaseline $MigrationHistory restruct $Lookup $LookupAttempt
+    ($dev.Split(',') + $migration.Split(',') | Select-Object -Unique) -join ','
+}
+
 function Get-ArchitectureBaseline {
     $history = @(git rev-list --first-parent --skip=1 HEAD)
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the target history.' }
@@ -58,12 +74,25 @@ function Get-ArchitectureBaseline {
     if (!$branch) { $branch = if ($env:GITHUB_REF_TYPE -eq 'tag') { 'main' } else { $env:GITHUB_REF_NAME } }
     $api = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions"
     $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
-    Find-ArchitectureBaseline $history $branch {
+    $lookup = {
         param($sha, $target)
         $query = "event=push&head_sha=$sha&branch=$([uri]::EscapeDataString($target))&per_page=100"
         Invoke-RestMethod -Uri "$api/workflows/ci.yml/runs?$query" -Headers $headers -ErrorAction Stop
-    } {
+    }
+    $lookupAttempt = {
         param($runId, $number)
         Invoke-RestMethod -Uri "$api/runs/$runId/attempts/$number" -Headers $headers -ErrorAction Stop
+    }
+    if ($branch -cne 'restruct') {
+        return Find-ArchitectureBaseline $history $branch $lookup $lookupAttempt
+    }
+
+    # Full checkout includes origin/dev. Its tip may be a sync merge's second parent.
+    $devHistory = @(git rev-list --first-parent refs/remotes/origin/dev)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the integration history.' }
+    Find-MigrationBaseline $devHistory $history $lookup $lookupAttempt {
+        param($checkpoint)
+        git merge-base --is-ancestor $checkpoint HEAD
+        $LASTEXITCODE -eq 0
     }
 }

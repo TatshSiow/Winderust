@@ -2,6 +2,27 @@
 
 This is the working guide for code changes. Product boundaries live in [Project scope](project-scope.md).
 
+## Branch workflow
+
+`dev` is the validated integration branch. All changes enter through pull requests.
+Reserve `main` for [explicitly authorized releases](release-checklist.md) promoted from validated `dev`.
+Start each fix, behavior change or feature on a separate branch from `dev` and review it independently.
+
+Keep `restruct` dedicated to the modular monolith migration throughout the roadmap.
+
+1. Open one PR from `restruct` into `dev` at a time. Limit it to a milestone or independently
+   reviewable part. Describe the boundary, tests and rollback. While the PR is open, push only
+   review corrections and integration updates to `restruct`.
+2. Run the [development checks](#project-basics) and verify affected behavior on Windows.
+   Require successful Windows CI on the migration push and proposed merge before integrating.
+3. Keep `restruct` after merging. Verify CI on the merged `dev` commit. Each merge must leave
+   `dev` buildable and functional.
+   Roll back a regression through a focused PR and repeat validation. If a direct revert would
+   restore a [retired violation](#architecture-checks), restore the behavior within the current boundaries.
+4. After each approved merge and whenever relevant changes reach `dev`, fetch `origin`.
+   On `restruct`, fast-forward to `origin/dev` when possible or merge it if the branches diverged.
+   Push the synchronized branch and check Windows CI. Preserve published history and never force-push.
+
 ## Project basics
 
 - Windows-only Rust desktop app.
@@ -24,9 +45,10 @@ After code or dependency changes, run all checks before handoff.
 
 ```powershell
 git diff --check
-cargo fmt -- --check
-cargo clippy --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
-cargo test --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings -D unsafe-op-in-unsafe-fn
+cargo test --workspace --locked
+.\scripts\check_release_package.ps1
 .\scripts\check_architecture_ownership.ps1
 .\scripts\check_documentation.ps1
 .\scripts\check_legacy_names.ps1
@@ -50,7 +72,12 @@ Keep large unit-test modules in adjacent `<module>/tests.rs` files so production
 easy to read. Preserve module names when moving tests. Settings load, import, Save, and export share
 `Settings::validate`; add persistence constraints there and reuse their limits in editors.
 
-For release builds:
+The root `winderust` package inherits its version and lints from the Cargo workspace. The
+[architecture checker](../scripts/architecture/Cargo.toml) and [update tool](../.github/update-manifest/Cargo.toml)
+have independent workspaces and lockfiles. The [release selector](../scripts/release_package.ps1)
+requires the root manifest, workspace membership and the `winderust` binary at `src/main.rs`.
+
+Build the release executable without fixture features.
 
 ```powershell
 .\scripts\build_release.cmd
@@ -323,10 +350,15 @@ Every run compares the candidate with the [reviewed source](../scripts/architect
 For local review, pass `-BaseCommit` with the last successful target revision to enforce removals since
 that checkpoint too. Changing the checkpoint requires architectural review.
 
-CI checks the proposed merge on PRs. [Baseline selection](../scripts/architecture/baseline.ps1) walks
-first parents starting before the candidate. A checkpoint requires a successful `ci.yml` push attempt
-for that exact revision and target branch. Release tags use `main`. The two release branches share
-the initial tree. The artifact records the verified checkpoint in `base.commit`.
+CI checks the proposed merge against the PR target. [Baseline selection](../scripts/architecture/baseline.ps1)
+walks the target's first-parent history. A checkpoint requires a successful `ci.yml` push attempt
+for the exact revision and branch. Release tags use `main`. The artifact records the verified
+checkpoint in `base.commit` and the ordered comparison revisions in `comparisons.txt`.
+
+For `restruct`, CI requires the latest verified `dev` checkpoint in the migration history,
+including through a merge's second parent. It enforces that integration baseline, the approved
+release ceiling and any further removals on `restruct`. If CI cannot verify a successful `dev`
+push, the check fails. Fetch and integrate missing changes before rerunning it.
 
 - A failed, cancelled or pending rerun cannot erase a previous success. CI checks earlier
   [run attempts](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt).
@@ -388,8 +420,9 @@ Review dependency PRs individually against release notes and diffs. Keep `cpui-t
 `cpui` so interaction tests exercise the production widgets. Verify locally and in CI before merging. Separate
 unrelated updates. Use `chore(deps): ...` for dependencies and imperative subjects otherwise.
 
-Follow [branch rules](../AGENTS.md). CI checks default and combined `runtime-benchmark` and `recovery-smoke` builds
-on PRs and pushes to `main`, `dev` and `cpui-port`. Tag builds verify reachability from freshly fetched
+Windows CI runs automatically on PRs and pushes to `restruct`, `dev`, `main` and `cpui-port`.
+It checks the default build and the combined `runtime-benchmark` and `recovery-smoke` build.
+Tag builds verify reachability from freshly fetched
 `origin/main`. A separate write-enabled job drafts the release from the checked artifact.
 
 ## Rust engineering practices

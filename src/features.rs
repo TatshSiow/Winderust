@@ -20,8 +20,7 @@ fn record_process_mutation_failure(
 mod tests {
     use super::*;
     use crate::{
-        action_log::MUTATION_RECOVERY_BLOCKED,
-        rules::execution_failure::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+        action_log::MUTATION_RECOVERY_BLOCKED, config::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     };
 
     #[test]

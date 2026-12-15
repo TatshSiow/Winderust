@@ -25,6 +25,42 @@ impl SettingsEditor {
 }
 
 #[test]
+fn restore_previous_power_plan_is_shared_without_replacing_local_plans() {
+    for existing_battery in [false, true] {
+        let mut initial = Settings::default();
+        initial.by_activity.power_plans.performance_guid = Some("ac-active".into());
+        if existing_battery {
+            initial
+                .battery_profile_mut()
+                .by_activity
+                .power_plans
+                .performance_guid = Some("battery-active".into());
+        }
+        let mut settings = SettingsEditor::with_settings(initial.clone());
+        settings.select_power_source(PowerSourceProfile::OnBattery);
+        settings.edit_global(|settings| settings.general.restore_previous_power_plan = true);
+        assert!(settings.general.restore_previous_power_plan);
+        assert!(settings.global().general.restore_previous_power_plan);
+        assert_eq!(
+            settings.by_activity.power_plans.performance_guid.as_deref(),
+            Some(if existing_battery {
+                "battery-active"
+            } else {
+                "ac-active"
+            })
+        );
+        settings.select_power_source(PowerSourceProfile::PluggedIn);
+        assert!(settings.general.restore_previous_power_plan);
+        assert_eq!(
+            settings.by_activity.power_plans.performance_guid.as_deref(),
+            Some("ac-active")
+        );
+        settings.cancel();
+        assert_eq!(settings.global(), &initial);
+    }
+}
+
+#[test]
 fn process_list_preferences_save_without_committing_pending_policy_edits() {
     let storage = FakeStorage::new(Settings::default(), Ok(Settings::default()), Ok(()), Ok(()));
     let (mut editor, storage, _) =

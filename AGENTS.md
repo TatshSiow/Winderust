@@ -1,7 +1,15 @@
 # Agent Start
 
-Read [docs/README.md](docs/README.md) first. Work directly on `dev`; create or
-switch branches only when the user explicitly requests it.
+Read [docs/README.md](docs/README.md) first. Follow the [branch workflow](docs/development.md#branch-workflow).
+
+- Keep all architectural migration work on `restruct`. Submit one PR to `dev` at a time
+  for a milestone or independently reviewable part. Include validation and rollback steps.
+- After each approved merge and whenever relevant changes land on `dev`, fast-forward
+  `restruct` to `origin/dev` or merge `origin/dev` into it. Never force-push.
+- Use separate branches from `dev` and separate PRs for fixes, behavior changes and features.
+  Never commit directly to `dev`. Each merge must keep it buildable and functional.
+- Check Windows CI on `restruct` pushes and PRs. Promote validated `dev` to `main`
+  only for an explicitly authorized release.
 
 ## Find the relevant code
 

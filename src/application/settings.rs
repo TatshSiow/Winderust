@@ -5,23 +5,11 @@ use std::sync::Arc;
 
 use super::process_priority_at_launch;
 use crate::backend::startup::{self, StartupRegistrationError};
+pub(crate) use crate::config::SettingsRevision;
 use crate::config::{self, PowerSourceProfile, Settings};
 use crate::foreground::{process_list::normalize_path_slashes, same_executable_path};
 
 pub(crate) type SettingsResult<T> = Result<T, SettingsCoordinatorError>;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SettingsRevision(u64);
-
-impl SettingsRevision {
-    pub const fn initial() -> Self {
-        Self(0)
-    }
-
-    pub const fn next(self) -> Self {
-        Self(self.0 + 1)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SettingsDraft {

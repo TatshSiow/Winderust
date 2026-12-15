@@ -8,6 +8,8 @@ pub(crate) use keyboard_shortcuts::{
 };
 mod rule_time;
 pub use rule_time::RuleTime;
+mod revision;
+pub(crate) use revision::SettingsRevision;
 mod executable_selector;
 pub(crate) use executable_selector::{executable_pattern_character, is_valid_executable_name};
 pub use executable_selector::{ExecutableNamePattern, ExecutableSelector};
@@ -34,6 +36,11 @@ pub use process_priority_at_launch::{
 pub mod storage;
 
 pub use settings::AppSuspensionWindowPolicy;
+pub(crate) use settings::{
+    normalize_execution_failure_suppression_threshold,
+    DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD, MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+    MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+};
 pub use settings::{
     AccentColorSource, AccentSettings, ActionLogMode, AdaptiveEnginePreset,
     AdaptiveEngineProcessSettings, AdaptiveEngineSettings, AdaptivePressureSource,

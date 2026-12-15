@@ -2,5 +2,5 @@ param([string]$TargetDir = "target")
 
 $ErrorActionPreference = "Stop"
 
-& cargo build --release --locked --target-dir $TargetDir
+& cargo build --release --locked -p winderust --bin winderust --target-dir $TargetDir
 exit $LASTEXITCODE
