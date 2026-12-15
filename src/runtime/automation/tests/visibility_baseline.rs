@@ -133,6 +133,133 @@ fn trace_shared_visibility_after_owner_path_lookup_recovers() {
 }
 
 #[test]
+fn recovered_visibility_drives_cpu_and_trim_across_focus_changes() {
+    use crate::{
+        config::PriorityChildProtectionSettings,
+        features::{
+            cpu_control::cpu_limiter::CpuLimiterManager, priority_control::PriorityProcessTier,
+            watchdog::memory_trim::MemoryTrimManager,
+        },
+        foreground::is_foreground_process,
+    };
+
+    let mut rows = vec![
+        process(1, "a.exe"),
+        process(2, "b.exe"),
+        process(3, "a.exe"),
+        process(4, "b.exe"),
+        process(5, "c.exe"),
+        process(6, "c.exe"),
+        process(7, "child.exe"),
+        process(9, "editor.exe"),
+        process(11, "B.EXE"),
+    ];
+    rows[6].parent_id = Some(5);
+    let original = recover_second_owner();
+    let mut pass = CycleObservations::with_processes(rows.clone())
+        .with_foreground_source(|| Some(7))
+        .with_visible_windows(BTreeSet::from([1, 2]));
+    let catalog = pass.processes_with_paths().unwrap();
+    let partial = pass.priority_visible_processes(&catalog, true).unwrap();
+    let sibling = &catalog[3];
+    assert!(!pass.priority_visible_match(
+        &partial,
+        3,
+        sibling,
+        sibling.image_path.as_deref().unwrap()
+    ));
+    VISIBILITY_READS.with_borrow_mut(|reads| reads.recovery_available = true);
+    let recovered = pass.priority_visible_processes(&catalog, true).unwrap();
+    let focus = pass.foreground_process_id().unwrap();
+    let image = pass.foreground_path_in(&catalog, focus);
+    for (index, row) in catalog.iter().enumerate().skip(2) {
+        let path = row.image_path.as_deref().unwrap();
+        let flags = pass.process_window_flags(
+            index,
+            row,
+            path,
+            Some(focus),
+            image.as_deref(),
+            Some(&recovered),
+        );
+        assert_eq!(flags, (row.id == 7, recovered.contains(row.id, path)));
+    }
+    VISIBILITY_READS.with_borrow(|reads| assert_eq!(reads.owner_lookups, [1, 2]));
+    VERIFIED_PROCESS_PATH_LOOKUP.set(original);
+
+    // A leaves, C appears and B stays visible. Then C becomes the only window and takes focus.
+    let mut history = pass.take_priority_visibility().unwrap();
+    for row in &mut rows[..2] {
+        row.image_path = Some(Path::new(r"C:\Apps").join(&row.name));
+    }
+    for owners in [BTreeSet::from([2, 5, 9]), BTreeSet::from([5])] {
+        let foreground: fn() -> Option<u32> = if owners.len() == 1 {
+            || Some(5)
+        } else {
+            || Some(9)
+        };
+        let mut next = CycleObservations::with_processes(rows.clone())
+            .with_foreground_source(foreground)
+            .with_visible_windows(owners.clone());
+        next.begin_priority_visibility(Some(history));
+        let catalog = next.processes_with_paths().unwrap();
+        let focus = next.foreground_process_id().unwrap();
+        let image = next.foreground_path_in(&catalog, focus).unwrap();
+        let visible = next.priority_visible_processes(&catalog, true).unwrap();
+        let reference = ProtectedProcesses::capture(&catalog, None, owners, None, None);
+        let children = next.priority_child_protection(
+            PriorityChildProtectionSettings {
+                focused_app_children: true,
+                visible_window_app_children: true,
+            },
+            &catalog,
+            Some(focus),
+            &visible,
+        );
+        let mut trim_targets = BTreeSet::new();
+        for (index, row) in catalog.iter().enumerate() {
+            let path = row.image_path.as_deref().unwrap();
+            let focused = is_foreground_process(row.id, path, Some(focus), Some(&image));
+            let windowed = reference.contains(row.id, path);
+            assert_eq!(
+                next.priority_visible_match(&visible, index, row, path),
+                windowed
+            );
+            assert_eq!(children.contains(row.id), row.id == 7);
+            let (focus_flag, visible_flag) = next.process_window_flags(
+                index,
+                row,
+                path,
+                Some(focus),
+                Some(&image),
+                Some(&visible),
+            );
+            let expected = if focused {
+                (PriorityProcessTier::Foreground, 75)
+            } else if windowed {
+                (PriorityProcessTier::VisibleWindow, 50)
+            } else {
+                trim_targets.insert(row.id);
+                (PriorityProcessTier::Background, 25)
+            };
+            assert_eq!(
+                PriorityProcessTier::from_flags(focus_flag, visible_flag),
+                expected.0
+            );
+            assert_eq!(
+                CpuLimiterManager::test_allowed_cpu_time(focus_flag, visible_flag),
+                Some(expected.1)
+            );
+        }
+        assert_eq!(
+            MemoryTrimManager::test_background_targets(&mut next),
+            trim_targets
+        );
+        history = next.take_priority_visibility().unwrap();
+    }
+}
+
+#[test]
 fn partial_window_paths_retry_once_per_consumer_and_never_become_history() {
     VISIBILITY_READS.set(VisibilityReads::default());
     let original = VERIFIED_PROCESS_PATH_LOOKUP.replace(|row| {

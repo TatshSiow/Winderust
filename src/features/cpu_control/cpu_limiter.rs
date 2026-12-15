@@ -904,33 +904,39 @@ mod tests {
         assert!(!same_limit_policy(&settings, &without_override));
     }
 
+    impl CpuLimiterManager {
+        pub(crate) fn test_allowed_cpu_time(focus: bool, visible: bool) -> Option<u8> {
+            let settings = CpuLimiterSettings {
+                enabled: true,
+                focus_allowed_cpu_time_percent: 100,
+                visible_window_allowed_cpu_time_percent: 60,
+                background_allowed_cpu_time_percent: 25,
+                rules: Vec::new(),
+            };
+            let mut rule = rule();
+            rule.focus_mode = ProcessRuleMode::Enabled;
+            rule.visible_window_mode = ProcessRuleMode::Enabled;
+            rule.background_mode = ProcessRuleMode::Enabled;
+            rule.focus_allowed_cpu_time_percent = 75;
+            rule.visible_window_allowed_cpu_time_percent = 50;
+            rule.background_allowed_cpu_time_percent = 25;
+
+            resolved_allowed_cpu_time_percent(&settings, &rule, focus, visible)
+        }
+    }
+
     #[test]
     fn detected_tier_selects_its_allowed_cpu_time() {
-        let settings = CpuLimiterSettings {
-            enabled: true,
-            focus_allowed_cpu_time_percent: 100,
-            visible_window_allowed_cpu_time_percent: 60,
-            background_allowed_cpu_time_percent: 25,
-            rules: Vec::new(),
-        };
-        let mut rule = rule();
-        rule.focus_mode = ProcessRuleMode::Enabled;
-        rule.visible_window_mode = ProcessRuleMode::Enabled;
-        rule.background_mode = ProcessRuleMode::Enabled;
-        rule.focus_allowed_cpu_time_percent = 75;
-        rule.visible_window_allowed_cpu_time_percent = 50;
-        rule.background_allowed_cpu_time_percent = 25;
-
         assert_eq!(
-            resolved_allowed_cpu_time_percent(&settings, &rule, true, false),
+            CpuLimiterManager::test_allowed_cpu_time(true, false),
             Some(75)
         );
         assert_eq!(
-            resolved_allowed_cpu_time_percent(&settings, &rule, false, true),
+            CpuLimiterManager::test_allowed_cpu_time(false, true),
             Some(50)
         );
         assert_eq!(
-            resolved_allowed_cpu_time_percent(&settings, &rule, false, false),
+            CpuLimiterManager::test_allowed_cpu_time(false, false),
             Some(25)
         );
     }

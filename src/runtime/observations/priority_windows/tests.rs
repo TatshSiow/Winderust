@@ -81,6 +81,7 @@ fn only_stable_path_results_for_the_exact_instance_can_cross_passes() {
         process(1, "same.exe"),
         process(2, "same.exe"),
         process(3, "other.exe"),
+        process(4, "SAME.EXE"),
     ])
     .with_visible_windows(BTreeSet::from([1]));
     let catalog = pass.processes_with_paths().unwrap();
@@ -95,6 +96,8 @@ fn only_stable_path_results_for_the_exact_instance_can_cross_passes() {
     assert_eq!(stable(0, &catalog[0]), None);
     assert_eq!(stable(1, &catalog[1]), Some(true));
     assert_eq!(stable(2, &catalog[2]), Some(false));
+    // Case aliases require fresh filesystem confirmation on the next pass.
+    assert_eq!(stable(3, &catalog[3]), None);
     assert_eq!(stable(1, &catalog[0]), None);
     assert_eq!(stable(1, &process(2, "other.exe")), None);
     let mut replaced = catalog[1].clone();
