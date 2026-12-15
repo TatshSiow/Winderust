@@ -339,7 +339,8 @@ impl RuntimeCore {
         settings: &Settings,
         guid: &str,
     ) -> Result<(), RuntimeCommandError> {
-        let plans = crate::power::list_plans().map_err(RuntimeCommandError::CommandFailed)?;
+        let plans =
+            crate::power::powercfg::list_plans().map_err(RuntimeCommandError::CommandFailed)?;
         let Some(plan) = plans
             .into_iter()
             .find(|plan| plan.guid.eq_ignore_ascii_case(guid))

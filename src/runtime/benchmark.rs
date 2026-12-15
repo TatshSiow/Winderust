@@ -295,9 +295,9 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
         ));
     }
     write(path, "topology.csv", &topology_csv)?;
-    let original = power::active_plan()?.guid;
+    let original = power::powercfg::active_plan()?.guid;
     // Do not clean stale plans here: an unexpected managed baseline invalidates this test.
-    if power::list_plans()?
+    if power::powercfg::list_plans()?
         .iter()
         .any(|p| p.name == "Winderust Adaptive")
     {
@@ -393,7 +393,7 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
         result.is_ok() && (capture.is_some() || !capture_started && capture_request.is_file());
     let capture_status = finish_interrupt_capture(&capture_report, capture, report_requested);
     let recovered = recovery.finish();
-    let restored = power::active_plan().and_then(|plan| {
+    let restored = power::powercfg::active_plan().and_then(|plan| {
         if plan.guid.eq_ignore_ascii_case(&original) {
             Ok(())
         } else {

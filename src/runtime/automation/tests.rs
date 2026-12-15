@@ -3683,7 +3683,7 @@ fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Re
         return Ok(());
     }
 
-    crate::power::active_plan()?;
+    crate::power::powercfg::active_plan()?;
     for hidden in [false, true] {
         tray::set_hidden_to_tray(hidden);
         let mut settings = Settings::default();

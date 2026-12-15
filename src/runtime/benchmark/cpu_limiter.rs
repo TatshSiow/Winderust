@@ -116,8 +116,8 @@ fn run(path: &Path) -> Result<(), String> {
             "This fixed Processor Affinity (Hard) comparison requires group 0 only".to_owned(),
         );
     }
-    let original_plan = power::active_plan()?.guid;
-    if power::list_plans()?
+    let original_plan = power::powercfg::active_plan()?.guid;
+    if power::powercfg::list_plans()?
         .iter()
         .any(|plan| plan.name == "Winderust Adaptive")
     {
@@ -191,7 +191,7 @@ fn run(path: &Path) -> Result<(), String> {
         Ok(())
     })();
     let cleanup = recovery.finish();
-    let plan_check = power::active_plan().and_then(|plan| {
+    let plan_check = power::powercfg::active_plan().and_then(|plan| {
         report["power_plan_after"] = json!(plan.guid);
         if plan.guid == original_plan {
             Ok(())

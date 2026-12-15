@@ -102,6 +102,10 @@ The model defines [settings revisions](../src/config/revision.rs) and the
 advances revisions. The [failure tracker](../src/rules/execution_failure.rs) owns the live threshold and
 per-process counters.
 
+The model exposes [power-plan values](../src/power/plan.rs) through `power`. Keep Windows operations in
+[`power::powercfg`](../src/power/powercfg.rs) under Control. [Action Log](../src/action_log.rs) entries
+and levels are values. Runtime owns the bounded history and its [stateful tests](../src/runtime/action_log_tests.rs).
+
 | Component | May depend directly on | Responsibility |
 | --- | --- | --- |
 | Model | None | Settings schema, units, identities and value contracts |

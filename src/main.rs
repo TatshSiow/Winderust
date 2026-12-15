@@ -111,7 +111,7 @@ fn main() {
                 .startup_registration_error()
                 .map(|error| format!("Startup registration reconciliation failed: {error}"))
         });
-        let adaptive_plan_recovery_error = power::restore_stale_adaptive_plans()
+        let adaptive_plan_recovery_error = power::powercfg::restore_stale_adaptive_plans()
             .err()
             .map(|error| format!("Adaptive power plan recovery failed: {error}"));
         let launch_priority_warning =

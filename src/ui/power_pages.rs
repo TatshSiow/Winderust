@@ -239,7 +239,7 @@ impl Editor {
     fn load_plans(&mut self, ui: &mut Ui<'_>) {
         self.catalog_requested = true;
         self.loading_failed = false;
-        if let Err(error) = self.load.start(ui, power::list_plans) {
+        if let Err(error) = self.load.start(ui, power::powercfg::list_plans) {
             diagnostics::error("power.list.start_failed", &error);
             self.loading_failed = true;
             notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
@@ -297,7 +297,7 @@ impl Editor {
                 if managed {
                     let label = t!("common.current_power_plan");
                     let selector = |ui: &mut Ui<'_>| {
-                        ui.select(&mut (), &[((), power::ADAPTIVE_PLAN_NAME)])
+                        ui.select(&mut (), &[((), power::powercfg::ADAPTIVE_PLAN_NAME)])
                             .w(216)
                             .aria_label(&label)
                             .disabled(true);

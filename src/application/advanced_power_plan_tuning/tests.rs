@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::power::{
-    PowerSettingReadback, ProcessorBoostMode, ProcessorPowerApplyStage, ProcessorPowerValues,
-    ProcessorSchedulingPolicy,
+    powercfg::ProcessorPowerApplyStage, PowerSettingReadback, ProcessorBoostMode,
+    ProcessorPowerValues, ProcessorSchedulingPolicy,
 };
 
 use super::*;
