@@ -17,6 +17,14 @@ use syn::{
 
 pub type Files = BTreeMap<String, String>;
 
+// Module, Cargo target kind and repository-relative entry point. Both the
+// source walk and the resolved package check must use the same roots.
+pub const ROOTS: &[(&str, &str, &str)] = &[
+    ("", "bin", "src/main.rs"),
+    ("build_script", "custom-build", "build.rs"),
+    ("recovery_smoke", "test", "tests/recovery_smoke.rs"),
+];
+
 pub fn working_tree(root: &Path) -> Files {
     fn add(root: &Path, dir: &Path, files: &mut Files) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -221,11 +229,7 @@ impl Index {
 
     pub fn parse(files: &Files) -> Self {
         let mut index = Index::default();
-        for (name, file) in [
-            ("", "src/main.rs"),
-            ("build_script", "build.rs"),
-            ("recovery_smoke", "tests/recovery_smoke.rs"),
-        ] {
+        for &(name, _, file) in ROOTS {
             Walker {
                 files,
                 index: &mut index,

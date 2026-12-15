@@ -1,4 +1,5 @@
 //! Compare the working tree to the reviewed commit using the same ownership map.
+mod packages;
 mod policy;
 mod source;
 #[cfg(test)]
@@ -317,6 +318,10 @@ fn analyze(files: Files, dir: &str) -> Graph {
 }
 
 fn main() {
+    if let Err(error) = packages::check(Path::new(".")) {
+        eprintln!("Package check failed: {error}");
+        std::process::exit(1);
+    }
     let approved = include_str!("../reviewed-base.txt").trim();
     let base = env::args().nth(1).unwrap_or_else(|| approved.to_owned());
     println!("Architecture base {base}");

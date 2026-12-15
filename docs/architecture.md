@@ -151,6 +151,11 @@ swap one violation for another or duplicate an owner. Review behavioral correcti
 
 ## Structural enforcement
 
+The root `winderust` package hosts all components. Its binary, build script and recovery smoke
+test share one [entry point list](../scripts/architecture/src/source.rs). The
+[package map](../scripts/architecture/src/packages.rs) checks local dependencies against the
+same owner rules. Package access never grants a component extra permissions.
+
 The [ownership check](../scripts/check_architecture_ownership.ps1) restricts native writers and recovery mirrors,
 checks product entry points and runs the [component rules](../scripts/architecture/src/policy.rs). The checker
 compares source references with the reviewed Git tree. It rejects new forbidden uses, new mutually reachable

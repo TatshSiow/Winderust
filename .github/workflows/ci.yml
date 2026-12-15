@@ -45,7 +45,7 @@ jobs:
         shell: pwsh
         run: .\scripts\ensure_ripgrep.ps1
 
-      - name: Check logical dependencies, owners and negative fixtures
+      - name: Check package and logical dependencies, owners and negative fixtures
         run: .\scripts\check_architecture_ownership.ps1
 
       - name: Verify release package selection
@@ -68,6 +68,12 @@ jobs:
 
       - name: Capture session and visibility diagnostics
         run: .\scripts\architecture\observations.ps1
+
+      - name: Check the standalone benchmark feature
+        run: cargo check --locked -p winderust --features runtime-benchmark
+
+      - name: Run standalone recovery smoke tests
+        run: cargo test --locked -p winderust --features recovery-smoke --test recovery_smoke
 
       - name: Run Clippy with optional features
         run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings -D unsafe-op-in-unsafe-fn

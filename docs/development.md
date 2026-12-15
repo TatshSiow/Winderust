@@ -77,6 +77,14 @@ The root `winderust` package inherits its version and lints from the Cargo works
 have independent workspaces and lockfiles. The [release selector](../scripts/release_package.ps1)
 requires the root manifest, workspace membership and the `winderust` binary at `src/main.rs`.
 
+For changes to packaging or optional features, repeat workspace Clippy and tests with
+`--all-features`. Check the two features separately as CI does.
+
+```powershell
+cargo check --locked -p winderust --features runtime-benchmark
+cargo test --locked -p winderust --features recovery-smoke --test recovery_smoke
+```
+
 Build the release executable without fixture features.
 
 ```powershell
@@ -388,6 +396,17 @@ Inspect `target/architecture/base/` and `target/architecture/current/`. CI also 
 | `violations.tsv` | Configuration, responsible owner, target, caller, symbol, locations and removal milestone |
 | `references.tsv` | Individual cross-component uses and checked native or UI dependencies |
 
+At the artifact root, `packages.tsv` reports the locked Cargo resolutions for default, benchmark,
+smoke and combined features. The [package check](../scripts/architecture/src/packages.rs) matches
+local manifests and target kinds to the [scanned entry points](../scripts/architecture/src/source.rs).
+Every product member must inherit the workspace version and lints. An excluded or unlisted local
+dependency fails even when its feature is off.
+
+The checker applies the component rules to declared paths and resolved package IDs across dependency
+kinds and targets. It rejects package cycles, including reverse development dependencies. The
+[offline fixtures](../scripts/architecture/src/packages/tests.rs) use disposable workspaces and
+verify that an undocumented unsafe block fails Clippy in an inheriting member.
+
 The artifact also includes the checker test log. Run `.\scripts\architecture\observations.ps1` to
 capture the session recovery, visibility and parking diagnostics in `observation-traces.txt`.
 These tests log disputed outcomes so the traces can be compared after a separately reviewed correction.
@@ -398,9 +417,10 @@ and duplicate-owner tests active even when Cargo reports a single product packag
 
 Direct OS access from the model fails even if the same call exists in a baseline. The
 [targeted checks](../scripts/architecture/src/policy.rs) include environment, filesystem, process and
-clock access. They recognize filesystem methods on resolved `Path` and `PathBuf` receivers.
-Lexical operations such as extracting a filename are valid. Keep model tests deterministic with
-supplied identity evidence and exercise [native comparisons](../src/platform/windows/executable_identity.rs)
+clock access. They recognize filesystem methods on resolved `Path` and `PathBuf` receivers,
+including `base.join(name).exists()`. Joining paths and extracting filenames are valid.
+Keep model tests deterministic with supplied identity evidence and exercise
+[native comparisons](../src/platform/windows/executable_identity.rs)
 separately. Check `references.tsv` for outgoing model references and review indirect calls manually.
 
 The graph follows imports, aliases, qualified paths, ordinary macro arguments and calls through typed

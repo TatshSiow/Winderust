@@ -9,7 +9,7 @@ function Assert-NoUnexpectedWriter {
         [string]$AllowedLocationPattern
     )
 
-    $matches = @(& rg -n -S --glob '*.rs' $ApiPattern src)
+    $matches = @(& rg -n -S --glob '*.rs' $ApiPattern src tests build.rs)
     $searchExitCode = $LASTEXITCODE
     if ($searchExitCode -gt 1) {
         throw "Source search failed for $Mechanism with exit code $searchExitCode."
@@ -334,7 +334,13 @@ Assert-NoUnexpectedWriter `
 Assert-NoUnexpectedWriter `
     -Mechanism 'CPU Sets (Soft)' `
     -ApiPattern 'SetProcessDefaultCpuSets' `
-    -AllowedLocationPattern '^src\\(?:backend\\crash_recovery|platform\\windows\\cpu_allocation)\.rs:'
+    -AllowedLocationPattern '^(?:src\\(?:backend\\crash_recovery|platform\\windows\\cpu_allocation)|tests\\recovery_smoke)\.rs:'
+
+Assert-SourceMatchCount `
+    -Boundary 'recovery fixture seeds its own child CPU Set' `
+    -Pattern 'SetProcessDefaultCpuSets\s*\(' `
+    -Paths @('tests/recovery_smoke.rs') `
+    -ExpectedCount 1
 
 Assert-SourceMatchCount `
     -Boundary 'single Processor Affinity production adapter call' `
@@ -545,7 +551,13 @@ Assert-NoUnexpectedWriter `
 Assert-NoUnexpectedWriter `
     -Mechanism 'process termination' `
     -ApiPattern 'TerminateProcess' `
-    -AllowedLocationPattern '^src\\platform\\windows\\(?:process_termination|keep_running)\.rs:'
+    -AllowedLocationPattern '^(?:src\\platform\\windows\\(?:process_termination|keep_running)|tests\\recovery_smoke)\.rs:'
+
+Assert-SourceMatchCount `
+    -Boundary 'recovery fixture terminates its owned helper during cleanup or drop' `
+    -Pattern 'TerminateProcess\s*\(' `
+    -Paths @('tests/recovery_smoke.rs') `
+    -ExpectedCount 2
 
 Assert-SourceMatchCount `
     -Boundary 'single process termination production adapter call' `
@@ -878,18 +890,6 @@ Assert-NoSourceMatch `
     -Pattern 'windows_sys|windows::|unsafe\s*\{|crate::platform|AdjustTokenPrivileges|CreateProcessW|TerminateProcess|SetProcessDefaultCpuSets|SetProcessAffinityMask' `
     -Paths @('src/runtime/automation/instance_balancing.rs')
 
-# Check the product's actual roots so a new target cannot evade the source scan.
-$metadata = & cargo metadata --locked --no-deps --format-version 1
-if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
-$product = $metadata | ConvertFrom-Json
-$roots = @('src/main.rs', 'tests/recovery_smoke.rs', 'build.rs') | ForEach-Object {
-    (Resolve-Path -LiteralPath $_).Path
-}
-$actual = @($product.packages | ForEach-Object { $_.targets.src_path })
-if ($product.workspace_members.Count -ne 1 -or (Compare-Object $roots $actual)) {
-    throw 'Unmapped product target or member. Update the architectural owner map and scan roots.'
-}
-
 if ($env:GITHUB_ACTIONS -eq 'true' -and $BaseCommit -cnotmatch '^[0-9a-f]{40}(,[0-9a-f]{40})*$') {
     throw 'CI must select a verified architecture baseline before starting the check.'
 }
@@ -913,7 +913,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Architecture checker lint failed.' }
 & cargo test @toolArgs | Tee-Object -FilePath target/architecture/checker-tests.txt
 if ($LASTEXITCODE -ne 0) { throw 'Architecture negative fixtures failed.' }
 & cargo run @toolArgs -- @revisions
-if ($LASTEXITCODE -ne 0) { throw 'Logical dependency or ownership check failed.' }
+if ($LASTEXITCODE -ne 0) { throw 'Package, logical dependency or ownership check failed.' }
 
 Write-Host 'All architecture ownership gates passed.'
 
