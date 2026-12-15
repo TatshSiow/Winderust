@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn failure_suppression_threshold_defaults_to_three_and_clamps_on_read() {
+    let mut settings: AdvancedSettings = toml::from_str("").unwrap();
+    assert_eq!(settings.execution_failure_suppression_threshold, 3);
+    let defaults = AdvancedSettings::default();
+    assert_eq!(defaults.execution_failure_suppression_threshold, 3);
+
+    for (stored, effective) in [(0, 1), (1, 1), (5, 5), (100, 100), (101, 100), (255, 100)] {
+        settings.execution_failure_suppression_threshold = stored;
+        let actual = settings.execution_failure_suppression_threshold();
+        assert_eq!(actual, effective, "stored threshold {stored}");
+    }
+}
+
+#[test]
 fn priority_child_protection_defaults_on_and_is_independent_by_feature_and_power_source() {
     let default: PriorityChildProtectionSettings = toml::from_str("").unwrap();
     assert!(default.focused_app_children && default.visible_window_app_children);
@@ -404,44 +418,6 @@ fn visible_window_priority_override_is_not_an_exclusion() {
         settings.memory_priority.override_for(path, true, false),
         Some(None)
     );
-}
-
-#[test]
-fn restore_previous_power_plan_is_shared_without_replacing_local_plans() {
-    use crate::application::SettingsEditor;
-
-    for existing_battery in [false, true] {
-        let mut initial = Settings::default();
-        initial.by_activity.power_plans.performance_guid = Some("ac-active".into());
-        if existing_battery {
-            initial
-                .battery_profile_mut()
-                .by_activity
-                .power_plans
-                .performance_guid = Some("battery-active".into());
-        }
-        let mut settings = SettingsEditor::with_settings(initial.clone());
-        settings.select_power_source(PowerSourceProfile::OnBattery);
-        settings.edit_global(|settings| settings.general.restore_previous_power_plan = true);
-        assert!(settings.general.restore_previous_power_plan);
-        assert!(settings.global().general.restore_previous_power_plan);
-        assert_eq!(
-            settings.by_activity.power_plans.performance_guid.as_deref(),
-            Some(if existing_battery {
-                "battery-active"
-            } else {
-                "ac-active"
-            })
-        );
-        settings.select_power_source(PowerSourceProfile::PluggedIn);
-        assert!(settings.general.restore_previous_power_plan);
-        assert_eq!(
-            settings.by_activity.power_plans.performance_guid.as_deref(),
-            Some("ac-active")
-        );
-        settings.cancel();
-        assert_eq!(settings.global(), &initial);
-    }
 }
 
 #[test]

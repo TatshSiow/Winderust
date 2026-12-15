@@ -97,6 +97,11 @@ Winderust is a modular monolith. These rules apply to features, fixes, tests and
 components that share one Rust crate. The table specifies the permitted direction of internal imports.
 Several existing modules still mix responsibilities. The [source map](#source-map) describes their current locations.
 
+The model defines [settings revisions](../src/config/revision.rs) and the
+[failure suppression threshold](../src/config/settings.rs). The [settings editor](../src/application/settings.rs)
+advances revisions. The [failure tracker](../src/rules/execution_failure.rs) owns the live threshold and
+per-process counters.
+
 | Component | May depend directly on | Responsibility |
 | --- | --- | --- |
 | Model | None | Settings schema, units, identities and value contracts |

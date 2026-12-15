@@ -5,21 +5,14 @@ use std::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
+use crate::config::{
+    normalize_execution_failure_suppression_threshold,
+    DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+};
 use crate::foreground::process_failure_key as normalize_process_failure_key;
-
-pub const DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 3;
-pub const MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 1;
-pub const MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: u8 = 100;
 
 static EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: AtomicU8 =
     AtomicU8::new(DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD);
-
-pub fn normalize_execution_failure_suppression_threshold(threshold: u8) -> u8 {
-    threshold.clamp(
-        MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
-        MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
-    )
-}
 
 pub fn set_execution_failure_suppression_threshold(threshold: u8) {
     EXECUTION_FAILURE_SUPPRESSION_THRESHOLD.store(
