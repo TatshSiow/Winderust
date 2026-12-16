@@ -247,7 +247,7 @@ impl MemoryTrimManager {
             Err(err) => {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
-                    enabled: true,
+                    enabled,
                     memory_load_percent: Some(memory_load_percent),
                     status: MemoryTrimStatus::Error(err.clone()),
                     last_error: Some(err),

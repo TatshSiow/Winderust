@@ -451,6 +451,42 @@ fn bulk_trim_protects_services_and_checks_children_individually() {
 }
 
 #[test]
+fn manual_trim_keeps_the_configured_enabled_state_when_services_are_unavailable() {
+    let processes = batch_processes(1);
+    for (automation, feature) in [(false, true), (true, false), (true, true)] {
+        let mut observations = batch_observations(&processes, r"C:\Foreground\foreground.exe");
+        observations.set_service_process_ids_source(|| Err("service inventory unavailable".into()));
+        let mut log = ActionLog::new(16);
+        let result = MemoryTrimManager::default().update_with_mode(
+            &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
+            &MemoryTrimSettings {
+                enabled: feature,
+                process_working_set_threshold_mb: 1,
+                ..Default::default()
+            },
+            &Default::default(),
+            automation,
+            false,
+            MemoryTrimMode::Manual,
+            &mut observations,
+            &mut log,
+            || Ok(90),
+        );
+        assert_eq!(result.enabled, automation && feature);
+        assert_eq!(
+            result.status,
+            MemoryTrimStatus::Error("service inventory unavailable".into())
+        );
+        assert_eq!(
+            result.last_error.as_deref(),
+            Some("service inventory unavailable")
+        );
+        assert_eq!(result.trimmed_processes, 0);
+        assert!(log.entries().is_empty());
+    }
+}
+
+#[test]
 fn unavailable_services_pause_bulk_trim_and_break_automatic_idle_sampling() {
     let processes = batch_processes(1);
     let mut manager = MemoryTrimManager::default();
